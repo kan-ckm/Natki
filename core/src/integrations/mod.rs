@@ -2,6 +2,7 @@
 
 pub mod discord;
 pub mod scrobble;
+pub mod spotify;
 
 fn is_web_url(url: &str) -> bool {
     if url.contains('\0') {
