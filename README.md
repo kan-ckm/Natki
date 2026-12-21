@@ -4,21 +4,21 @@
 
   <h1>Mochy Desktop</h1>
 
-  <sub>wallahi its still on alpha</sub>
+  <sub>GPU-native music player — actively maintained fork of <a href="https://github.com/ryukeicii/Mochy-Desktop">ryukeicii/Mochy-Desktop</a></sub>
   <br/><br/>
 
 <p align="center">
-  <a href="https://github.com/ryukeicii/Mochy-Desktop/releases">
-    <img src="https://shieldcn.dev/github/downloads/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=fab387" alt="Downloads">
+  <a href="https://github.com/kan-ckm/Mochy-Desktop/releases">
+    <img src="https://shieldcn.dev/github/downloads/kan-ckm/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=fab387" alt="Downloads">
   </a>
-  <a href="https://github.com/ryukeicii/Mochy-Desktop/stargazers">
-    <img src="https://shieldcn.dev/github/stars/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=f9e2af" alt="Stars">
+  <a href="https://github.com/kan-ckm/Mochy-Desktop/stargazers">
+    <img src="https://shieldcn.dev/github/stars/kan-ckm/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=f9e2af" alt="Stars">
   </a>
-  <a href="https://github.com/ryukeicii/Mochy-Desktop/releases/latest">
-    <img src="https://shieldcn.dev/github/release/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=cba6f7" alt="Release">
+  <a href="https://github.com/kan-ckm/Mochy-Desktop/releases/latest">
+    <img src="https://shieldcn.dev/github/release/kan-ckm/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=cba6f7" alt="Release">
   </a>
-  <a href="#hhhh-how-to-install-3">
-    <img src="https://shieldcn.dev/badge/Desktop-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=94e2d5" alt="macOS, Windows and Linux">
+  <a href="#install">
+    <img src="https://shieldcn.dev/badge/Desktop-Windows%20%C2%B7%20Linux-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=94e2d5" alt="Windows and Linux">
   </a>
   <a href="https://github.com/realidkroo/mochy-music">
     <img src="https://shieldcn.dev/badge/Android-Get%20the%20app-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logo=android&logoColor=a6e3a1" alt="Mochy for Android">
@@ -29,106 +29,107 @@
 </p>
 </div>
 
-# Desktop version development is paused until version 11 of the main app is released
-> [!WARNING]
-> Mochy Desktop is still in alpha, expect some bugs! Reporting them helps a lot.
+> [!NOTE]
+> This is an actively maintained fork of **[ryukeicii/Mochy-Desktop](https://github.com/ryukeicii/Mochy-Desktop)** (`kan-ckm/Mochy-Desktop`), released under **GPL-3.0**. In-app updates and release packages come directly from this repository.
 
 ---
 
+## Highlights in this fork
 
-## Hhhh-how t..tt.to installl????
+- **Offline downloads with self-healing:** Download individual songs, playlists/albums, or your entire library (**Download all** in Library or Settings → Storage) straight into a user-managed folder. Mochy maps `video_id → file` internally, embeds `lofty` metadata safely (verified with Symphonia before commit, skipped for `.webm`), and auto-recovers renamed or moved files using 3 layers: Unix `(dev, inode)`, embedded `mochy:id` tag, and a lightweight 64 KiB head/tail SHA-256 fingerprint. Deleting a file removes its index entry instead of silently re-downloading.
+- **Floating download progress bar & rate-limit safety:** Compact glass progress card showing active tracks, bytes downloaded, `%`, overall batch progress, expandable queue with per-track cancel, polite `1.6s` inter-track batch pacing, and a 3-consecutive-error circuit breaker (with raw YouTube error logging to `mochy.log`).
+- **Offline artwork & Offline Mode Home:** Cached covers (`offline/covers/`, preferred `544px`) and embedded pictures load instantaneously across URL size variants with zero network calls. When offline, the Home tab switches to **Offline mode** with **Play offline**, **Shuffle**, and shelves for *Ready offline*, *Downloaded*, *Local music*, and *Your playlists*.
+- **3-state Repeat Mode (`Off → All → One`):** Instant in-RAM replay and post-EOF seeking without re-fetching from the network, reused FFT resampler buffers, and proper vector `repeatOne` icon.
+- **UI & transition polish:** Opaque desktop backdrop during playlist/album transitions and aligned card-morph transforms when `main` is inset by the sidebar.
+- **Streamlined Releases:** GitHub Actions publishes packages for **Windows x64** and **popular Linux distros** (`.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`) with clean container checks on Debian, Ubuntu, Fedora, and Arch.
 
-1. Open the [latest release](https://github.com/ryukeicii/Mochy-Desktop/releases/latest).
-2. Download the file for your computer from the table below.
-3. Open it and you're in. Mochy checks for new versions by itself and updates in place
+---
+
+## Install
+
+1. Open the [latest release](https://github.com/kan-ckm/Mochy-Desktop/releases/latest).
+2. Download the package for your system:
 
 | Your computer | Download |
 |---|---|
-| **Windows 10 or 11** | `Mochy-<version>-win64.exe`, or `Mochy-<version>-windows-x64.zip` if you'd rather unzip it |
-| **Old 32-bit Windows** | `Mochy-<version>-win32.exe` or `Mochy-<version>-windows-x86.zip` |
-| **Mac with Apple Silicon (M1 and newer)** | `Mochy-<version>-arm64.dmg` |
-| **Intel Mac** | `Mochy-<version>-x86_64.dmg`, or `Mochy-<version>-universal.dmg` which runs on both |
+| **Windows 10 or 11 (x64)** | `Mochy-<version>-win64.exe`, or `Mochy-<version>-windows-x64.zip` (used by in-app updater) |
 | **Debian, Ubuntu, Mint, Pop!_OS** | `mochy_<version>_amd64.deb` |
 | **Fedora, Nobara** | `mochy-<version>-1.x86_64.rpm` |
 | **Arch, EndeavourOS, Manjaro, CachyOS** | `mochy-<version>-1-x86_64.pkg.tar.zst` |
-| **Any other Linux (x64)** | `Mochy-<version>-linux-x64.tar.gz` |
-| **Linux on ARM** | Build it yourself, see [How to build it yourself](#how-to-build-it-yourself) |
+| **Any other Linux (x64)** | `Mochy-<version>-linux-x64.tar.gz` (used by in-app updater) |
+| **macOS / Linux on ARM** | Build it yourself — see [How to build it yourself](#how-to-build-it-yourself) |
 
-On a Mac, open the `.dmg` and drag Mochy into Applications. On Linux, install the `.deb`, `.rpm`, or `.pkg.tar.zst` with your package manager (or unpack the `.tar.gz` into `~/.local/bin`). The Linux packages don't update themselves, so grab the new one the same way when there's an update.
+On Linux, install `.deb`, `.rpm`, or `.pkg.tar.zst` with your package manager (or unpack `.tar.gz` into `~/.local/bin`). Distro packages are updated through your package manager; standalone builds (`windows-x64.zip` / `linux-x64.tar.gz`) can check and update via **Settings → Advanced → Updates**.
 
 > [!TIP]
-> Only download Mochy from the releases page of this repo. A random link somewhere else could be a modified app, 
+> Only download builds from the [releases page of this repository](https://github.com/kan-ckm/Mochy-Desktop/releases).
+
+### Where files & data are stored
+
+| What | Linux | Windows |
+|---|---|---|
+| **Offline downloads** *(configurable in Settings → Storage)* | `~/Music/Mochy/Downloads` | `C:\Users\<You>\Music\Mochy\Downloads` |
+| **Songs copied from phone (Mochy Link)** | `~/Music/Mochy` | `C:\Users\<You>\Music\Mochy` |
+| **App data, `OfflineIndex.json`, cached covers & `mochy.log`** | `~/.local/share/Mochy` | `%APPDATA%\Mochy` |
+
+*(On Windows, `dirs::audio_dir()` resolves to your Music folder and `dirs::data_dir()` resolves to `%APPDATA%`.)*
 
 ### Animated covers need ffmpeg
 
-Animated album covers are decoded by `ffmpeg`. Without it, covers stay still and everything else works fine.
+Animated album covers are decoded with `ffmpeg`. Without it, covers stay static and everything else works normally.
 
 | System | Command |
 |---|---|
-| macOS | `brew install ffmpeg` |
 | Windows | `winget install ffmpeg` |
-| Linux | Your distro's `ffmpeg` package, like `sudo apt install ffmpeg` |
+| Linux | Your distro's `ffmpeg` package (e.g. `sudo apt install ffmpeg`, `sudo pacman -S ffmpeg`) |
+| macOS | `brew install ffmpeg` |
 
 ---
 
-# FAQ
+## FAQ
 
 **Q: Do I need the phone app?**
 
-A: Nope, Mochy Desktop works on its own. If you do have Mochy on your phone, pair them in Settings → Device integration and they keep each other in sync.
-
-**Q: My Mac says Mochy can't be opened because it can't check it for malware**
-
-A: Mochy isn't notarized by Apple (that costs money every year). Open System Settings → Privacy & Security, scroll down and press **Open Anyway** next to Mochy. You only do this once.
+A: No — Mochy Desktop works standalone. If you use Mochy on Android, pair them in **Settings → Device integration** to sync and stream between devices.
 
 **Q: Windows says it protected my PC**
 
-A: Same thing, the app isn't signed with a paid certificate. Press **More info**, then **Run anyway**.
-
-**Q: Covers don't move**
-
-A: Install ffmpeg, see [Animated covers need ffmpeg](#animated-covers-need-ffmpeg). Data saver keeps them still too.
+A: The builds aren't signed with a paid certificate. Click **More info**, then **Run anyway**.
 
 **Q: The window doesn't open on Linux**
 
-A: Mochy draws with Vulkan, so your graphics driver needs Vulkan support (`mesa-vulkan-drivers` / `vulkan-radeon` / `vulkan-intel`, or the proprietary NVIDIA driver). If Wayland misbehaves on your compositor, try `WAYLAND_DISPLAY= mochy` to compare under XWayland.
+A: Mochy renders with Vulkan, so make sure your Vulkan driver is installed (`mesa-vulkan-drivers` / `vulkan-radeon` / `vulkan-intel`, or the proprietary NVIDIA driver). If Wayland misbehaves on your compositor, try `WAYLAND_DISPLAY= mochy` to test under XWayland.
+
+**Q: Why did a large offline download batch pause automatically?**
+
+A: YouTube may temporarily rate-limit rapid requests with a bot check (`LOGIN_REQUIRED`). Mochy paces batch downloads (`1.6s` per track) and automatically pauses after 3 consecutive errors; wait a while and try again. Check `mochy.log` for the raw reason.
 
 **Q: Where's my data?**
 
-A: All on your computer. On Linux it's `~/.local/share/Mochy`, and nothing is sent to a server of ours, because there isn't one.
-
-**Q: Can I contribute?**
-
-A: Ofc! See [Contributing](#contributing).
+A: Stored locally in `~/.local/share/Mochy` (Linux) or `%APPDATA%\Mochy` (Windows). There is no central Mochy server or telemetry.
 
 ---
 
 ## How to build it yourself
 
-You only need this if you want to change the code or you're on a system without a download (like Linux on ARM).
-
 ### What you need
 
-- [Rust](https://rustup.rs), the latest stable
-- About 10 GB free disk space, the first build downloads a lottt
-- Internet for the first build
-- **Mac:** Apple's command line tools (`xcode-select --install`)
-- **Windows:** [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development with C++** ticked
-- **Linux:** the build packages for your distro, see below
+- [Rust](https://rustup.rs) (latest stable)
+- ~10 GB free disk space for the initial build
+- **Windows:** [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development with C++**
+- **Linux:** distro build libraries listed below
 
-### Steps
+### Clone & run
 
 ```bash
-git clone https://github.com/ryukeicii/Mochy-Desktop.git
+git clone https://github.com/kan-ckm/Mochy-Desktop.git
 cd Mochy-Desktop/native
 cargo run --release
 ```
 
-First build takes a while, the next ones are much faster. The app lands in `native/target/release/mochy-native` (`mochy-native.exe` on Windows).
+Release binaries land in `native/target/release/mochy-native` (`mochy-native.exe` on Windows) and `native/target/release/mochy-mcp`.
 
 ### Building on Linux
-
-Install the build packages for your distro first.
 
 **Debian, Ubuntu, Linux Mint, Pop!_OS**
 
@@ -166,16 +167,17 @@ sudo zypper install -y \
   libX11-devel libXcursor-devel libXrandr-devel libXi-devel vulkan-devel
 ```
 
-Then build it, or let the helper script install the packages, build Mochy and add it to your app launcher in one go:
+Build and install into `~/.local/bin` (with desktop entry, no `sudo` required):
 
 ```bash
-cargo build --release --manifest-path native/Cargo.toml   # build only
-./scripts/build-linux.sh --deps --install                 # or everything at once
+./scripts/install-local.sh              # build release and install
+./scripts/install-local.sh --skip-build # install existing release binary
+./scripts/install-local.sh --dev        # build & install debug binary
 ```
 
 ### Optional keys
 
-Mochy builds fine without these, people then type their own under Settings → Integrations. To bake them in, set them in your terminal before building (or as repository secrets for the GitHub workflow):
+Mochy builds and runs without these; users can enter their own under **Settings → Integrations**. To bake them in at build time (or configure them as GitHub Actions secrets):
 
 ```bash
 export LASTFM_API_KEY=...
@@ -185,30 +187,22 @@ export DISCORD_CLIENT_ID=...
 
 Never commit your keys.
 
-### Check your change
+### Verification & internal docs
 
 ```bash
-cd native
-cargo check    # does it compile?
-cargo test     # engine, toolkit and layout tests
+cargo check --manifest-path native/Cargo.toml
+cargo test --manifest-path core/Cargo.toml
+cargo test --manifest-path native/Cargo.toml --lib
 ```
 
-Use `cargo run` (a dev build) while you're playing around, it compiles much much faster. Judge smoothness on a `--release` build.
+See [docs/README.md](./docs/README.md) and [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) for architecture notes, testing checklists, upstream sync steps, and the GitHub Actions release pipeline.
 
 ---
 
-## Contributing
+## Contributing & Issues
 
-Want to send a fix? The short version:
-
-1. Fork, make a short branch, keep one fix or feature per pull request.
-2. Match the code around you. make comment readable lol. says why, not what.
-3. Test it on your system, then open the pull request.
-
-> [!NOTE]
-> AI written code is fine, blind AI slop is not. Read it, run it and understand it before you send it.
-
-Found a bug? Report it on [issues](https://github.com/ryukeicii/Mochy-Desktop/issues) with your Mochy version, your system (macOS, Windows or which Linux distro), and what happened. Running Mochy from a terminal prints what went wrong, so paste that too, plus a screenshot if you can.
+- Found a bug or idea in this fork? Open an issue at [kan-ckm/Mochy-Desktop/issues](https://github.com/kan-ckm/Mochy-Desktop/issues) with your version, OS/distro, steps to reproduce, and relevant lines from `mochy.log`.
+- Contributions are welcome — keep PRs focused, follow existing conventions, and run `cargo check` / `cargo test` before submitting.
 
 ---
 
@@ -216,55 +210,43 @@ Found a bug? Report it on [issues](https://github.com/ryukeicii/Mochy-Desktop/is
 
 Mochy is an independent, unofficial project made for personal and educational use. It is provided as is, without warranty of any kind.
 
-- Mochy is fully open source and made purely for educational and personal use. That's why we don't sell or monetize it, and we have no plans to. Thanks!
-- We deeply respect the hard work of artists, musicians and content creators. Without them there is no Mochy either. Please subscribe to Apple Music or YouTube Premium to support the creators you listen to.
-- It is **not affiliated with, endorsed by, or sponsored by** YouTube, YouTube Music, Google, Apple, Last.fm, ListenBrainz, Discord or any other service it can connect to. All names, logos and brands belong to their respective owners.
-- Mochy does not host, store or distribute any music. Everything is fetched from third-party services when you ask for it, and those services can change or stop working at any time.
-- You are responsible for how you use the app, including the terms of service of the accounts and services you connect and the copyright laws where you live.
+- Mochy is fully open source (GPL-3.0) and is not monetized.
+- Please respect artists, musicians, and content creators — consider supporting them via YouTube Premium or Apple Music.
+- It is **not affiliated with, endorsed by, or sponsored by** YouTube, YouTube Music, Google, Apple, Last.fm, ListenBrainz, Discord, or any third-party service it connects to.
+- You are responsible for how you use the app, including third-party terms of service and copyright laws where you live.
 
 ---
 
-## Forking Mochy
+## Credits & License
 
-Forks are welcome, that's what open source is for! Just two asks:
+Licensed under **GPL-3.0** — see [LICENSE](./LICENSE).
 
-- **Keep the credit.** If you rename it, please keep the credits of this app and of the projects that made Mochy possible.
-- **Keep it free.** Mochy is not monetized and never will be. Please don't put features behind a paywall. A donation page is fine.
+This fork builds directly on the work of:
 
----
+- **[ryukeicii/Mochy-Desktop](https://github.com/ryukeicii/Mochy-Desktop)**, the upstream desktop project.
+- **[Mochy Music](https://github.com/realidkroo/mochy-music)**, the Android app where the design, transport animations, and Mochy Link protocol originated.
 
-## These incredible projects helped mochy a lot! check them out too :3
+### Open-source libraries
 
-- **[Mochy Music](https://github.com/realidkroo/mochy-music)**, the Android app this one comes from. The design, the transport animations and the Mochy Link protocol all started there.
-- **[AutoEq](https://github.com/jaakkopasanen/AutoEq)** ([Web](https://autoeq.app)), the headphone equalizer profiles.
+- **[AutoEq](https://github.com/jaakkopasanen/AutoEq)** ([Web](https://autoeq.app)), headphone equalizer profiles.
 - **[Inter](https://github.com/rsms/inter)** by [rsms](https://github.com/rsms), the typeface.
-- **[wgpu](https://github.com/gfx-rs/wgpu)**, drawing on Metal, DirectX 12 and Vulkan from one codebase.
-- **[winit](https://github.com/rust-windowing/winit)**, the window and input.
+- **[wgpu](https://github.com/gfx-rs/wgpu)**, GPU rendering on DirectX 12, Vulkan, and Metal.
+- **[winit](https://github.com/rust-windowing/winit)**, windowing and input.
 - **[cosmic-text](https://github.com/pop-os/cosmic-text)**, text shaping and font fallback.
 - **[taffy](https://github.com/DioxusLabs/taffy)**, flexbox and grid layout.
-- **[Symphonia](https://github.com/pdeljanov/Symphonia)** and **[cpal](https://github.com/RustAudio/cpal)**, decoding and playing the audio.
-- **[resvg](https://github.com/linebender/resvg)**, the icons.
+- **[Symphonia](https://github.com/pdeljanov/Symphonia)** and **[cpal](https://github.com/RustAudio/cpal)**, audio decoding and playback.
+- **[resvg](https://github.com/linebender/resvg)**, SVG icon rendering.
 - **[Lindera](https://github.com/lindera/lindera)**, Japanese lyric readings.
-- **[Tokio](https://github.com/tokio-rs/tokio)** and **[reqwest](https://github.com/seanmonstar/reqwest)**, talking to YouTube Music, the lyrics sites and everything else.
-- **[lofty](https://github.com/Serial-ATA/lofty-rs)**, reading tags and artwork from your local files.
-- **[rusqlite](https://github.com/rusqlite/rusqlite)**, reading the phone's library when it syncs.
-- **[mdns-sd](https://github.com/keepsimple1/mdns-sd)** and **[ring](https://github.com/briansmith/ring)**, finding your phone on the wi-fi and pairing with it safely.
+- **[Tokio](https://github.com/tokio-rs/tokio)** and **[reqwest](https://github.com/seanmonstar/reqwest)**, async runtime and HTTP client.
+- **[lofty](https://github.com/Serial-ATA/lofty-rs)**, audio tag and embedded artwork handling.
+- **[rusqlite](https://github.com/rusqlite/rusqlite)**, reading synced phone databases.
+- **[mdns-sd](https://github.com/keepsimple1/mdns-sd)** and **[ring](https://github.com/briansmith/ring)**, LAN discovery, pairing, and SHA-256 fingerprinting.
 
----
+### Open-source lyrics APIs
 
-## Open source APIs mochy talks to!!
-
-These are the open source APIs mochy gets its lyrics from. They r free for everyone because of these good people, so go give them a star!
-
-- **Better Lyrics API** by [Boidushya](https://github.com/boidushya) ([repos](https://github.com/better-lyrics/api))
-- **LyricsPlus** by [Ibra Al Tabian](https://github.com/ibratabian17) ([repos](https://github.com/ibratabian17/LyricsPlus))
-- **SimpMusic Lyrics** by [maxrave-dev](https://github.com/maxrave-dev) ([repos](https://github.com/maxrave-dev/SimpMusic))
-- **LRCLIB** by [tranxuanthang](https://github.com/tranxuanthang) ([repos](https://github.com/tranxuanthang/lrclib) / [Website](https://lrclib.net/))
-- **Unison Lyrics** ([repos](https://github.com/better-lyrics/unison))
-- **lrc.red** ([Web](https://lrc.red)), word timed lyrics for millions of songs, free for everyone
-
----
-
-<div align="center">
-  <sub>star the repo plssss apreciate it!!!!!</sub>
-</div>
+- **Better Lyrics API** by [Boidushya](https://github.com/boidushya) ([repo](https://github.com/better-lyrics/api))
+- **LyricsPlus** by [Ibra Al Tabian](https://github.com/ibratabian17) ([repo](https://github.com/ibratabian17/LyricsPlus))
+- **SimpMusic Lyrics** by [maxrave-dev](https://github.com/maxrave-dev) ([repo](https://github.com/maxrave-dev/SimpMusic))
+- **LRCLIB** by [tranxuanthang](https://github.com/tranxuanthang) ([repo](https://github.com/tranxuanthang/lrclib) / [Web](https://lrclib.net/))
+- **Unison Lyrics** ([repo](https://github.com/better-lyrics/unison))
+- **lrc.red** ([Web](https://lrc.red))
