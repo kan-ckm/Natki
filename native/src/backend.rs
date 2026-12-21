@@ -3,6 +3,7 @@
 use crate::audio::stream::StreamBuffer;
 use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
+use mochy_core::integrations::spotify::{self, SpotifyConfig, SpotifyLinkKind, SpotifyPlaylistMeta, SpotifySnapshot, SpotifyStore, SpotifyTrack, SyncedPlaylist, UndoBatch, UnmatchedTrack};
 use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession};
 use mochy_core::modules::{self, Module};
 use mochy_core::offline::{self, LookupResult, OfflineEntry, OfflineSnapshot, OfflineStatus, OfflineStore};
@@ -138,6 +139,7 @@ pub enum Reply {
     // every speaker this computer has, for the device output page
     Outputs(Vec<crate::audio::OutputChoice>),
     Integration(IntegrationNews),
+    Spotify(SpotifyNews),
     Update(UpdateNews),
     Search { query: String, filter: Option<String>, result: Result<SearchOutcome, String> },
     SearchMore { query: String, filter: String, result: Result<(Vec<YTItem>, Option<String>), String> },
@@ -216,6 +218,17 @@ pub enum IntegrationNews {
     LastfmFailed(String),
     ListenbrainzChecked(Result<String, String>),
     ScrobbleFailed(String),
+}
+
+// updates from the Spotify sync worker and OAuth PKCE flow
+pub enum SpotifyNews {
+    Snapshot(SpotifySnapshot),
+    Connecting(bool),
+    Progress { stage: String, done: usize, total: usize, matched: usize, unmatched: usize },
+    Finished { ok: bool, message: String },
+    Candidates { source_id: String, candidates: Vec<SongItem> },
+    RemotePlaylists(Result<Vec<SpotifyPlaylistMeta>, String>),
+    RemoteTracks { collection_id: String, result: Result<Vec<SpotifyTrack>, String> },
 }
 
 // changes to the playlists made on this computer
@@ -361,6 +374,19 @@ enum Request {
     VideoStream { song: SongItem, high_quality: bool },
     DownloadUpdate(Release),
     McpRestart,
+    SpotifySaveConfig(SpotifyConfig),
+    SpotifyConnect,
+    SpotifyDisconnect,
+    SpotifySync { full: bool },
+    SpotifyCancel,
+    SpotifyImportFile,
+    SpotifyImportLink(String),
+    SpotifyUndo,
+    SpotifyClearUnmatched,
+    SpotifyCandidates(UnmatchedTrack),
+    SpotifyPinMatch { track: UnmatchedTrack, song: SongItem },
+    SpotifyFetchRemotePlaylists,
+    SpotifyFetchRemoteTracks { collection_id: String },
 }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -502,6 +528,9 @@ impl Backend {
                     let download_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
                     let active_downloads: Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
                     let consecutive_dl_failures = Arc::new(AtomicUsize::new(0));
+                    let spotify = SpotifyStore::open(&library.data_dir());
+                    let spotify_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
+                    let spotify_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
                     let mcp_host = Arc::new(tokio::sync::Mutex::new(crate::mcp::McpHost::new(
                         innertube.clone(),
                         library.clone(),
@@ -514,9 +543,53 @@ impl Backend {
                     let _ = outgoing.send(Reply::Session(library.get_session().await));
                     let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
                     let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
+                    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
                     let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
                     let _ = link_outgoing.send(LinkReply::State(link.state().await));
                     wake();
+
+                    // optional auto-sync on startup (4s delay, >= 5-minute cooldown, never blocks startup)
+                    if spotify.should_auto_sync(SpotifyStore::now_unix()) {
+                        let sp_bg = spotify.clone();
+                        let lock_bg = spotify_sync_lock.clone();
+                        let act_bg = spotify_active.clone();
+                        let act_bg_clear = act_bg.clone();
+                        let it_bg = innertube.clone();
+                        let lib_bg = library.clone();
+                        let loc_bg = local.clone();
+                        let off_bg = offline.clone();
+                        let dl_sem_bg = download_sem.clone();
+                        let dl_act_bg = active_downloads.clone();
+                        let dl_fail_bg = consecutive_dl_failures.clone();
+                        let out_bg = outgoing.clone();
+                        let lib_out_bg = lib_outgoing.clone();
+                        let wk_bg = wake.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(4)).await;
+                            let Ok(guard) = lock_bg.try_lock_owned() else { return };
+                            let handle = tokio::spawn(async move {
+                                let _guard = guard;
+                                run_spotify_account_sync(
+                                    false,
+                                    true,
+                                    &sp_bg,
+                                    &it_bg,
+                                    &lib_bg,
+                                    &loc_bg,
+                                    &off_bg,
+                                    &dl_sem_bg,
+                                    &dl_act_bg,
+                                    &dl_fail_bg,
+                                    &out_bg,
+                                    &lib_out_bg,
+                                    &wk_bg,
+                                )
+                                .await;
+                                *act_bg_clear.lock().await = None;
+                            });
+                            *act_bg.lock().await = Some(handle.abort_handle());
+                        });
+                    }
 
                     // reconcile offline downloads once in the background without blocking startup (cleans orphan .part files and heals renames)
                     {
@@ -564,6 +637,9 @@ impl Backend {
                         let download_sem = download_sem.clone();
                         let active_downloads = active_downloads.clone();
                         let consecutive_dl_failures = consecutive_dl_failures.clone();
+                        let spotify = spotify.clone();
+                        let spotify_sync_lock = spotify_sync_lock.clone();
+                        let spotify_active = spotify_active.clone();
                         let (innertube, lyrics, library, local, link, outgoing, lib_outgoing, link_outgoing, wake) = (
                             innertube.clone(),
                             lyrics.clone(),
@@ -1567,6 +1643,296 @@ impl Backend {
                                     mcp_host.lock().await.sync(crate::mcp::mcp_enabled(&current)).await;
                                     None
                                 }
+                                Request::SpotifySaveConfig(cfg) => {
+                                    spotify.save_config(cfg);
+                                    Some(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())))
+                                }
+                                Request::SpotifyDisconnect => {
+                                    if let Some(h) = spotify_active.lock().await.take() {
+                                        h.abort();
+                                    }
+                                    spotify.disconnect();
+                                    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Connecting(false)));
+                                    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
+                                    Some(Reply::Toast("Disconnected Spotify.".into()))
+                                }
+                                Request::SpotifyCancel => {
+                                    if let Some(h) = spotify_active.lock().await.take() {
+                                        h.abort();
+                                    }
+                                    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Connecting(false)));
+                                    Some(Reply::Spotify(SpotifyNews::Finished {
+                                        ok: false,
+                                        message: "Spotify sync cancelled.".into(),
+                                    }))
+                                }
+                                Request::SpotifyConnect => {
+                                    if let Some(old) = spotify_active.lock().await.take() {
+                                        old.abort();
+                                    }
+                                    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Connecting(true)));
+                                    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
+                                    wake();
+
+                                    let sp_c = spotify.clone();
+                                    let it_c = innertube.clone();
+                                    let out_c = outgoing.clone();
+                                    let wk_c = wake.clone();
+                                    let act_c = spotify_active.clone();
+                                    let handle = tokio::spawn(async move {
+                                        let res = spotify_webview_connect(&it_c.http, &sp_c, &out_c, &wk_c).await;
+                                        *act_c.lock().await = None;
+                                        let _ = out_c.send(Reply::Spotify(SpotifyNews::Connecting(false)));
+                                        let _ = out_c.send(Reply::Spotify(SpotifyNews::Snapshot(sp_c.snapshot())));
+                                        match res {
+                                            Ok(name) => {
+                                                let _ = out_c.send(Reply::Toast(format!("Spotify connected as {name}.")));
+                                            }
+                                            Err(msg) => {
+                                                let _ = out_c.send(Reply::Toast(msg));
+                                            }
+                                        }
+                                        wk_c();
+                                    });
+                                    *spotify_active.lock().await = Some(handle.abort_handle());
+                                    None
+                                }
+                                Request::SpotifySync { full } => {
+                                    let Ok(guard) = spotify_sync_lock.clone().try_lock_owned() else {
+                                        return;
+                                    };
+                                    let act_c = spotify_active.clone();
+                                    let sp_c = spotify.clone();
+                                    let it_c = innertube.clone();
+                                    let lib_c = library.clone();
+                                    let loc_c = local.clone();
+                                    let off_c = offline.clone();
+                                    let dl_sem_c = download_sem.clone();
+                                    let dl_act_c = active_downloads.clone();
+                                    let dl_fail_c = consecutive_dl_failures.clone();
+                                    let out_c = outgoing.clone();
+                                    let lib_out_c = lib_outgoing.clone();
+                                    let wk_c = wake.clone();
+                                    let act_clear = act_c.clone();
+                                    let handle = tokio::spawn(async move {
+                                        let _guard = guard;
+                                        run_spotify_account_sync(
+                                            full,
+                                            false,
+                                            &sp_c,
+                                            &it_c,
+                                            &lib_c,
+                                            &loc_c,
+                                            &off_c,
+                                            &dl_sem_c,
+                                            &dl_act_c,
+                                            &dl_fail_c,
+                                            &out_c,
+                                            &lib_out_c,
+                                            &wk_c,
+                                        )
+                                        .await;
+                                        *act_clear.lock().await = None;
+                                    });
+                                    *act_c.lock().await = Some(handle.abort_handle());
+                                    None
+                                }
+                                Request::SpotifyImportFile => {
+                                    let picked = crate::system::pick_file("Import Spotify CSV or JSON", "Spotify export", &["csv", "json"]).await;
+                                    let Some(path) = picked else {
+                                        return;
+                                    };
+                                    let raw = match tokio::fs::read_to_string(&path).await {
+                                        Ok(s) => s,
+                                        Err(e) => {
+                                            let _ = outgoing.send(Reply::Toast(format!("Couldn't read file ({e}).")));
+                                            wake();
+                                            return;
+                                        }
+                                    };
+                                    let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or("import.csv");
+                                    let (name, tracks, is_liked) = match spotify::parse_import_file(&raw, filename) {
+                                        Ok(parsed) => parsed,
+                                        Err(msg) => {
+                                            let _ = outgoing.send(Reply::Toast(msg));
+                                            wake();
+                                            return;
+                                        }
+                                    };
+                                    let Ok(guard) = spotify_sync_lock.clone().try_lock_owned() else {
+                                        let _ = outgoing.send(Reply::Toast("A Spotify sync is already running.".into()));
+                                        wake();
+                                        return;
+                                    };
+                                    let act_c = spotify_active.clone();
+                                    let act_clear = act_c.clone();
+                                    let sp_c = spotify.clone();
+                                    let it_c = innertube.clone();
+                                    let lib_c = library.clone();
+                                    let loc_c = local.clone();
+                                    let off_c = offline.clone();
+                                    let dl_sem_c = download_sem.clone();
+                                    let dl_act_c = active_downloads.clone();
+                                    let dl_fail_c = consecutive_dl_failures.clone();
+                                    let out_c = outgoing.clone();
+                                    let lib_out_c = lib_outgoing.clone();
+                                    let wk_c = wake.clone();
+                                    let handle = tokio::spawn(async move {
+                                        let _guard = guard;
+                                        let source_key = format!("file:{}", name);
+                                        run_spotify_list_import(
+                                            source_key,
+                                            name,
+                                            tracks,
+                                            is_liked,
+                                            &sp_c,
+                                            &it_c,
+                                            &lib_c,
+                                            &loc_c,
+                                            &off_c,
+                                            &dl_sem_c,
+                                            &dl_act_c,
+                                            &dl_fail_c,
+                                            &out_c,
+                                            &lib_out_c,
+                                            &wk_c,
+                                        )
+                                        .await;
+                                        *act_clear.lock().await = None;
+                                    });
+                                    *act_c.lock().await = Some(handle.abort_handle());
+                                    None
+                                }
+                                Request::SpotifyImportLink(url) => {
+                                    let trimmed = url.trim().to_string();
+                                    if trimmed.is_empty() {
+                                        Some(Reply::Toast("Paste a Spotify playlist, album, or track link first.".into()))
+                                    } else {
+                                        let Ok(guard) = spotify_sync_lock.clone().try_lock_owned() else {
+                                            let _ = outgoing.send(Reply::Toast("A Spotify sync is already running.".into()));
+                                            wake();
+                                            return;
+                                        };
+                                        let act_c = spotify_active.clone();
+                                        let act_clear = act_c.clone();
+                                        let sp_c = spotify.clone();
+                                        let it_c = innertube.clone();
+                                        let lib_c = library.clone();
+                                        let loc_c = local.clone();
+                                        let off_c = offline.clone();
+                                        let dl_sem_c = download_sem.clone();
+                                        let dl_act_c = active_downloads.clone();
+                                        let dl_fail_c = consecutive_dl_failures.clone();
+                                        let out_c = outgoing.clone();
+                                        let lib_out_c = lib_outgoing.clone();
+                                        let wk_c = wake.clone();
+                                        let handle = tokio::spawn(async move {
+                                            let _guard = guard;
+                                            let _ = out_c.send(Reply::Spotify(SpotifyNews::Progress {
+                                                stage: "Fetching Spotify link...".into(),
+                                                done: 0,
+                                                total: 0,
+                                                matched: 0,
+                                                unmatched: 0,
+                                            }));
+                                            wk_c();
+                                            match spotify::fetch_public_link(&it_c.http, &trimmed).await {
+                                                Ok((kind, title, tracks)) => {
+                                                    let as_liked = kind == SpotifyLinkKind::Track;
+                                                    let source_key = format!("link:{trimmed}");
+                                                    run_spotify_list_import(
+                                                        source_key,
+                                                        title,
+                                                        tracks,
+                                                        as_liked,
+                                                        &sp_c,
+                                                        &it_c,
+                                                        &lib_c,
+                                                        &loc_c,
+                                                        &off_c,
+                                                        &dl_sem_c,
+                                                        &dl_act_c,
+                                                        &dl_fail_c,
+                                                        &out_c,
+                                                        &lib_out_c,
+                                                        &wk_c,
+                                                    )
+                                                    .await;
+                                                }
+                                                Err(msg) => {
+                                                    let _ = out_c.send(Reply::Spotify(SpotifyNews::Finished { ok: false, message: msg }));
+                                                    wk_c();
+                                                }
+                                            }
+                                            *act_clear.lock().await = None;
+                                        });
+                                        *act_c.lock().await = Some(handle.abort_handle());
+                                        None
+                                    }
+                                }
+                                Request::SpotifyUndo => {
+                                    if let Some(batch) = spotify.take_undo() {
+                                        let reverted = library
+                                            .undo_spotify_sync(&batch.liked_ids, &batch.created_playlist_ids, &batch.added_to_playlists)
+                                            .await;
+                                        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                                        let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
+                                        Some(Reply::Toast(format!("Undid last Spotify sync ({reverted} items reverted).")))
+                                    } else {
+                                        Some(Reply::Toast("Nothing to undo.".into()))
+                                    }
+                                }
+                                Request::SpotifyClearUnmatched => {
+                                    spotify.clear_unmatched();
+                                    Some(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())))
+                                }
+                                Request::SpotifyFetchRemotePlaylists => {
+                                    let res = spotify::fetch_playlists_session(&innertube.http, &spotify).await;
+                                    Some(Reply::Spotify(SpotifyNews::RemotePlaylists(res)))
+                                }
+                                Request::SpotifyFetchRemoteTracks { collection_id } => {
+                                    let result = if collection_id == spotify::LIKED_COLLECTION_ID {
+                                        let empty = std::collections::HashSet::new();
+                                        spotify::fetch_liked_tracks_session(&innertube.http, &spotify, &empty, false).await
+                                    } else {
+                                        spotify::fetch_playlist_tracks_session(&innertube.http, &spotify, &collection_id).await
+                                    };
+                                    Some(Reply::Spotify(SpotifyNews::RemoteTracks { collection_id, result }))
+                                }
+                                Request::SpotifyCandidates(track) => {
+                                    let source_id = track.source_id.clone();
+                                    let candidates = spotify::find_candidates(&innertube, &track).await;
+                                    Some(Reply::Spotify(SpotifyNews::Candidates { source_id, candidates }))
+                                }
+                                Request::SpotifyPinMatch { track, song } => {
+                                    spotify.pin_match(track.source_id, song.clone());
+                                    if let Some(pid) = track.target_playlist_id {
+                                        library.add_all_to_playlist(vec![song.clone()], &pid).await;
+                                    } else {
+                                        library.like_songs_batch(vec![song.clone()]).await;
+                                    }
+                                    if spotify.config().auto_download_synced {
+                                        let hq = library.get_settings().await.high_quality_audio;
+                                        let _ = enqueue_offline_download(
+                                            song,
+                                            hq,
+                                            false,
+                                            &innertube,
+                                            &offline,
+                                            &library,
+                                            &local,
+                                            &download_sem,
+                                            &active_downloads,
+                                            &consecutive_dl_failures,
+                                            &outgoing,
+                                            &wake,
+                                        )
+                                        .await;
+                                    }
+                                    let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                                    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
+                                    Some(Reply::Toast("Pinned chosen version.".into()))
+                                }
                             };
                             if let Some(reply) = reply {
                                 if outgoing.send(reply).is_ok() {
@@ -1977,6 +2343,545 @@ impl Backend {
     pub fn mcp_restart(&self) {
         let _ = self.requests.send(Request::McpRestart);
     }
+
+    pub fn spotify_save_config(&self, config: SpotifyConfig) {
+        let _ = self.requests.send(Request::SpotifySaveConfig(config));
+    }
+
+    pub fn spotify_connect(&self) {
+        let _ = self.requests.send(Request::SpotifyConnect);
+    }
+
+    pub fn spotify_disconnect(&self) {
+        let _ = self.requests.send(Request::SpotifyDisconnect);
+    }
+
+    pub fn spotify_sync(&self, full: bool) {
+        let _ = self.requests.send(Request::SpotifySync { full });
+    }
+
+    pub fn spotify_cancel(&self) {
+        let _ = self.requests.send(Request::SpotifyCancel);
+    }
+
+    pub fn spotify_import_file(&self) {
+        let _ = self.requests.send(Request::SpotifyImportFile);
+    }
+
+    pub fn spotify_import_link(&self, url: String) {
+        let _ = self.requests.send(Request::SpotifyImportLink(url));
+    }
+
+    pub fn spotify_undo(&self) {
+        let _ = self.requests.send(Request::SpotifyUndo);
+    }
+
+    pub fn spotify_clear_unmatched(&self) {
+        let _ = self.requests.send(Request::SpotifyClearUnmatched);
+    }
+
+    pub fn spotify_candidates(&self, track: UnmatchedTrack) {
+        let _ = self.requests.send(Request::SpotifyCandidates(track));
+    }
+
+    pub fn spotify_pin_match(&self, track: UnmatchedTrack, song: SongItem) {
+        let _ = self.requests.send(Request::SpotifyPinMatch { track, song });
+    }
+
+    pub fn spotify_fetch_remote_playlists(&self) {
+        let _ = self.requests.send(Request::SpotifyFetchRemotePlaylists);
+    }
+
+    pub fn spotify_fetch_remote_tracks(&self, collection_id: String) {
+        let _ = self.requests.send(Request::SpotifyFetchRemoteTracks { collection_id });
+    }
+}
+
+const SPOTIFY_MATCH_CONCURRENCY: usize = 2;
+const SPOTIFY_MATCH_PACING: Duration = Duration::from_millis(380);
+const SPOTIFY_ERROR_LIMIT: usize = 5;
+const SPOTIFY_PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
+
+async fn spotify_webview_connect(
+    http: &reqwest::Client,
+    store: &SpotifyStore,
+    outgoing: &mpsc::Sender<Reply>,
+    wake: &Wake,
+) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Mochy executable ({e})."))?;
+    let handoff = std::env::temp_dir().join(format!("mochy-sp-login-{}.json", spotify::new_playlist_id()));
+    let _ = tokio::fs::remove_file(&handoff).await;
+
+    // kill_on_drop ensures cancelling the sign-in task closes the child WebView window immediately
+    let mut child = tokio::process::Command::new(exe)
+        .arg(crate::spotify_webview::LOGIN_FLAG)
+        .arg(&handoff)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Couldn't open Spotify sign-in window ({e})."))?;
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("Spotify sign-in window failed ({e})."))?;
+
+    let raw = tokio::fs::read_to_string(&handoff).await.ok();
+    let _ = tokio::fs::remove_file(&handoff).await;
+
+    let Some(json) = raw.filter(|s| !s.trim().is_empty()) else {
+        return Err(if status.success() {
+            "Spotify sign-in closed before finishing.".into()
+        } else {
+            "Spotify sign-in window exited unexpectedly.".into()
+        });
+    };
+
+    let capture: spotify::WebSessionCapture =
+        serde_json::from_str(&json).map_err(|_| "Couldn't read captured Spotify session.".to_string())?;
+    if capture.sp_dc.is_none() && capture.access_token.is_none() {
+        return Err("No Spotify session was captured. Please try signing in again.".into());
+    }
+    store.set_web_session(capture, None);
+    // flip UI to signed-in immediately as soon as the sign-in window closes, before network profile verification
+    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Connecting(false)));
+    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
+    wake();
+
+    let name = spotify::verify_web_session(http, store).await?;
+    // warm missing Pathfinder hashes and populate the playlist picker right after sign-in
+    let _ = spotify::discover_pathfinder_queries_from_web(http, store).await;
+    let playlists = spotify::fetch_playlists_session(http, store).await;
+    let _ = outgoing.send(Reply::Spotify(SpotifyNews::RemotePlaylists(playlists)));
+    wake();
+    Ok(name)
+}
+
+async fn match_spotify_tracks(
+    stage: &str,
+    tracks: Vec<SpotifyTrack>,
+    target_playlist_id: Option<String>,
+    innertube: &Arc<InnerTube>,
+    store: &SpotifyStore,
+    outgoing: &mpsc::Sender<Reply>,
+    wake: &Wake,
+) -> (Vec<SongItem>, Vec<UnmatchedTrack>, bool) {
+    let total = tracks.len();
+    if total == 0 {
+        return (Vec::new(), Vec::new(), false);
+    }
+    let sem = Arc::new(Semaphore::new(SPOTIFY_MATCH_CONCURRENCY));
+    let done = Arc::new(AtomicUsize::new(0));
+    let matched_count = Arc::new(AtomicUsize::new(0));
+    let unmatched_count = Arc::new(AtomicUsize::new(0));
+    let error_streak = Arc::new(AtomicUsize::new(0));
+    let halted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let last_emit = Arc::new(tokio::sync::Mutex::new(Instant::now() - SPOTIFY_PROGRESS_INTERVAL));
+
+    let mut handles = Vec::with_capacity(total);
+    for track in tracks {
+        let sem = sem.clone();
+        let it = innertube.clone();
+        let st = store.clone();
+        let out = outgoing.clone();
+        let wk = wake.clone();
+        let done = done.clone();
+        let matched_count = matched_count.clone();
+        let unmatched_count = unmatched_count.clone();
+        let error_streak = error_streak.clone();
+        let halted = halted.clone();
+        let last_emit = last_emit.clone();
+        let stage_name = stage.to_string();
+        let target_pl = target_playlist_id.clone();
+
+        handles.push(tokio::spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return (None, None);
+            };
+            if halted.load(Ordering::Acquire) {
+                return (None, None);
+            }
+            let outcome = spotify::match_track(&it, &st, &track).await;
+            let result = match outcome {
+                Ok(Some((m, cache_hit))) => {
+                    error_streak.store(0, Ordering::Release);
+                    matched_count.fetch_add(1, Ordering::AcqRel);
+                    if !cache_hit {
+                        tokio::time::sleep(SPOTIFY_MATCH_PACING).await;
+                    }
+                    (Some(m.song), None)
+                }
+                Ok(None) => {
+                    error_streak.store(0, Ordering::Release);
+                    unmatched_count.fetch_add(1, Ordering::AcqRel);
+                    tokio::time::sleep(SPOTIFY_MATCH_PACING).await;
+                    (
+                        None,
+                        Some(UnmatchedTrack {
+                            source_id: track.source_id,
+                            title: track.title,
+                            artist: track.artist,
+                            album: track.album,
+                            duration_ms: track.duration_ms,
+                            reason: "No close match found on YouTube Music".into(),
+                            target_playlist_id: target_pl,
+                        }),
+                    )
+                }
+                Err(err) => {
+                    unmatched_count.fetch_add(1, Ordering::AcqRel);
+                    crate::diag::log(&format!("spotify match failed for '{}': {err}", track.title));
+                    let streak = error_streak.fetch_add(1, Ordering::AcqRel) + 1;
+                    if streak >= SPOTIFY_ERROR_LIMIT {
+                        halted.store(true, Ordering::Release);
+                    }
+                    (
+                        None,
+                        Some(UnmatchedTrack {
+                            source_id: track.source_id,
+                            title: track.title,
+                            artist: track.artist,
+                            album: track.album,
+                            duration_ms: track.duration_ms,
+                            reason: "YouTube search error — try again later".into(),
+                            target_playlist_id: target_pl,
+                        }),
+                    )
+                }
+            };
+            let d = done.fetch_add(1, Ordering::AcqRel) + 1;
+            let should_emit = if d == total {
+                true
+            } else if let Ok(mut guard) = last_emit.try_lock() {
+                if guard.elapsed() >= SPOTIFY_PROGRESS_INTERVAL {
+                    *guard = Instant::now();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if should_emit {
+                let _ = out.send(Reply::Spotify(SpotifyNews::Progress {
+                    stage: stage_name,
+                    done: d,
+                    total,
+                    matched: matched_count.load(Ordering::Acquire),
+                    unmatched: unmatched_count.load(Ordering::Acquire),
+                }));
+                wk();
+            }
+            result
+        }));
+    }
+
+    let mut matched = Vec::new();
+    let mut unmatched = Vec::new();
+    for h in handles {
+        if let Ok((m, u)) = h.await {
+            if let Some(s) = m {
+                matched.push(s);
+            }
+            if let Some(miss) = u {
+                unmatched.push(miss);
+            }
+        }
+    }
+    (matched, unmatched, halted.load(Ordering::Acquire))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn maybe_auto_download_spotify(
+    songs: Vec<SongItem>,
+    store: &SpotifyStore,
+    innertube: &Arc<InnerTube>,
+    offline: &Arc<OfflineStore>,
+    library: &Arc<Library>,
+    local: &Arc<LocalMusic>,
+    download_sem: &Arc<Semaphore>,
+    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
+    fail_streak: &Arc<AtomicUsize>,
+    outgoing: &mpsc::Sender<Reply>,
+    wake: &Wake,
+) {
+    if !store.config().auto_download_synced || songs.is_empty() {
+        return;
+    }
+    let hq = library.get_settings().await.high_quality_audio;
+    let is_batch = songs.len() > 1;
+    for song in songs {
+        let _ = enqueue_offline_download(
+            song,
+            hq,
+            is_batch,
+            innertube,
+            offline,
+            library,
+            local,
+            download_sem,
+            active_downloads,
+            fail_streak,
+            outgoing,
+            wake,
+        )
+        .await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_spotify_list_import(
+    source_key: String,
+    title: String,
+    tracks: Vec<SpotifyTrack>,
+    as_liked: bool,
+    store: &SpotifyStore,
+    innertube: &Arc<InnerTube>,
+    library: &Arc<Library>,
+    local: &Arc<LocalMusic>,
+    offline: &Arc<OfflineStore>,
+    download_sem: &Arc<Semaphore>,
+    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
+    fail_streak: &Arc<AtomicUsize>,
+    outgoing: &mpsc::Sender<Reply>,
+    lib_outgoing: &mpsc::Sender<LibraryReply>,
+    wake: &Wake,
+) {
+    let total = tracks.len();
+    let stage = if as_liked { "Matching liked songs...".to_string() } else { format!("Matching {title}...") };
+    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Progress { stage: stage.clone(), done: 0, total, matched: 0, unmatched: 0 }));
+    wake();
+
+    let existing_pl = if as_liked {
+        None
+    } else {
+        let snap = library.snapshot().await;
+        store
+            .playlist_entry(&source_key)
+            .filter(|e| snap.playlists.iter().any(|p| p.id == e.local_playlist_id))
+            .map(|e| e.local_playlist_id)
+    };
+    let target_pl = if as_liked {
+        None
+    } else {
+        Some(existing_pl.clone().unwrap_or_else(spotify::new_playlist_id))
+    };
+
+    let (matched_songs, unmatched, halted) = match_spotify_tracks(&stage, tracks, target_pl.clone(), innertube, store, outgoing, wake).await;
+
+    let mut undo = UndoBatch::default();
+    let mut newly_added_songs: Vec<SongItem> = Vec::new();
+    if !matched_songs.is_empty() {
+        if as_liked {
+            let new_ids = library.like_songs_batch(matched_songs.clone()).await;
+            let new_set: std::collections::HashSet<&str> = new_ids.iter().map(String::as_str).collect();
+            newly_added_songs.extend(matched_songs.iter().filter(|s| new_set.contains(s.id.as_str())).cloned());
+            undo.liked_ids = new_ids;
+        } else if let Some(pid) = target_pl {
+            let created = existing_pl.is_none();
+            if created {
+                library.create_playlist(pid.clone(), title.clone(), Some("Imported from Spotify".into()), None).await;
+                undo.created_playlist_ids.push(pid.clone());
+            }
+            let added_ids = library.add_all_to_playlist_returning_new(matched_songs.clone(), &pid).await;
+            let new_set: std::collections::HashSet<&str> = added_ids.iter().map(String::as_str).collect();
+            newly_added_songs.extend(matched_songs.iter().filter(|s| new_set.contains(s.id.as_str())).cloned());
+            if !created && !added_ids.is_empty() {
+                undo.added_to_playlists.push((pid.clone(), added_ids));
+            }
+            store.put_playlist(SyncedPlaylist {
+                spotify_id: source_key,
+                local_playlist_id: pid,
+                name: title.clone(),
+                snapshot_id: String::new(),
+                last_synced_at: SpotifyStore::now_unix(),
+            });
+        }
+        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+    }
+
+    let matched_n = matched_songs.len();
+    let unmatched_n = unmatched.len();
+    store.record_sync_result(unmatched, Some(undo), SpotifyStore::now_unix());
+    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
+
+    maybe_auto_download_spotify(newly_added_songs, store, innertube, offline, library, local, download_sem, active_downloads, fail_streak, outgoing, wake).await;
+
+    let msg = if halted {
+        format!("Stopped early after {SPOTIFY_ERROR_LIMIT} YouTube errors. Matched {matched_n}, {unmatched_n} unmatched.")
+    } else if unmatched_n == 0 {
+        format!("Imported {matched_n} songs from \u{201c}{title}\u{201d}.")
+    } else {
+        format!("Imported {matched_n} of {total} songs from \u{201c}{title}\u{201d} ({unmatched_n} unmatched).")
+    };
+    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: !halted, message: msg }));
+    wake();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_spotify_account_sync(
+    full: bool,
+    silent_if_empty: bool,
+    store: &SpotifyStore,
+    innertube: &Arc<InnerTube>,
+    library: &Arc<Library>,
+    local: &Arc<LocalMusic>,
+    offline: &Arc<OfflineStore>,
+    download_sem: &Arc<Semaphore>,
+    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
+    fail_streak: &Arc<AtomicUsize>,
+    outgoing: &mpsc::Sender<Reply>,
+    lib_outgoing: &mpsc::Sender<LibraryReply>,
+    wake: &Wake,
+) {
+    let cfg = store.config();
+    if !silent_if_empty {
+        let _ = outgoing.send(Reply::Spotify(SpotifyNews::Progress {
+            stage: "Fetching Spotify library...".into(),
+            done: 0,
+            total: 0,
+            matched: 0,
+            unmatched: 0,
+        }));
+        wake();
+    }
+
+    if let Err(msg) = spotify::ensure_session_token(&innertube.http, store).await {
+        let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
+        let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: false, message: msg }));
+        wake();
+        return;
+    }
+
+    let mut undo = UndoBatch::default();
+    let mut all_unmatched = Vec::new();
+    let mut newly_added_songs: Vec<SongItem> = Vec::new();
+    let mut total_matched = 0usize;
+    let mut playlists_updated = 0usize;
+    let mut halted = false;
+
+    if cfg.sync_liked {
+        let known = store.known_source_ids();
+        match spotify::fetch_liked_tracks_session(&innertube.http, store, &known, !full).await {
+            Ok(tracks) => {
+                let tracks: Vec<SpotifyTrack> = tracks.into_iter().filter(|t| !cfg.is_track_excluded(&t.source_id)).collect();
+                if !tracks.is_empty() {
+                    let (matched, miss, stop) = match_spotify_tracks("Matching liked songs...", tracks, None, innertube, store, outgoing, wake).await;
+                    halted |= stop;
+                    total_matched += matched.len();
+                    all_unmatched.extend(miss);
+                    if !matched.is_empty() {
+                        let new_ids = library.like_songs_batch(matched.clone()).await;
+                        let new_set: std::collections::HashSet<&str> = new_ids.iter().map(String::as_str).collect();
+                        newly_added_songs.extend(matched.into_iter().filter(|s| new_set.contains(s.id.as_str())));
+                        let has_new = !new_ids.is_empty();
+                        undo.liked_ids = new_ids;
+                        // publish immediately so Liked Songs updates live across Library, Home, and any open view
+                        if has_new {
+                            let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                            wake();
+                        }
+                    }
+                }
+            }
+            Err(msg) => {
+                let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: false, message: msg }));
+                wake();
+                return;
+            }
+        }
+    }
+
+    if cfg.sync_playlists && !halted {
+        match spotify::fetch_playlists_session(&innertube.http, store).await {
+            Ok(playlists) => {
+                let lib_snap = library.snapshot().await;
+                for pl in playlists {
+                    if halted {
+                        break;
+                    }
+                    if !cfg.is_playlist_selected(&pl.id) {
+                        continue;
+                    }
+                    let existing = store.playlist_entry(&pl.id);
+                    let existing_local_alive = existing
+                        .as_ref()
+                        .is_some_and(|e| lib_snap.playlists.iter().any(|lp| lp.id == e.local_playlist_id));
+                    // skip unchanged playlists completely (0 track requests, 0 YouTube searches)
+                    if !full && existing_local_alive && existing.as_ref().is_some_and(|e| !pl.snapshot_id.is_empty() && e.snapshot_id == pl.snapshot_id) {
+                        continue;
+                    }
+                    let Ok(tracks) = spotify::fetch_playlist_tracks_session(&innertube.http, store, &pl.id).await else {
+                        continue;
+                    };
+                    let tracks: Vec<SpotifyTrack> = tracks.into_iter().filter(|t| !cfg.is_track_excluded(&t.source_id)).collect();
+                    if tracks.is_empty() {
+                        continue;
+                    }
+                    let local_id = if existing_local_alive {
+                        existing.as_ref().unwrap().local_playlist_id.clone()
+                    } else {
+                        spotify::new_playlist_id()
+                    };
+                    let stage = format!("Matching {}...", pl.name);
+                    let (matched, miss, stop) = match_spotify_tracks(&stage, tracks, Some(local_id.clone()), innertube, store, outgoing, wake).await;
+                    halted |= stop;
+                    total_matched += matched.len();
+                    all_unmatched.extend(miss);
+                    if !matched.is_empty() {
+                        if !existing_local_alive {
+                            library.create_playlist(local_id.clone(), pl.name.clone(), Some("Synced from Spotify".into()), None).await;
+                            undo.created_playlist_ids.push(local_id.clone());
+                        }
+                        let added_ids = library.add_all_to_playlist_returning_new(matched.clone(), &local_id).await;
+                        let new_set: std::collections::HashSet<&str> = added_ids.iter().map(String::as_str).collect();
+                        newly_added_songs.extend(matched.into_iter().filter(|s| new_set.contains(s.id.as_str())));
+                        if existing_local_alive && !added_ids.is_empty() {
+                            undo.added_to_playlists.push((local_id.clone(), added_ids));
+                        }
+                        store.put_playlist(SyncedPlaylist {
+                            spotify_id: pl.id,
+                            local_playlist_id: local_id,
+                            name: pl.name,
+                            snapshot_id: pl.snapshot_id,
+                            last_synced_at: SpotifyStore::now_unix(),
+                        });
+                        playlists_updated += 1;
+                        // publish each playlist right after saving so users can play it immediately while remaining playlists sync
+                        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                        wake();
+                    }
+                }
+            }
+            Err(msg) => {
+                let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: false, message: msg }));
+                wake();
+                return;
+            }
+        }
+    }
+
+    let added_total = newly_added_songs.len();
+    let unmatched_n = all_unmatched.len();
+    if added_total > 0 || !undo.created_playlist_ids.is_empty() {
+        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+    }
+    store.record_sync_result(all_unmatched, Some(undo), SpotifyStore::now_unix());
+    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
+
+    maybe_auto_download_spotify(newly_added_songs, store, innertube, offline, library, local, download_sem, active_downloads, fail_streak, outgoing, wake).await;
+
+    if silent_if_empty && added_total == 0 && unmatched_n == 0 {
+        return;
+    }
+    let msg = if halted {
+        format!("Spotify sync paused after {SPOTIFY_ERROR_LIMIT} YouTube errors. Matched {total_matched}, {unmatched_n} unmatched.")
+    } else if added_total == 0 && playlists_updated == 0 {
+        format!("Spotify is up to date ({total_matched} checked, {unmatched_n} unmatched).")
+    } else {
+        format!("Synced Spotify: {added_total} new songs, {playlists_updated} playlists updated, {unmatched_n} unmatched.")
+    };
+    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: !halted, message: msg }));
+    wake();
 }
 
 // last.fm sign in trades a token approved in the browser for a session, waiting up to three minutes for the approval

@@ -4,5 +4,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == mochy_native::spotify_webview::LOGIN_FLAG {
+            if let Some(out_path) = args.next() {
+                mochy_native::spotify_webview::run_cli(&out_path);
+                return;
+            }
+        }
+    }
     mochy_native::run();
 }

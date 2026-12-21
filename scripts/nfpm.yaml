@@ -48,6 +48,8 @@ overrides:
       - libxcursor1
       - libxrandr2
       - libxi6
+      - libwebkit2gtk-4.1-0
+      - libgtk-3-0 | libgtk-3-0t64
     recommends:
       - mesa-vulkan-drivers
       - ffmpeg
@@ -64,6 +66,8 @@ overrides:
       - libXcursor
       - libXrandr
       - libXi
+      - webkit2gtk4.1
+      - gtk3
     recommends:
       - mesa-vulkan-drivers
       - ffmpeg-free
@@ -81,6 +85,8 @@ overrides:
       - libxcursor
       - libxrandr
       - libxi
+      - webkit2gtk-4.1
+      - gtk3
 
 archlinux:
   packager: realidkroo <123474119+realidkroo@users.noreply.github.com>

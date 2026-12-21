@@ -4,14 +4,17 @@ use super::integrations::{accounts, activity, scrobbling_on};
 use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, slider_row, toggle_row};
 use super::settings_prefs::{pref_bool, pref_f32, pref_str, set_pref};
 use super::Shell;
-use crate::backend::Backend;
+use crate::backend::{Backend, SpotifyNews};
 use crate::gfx::{Color, Rect};
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use mochy_core::integrations::discord::DiscordStatus;
+use mochy_core::integrations::spotify::{SpotifyPlaylistMeta, SpotifyTrack, LIKED_COLLECTION_ID};
 use mochy_core::youtube::models::{AlbumRef, ArtistRef, SongItem};
+use mochy_core::youtube::search::fold_phrase;
 use serde_json::json;
+use std::collections::HashMap;
 
 const GREEN: Color = Color::hex(0x4ade80);
 const HUB_BG: Color = Color::hex(0x1f1f1f);
@@ -35,6 +38,18 @@ pub(crate) struct IntegrationsUi {
     lfm_secret: String,
     pub lastfm_waiting: bool,
     pub lb_checking: bool,
+    spotify_link: String,
+    pub spotify_connecting: bool,
+    spotify_candidates_for: Option<String>,
+    spotify_candidates: Vec<SongItem>,
+    spotify_candidates_loading: bool,
+    spotify_remote_playlists: Vec<SpotifyPlaylistMeta>,
+    spotify_playlists_loading: bool,
+    spotify_playlists_loaded: bool,
+    spotify_expanded: Option<String>,
+    spotify_remote_tracks: HashMap<String, Vec<SpotifyTrack>>,
+    spotify_tracks_loading: Option<String>,
+    spotify_track_search: String,
 }
 
 impl IntegrationsUi {
@@ -51,13 +66,20 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     if ui.clicked(id("int-back")) {
         shell.settings_ui.integrations.sub = None;
     }
-    for (me, sub) in [("int-open-discord", "discord"), ("int-open-lastfm", "lastfm"), ("int-open-lb", "listenbrainz"), ("int-open-mcp", "mcp")] {
+    for (me, sub) in [
+        ("int-open-discord", "discord"),
+        ("int-open-spotify", "spotify"),
+        ("int-open-lastfm", "lastfm"),
+        ("int-open-lb", "listenbrainz"),
+        ("int-open-mcp", "mcp"),
+    ] {
         if ui.clicked(id(me)) {
             shell.settings_ui.integrations.sub = Some(sub);
         }
     }
     match shell.settings_ui.integrations.sub {
         Some("discord") => discord_page(shell, ui, dirty),
+        Some("spotify") => spotify_page(shell, ui),
         Some("lastfm") => lastfm_page(shell, ui, dirty),
         Some("listenbrainz") => listenbrainz_page(shell, ui, dirty),
         Some("mcp") => mcp_page(shell, ui, dirty),
@@ -120,11 +142,27 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         note = Some(text(crate::i18n::tr(format!("{err} didn't take the last scrobble. It'll keep trying with the next song.").into()), font(12.5, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 8.0));
     }
 
+    let sp = &shell.spotify;
+    let (spotify_line, spotify_live) = if let Some(ref prog) = shell.spotify_progress {
+        let count = if prog.total > 0 { format!(" ({}/{})", prog.done, prog.total) } else { String::new() };
+        (format!("Syncing{count}..."), false)
+    } else if sp.needs_reconnect {
+        ("Needs reconnect".to_string(), false)
+    } else if sp.connected {
+        let who = sp.display_name.as_deref().unwrap_or("Spotify user");
+        (format!("Signed in as {who}"), true)
+    } else if sp.matched_count > 0 {
+        (format!("{} matched \u{b7} Connect or import", sp.matched_count), false)
+    } else {
+        ("Import or connect".to_string(), false)
+    };
+
     col()
         .w_full()
         .gap(12.0)
         .child(page_title("Integrations"))
         .child(hub_card(ui, "int-open-discord", "share", "Discord", discord_line, discord_live))
+        .child(hub_card(ui, "int-open-spotify", "music", "Spotify", spotify_line, spotify_live))
         .child(hub_card(ui, "int-open-lastfm", "chart", "Last.fm", signed(&lfm_user), !lfm_user.is_empty()))
         .child(hub_card(ui, "int-open-lb", "music", "ListenBrainz", signed(&lb_user), !lb_user.is_empty()))
         .child_if(!cfg!(target_os = "android"), || hub_card(ui, "int-open-mcp", "link", "Local MCP server", mcp_line, mcp_live))
@@ -511,6 +549,614 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
 
     page
+}
+
+fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    // top-level button clicks
+    if ui.clicked(id("sp-connect")) && !shell.settings_ui.integrations.spotify_connecting {
+        shell.settings_ui.integrations.spotify_connecting = true;
+        shell.backend.spotify_connect();
+    }
+    if ui.clicked(id("sp-disconnect")) {
+        shell.backend.spotify_disconnect();
+    }
+    if ui.clicked(id("sp-cancel")) {
+        shell.backend.spotify_cancel();
+    }
+    if ui.clicked(id("sp-sync")) && shell.spotify_progress.is_none() {
+        shell.backend.spotify_sync(false);
+    }
+    if ui.clicked(id("sp-full-resync")) && shell.spotify_progress.is_none() {
+        shell.backend.spotify_sync(true);
+    }
+    if ui.clicked(id("sp-import-file")) && shell.spotify_progress.is_none() {
+        shell.backend.spotify_import_file();
+    }
+    if ui.clicked(id("sp-undo")) {
+        shell.backend.spotify_undo();
+    }
+    if ui.clicked(id("sp-clear-unmatched")) {
+        shell.settings_ui.integrations.spotify_candidates_for = None;
+        shell.settings_ui.integrations.spotify_candidates.clear();
+        shell.backend.spotify_clear_unmatched();
+    }
+
+    let snap = shell.spotify.clone();
+    let busy = shell.spotify_progress.is_some();
+
+    // 1-click embedded sign-in card (child WebView exits right after capture so idle RAM stays 0 MB)
+    let status_text = if snap.needs_reconnect {
+        "Session expired — sign in again".to_string()
+    } else if snap.connected {
+        format!("Signed in as {}", snap.display_name.as_deref().unwrap_or("Spotify user"))
+    } else {
+        "Not connected".to_string()
+    };
+    let stats_text = format!("{} songs cached \u{b7} {} playlists synced", snap.matched_count, snap.playlist_count);
+    let mut account_card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .align_center()
+            .child(light_badge(if snap.connected { "check" } else { "music" }))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(status_text, bold(14.0, TEXT)))
+                    .child(text(stats_text, font(12.0, TEXT_SECONDARY))),
+            )
+            .child_if(snap.connected, || action_pill(ui, id("sp-disconnect"), "Disconnect", true, false)),
+    );
+
+    if !snap.connected {
+        let connect_row = if shell.settings_ui.integrations.spotify_connecting {
+            row()
+                .gap(8.0)
+                .wrap()
+                .child(action_pill(ui, id("sp-connect"), "Waiting for sign-in...", false, true))
+                .child(action_pill(ui, id("sp-cancel"), "Cancel", true, false))
+        } else {
+            row().gap(8.0).child(action_pill(ui, id("sp-connect"), "Sign in with Spotify", false, true))
+        };
+        account_card = account_card
+            .child(text(
+                "Sign in directly with Spotify — no API key needed. The sign-in window closes right after and uses no background memory.",
+                font(12.0, TEXT_SECONDARY).line_height(1.4),
+            ))
+            .child(connect_row);
+    }
+
+    // 4 sync preference toggles
+    let cfg = snap.config.clone();
+    let (r_liked, f_liked) = toggle_row(ui, id("sp-sync-liked"), Some("heart"), "Sync liked songs", cfg.sync_liked);
+    let (r_pl, f_pl) = toggle_row(ui, id("sp-sync-pl"), Some("music"), "Sync playlists", cfg.sync_playlists);
+    let (r_auto, f_auto) = toggle_row(ui, id("sp-auto-sync"), Some("refresh"), "Auto-sync on startup", cfg.auto_sync_on_start);
+    let (r_dl, f_dl) = toggle_row(ui, id("sp-auto-dl"), Some("download"), "Auto-download synced songs", cfg.auto_download_synced);
+    if f_liked || f_pl || f_auto || f_dl {
+        if f_liked {
+            shell.spotify.config.sync_liked = !cfg.sync_liked;
+        }
+        if f_pl {
+            shell.spotify.config.sync_playlists = !cfg.sync_playlists;
+        }
+        if f_auto {
+            shell.spotify.config.auto_sync_on_start = !cfg.auto_sync_on_start;
+        }
+        if f_dl {
+            shell.spotify.config.auto_download_synced = !cfg.auto_download_synced;
+        }
+        shell.backend.spotify_save_config(shell.spotify.config.clone());
+    }
+    let prefs_card = card_group()
+        .child(r_liked)
+        .child(row_divider())
+        .child(r_pl)
+        .child(row_divider())
+        .child(r_auto)
+        .child(row_divider())
+        .child(r_dl);
+
+    // actions + live progress card
+    let mut actions_card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0);
+    if let Some(ref prog) = shell.spotify_progress {
+        let frac = if prog.total > 0 { (prog.done as f32 / prog.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let detail = if prog.total > 0 {
+            format!("{}/{} \u{b7} {} matched \u{b7} {} unmatched", prog.done, prog.total, prog.matched, prog.unmatched)
+        } else {
+            "Working...".to_string()
+        };
+        actions_card = actions_card
+            .child(row().justify_between().align_center().child(text(prog.stage.clone(), bold(13.5, TEXT))).child(text(detail, font(12.0, TEXT_SECONDARY))))
+            .child(
+                paint(move |p: &mut Painter<'_>, r: Rect| {
+                    p.scene.fill(Rect::new(r.x, r.y, r.w, 4.0), 2.0, Color::WHITE.with_alpha(0.14));
+                    p.scene.fill(Rect::new(r.x, r.y, r.w * frac, 4.0), 2.0, GREEN);
+                })
+                .w_full()
+                .h(4.0),
+            )
+            .child(row().child(action_pill(ui, id("sp-cancel"), "Cancel", true, false)));
+    } else {
+        actions_card = actions_card.child(
+            row()
+                .gap(8.0)
+                .wrap()
+                .child_if(snap.connected, || action_pill(ui, id("sp-sync"), "Sync now", false, true))
+                .child_if(snap.connected, || action_pill(ui, id("sp-full-resync"), "Full resync", false, false))
+                .child(action_pill(ui, id("sp-import-file"), "Import CSV / JSON", false, !snap.connected))
+                .child_if(snap.has_undo, || action_pill(ui, id("sp-undo"), "Undo last sync", true, false)),
+        );
+    }
+
+    // quick public link import (0 login / 0 API key)
+    let (link_field, _, link_submitted) = text_field(
+        ui,
+        id("sp-link"),
+        &mut shell.settings_ui.integrations.spotify_link,
+        TextFieldOpts { placeholder: "Paste open.spotify.com playlist, album, or track link", max_len: 300, ..TextFieldOpts::default() },
+    );
+    if (ui.clicked(id("sp-import-link")) || link_submitted) && !busy {
+        let link = shell.settings_ui.integrations.spotify_link.trim().to_string();
+        if link.is_empty() {
+            shell.toast("Paste a Spotify link first.".into());
+        } else {
+            shell.backend.spotify_import_link(link);
+            shell.settings_ui.integrations.spotify_link.clear();
+        }
+    }
+    let link_card = card_group()
+        .pad(14.0, 14.0, 14.0, 14.0)
+        .gap(10.0)
+        .child(text("No login or API key needed for public links, Exportify CSV, or Spotify Data Export JSON.", font(12.5, TEXT_SECONDARY).line_height(1.4)))
+        .child(link_field)
+        .child(row().child(action_pill(ui, id("sp-import-link"), "Import link", false, false)));
+
+    let mut page = col()
+        .w_full()
+        .gap(10.0)
+        .child(back_button(ui, id("int-back"), "Integrations"))
+        .child(page_title("Spotify"))
+        .child(account_card)
+        .child(section_title("Sync"))
+        .child(actions_card);
+
+    if snap.connected {
+        let picker = spotify_picker_card(shell, ui);
+        page = page.child(section_title("What to sync")).child(picker);
+    }
+
+    page = page
+        .child(section_title("Quick import"))
+        .child(link_card)
+        .child(section_title("Preferences"))
+        .child(prefs_card);
+
+    // unmatched tracks review (up to 8 entries with Choose version & Pin)
+    if !snap.unmatched.is_empty() {
+        let shown: Vec<_> = snap.unmatched.iter().take(8).cloned().collect();
+        let mut list = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
+            row()
+                .justify_between()
+                .align_center()
+                .child(text(format!("Unmatched ({})", snap.unmatched.len()), bold(13.5, TEXT)))
+                .child(action_pill(ui, id("sp-clear-unmatched"), "Clear", false, false)),
+        );
+        for (i, tr) in shown.iter().enumerate() {
+            if ui.clicked(id_at("sp-pick", i)) {
+                shell.settings_ui.integrations.spotify_candidates_for = Some(tr.source_id.clone());
+                shell.settings_ui.integrations.spotify_candidates.clear();
+                shell.settings_ui.integrations.spotify_candidates_loading = true;
+                shell.backend.spotify_candidates(tr.clone());
+            }
+            let expanded = shell.settings_ui.integrations.spotify_candidates_for.as_deref() == Some(tr.source_id.as_str());
+            let mut item = col().w_full().gap(6.0).child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .align_center()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text(tr.title.clone(), bold(13.0, TEXT).lines(1)))
+                            .child(text(format!("{} \u{b7} {}", tr.artist, tr.reason), font(11.5, TEXT_SECONDARY).lines(1))),
+                    )
+                    .child(action_pill(ui, id_at("sp-pick", i), "Choose version", false, false)),
+            );
+            if expanded {
+                if shell.settings_ui.integrations.spotify_candidates_loading {
+                    item = item.child(text("Searching YouTube Music...", font(11.5, TEXT_TERTIARY)));
+                } else {
+                    let cands: Vec<SongItem> = shell.settings_ui.integrations.spotify_candidates.iter().take(4).cloned().collect();
+                    if cands.is_empty() {
+                        item = item.child(text("No candidates found.", font(11.5, TEXT_TERTIARY)));
+                    } else {
+                        for (j, song) in cands.iter().enumerate() {
+                            if ui.clicked(id_at("sp-pin", j)) {
+                                shell.backend.spotify_pin_match(tr.clone(), song.clone());
+                                shell.settings_ui.integrations.spotify_candidates_for = None;
+                                shell.settings_ui.integrations.spotify_candidates.clear();
+                            }
+                            let dur = song.duration.map(|d| clock(d as f64)).unwrap_or_default();
+                            item = item.child(
+                                row()
+                                    .w_full()
+                                    .px(10.0)
+                                    .py(6.0)
+                                    .radius(10.0)
+                                    .bg(Color::WHITE.with_alpha(0.06))
+                                    .gap(10.0)
+                                    .align_center()
+                                    .child(
+                                        col()
+                                            .grow(1.0)
+                                            .min_w(0.0)
+                                            .child(text(song.title.clone(), font(12.5, TEXT).lines(1)))
+                                            .child(text(format!("{} \u{b7} {dur}", song.artist_names()), font(11.0, TEXT_SECONDARY).lines(1))),
+                                    )
+                                    .child(action_pill(ui, id_at("sp-pin", j), "Pin", false, true)),
+                            );
+                        }
+                    }
+                }
+            }
+            list = list.child(row_divider()).child(item);
+        }
+        page = page.child(section_title("Needs review")).child(list);
+    }
+
+    page
+}
+
+fn check_box<'a>(ui: &mut Ui, me: crate::ui::Id, checked: bool) -> El<'a> {
+    let h = hover(ui, me);
+    row()
+        .id(me)
+        .size(22.0, 22.0)
+        .no_shrink()
+        .radius(6.0)
+        .center()
+        .bg(if checked { GREEN } else { Color::WHITE.with_alpha(0.08 + 0.08 * h) })
+        .stroke(1.0, if checked { GREEN } else { Color::WHITE.with_alpha(0.22) })
+        .child_if(checked, || icon("check", 13.0, Color::BLACK))
+}
+
+fn toggle_spotify_track_excluded(shell: &mut Shell, source_id: &str) {
+    let cfg = &mut shell.spotify.config;
+    if let Some(pos) = cfg.excluded_tracks.iter().position(|x| x == source_id) {
+        cfg.excluded_tracks.remove(pos);
+    } else {
+        cfg.excluded_tracks.push(source_id.to_string());
+    }
+    shell.backend.spotify_save_config(cfg.clone());
+}
+
+fn toggle_spotify_playlist_selected(shell: &mut Shell, pl_id: &str, all_ids: &[String]) {
+    let cfg = &mut shell.spotify.config;
+    match &mut cfg.selected_playlists {
+        None => {
+            cfg.selected_playlists = Some(all_ids.iter().filter(|id| id.as_str() != pl_id).cloned().collect());
+        }
+        Some(list) => {
+            if let Some(pos) = list.iter().position(|id| id == pl_id) {
+                list.remove(pos);
+            } else {
+                list.push(pl_id.to_string());
+            }
+        }
+    }
+    shell.backend.spotify_save_config(cfg.clone());
+}
+
+fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    if !shell.settings_ui.integrations.spotify_playlists_loaded && !shell.settings_ui.integrations.spotify_playlists_loading {
+        shell.settings_ui.integrations.spotify_playlists_loading = true;
+        shell.backend.spotify_fetch_remote_playlists();
+    }
+
+    if ui.clicked(id("sp-pl-refresh")) && !shell.settings_ui.integrations.spotify_playlists_loading {
+        shell.settings_ui.integrations.spotify_playlists_loading = true;
+        shell.backend.spotify_fetch_remote_playlists();
+    }
+    if ui.clicked(id("sp-pl-all")) {
+        shell.spotify.config.sync_liked = true;
+        shell.spotify.config.selected_playlists = None;
+        shell.backend.spotify_save_config(shell.spotify.config.clone());
+    }
+    if ui.clicked(id("sp-pl-none")) {
+        shell.spotify.config.sync_liked = false;
+        shell.spotify.config.selected_playlists = Some(Vec::new());
+        shell.backend.spotify_save_config(shell.spotify.config.clone());
+    }
+    if ui.clicked(id("sp-sel-liked")) {
+        shell.spotify.config.sync_liked = !shell.spotify.config.sync_liked;
+        shell.backend.spotify_save_config(shell.spotify.config.clone());
+    }
+    if ui.clicked(id("sp-exp-liked")) {
+        let was_open = shell.settings_ui.integrations.spotify_expanded.as_deref() == Some(LIKED_COLLECTION_ID);
+        shell.settings_ui.integrations.spotify_track_search.clear();
+        if was_open {
+            shell.settings_ui.integrations.spotify_expanded = None;
+        } else {
+            shell.settings_ui.integrations.spotify_expanded = Some(LIKED_COLLECTION_ID.to_string());
+            if !shell.settings_ui.integrations.spotify_remote_tracks.contains_key(LIKED_COLLECTION_ID) {
+                shell.settings_ui.integrations.spotify_tracks_loading = Some(LIKED_COLLECTION_ID.to_string());
+                shell.backend.spotify_fetch_remote_tracks(LIKED_COLLECTION_ID.to_string());
+            }
+        }
+    }
+
+    let pls = shell.settings_ui.integrations.spotify_remote_playlists.clone();
+    let all_ids: Vec<String> = pls.iter().map(|p| p.id.clone()).collect();
+    let selected_count = (if shell.spotify.config.sync_liked { 1 } else { 0 })
+        + pls.iter().filter(|p| shell.spotify.config.is_playlist_selected(&p.id)).count();
+
+    let header = row()
+        .w_full()
+        .justify_between()
+        .align_center()
+        .gap(8.0)
+        .wrap()
+        .child(text(format!("{selected_count} selected"), bold(13.5, TEXT)))
+        .child(
+            row()
+                .gap(6.0)
+                .child(action_pill(ui, id("sp-pl-all"), "All", false, false))
+                .child(action_pill(ui, id("sp-pl-none"), "None", false, false))
+                .child(action_pill(ui, id("sp-pl-refresh"), if shell.settings_ui.integrations.spotify_playlists_loading { "Loading..." } else { "Refresh" }, false, false)),
+        );
+
+    let mut card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(8.0).child(header);
+
+    // Liked Songs row + optional expanded track drawer
+    let liked_open = shell.settings_ui.integrations.spotify_expanded.as_deref() == Some(LIKED_COLLECTION_ID);
+    let liked_excl = shell
+        .settings_ui
+        .integrations
+        .spotify_remote_tracks
+        .get(LIKED_COLLECTION_ID)
+        .map(|ts| ts.iter().filter(|t| shell.spotify.config.is_track_excluded(&t.source_id)).count())
+        .unwrap_or(0);
+    let liked_sub = if liked_excl > 0 {
+        format!("Saved library \u{b7} {liked_excl} skipped")
+    } else {
+        "Saved library".to_string()
+    };
+    card = card.child(row_divider()).child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .align_center()
+            .child(check_box(ui, id("sp-sel-liked"), shell.spotify.config.sync_liked))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text("Liked Songs", bold(13.5, TEXT)))
+                    .child(text(liked_sub, font(11.5, TEXT_SECONDARY))),
+            )
+            .child(action_pill(ui, id("sp-exp-liked"), if liked_open { "Hide" } else { "Tracks" }, false, false)),
+    );
+    if liked_open {
+        card = card.child(spotify_track_drawer(shell, ui, LIKED_COLLECTION_ID));
+    }
+
+    if shell.settings_ui.integrations.spotify_playlists_loading && pls.is_empty() {
+        card = card.child(text("Loading Spotify playlists...", font(12.0, TEXT_TERTIARY)));
+    } else if pls.is_empty() {
+        card = card.child(text("No playlists loaded yet. Click Refresh to fetch your Spotify library.", font(12.0, TEXT_TERTIARY)));
+    } else {
+        for (i, pl) in pls.iter().enumerate() {
+            if ui.clicked(id_at("sp-sel-pl", i)) {
+                toggle_spotify_playlist_selected(shell, &pl.id, &all_ids);
+            }
+            if ui.clicked(id_at("sp-exp-pl", i)) {
+                let was_open = shell.settings_ui.integrations.spotify_expanded.as_deref() == Some(pl.id.as_str());
+                shell.settings_ui.integrations.spotify_track_search.clear();
+                if was_open {
+                    shell.settings_ui.integrations.spotify_expanded = None;
+                } else {
+                    shell.settings_ui.integrations.spotify_expanded = Some(pl.id.clone());
+                    if !shell.settings_ui.integrations.spotify_remote_tracks.contains_key(&pl.id) {
+                        shell.settings_ui.integrations.spotify_tracks_loading = Some(pl.id.clone());
+                        shell.backend.spotify_fetch_remote_tracks(pl.id.clone());
+                    }
+                }
+            }
+            let selected = shell.spotify.config.is_playlist_selected(&pl.id);
+            let is_open = shell.settings_ui.integrations.spotify_expanded.as_deref() == Some(pl.id.as_str());
+            let excl = shell
+                .settings_ui
+                .integrations
+                .spotify_remote_tracks
+                .get(&pl.id)
+                .map(|ts| ts.iter().filter(|t| shell.spotify.config.is_track_excluded(&t.source_id)).count())
+                .unwrap_or(0);
+            let meta = if excl > 0 {
+                format!("{} songs \u{b7} {excl} skipped", pl.tracks_total)
+            } else {
+                format!("{} songs", pl.tracks_total)
+            };
+            card = card.child(row_divider()).child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .align_center()
+                    .child(check_box(ui, id_at("sp-sel-pl", i), selected))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(text(pl.name.clone(), bold(13.0, TEXT).lines(1)))
+                            .child(text(meta, font(11.5, TEXT_SECONDARY).lines(1))),
+                    )
+                    .child(action_pill(ui, id_at("sp-exp-pl", i), if is_open { "Hide" } else { "Tracks" }, false, false)),
+            );
+            if is_open {
+                card = card.child(spotify_track_drawer(shell, ui, &pl.id));
+            }
+        }
+    }
+
+    card
+}
+
+fn spotify_track_drawer<'a>(shell: &mut Shell, ui: &mut Ui, collection_id: &str) -> El<'a> {
+    let mut drawer = col()
+        .w_full()
+        .p(10.0)
+        .gap(8.0)
+        .radius(12.0)
+        .bg(Color::WHITE.with_alpha(0.04));
+
+    if shell.settings_ui.integrations.spotify_tracks_loading.as_deref() == Some(collection_id) {
+        return drawer.child(text("Loading tracks...", font(12.0, TEXT_TERTIARY)));
+    }
+    let Some(all_tracks) = shell.settings_ui.integrations.spotify_remote_tracks.get(collection_id).cloned() else {
+        return drawer.child(text("No tracks found.", font(12.0, TEXT_TERTIARY)));
+    };
+
+    let (search_el, _, _) = text_field(
+        ui,
+        id("sp-track-search"),
+        &mut shell.settings_ui.integrations.spotify_track_search,
+        TextFieldOpts { placeholder: "Search songs in this playlist...", max_len: 80, ..TextFieldOpts::default() },
+    );
+    let q = fold_phrase(&shell.settings_ui.integrations.spotify_track_search);
+    let filtered: Vec<SpotifyTrack> = if q.is_empty() {
+        all_tracks.clone()
+    } else {
+        all_tracks
+            .iter()
+            .filter(|t| fold_phrase(&t.title).contains(&q) || fold_phrase(&t.artist).contains(&q))
+            .cloned()
+            .collect()
+    };
+
+    if ui.clicked(id("sp-tracks-all")) {
+        let ids: std::collections::HashSet<&str> = filtered.iter().map(|t| t.source_id.as_str()).collect();
+        shell.spotify.config.excluded_tracks.retain(|id| !ids.contains(id.as_str()));
+        shell.backend.spotify_save_config(shell.spotify.config.clone());
+    }
+    if ui.clicked(id("sp-tracks-none")) {
+        let mut changed = false;
+        for t in &filtered {
+            if !shell.spotify.config.is_track_excluded(&t.source_id) {
+                shell.spotify.config.excluded_tracks.push(t.source_id.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            shell.backend.spotify_save_config(shell.spotify.config.clone());
+        }
+    }
+
+    drawer = drawer.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .align_center()
+            .wrap()
+            .child(search_el.grow(1.0).min_w(180.0))
+            .child(action_pill(ui, id("sp-tracks-all"), "Check all", false, false))
+            .child(action_pill(ui, id("sp-tracks-none"), "Uncheck all", false, false)),
+    );
+
+    if filtered.is_empty() {
+        return drawer.child(text("No songs match your search.", font(12.0, TEXT_TERTIARY)));
+    }
+
+    let limit = 40usize;
+    for (j, tr) in filtered.iter().take(limit).enumerate() {
+        if ui.clicked(id_at("sp-trk", j)) {
+            toggle_spotify_track_excluded(shell, &tr.source_id);
+        }
+        let checked = !shell.spotify.config.is_track_excluded(&tr.source_id);
+        let dur = if tr.duration_ms > 0 { clock(tr.duration_ms as f64 / 1000.0) } else { String::new() };
+        drawer = drawer.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .align_center()
+                .child(check_box(ui, id_at("sp-trk", j), checked))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(text(tr.title.clone(), font(12.5, if checked { TEXT } else { TEXT_TERTIARY }).lines(1)))
+                        .child(text(tr.artist.clone(), font(11.0, TEXT_SECONDARY).lines(1))),
+                )
+                .child_if(!dur.is_empty(), || text(dur, font(11.0, TEXT_TERTIARY))),
+        );
+    }
+    if filtered.len() > limit {
+        drawer = drawer.child(text(
+            format!("Showing {limit} of {} songs — search above to filter.", filtered.len()),
+            font(11.0, TEXT_TERTIARY),
+        ));
+    }
+    drawer
+}
+
+pub(super) fn accept_spotify(shell: &mut Shell, news: SpotifyNews) {
+    match news {
+        SpotifyNews::Snapshot(snap) => {
+            if !snap.connected {
+                let ui = &mut shell.settings_ui.integrations;
+                ui.spotify_remote_playlists.clear();
+                ui.spotify_playlists_loaded = false;
+                ui.spotify_playlists_loading = false;
+                ui.spotify_expanded = None;
+                ui.spotify_remote_tracks.clear();
+                ui.spotify_tracks_loading = None;
+                ui.spotify_track_search.clear();
+            }
+            shell.spotify = snap;
+        }
+        SpotifyNews::Connecting(waiting) => {
+            shell.settings_ui.integrations.spotify_connecting = waiting;
+        }
+        SpotifyNews::Progress { stage, done, total, matched, unmatched } => {
+            shell.spotify_progress = Some(super::SpotifyProgress { stage, done, total, matched, unmatched });
+        }
+        SpotifyNews::Finished { ok, message } => {
+            shell.spotify_progress = None;
+            if !ok {
+                crate::diag::log(&format!("spotify sync finished with error: {message}"));
+            }
+            shell.toast(message);
+        }
+        SpotifyNews::Candidates { source_id, candidates } => {
+            if shell.settings_ui.integrations.spotify_candidates_for.as_deref() == Some(source_id.as_str()) {
+                shell.settings_ui.integrations.spotify_candidates = candidates;
+                shell.settings_ui.integrations.spotify_candidates_loading = false;
+            }
+        }
+        SpotifyNews::RemotePlaylists(res) => {
+            shell.settings_ui.integrations.spotify_playlists_loading = false;
+            shell.settings_ui.integrations.spotify_playlists_loaded = true;
+            match res {
+                Ok(list) => shell.settings_ui.integrations.spotify_remote_playlists = list,
+                Err(msg) => shell.toast(msg),
+            }
+        }
+        SpotifyNews::RemoteTracks { collection_id, result } => {
+            if shell.settings_ui.integrations.spotify_tracks_loading.as_deref() == Some(collection_id.as_str()) {
+                shell.settings_ui.integrations.spotify_tracks_loading = None;
+            }
+            match result {
+                Ok(tracks) => {
+                    shell.settings_ui.integrations.spotify_remote_tracks.insert(collection_id, tracks);
+                }
+                Err(msg) => shell.toast(msg),
+            }
+        }
+    }
 }
 
 // what the sign-ins answered, saved into settings

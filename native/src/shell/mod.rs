@@ -140,6 +140,8 @@ pub struct Shell {
     pub(crate) modules: settings_modules::ModulesUi,
     pub(crate) mcp_status: mochy_core::mcp::McpStatus,
     pub(crate) mcp_advanced: bool,
+    pub(crate) spotify: mochy_core::integrations::spotify::SpotifySnapshot,
+    pub(crate) spotify_progress: Option<SpotifyProgress>,
     // the lyrics source people picked for this song (none is automatic), and which sources have lyrics for it
     pub(crate) lyrics_source: Option<LyricsProvider>,
     pub(crate) lyrics_found: Option<(String, Vec<(LyricsProvider, i32)>)>,
@@ -248,6 +250,14 @@ pub struct Shell {
     tray: tray_bridge::TrayState,
 }
 
+pub(crate) struct SpotifyProgress {
+    pub stage: String,
+    pub done: usize,
+    pub total: usize,
+    pub matched: usize,
+    pub unmatched: usize,
+}
+
 pub(crate) enum LyricsState {
     Nothing,
     Finding,
@@ -343,6 +353,8 @@ impl Shell {
             modules: settings_modules::ModulesUi::default(),
             mcp_status: mochy_core::mcp::McpStatus::default(),
             mcp_advanced: false,
+            spotify: mochy_core::integrations::spotify::SpotifySnapshot::default(),
+            spotify_progress: None,
             profiles: {
                 let mut p = profiles::ProfilesUi::default();
                 p.load();
@@ -834,6 +846,7 @@ impl Shell {
                 self.toast(msg);
             }
             Reply::Integration(news) => settings_integrations::accept(self, news),
+            Reply::Spotify(news) => settings_integrations::accept_spotify(self, news),
             Reply::Update(news) => self.accept_update(news),
             Reply::Profiles(news) => self.accept_profiles(news),
             Reply::Modules(list) => {
@@ -894,6 +907,12 @@ impl Shell {
                 LibraryReply::Snapshot(snapshot) => {
                     self.liked_ids = snapshot.liked_ids.iter().cloned().collect();
                     self.lyrics_offsets = snapshot.lyrics_offsets.clone();
+                    // cross-view sync: refresh an already-open local playlist or Liked Songs page when the library changes
+                    if let Some(CollectionId::Playlist(pid)) = self.route.as_ref().map(|r| &r.opened.id) {
+                        if pid == crate::backend::LOCAL_LIKED_ID || snapshot.playlists.iter().any(|p| p.id == *pid) {
+                            self.backend.collection(CollectionId::Playlist(pid.clone()));
+                        }
+                    }
                     self.home.set_library(snapshot.clone());
                     self.library.accept(snapshot);
                 }

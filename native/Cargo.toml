@@ -25,7 +25,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # youtube music, lyrics and the rest of the backend
 mochy-core = { path = "../core" }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process"] }
 # the same client the core crate uses, for downloading songs in ranged chunks
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 # the first name for the home page's hello
@@ -58,6 +58,9 @@ unicode-normalization = "0.1"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 # file dialog for choosing a playlist cover picture, and xdg-portal avoids pulling gtk or wayland on linux
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+# short-lived child process webview for 1-click spotify sign-in (exits right after capture so idle app uses 0 MB extra ram)
+wry = "0.58"
+tao = "0.38"
 
 # on a phone the window is android's NativeActivity, which winit starts the app inside
 [target.'cfg(target_os = "android")'.dependencies]
