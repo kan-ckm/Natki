@@ -7,7 +7,8 @@ use crate::gfx::{Color, Fill, Rect, Scene};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::transport::play_glyph;
 use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Reorder, Ui};
-use crate::widgets::{bounce, hover};
+use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
+use mochy_core::youtube::search::fold_phrase;
 use std::collections::{HashMap, HashSet};
 
 // unified 48px track table row (40px thumb + 4px vertical padding each side) with 2px gap => stride 50
@@ -30,6 +31,8 @@ pub struct CollectionPage {
     pub loaded: Option<Result<Collection, String>>,
     // one of your own playlists, whose songs can be dragged into a new order
     pub editable: bool,
+    // compact live search filter inside this playlist or album
+    pub filter: String,
 }
 
 pub enum Action {
@@ -46,13 +49,13 @@ pub enum Action {
 
 impl CollectionPage {
     pub fn new(opened: Opened) -> Self {
-        Self { opened, loaded: None, editable: false }
+        Self { opened, loaded: None, editable: false, filter: String::new() }
     }
 
     // reads a drag on your own playlist's rows, and a drop moves the song on the page at once so this frame already draws the new order, handing back the song and the one whose spot it took
     pub fn reorder(&mut self, ui: &mut Ui) -> (Reorder, Option<(String, String)>) {
         let count = self.collection().map_or(0, |c| c.songs.len());
-        if !self.editable || count == 0 {
+        if !self.editable || count == 0 || !self.filter.trim().is_empty() {
             return (Reorder::default(), None);
         }
         let drag = ui.reorder(id("collection-rows"), count, STRIDE, |i| id_at("collection-grip", i));
@@ -97,7 +100,7 @@ impl CollectionPage {
     // playing is the song playing now, if any, so its row and the play pill can show it
     #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
-        &'a self,
+        &'a mut self,
         ui: &mut Ui,
         covers: &mut Covers<'_>,
         frame: &Frame,
@@ -122,6 +125,40 @@ impl CollectionPage {
         if ui.clicked(id("collection-retry")) {
             action = Action::Retry;
         }
+        if ui.clicked(id("collection-filter-clear")) {
+            self.filter.clear();
+        }
+        let has_filter_input = self.collection().is_some_and(|c| c.songs.len() > 1);
+        let search_box = if has_filter_input {
+            let (field, _, _) = text_field(
+                ui,
+                id("collection-filter"),
+                &mut self.filter,
+                TextFieldOpts { placeholder: "Search in playlist...", max_len: 80, ..TextFieldOpts::default() },
+            );
+            let show_clear = !self.filter.is_empty();
+            Some(
+                row()
+                    .w(210.0)
+                    .h(PILL_H)
+                    .gap(4.0)
+                    .align_center()
+                    .child(field.grow(1.0).min_w(0.0))
+                    .child_if(show_clear, || {
+                        row()
+                            .id(id("collection-filter-clear"))
+                            .size(24.0, 24.0)
+                            .no_shrink()
+                            .radius(12.0)
+                            .center()
+                            .bg(SURFACE.lerp(SURFACE_HOVER, hover(ui, id("collection-filter-clear"))))
+                            .child(icon("close", 11.0, TEXT_SECONDARY))
+                    }),
+            )
+        } else {
+            None
+        };
+        let query_folded = fold_phrase(&self.filter);
         let songs = self.songs();
         let downloadable_count = songs.iter().filter(|s| s.source.is_none()).count();
         let done_count = songs.iter().filter(|s| offline_ids.contains(&s.id)).count();
@@ -240,7 +277,17 @@ impl CollectionPage {
             .child(text(eyebrow, font(12.0, TEXT_SECONDARY)))
             .child(text_raw(title, bold(28.0, TEXT).line_height(1.1).lines(2)))
             .child_if(!subtitle.is_empty(), || text_raw(subtitle, font(13.0, TEXT_SECONDARY).lines(1)))
-            .child(row().gap(8.0).align_center().margin(6.0, 0.0, 0.0, 0.0).child(play).child(shuffle).child_if(downloadable_count > 0, || dl_btn));
+            .child(
+                row()
+                    .gap(8.0)
+                    .align_center()
+                    .wrap()
+                    .margin(6.0, 0.0, 0.0, 0.0)
+                    .child(play)
+                    .child(shuffle)
+                    .child_if(downloadable_count > 0, || dl_btn)
+                    .child_opt(search_box),
+            );
 
         let hero_block_h = 32.0 + 16.0 + cover_size + 16.0;
         let hero_block = col()
@@ -251,7 +298,7 @@ impl CollectionPage {
             .child(row().w_full().h(cover_size).gap(20.0).align_center().child(cover_box).child(meta_col));
 
         let head_h = frame.top + hero_block_h + 2.0 + 30.0 + 2.0;
-        let view = self.rows(ui, covers, frame, hero_block, head_h, area.h, show_album, album_w, playing, drag, offline_ids, offline_broken, offline_active, &mut action);
+        let view = self.rows(ui, covers, frame, hero_block, head_h, area.h, show_album, album_w, playing, drag, &query_folded, offline_ids, offline_broken, offline_active, &mut action);
         (view, action)
     }
 
@@ -268,6 +315,7 @@ impl CollectionPage {
         album_w: f32,
         playing: Option<&str>,
         drag: &Reorder,
+        query_folded: &str,
         offline_ids: &HashSet<String>,
         offline_broken: &HashSet<String>,
         offline_active: &HashMap<String, f32>,
@@ -301,7 +349,18 @@ impl CollectionPage {
                 .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, TEXT_SECONDARY)).margin(12.0, 0.0, 0.0, 0.0))
                 .child(row().id(id("collection-retry")).self_start().h(34.0).px(16.0).radius(17.0).margin(10.0, 0.0, 0.0, 0.0).bg(ACCENT).child(text("Try again", bold(13.0, ACCENT_INK)))),
             Some(Ok(collection)) => {
-                let count = collection.songs.len();
+                let is_filtered = !query_folded.is_empty();
+                let visible_indices: Vec<usize> = collection
+                    .songs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| song_matches_filter(s, query_folded))
+                    .map(|(idx, _)| idx)
+                    .collect();
+                let count = visible_indices.len();
+                if count == 0 && is_filtered {
+                    return list.child(text("No songs match your search.", font(13.5, TEXT_SECONDARY)).margin(16.0, 0.0, 0.0, 8.0));
+                }
                 let stride = STRIDE;
                 let scroll_y = ui.scroll_offset(list_id);
                 let start = (((scroll_y - head_h) / stride).floor() as isize - 3).clamp(0, count as isize) as usize;
@@ -310,7 +369,8 @@ impl CollectionPage {
                 if start > 0 {
                     list = list.child(div().h((start as f32 * stride - 2.0).max(0.0)).no_shrink());
                 }
-                for (i, song) in collection.songs[start..end].iter().enumerate().map(|(k, s)| (start + k, s)) {
+                for &i in &visible_indices[start..end] {
+                    let song = &collection.songs[i];
                     let me = id_at("collection-row", i);
                     let more = id_at("collection-more", i);
                     if ui.clicked(me) {
@@ -382,7 +442,7 @@ impl CollectionPage {
                         )
                         .child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, TEXT_TERTIARY).lines(1)).w(TIME_W).no_shrink())
                         .child(more_button);
-                    if self.editable {
+                    if self.editable && !is_filtered {
                         let grip = id_at("collection-grip", i);
                         let grip_lit = hover(ui, grip);
                         line = line.child(row().id(grip).w(GRIP_W).h(28.0).no_shrink().radius(8.0).center().bg(SURFACE_HOVER.with_alpha(grip_lit)).child(icon("list", 14.0, TEXT_TERTIARY.lerp(TEXT, lit.max(grip_lit)))));
@@ -425,4 +485,43 @@ fn header<'a>(show_album: bool, album_w: f32, editable: bool) -> El<'a> {
 fn clock(seconds: i64) -> String {
     let s = seconds.max(0);
     format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn song_matches_filter(song: &mochy_core::youtube::models::SongItem, query_folded: &str) -> bool {
+    if query_folded.is_empty() {
+        return true;
+    }
+    if fold_phrase(&song.title).contains(query_folded) {
+        return true;
+    }
+    if song.artists.iter().any(|a| fold_phrase(&a.name).contains(query_folded)) {
+        return true;
+    }
+    song.album.as_ref().is_some_and(|al| fold_phrase(&al.name).contains(query_folded))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mochy_core::youtube::models::{AlbumRef, ArtistRef, SongItem};
+
+    #[test]
+    fn collection_filter_matches_diacritics_and_artists() {
+        let song = SongItem {
+            id: "s1".into(),
+            title: "Em Của Ngày Hôm Qua".into(),
+            artists: vec![ArtistRef { name: "Sơn Tùng M-TP".into(), id: None }],
+            album: Some(AlbumRef { id: String::new(), name: "Tuyển Tập".into() }),
+            duration: Some(230),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        assert!(song_matches_filter(&song, ""));
+        assert!(song_matches_filter(&song, &fold_phrase("ngay hom qua")));
+        assert!(song_matches_filter(&song, &fold_phrase("son tung")));
+        assert!(song_matches_filter(&song, &fold_phrase("tuyen tap")));
+        assert!(!song_matches_filter(&song, &fold_phrase("completely different")));
+    }
 }
