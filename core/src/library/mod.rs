@@ -1420,6 +1420,35 @@ impl Library {
         }
         None
     }
+
+    // collects all unique online downloadable songs across liked songs and playlists (local and linked tracks skipped)
+    pub async fn all_library_songs(&self) -> Vec<SongItem> {
+        let store = self.data.read().await;
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let mut push_unique = |song: &SongItem| {
+            if !song.id.is_empty() && song.source.is_none() && seen.insert(song.id.clone()) {
+                out.push(song.clone());
+            }
+        };
+
+        let mut liked: Vec<&LibrarySong> = store.songs.values().filter(|s| s.liked_at.is_some()).collect();
+        liked.sort_by(|a, b| b.liked_at.cmp(&a.liked_at));
+        for entry in liked {
+            push_unique(&entry.item);
+        }
+        for sid in store
+            .playlists
+            .iter()
+            .flat_map(|p| p.song_ids.iter())
+            .chain(store.mirrored.iter().flat_map(|p| p.song_ids.iter()))
+        {
+            if let Some(entry) = store.songs.get(sid) {
+                push_unique(&entry.item);
+            }
+        }
+        out
+    }
 }
 
 const DAY_MS: i64 = 86_400_000;
@@ -1688,6 +1717,40 @@ mod tests {
         if recap.plays == 2 {
             assert_eq!(recap.minutes, 5);
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn all_library_songs_deduplicates_and_skips_local() {
+        let dir = temp_dir("all-songs");
+        let lib = Library::open(dir.join("Library.json"));
+        let mut local = yt_song("local1", 180);
+        local.source = Some("local".into());
+        let mut linked = yt_song("link1", 180);
+        linked.source = Some("link:phone".into());
+        let s1 = yt_song("s1", 180);
+        let s2 = yt_song("s2", 200);
+        let s3 = yt_song("s3", 210);
+        {
+            let mut store = lib.data.write().await;
+            store.songs.insert("s1".into(), LibrarySong { id: "s1".into(), item: s1.clone(), liked_at: Some(20), last_played_at: None, play_count: 0, listened_ms: 0 });
+            store.songs.insert("s2".into(), LibrarySong { id: "s2".into(), item: s2.clone(), liked_at: Some(10), last_played_at: None, play_count: 0, listened_ms: 0 });
+            store.songs.insert("s3".into(), LibrarySong { id: "s3".into(), item: s3.clone(), liked_at: None, last_played_at: None, play_count: 0, listened_ms: 0 });
+            store.songs.insert("local1".into(), LibrarySong { id: "local1".into(), item: local, liked_at: Some(30), last_played_at: None, play_count: 0, listened_ms: 0 });
+            store.songs.insert("link1".into(), LibrarySong { id: "link1".into(), item: linked, liked_at: None, last_played_at: None, play_count: 0, listened_ms: 0 });
+            store.playlists.push(LocalPlaylist {
+                id: "pl1".into(),
+                name: "Test".into(),
+                created_at: 1,
+                song_ids: vec!["s1".into(), "s3".into(), "link1".into(), "s2".into()],
+                is_pinned: false,
+                cover: None,
+                description: None,
+                extra: HashMap::new(),
+            });
+        }
+        let ids: Vec<String> = lib.all_library_songs().await.into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec!["s1", "s2", "s3"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

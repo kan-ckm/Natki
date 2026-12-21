@@ -7,6 +7,7 @@ pub mod local;
 pub mod lyrics;
 pub mod mcp;
 pub mod modules;
+pub mod offline;
 pub mod palette;
 pub mod profiles;
 pub mod recommend;

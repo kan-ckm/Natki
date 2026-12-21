@@ -379,6 +379,35 @@ fn codecs() -> &'static CodecRegistry {
     })
 }
 
+// verifies an audio file on disk can be demuxed and opened by symphonia before committing/renaming it
+pub(crate) fn probe_file(path: &std::path::Path) -> Result<Option<f64>, String> {
+    let buffer = StreamBuffer::from_file(path.to_path_buf())
+        .ok_or_else(|| "Couldn't open downloaded file for verification.".to_string())?;
+    let source = MediaSourceStream::new(Box::new(Reader::new(buffer)), MediaSourceStreamOptions::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let format = symphonia::default::get_probe()
+        .probe(&hint, source, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| format!("Audio probe failed: {e}"))?;
+    let track = format.default_track(TrackType::Audio).ok_or("No audio track found.")?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or("No audio codec parameters found.")?;
+    let _decoder = codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|e| format!("Decoder unavailable: {e}"))?;
+    let duration = track
+        .num_frames
+        .zip(params.sample_rate)
+        .filter(|(frames, rate)| *frames > 0 && *rate > 0)
+        .map(|(frames, rate)| frames as f64 / rate as f64);
+    Ok(duration)
+}
+
 fn open_demuxer_and_decoder(buffer: Arc<StreamBuffer>) -> Result<(Box<dyn FormatReader>, Box<dyn AudioDecoder>, u32, super::DecodedMeta, u32), String> {
     let failed = buffer.clone();
     let source = MediaSourceStream::new(Box::new(Reader::new(buffer)), MediaSourceStreamOptions::default());

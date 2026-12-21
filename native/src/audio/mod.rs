@@ -1,6 +1,7 @@
 // playback, the song downloads into memory, a decoder thread turns it into samples and the speaker plays them from a ring
 
 mod decode;
+pub(crate) use decode::probe_file;
 pub mod eq;
 mod output;
 pub mod stream;
