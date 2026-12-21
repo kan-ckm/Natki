@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
@@ -43,6 +44,8 @@ const LINK_TRIES: usize = 6;
 const STREAM_TIMEOUT: Duration = Duration::from_secs(25);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CONCURRENT_DOWNLOADS: usize = 2;
+const CONSECUTIVE_FAIL_LIMIT: usize = 3;
+const BATCH_TRACK_PACING: Duration = Duration::from_millis(1600);
 const DOWNLOAD_WRITE_BATCH: usize = 256 * 1024;
 const DOWNLOAD_PROGRESS_STEP: f32 = 0.02;
 const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
@@ -160,6 +163,7 @@ pub enum OfflineNews {
     Queued { song_id: String, title: String, artist: String },
     Progress { song_id: String, fraction: f32, downloaded_bytes: u64, total_bytes: Option<u64> },
     Finished { song_id: String, ok: bool, message: Option<String> },
+    Halted { cancelled_ids: Vec<String>, message: String },
 }
 
 // what came back from the profile list, either the list after a change, a passcode check, or a problem
@@ -497,6 +501,7 @@ impl Backend {
                     let offline = OfflineStore::open(&library.data_dir(), downloads_dir);
                     let download_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
                     let active_downloads: Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+                    let consecutive_dl_failures = Arc::new(AtomicUsize::new(0));
                     let mcp_host = Arc::new(tokio::sync::Mutex::new(crate::mcp::McpHost::new(
                         innertube.clone(),
                         library.clone(),
@@ -558,6 +563,7 @@ impl Backend {
                         let offline = offline.clone();
                         let download_sem = download_sem.clone();
                         let active_downloads = active_downloads.clone();
+                        let consecutive_dl_failures = consecutive_dl_failures.clone();
                         let (innertube, lyrics, library, local, link, outgoing, lib_outgoing, link_outgoing, wake) = (
                             innertube.clone(),
                             lyrics.clone(),
@@ -581,7 +587,26 @@ impl Backend {
                                     let pixels = match own_art(&link, &local, &url).await {
                                         Some(Some(bytes)) => tokio::task::spawn_blocking(move || cover_pixels(&bytes, width, height, blur, false, fit)).await.ok().flatten(),
                                         Some(None) => None,
-                                        None => fetch_image(&innertube, url, width, height, blur, fit).await,
+                                        None => {
+                                            let from_offline = if offline.has_cover_url(&url) {
+                                                let off_img = offline.clone();
+                                                let url_for_off = url.clone();
+                                                tokio::task::spawn_blocking(move || {
+                                                    let bytes = off_img.cover_bytes_for_url(&url_for_off)?;
+                                                    let is_ytimg = url_for_off.contains("i.ytimg.com/");
+                                                    cover_pixels(&bytes, width, height, blur, is_ytimg && !fit, fit)
+                                                })
+                                                .await
+                                                .ok()
+                                                .flatten()
+                                            } else {
+                                                None
+                                            };
+                                            match from_offline {
+                                                Some(p) => Some(p),
+                                                None => fetch_image(&innertube, url, width, height, blur, fit).await,
+                                            }
+                                        }
                                     };
                                     Some(Reply::Image { key, pixels })
                                 }
@@ -899,15 +924,18 @@ impl Backend {
                                     }))
                                 }
                                 Request::DownloadSong { song, high_quality } => {
+                                    consecutive_dl_failures.store(0, Ordering::Release);
                                     let _ = enqueue_offline_download(
                                         song,
                                         high_quality,
+                                        false,
                                         &innertube,
                                         &offline,
                                         &library,
                                         &local,
                                         &download_sem,
                                         &active_downloads,
+                                        &consecutive_dl_failures,
                                         &outgoing,
                                         &wake,
                                     )
@@ -915,17 +943,21 @@ impl Backend {
                                     None
                                 }
                                 Request::DownloadBatch { songs, high_quality } => {
+                                    consecutive_dl_failures.store(0, Ordering::Release);
+                                    let is_batch = songs.len() > 1;
                                     let mut queued = 0usize;
                                     for song in songs {
                                         if enqueue_offline_download(
                                             song,
                                             high_quality,
+                                            is_batch,
                                             &innertube,
                                             &offline,
                                             &library,
                                             &local,
                                             &download_sem,
                                             &active_downloads,
+                                            &consecutive_dl_failures,
                                             &outgoing,
                                             &wake,
                                         )
@@ -945,17 +977,21 @@ impl Backend {
                                     if songs.is_empty() {
                                         Some(Reply::Toast("No downloadable songs in your library yet.".into()))
                                     } else {
+                                        consecutive_dl_failures.store(0, Ordering::Release);
+                                        let is_batch = songs.len() > 1;
                                         let mut queued = 0usize;
                                         for song in songs {
                                             if enqueue_offline_download(
                                                 song,
                                                 high_quality,
+                                                is_batch,
                                                 &innertube,
                                                 &offline,
                                                 &library,
                                                 &local,
                                                 &download_sem,
                                                 &active_downloads,
+                                                &consecutive_dl_failures,
                                                 &outgoing,
                                                 &wake,
                                             )
@@ -2139,12 +2175,14 @@ impl Drop for PartCleanupGuard {
 async fn enqueue_offline_download(
     song: SongItem,
     high_quality: bool,
+    is_batch: bool,
     innertube: &Arc<InnerTube>,
     offline: &Arc<OfflineStore>,
     library: &Arc<Library>,
     local: &Arc<LocalMusic>,
     sem: &Arc<Semaphore>,
     active: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
+    fail_streak: &Arc<AtomicUsize>,
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> bool {
@@ -2162,29 +2200,55 @@ async fn enqueue_offline_download(
         artist: song.artist_names(),
     }));
     wake();
-    let (it, off, lib, loc, sem, active_map, out, wk) = (
+    let (it, off, lib, loc, sem, active_map, streak_counter, out, wk) = (
         innertube.clone(),
         offline.clone(),
         library.clone(),
         local.clone(),
         sem.clone(),
         active.clone(),
+        fail_streak.clone(),
         outgoing.clone(),
         wake.clone(),
     );
     let sid = song_id.clone();
     let handle = tokio::spawn(async move {
-        let res = download_song_to_disk(song, high_quality, &it, &off, &sem, &out, &wk).await;
+        let res = download_song_to_disk(song, high_quality, is_batch, &it, &off, &sem, &out, &wk).await;
         active_map.lock().await.remove(&sid);
         match res {
             Ok(()) => {
+                streak_counter.store(0, Ordering::Release);
                 let _ = out.send(Reply::Offline(OfflineNews::Finished { song_id: sid, ok: true, message: None }));
                 let _ = out.send(Reply::Offline(OfflineNews::Snapshot(off.snapshot())));
                 let _ = out.send(Reply::Storage(compute_storage(&lib, &loc, &off).await));
             }
             Err(msg) => {
                 crate::diag::log(&format!("offline download failed for {sid}: {msg}"));
-                let _ = out.send(Reply::Offline(OfflineNews::Finished { song_id: sid, ok: false, message: Some(msg) }));
+                let _ = out.send(Reply::Offline(OfflineNews::Finished {
+                    song_id: sid,
+                    ok: false,
+                    message: if is_batch { None } else { Some(msg.clone()) },
+                }));
+                if is_batch {
+                    let streak = streak_counter.fetch_add(1, Ordering::AcqRel) + 1;
+                    if streak >= CONSECUTIVE_FAIL_LIMIT {
+                        let cancelled_ids: Vec<String> = {
+                            let mut active = active_map.lock().await;
+                            active
+                                .drain()
+                                .map(|(id, h)| {
+                                    h.abort();
+                                    id
+                                })
+                                .collect()
+                        };
+                        streak_counter.store(0, Ordering::Release);
+                        let _ = out.send(Reply::Offline(OfflineNews::Halted {
+                            cancelled_ids,
+                            message: format!("Paused download queue after {CONSECUTIVE_FAIL_LIMIT} consecutive errors ({msg})"),
+                        }));
+                    }
+                }
             }
         }
         wk();
@@ -2203,9 +2267,11 @@ async fn flush_chunk(file: std::fs::File, buf: Vec<u8>) -> Result<std::fs::File,
     .map_err(|e| format!("Disk writer stopped ({e})."))?
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn download_song_to_disk(
     song: SongItem,
     high_quality: bool,
+    is_batch: bool,
     innertube: &Arc<InnerTube>,
     offline: &Arc<OfflineStore>,
     sem: &Arc<Semaphore>,
@@ -2224,8 +2290,14 @@ async fn download_song_to_disk(
     let asked = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&song_id, high_quality)).await;
     let mut info = match asked {
         Ok(Ok(info)) => info,
-        Ok(Err(reason)) => return Err(classify_stream_error(&reason)),
-        Err(_) => return Err("YouTube took too long to answer. Try again in a moment.".into()),
+        Ok(Err(reason)) => {
+            crate::diag::log(&format!("offline stream rejected for {song_id}: {reason}"));
+            return Err(classify_stream_error(&reason));
+        }
+        Err(_) => {
+            crate::diag::log(&format!("offline stream timeout for {song_id}"));
+            return Err("YouTube took too long to answer. Try again in a moment.".into());
+        }
     };
     if info.codec != "AAC" && info.codec != "Opus" {
         return Err("This song comes in a format that can't be downloaded yet.".into());
@@ -2373,23 +2445,33 @@ async fn download_song_to_disk(
         .await
         .map_err(|e| format!("Verification task failed ({e})."))??;
 
-    // best-effort cover download for offline UI display and m4a embedding
+    // best-effort cover download (prefer 544px so full player art stays sharp offline)
     let cover_bytes = if !song.thumbnail.is_empty() {
-        innertube
+        let big_url = crate::images::sized_cover(&song.thumbnail, 544);
+        let mut fetched = innertube
             .http
-            .get(&song.thumbnail)
+            .get(&big_url)
             .timeout(IMAGE_TIMEOUT)
             .send()
             .await
             .ok()
-            .filter(|r| r.status().is_success())
-            .map(|r| r.bytes())
+            .filter(|r| r.status().is_success());
+        if fetched.is_none() && big_url != song.thumbnail {
+            fetched = innertube
+                .http
+                .get(&song.thumbnail)
+                .timeout(IMAGE_TIMEOUT)
+                .send()
+                .await
+                .ok()
+                .filter(|r| r.status().is_success());
+        }
+        match fetched {
+            Some(r) => r.bytes().await.ok().map(|b| b.to_vec()),
+            None => None,
+        }
     } else {
         None
-    };
-    let cover_bytes = match cover_bytes {
-        Some(fut) => fut.await.ok().map(|b| b.to_vec()),
-        None => None,
     };
     let cover_file = if let Some(ref bytes) = cover_bytes {
         let cover_path = offline.cover_path_for(&song_id);
@@ -2473,6 +2555,10 @@ async fn download_song_to_disk(
     };
     offline.upsert(entry, &final_path)?;
     cleanup.disarm();
+    // polite inter-track cooldown while still holding the permit so large batches don't trip youtube's bot gate
+    if is_batch {
+        tokio::time::sleep(BATCH_TRACK_PACING).await;
+    }
     Ok(())
 }
 

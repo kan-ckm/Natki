@@ -198,6 +198,11 @@ impl Images {
         self.ready_bytes > 0
     }
 
+    // lets offline-downloaded or retried covers be fetched again after connectivity/cache updates
+    pub fn clear_failed(&mut self) {
+        self.slots.retain(|_, s| !matches!(s, Slot::Failed { .. }));
+    }
+
     pub fn accept(&mut self, gpu: &Gpu, renderer: &mut Renderer, key: String, pixels: Option<Pixels>) {
         let Some((dims, url)) = key.split_once(' ') else { return };
         let (kind, dims) = match (dims.strip_prefix('s'), dims.strip_prefix('h'), dims.strip_prefix('f')) {
@@ -338,7 +343,7 @@ impl Images {
 }
 
 // youtube's covers come at any size you ask for, the same picture scaled on their side and sent as jpeg
-fn sized_cover(url: &str, px: u32) -> String {
+pub(crate) fn sized_cover(url: &str, px: u32) -> String {
     if url.contains("googleusercontent.com") || url.contains("ggpht.com") {
         if let Some(cut) = url.rfind('=') {
             return format!("{}=w{px}-h{px}-l90-rj", &url[..cut]);

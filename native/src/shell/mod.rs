@@ -786,7 +786,10 @@ impl Shell {
             }
             Reply::Storage(stats) => self.storage = stats,
             Reply::Session(session) => self.restore_session(session),
-            Reply::LocalTracks { tracks, scanning } => self.local.accept(tracks, scanning),
+            Reply::LocalTracks { tracks, scanning } => {
+                self.home.set_local_tracks(&tracks);
+                self.local.accept(tracks, scanning);
+            }
             Reply::Offline(news) => match news {
                 crate::backend::OfflineNews::Snapshot(snap) => {
                     use mochy_core::offline::OfflineStatus;
@@ -797,7 +800,9 @@ impl Shell {
                         self.offline_active.remove(id);
                     }
                     let songs: Vec<SongItem> = snap.entries.into_iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song).collect();
+                    self.home.set_offline_songs(songs.clone());
                     self.library.set_offline_songs(songs);
+                    self.images.clear_failed();
                 }
                 crate::backend::OfflineNews::Queued { song_id, title, artist } => {
                     self.offline_active.entry(song_id.clone()).or_insert(0.0);
@@ -813,6 +818,13 @@ impl Shell {
                     if let Some(msg) = message {
                         self.toast(msg);
                     }
+                }
+                crate::backend::OfflineNews::Halted { cancelled_ids, message } => {
+                    for id in &cancelled_ids {
+                        self.offline_active.remove(id);
+                    }
+                    self.download_bar.on_halted(&cancelled_ids);
+                    self.toast(message);
                 }
             },
             Reply::Outputs(list) => self.accept_outputs(list),
@@ -1712,8 +1724,22 @@ impl Shell {
             self.pane = None;
         }
         if ui.clicked(id("home-retry")) {
+            self.images.clear_failed();
             self.home.set_feed(Feed::Loading);
             self.backend.home();
+        }
+        if ui.clicked(id("home-offline-play")) {
+            let songs = self.home.playable_offline_songs();
+            if !songs.is_empty() {
+                self.play_list(songs, 0);
+            }
+        }
+        if ui.clicked(id("home-offline-shuffle")) {
+            let songs = self.home.playable_offline_songs();
+            if !songs.is_empty() {
+                self.play_list(songs, 0);
+                self.set_shuffle(true);
+            }
         }
     }
 
@@ -2048,9 +2074,7 @@ impl Shell {
         let playing_id = self.current.as_ref().map(|s| s.id.clone());
         let sounding = self.playing();
         let frame = self.page_frame(main, content_x, m);
-        if m.phone {
-            scene.fill(main, 0.0, Color::BLACK);
-        }
+        scene.fill(main, 0.0, if m.phone { Color::BLACK } else { PANEL });
         // your own playlist's songs can be dragged into a new order, and a drop is saved by song id
         page.editable = matches!(&page.opened.id, CollectionId::Playlist(pid) if sheet::is_yours(self, pid));
         let (drag, moved) = page.reorder(ui);

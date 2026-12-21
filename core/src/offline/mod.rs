@@ -92,6 +92,41 @@ struct IndexFile {
 struct State {
     downloads_dir: PathBuf,
     entries: HashMap<String, OfflineEntry>,
+    // canonical thumbnail key -> song_id for O(1) offline cover lookup across size variants
+    thumb_index: HashMap<String, String>,
+}
+
+// normalizes googleusercontent/ggpht size suffixes and ytimg variants so cached covers match any requested size
+pub fn canonical_thumb_key(url: &str) -> String {
+    let trimmed = url.trim();
+    let base = trimmed.split('?').next().unwrap_or(trimmed);
+    for marker in ["ytimg.com/vi/", "ytimg.com/vi_webp/"] {
+        if let Some(pos) = base.find(marker) {
+            let after = &base[pos + marker.len()..];
+            if let Some(video_id) = after.split('/').next().filter(|s| !s.is_empty()) {
+                return format!("ytimg:{video_id}");
+            }
+        }
+    }
+    if base.contains("googleusercontent.com/") || base.contains("ggpht.com/") {
+        if let (Some(slash), Some(eq)) = (base.rfind('/'), base.rfind('=')) {
+            if eq > slash {
+                return base[..eq].to_string();
+            }
+        }
+    }
+    base.to_string()
+}
+
+fn build_thumb_index(entries: &HashMap<String, OfflineEntry>) -> HashMap<String, String> {
+    let mut map = HashMap::with_capacity(entries.len() * 2);
+    for (id, entry) in entries {
+        map.insert(format!("ytimg:{id}"), id.clone());
+        if !entry.song.thumbnail.is_empty() {
+            map.insert(canonical_thumb_key(&entry.song.thumbnail), id.clone());
+        }
+    }
+    map
 }
 
 pub struct OfflineStore {
@@ -395,10 +430,11 @@ impl OfflineStore {
         let index_path = data_dir.join(INDEX_FILE);
         let covers_dir = data_dir.join("offline").join("covers");
         let entries = load_index(&index_path);
+        let thumb_index = build_thumb_index(&entries);
         Arc::new(Self {
             index_path,
             covers_dir,
-            state: RwLock::new(State { downloads_dir, entries }),
+            state: RwLock::new(State { downloads_dir, entries, thumb_index }),
         })
     }
 
@@ -431,6 +467,54 @@ impl OfflineStore {
             .ok()
             .and_then(|s| s.entries.get(song_id).map(|e| e.status == OfflineStatus::Ready))
             .unwrap_or(false)
+    }
+
+    // O(1) ram-only check so online image requests pay zero blocking-thread overhead on cache miss
+    pub fn has_cover_url(&self, url: &str) -> bool {
+        if url.is_empty() {
+            return false;
+        }
+        let key = canonical_thumb_key(url);
+        self.state.read().ok().is_some_and(|s| s.thumb_index.contains_key(&key))
+    }
+
+    // reads cached cover bytes (or embedded lofty picture) without holding the lock across disk i/o
+    pub fn cover_bytes_for_url(&self, url: &str) -> Option<Vec<u8>> {
+        if url.is_empty() {
+            return None;
+        }
+        let key = canonical_thumb_key(url);
+        let (candidates, audio_path) = {
+            let s = self.state.read().ok()?;
+            let song_id = s.thumb_index.get(&key)?;
+            let entry = s.entries.get(song_id)?;
+            let mut paths = Vec::with_capacity(2);
+            if let Some(cover) = &entry.cover_file {
+                paths.push(PathBuf::from(cover));
+            }
+            let fallback = self.cover_path_for(&entry.song.id);
+            if !paths.contains(&fallback) {
+                paths.push(fallback);
+            }
+            let audio_path = resolve_path(&s.downloads_dir, &entry.file_path);
+            (paths, audio_path)
+        };
+        for path in candidates {
+            if let Ok(bytes) = fs::read(&path) {
+                if !bytes.is_empty() {
+                    return Some(bytes);
+                }
+            }
+        }
+        let tagged = lofty::read_from_path(&audio_path).ok()?;
+        let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+        let pic = tag
+            .pictures()
+            .iter()
+            .find(|p| p.pic_type() == PictureType::CoverFront)
+            .or_else(|| tag.pictures().first())?;
+        let data = pic.data();
+        (!data.is_empty()).then(|| data.to_vec())
     }
 
     // O(1) ram lookup with lazy stat() only on a hit; respects external user edits and marks 0-byte files broken
@@ -502,7 +586,12 @@ impl OfflineStore {
     pub fn upsert(&self, mut entry: OfflineEntry, abs_path: &Path) -> Result<(), String> {
         let mut s = self.state.write().map_err(|_| "Offline store lock poisoned.".to_string())?;
         entry.file_path = store_path(&s.downloads_dir, abs_path);
-        s.entries.insert(entry.song.id.clone(), entry);
+        let id = entry.song.id.clone();
+        s.thumb_index.insert(format!("ytimg:{id}"), id.clone());
+        if !entry.song.thumbnail.is_empty() {
+            s.thumb_index.insert(canonical_thumb_key(&entry.song.thumbnail), id.clone());
+        }
+        s.entries.insert(id, entry);
         save_index_atomic(&self.index_path, &s.entries)
     }
 
@@ -510,6 +599,7 @@ impl OfflineStore {
         let (removed, abs_path) = {
             let mut s = self.state.write().ok()?;
             let entry = s.entries.remove(song_id)?;
+            s.thumb_index.retain(|_, v| v != song_id);
             let abs = resolve_path(&s.downloads_dir, &entry.file_path);
             let _ = save_index_atomic(&self.index_path, &s.entries);
             (entry, abs)
@@ -529,6 +619,7 @@ impl OfflineStore {
                 return (0, 0);
             };
             let taken: Vec<OfflineEntry> = s.entries.drain().map(|(_, e)| e).collect();
+            s.thumb_index.clear();
             let dir = s.downloads_dir.clone();
             let _ = save_index_atomic(&self.index_path, &s.entries);
             (taken, dir)
@@ -708,6 +799,7 @@ impl OfflineStore {
 
         if report.changed() {
             if let Ok(mut s) = self.state.write() {
+                s.thumb_index = build_thumb_index(&entries);
                 s.entries = entries;
                 let _ = save_index_atomic(&self.index_path, &s.entries);
             }
@@ -958,6 +1050,69 @@ mod tests {
         let rep = store.reconcile();
         assert_eq!(rep.removed, 1);
         assert!(matches!(store.lookup_for_playback("del"), LookupResult::NotFound));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn canonical_thumb_key_normalizes_google_and_ytimg_variants() {
+        assert_eq!(
+            canonical_thumb_key("https://lh3.googleusercontent.com/abc123=w60-h60-l90-rj"),
+            canonical_thumb_key("https://lh3.googleusercontent.com/abc123=w544-h544-l90-rj?foo=1")
+        );
+        assert_eq!(
+            canonical_thumb_key("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg?sqp=abc"),
+            "ytimg:dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            canonical_thumb_key("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg"),
+            "ytimg:dQw4w9WgXcQ"
+        );
+    }
+
+    #[test]
+    fn cover_bytes_for_url_reads_cached_cover_across_size_variants() {
+        let root = temp_root("cover-cache");
+        let data = root.join("data");
+        let dl = root.join("Downloads");
+        fs::create_dir_all(&dl).unwrap();
+        let file = dl.join("Track.m4a");
+        fs::write(&file, b"audio-payload").unwrap();
+        let store = OfflineStore::open(&data, dl.clone());
+        let cover_path = store.cover_path_for("vid42");
+        fs::create_dir_all(cover_path.parent().unwrap()).unwrap();
+        fs::write(&cover_path, b"fake-jpeg-bytes").unwrap();
+        let mut song = sample_song("vid42", "Art", "Track");
+        song.thumbnail = "https://lh3.googleusercontent.com/xyz987=w60-h60-l90-rj".into();
+        let (bytes, modified_ms, inode) = file_meta(&file).unwrap();
+        store
+            .upsert(
+                OfflineEntry {
+                    song,
+                    file_path: String::new(),
+                    cover_file: Some(cover_path.to_string_lossy().into_owned()),
+                    mime: "audio/mp4".into(),
+                    codec: "AAC".into(),
+                    bytes,
+                    modified_ms,
+                    duration_secs: None,
+                    loudness_db: None,
+                    inode,
+                    fingerprint: None,
+                    tag_embedded: false,
+                    status: OfflineStatus::Ready,
+                    high_quality: true,
+                    downloaded_at: 1,
+                },
+                &file,
+            )
+            .unwrap();
+        let resized = "https://lh3.googleusercontent.com/xyz987=w320-h320-l90-rj";
+        let yt = "https://i.ytimg.com/vi/vid42/maxresdefault.jpg";
+        assert!(store.has_cover_url(resized));
+        assert!(store.has_cover_url(yt));
+        assert!(!store.has_cover_url("https://lh3.googleusercontent.com/other=w320-h320"));
+        assert_eq!(store.cover_bytes_for_url(resized).as_deref(), Some(&b"fake-jpeg-bytes"[..]));
+        assert_eq!(store.cover_bytes_for_url(yt).as_deref(), Some(&b"fake-jpeg-bytes"[..]));
         let _ = fs::remove_dir_all(&root);
     }
 }

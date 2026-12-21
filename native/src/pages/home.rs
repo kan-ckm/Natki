@@ -2,18 +2,19 @@
 
 use super::artwork::CoverStyle;
 use super::hero::{Hero, HeroAction, Personal};
-use super::sections::{self, Look, Own, Row};
+use super::sections::{self, Kind, Look, Own, Row};
 use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
 use crate::gfx::{Color, Rect, Scene};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, PANEL, SURFACE, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, div, id, row, text, El, Ui};
-use crate::widgets::bounce;
+use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, BORDER_SUBTLE, PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, row, text, El, Ui};
+use crate::widgets::{bounce, hover};
 use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
+use mochy_core::local::LocalTrack;
 use mochy_core::recommend::RowKind;
 use mochy_core::youtube::models::{FeedSection, HomePage, PlaylistItem, SongItem, YTItem};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub enum Feed {
     Loading,
@@ -26,9 +27,13 @@ pub struct Home {
     pub hero: Hero,
     library: Option<LibrarySnapshot>,
     recommended: Recommended,
-    // built once when the feed, library or recommendations change, never inside a frame
+    offline_songs: Vec<SongItem>,
+    offline_ids: HashSet<String>,
+    local_songs: Vec<SongItem>,
+    // built once when the feed, library, offline/local tracks or recommendations change, never inside a frame
     rows: Vec<Row>,
     rows_built: bool,
+    offline_rows: Vec<Row>,
 }
 
 // home's recommendation rows by kind as they arrive, put in the phone's order, and the video rows from the artists played most
@@ -49,9 +54,35 @@ impl Home {
             hero: Hero::new(greeting()),
             library: None,
             recommended: Recommended::default(),
+            offline_songs: Vec::new(),
+            offline_ids: HashSet::new(),
+            local_songs: Vec::new(),
             rows: Vec::new(),
             rows_built: false,
+            offline_rows: Vec::new(),
         }
+    }
+
+    pub fn set_offline_songs(&mut self, songs: Vec<SongItem>) {
+        self.offline_ids = songs.iter().map(|s| s.id.clone()).collect();
+        self.offline_songs = songs;
+        self.rebuild_offline_rows();
+    }
+
+    pub fn set_local_tracks(&mut self, tracks: &[LocalTrack]) {
+        self.local_songs = tracks.iter().map(LocalTrack::song).collect();
+        self.rebuild_offline_rows();
+    }
+
+    pub fn playable_offline_songs(&self) -> Vec<SongItem> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::with_capacity(self.offline_songs.len() + self.local_songs.len());
+        for song in self.offline_songs.iter().chain(self.local_songs.iter()) {
+            if seen.insert(song.id.clone()) {
+                out.push(song.clone());
+            }
+        }
+        out
     }
 
     // one kind of recommendation row landed, and an empty one is a failed request so the rows already shown stay
@@ -97,6 +128,101 @@ impl Home {
     pub fn set_library(&mut self, snapshot: LibrarySnapshot) {
         self.library = Some(snapshot);
         self.rebuild_rows();
+        self.rebuild_offline_rows();
+    }
+
+    fn rebuild_offline_rows(&mut self) {
+        let mut rows = Vec::new();
+        let mut ready_items = Vec::new();
+        if let Some(snap) = &self.library {
+            let offline_liked = snap.liked_songs.iter().filter(|s| self.offline_ids.contains(&s.id)).count();
+            if offline_liked > 0 {
+                ready_items.push(YTItem::Playlist(PlaylistItem {
+                    id: LOCAL_LIKED_ID.to_string(),
+                    title: "Liked songs".into(),
+                    author: None,
+                    song_count_text: Some(format!("{offline_liked} offline")),
+                    thumbnail: snap
+                        .liked_songs
+                        .iter()
+                        .find(|s| self.offline_ids.contains(&s.id) && !s.thumbnail.is_empty())
+                        .map(|s| s.thumbnail.clone()),
+                }));
+            }
+            for song in &snap.recent_songs {
+                if self.offline_ids.contains(&song.id) || song.source.as_deref() == Some("local") {
+                    ready_items.push(YTItem::Song(song.clone()));
+                    if ready_items.len() >= 13 {
+                        break;
+                    }
+                }
+            }
+        }
+        if !ready_items.is_empty() {
+            rows.push(Row {
+                kind: Kind::RecentlyPlayed,
+                look: Look::Covers,
+                section: FeedSection {
+                    title: "Ready offline".into(),
+                    label: None,
+                    thumbnail: None,
+                    more_browse_id: None,
+                    more_params: None,
+                    items: ready_items,
+                },
+            });
+        }
+        if !self.offline_songs.is_empty() {
+            rows.push(Row {
+                kind: Kind::Feed(0),
+                look: Look::Tracks,
+                section: FeedSection {
+                    title: "Downloaded".into(),
+                    label: None,
+                    thumbnail: None,
+                    more_browse_id: None,
+                    more_params: None,
+                    items: self.offline_songs.iter().take(24).cloned().map(YTItem::Song).collect(),
+                },
+            });
+        }
+        if !self.local_songs.is_empty() {
+            rows.push(Row {
+                kind: Kind::Feed(1),
+                look: Look::Tracks,
+                section: FeedSection {
+                    title: "Local music".into(),
+                    label: None,
+                    thumbnail: None,
+                    more_browse_id: None,
+                    more_params: None,
+                    items: self.local_songs.iter().take(24).cloned().map(YTItem::Song).collect(),
+                },
+            });
+        }
+        if let Some(snap) = &self.library {
+            let offline_playlists: Vec<YTItem> = snap
+                .playlists
+                .iter()
+                .filter(|p| p.song_ids.iter().any(|sid| self.offline_ids.contains(sid)))
+                .map(|p| YTItem::Playlist(playlist_card(p)))
+                .collect();
+            if !offline_playlists.is_empty() {
+                rows.push(Row {
+                    kind: Kind::YourPlaylists,
+                    look: Look::Covers,
+                    section: FeedSection {
+                        title: "Your playlists".into(),
+                        label: None,
+                        thumbnail: None,
+                        more_browse_id: None,
+                        more_params: None,
+                        items: offline_playlists,
+                    },
+                });
+            }
+        }
+        self.offline_rows = rows;
     }
 
     fn rebuild_rows(&mut self) {
@@ -114,8 +240,16 @@ impl Home {
         if let Some(url) = self.hero.active_cover() {
             return Some(url);
         }
-        let Feed::Ready(page) = &self.feed else { return None };
-        page.sections.iter().flat_map(|s| s.items.iter()).find_map(|i| i.thumbnail())
+        match &self.feed {
+            Feed::Ready(page) => page.sections.iter().flat_map(|s| s.items.iter()).find_map(|i| i.thumbnail()),
+            Feed::Failed => self
+                .offline_songs
+                .first()
+                .or_else(|| self.local_songs.first())
+                .map(|s| s.thumbnail.as_str())
+                .filter(|u| !u.is_empty()),
+            Feed::Loading => None,
+        }
     }
 
     // updates the hero carousel cards, transitions, gacha spin, and swipe/click input
@@ -148,7 +282,17 @@ impl Home {
                 page.child(div().w_full().h(hero_h).no_shrink().bg_vertical(SURFACE, base_bg))
                     .children((0..3).map(|i| skeleton_shelf(i, frame)))
             }
-            Feed::Failed => page.child(failed(ui, frame)),
+            Feed::Failed => {
+                if self.offline_songs.is_empty() && self.local_songs.is_empty() {
+                    page.child(failed(ui, frame))
+                } else {
+                    let mut body = page.child(offline_banner(ui, frame, self.offline_songs.len(), self.local_songs.len()));
+                    for (i, row) in self.offline_rows.iter().enumerate() {
+                        body = body.child(shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref()));
+                    }
+                    body
+                }
+            }
             Feed::Ready(home) => {
                 let hero_h = Hero::height(viewport_h);
                 let hero = self.hero.view(ui, covers, frame, viewport_h, scroll_y, current, playing, time);
@@ -208,6 +352,72 @@ fn failed<'a>(ui: &mut Ui, frame: &Frame) -> El<'a> {
         .child(text("Couldn't load your home.", bold(20.0, TEXT)))
         .child(text("Check your connection and try again.", font(14.0, TEXT_SECONDARY)))
         .child(row().id(retry).self_start().h(34.0).px(18.0).radius(17.0).margin(8.0, 0.0, 0.0, 0.0).bg(ACCENT).scale(press).child(text("Try again", bold(13.0, ACCENT_INK))))
+}
+
+// offline home header with quick play/shuffle controls for downloaded and local songs plus retry
+fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, local: usize) -> El<'a> {
+    let play_id = id("home-offline-play");
+    let play_press = bounce(ui, play_id, 1.03, 0.95);
+    let shuffle_id = id("home-offline-shuffle");
+    let shuffle_lit = hover(ui, shuffle_id);
+    let shuffle_press = bounce(ui, shuffle_id, 1.03, 0.95);
+    let retry_id = id("home-retry");
+    let retry_lit = hover(ui, retry_id);
+    let retry_press = bounce(ui, retry_id, 1.03, 0.95);
+
+    let summary = match (downloaded, local) {
+        (d, 0) => format!("{d} downloaded {} ready to play", if d == 1 { "song" } else { "songs" }),
+        (0, l) => format!("{l} local {} ready to play", if l == 1 { "file" } else { "files" }),
+        (d, l) => format!(
+            "{d} downloaded {} · {l} local {} ready to play",
+            if d == 1 { "song" } else { "songs" },
+            if l == 1 { "file" } else { "files" }
+        ),
+    };
+
+    let play_btn = row()
+        .id(play_id)
+        .h(34.0)
+        .px(16.0)
+        .gap(7.0)
+        .radius(17.0)
+        .align_center()
+        .bg(ACCENT)
+        .scale(play_press)
+        .child(icon("play", 12.0, ACCENT_INK))
+        .child(text("Play offline", bold(13.0, ACCENT_INK)));
+
+    let shuffle_btn = row()
+        .id(shuffle_id)
+        .h(34.0)
+        .px(14.0)
+        .gap(6.0)
+        .radius(17.0)
+        .align_center()
+        .bg(SURFACE.lerp(SURFACE_HOVER, shuffle_lit))
+        .stroke(1.0, BORDER_SUBTLE)
+        .scale(shuffle_press)
+        .child(icon("shuffle", 13.0, TEXT))
+        .child(text("Shuffle", bold(13.0, TEXT)));
+
+    let retry_btn = row()
+        .id(retry_id)
+        .h(34.0)
+        .px(14.0)
+        .gap(6.0)
+        .radius(17.0)
+        .align_center()
+        .bg(SURFACE.lerp(SURFACE_HOVER, retry_lit))
+        .stroke(1.0, BORDER_SUBTLE)
+        .scale(retry_press)
+        .child(text("Try again", bold(13.0, TEXT)));
+
+    col()
+        .gap(6.0)
+        .pad(frame.top + 12.0, frame.gutter, 14.0, frame.content_x)
+        .child(text("Offline mode", bold(22.0, TEXT)))
+        .child(text(summary, font(13.0, TEXT_SECONDARY)))
+        .child(row().wrap().gap(8.0).align_center().margin(8.0, 0.0, 0.0, 0.0).child(play_btn).child(shuffle_btn).child(retry_btn))
 }
 
 // says hello with the name from this computer's account, or a plain welcome when there's no name
@@ -317,5 +527,51 @@ mod tests {
                 (Kind::Feed(0), Look::Auto),
             ]
         );
+    }
+
+    #[test]
+    fn offline_home_builds_playable_shelves() {
+        let mut home = Home::new();
+        let mut local_song = song("loc1");
+        local_song.source = Some("local".into());
+        let local_track = LocalTrack {
+            id: "loc1".into(),
+            path: "/tmp/loc1.flac".into(),
+            title: "Local Track".into(),
+            artist: "Local Artist".into(),
+            album: String::new(),
+            duration: 180,
+            track: None,
+            mime: "audio/flac".into(),
+            format: "FLAC".into(),
+            bytes: 1024,
+            modified: 0,
+            sample_rate: Some(44_100),
+            bit_depth: Some(16),
+            has_art: false,
+        };
+        let snap = LibrarySnapshot {
+            liked_ids: vec!["off1".into()],
+            liked_songs: vec![song("off1")],
+            recent_songs: vec![song("off1"), song("online_only"), local_song],
+            playlists: vec![
+                PlaylistSummary { id: "p_ok".into(), name: "Offline Mix".into(), created_at: 1, song_ids: vec!["off1".into()], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, in_my_playlists: false },
+                PlaylistSummary { id: "p_empty".into(), name: "Online Only".into(), created_at: 2, song_ids: vec!["online_only".into()], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, in_my_playlists: false },
+            ],
+            on_repeat: None,
+            forgotten_favorites: vec![],
+            gacha_pool: vec![],
+            recap: MonthRecap { month_label: "DECEMBER".into(), plays: 0, minutes: 0, top_songs: vec![], top_artists: vec![] },
+            device_playlists: vec![],
+            lyrics_offsets: std::collections::HashMap::new(),
+        };
+        home.set_library(snap);
+        home.set_offline_songs(vec![song("off1")]);
+        home.set_local_tracks(&[local_track]);
+
+        let titles: Vec<&str> = home.offline_rows.iter().map(|r| r.section.title.as_str()).collect();
+        assert_eq!(titles, vec!["Ready offline", "Downloaded", "Local music", "Your playlists"]);
+        assert_eq!(home.offline_rows[3].section.items.len(), 1);
+        assert_eq!(home.playable_offline_songs().len(), 2);
     }
 }

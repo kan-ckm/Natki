@@ -16,6 +16,8 @@ const HOLD_SECS: f32 = 3.5;
 const MAX_COMPACT_ITEMS: usize = 2;
 const MAX_EXPANDED_ITEMS: usize = 6;
 const DONE_GREEN: Color = Color::hex(0x4ade80);
+const FAIL_RED: Color = Color::hex(0xff453a);
+const WARN_AMBER: Color = Color::hex(0xf59e0b);
 
 #[derive(Clone, Debug)]
 pub(crate) struct DownloadItem {
@@ -103,6 +105,16 @@ impl DownloadBarState {
         }
     }
 
+    pub fn on_halted(&mut self, cancelled_ids: &[String]) {
+        for id in cancelled_ids {
+            self.items.remove(id);
+        }
+        if self.items.is_empty() && self.batch_total > 0 {
+            self.done_at = Some(None);
+            self.expanded = false;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.items.clear();
         self.batch_total = 0;
@@ -122,7 +134,7 @@ impl DownloadBarState {
             return 0.0;
         }
         let in_flight: f32 = self.items.values().map(|i| i.fraction).sum();
-        (((self.completed + self.failed) as f32 + in_flight) / self.batch_total as f32).clamp(0.0, 1.0)
+        ((self.completed as f32 + in_flight) / self.batch_total as f32).clamp(0.0, 1.0)
     }
 
     // actively downloading tracks always sit above queued tracks, preserving enqueue order inside each group
@@ -195,7 +207,6 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let batch_total = shell.download_bar.batch_total;
     let completed = shell.download_bar.completed;
     let failed = shell.download_bar.failed;
-    let done_count = completed + failed;
     let last_title = shell.download_bar.last_title.clone();
 
     let shown: Vec<DownloadItem> = if !is_active {
@@ -223,6 +234,22 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             .no_shrink()
             .bg(ACCENT)
             .child(icon("download", 11.0, ACCENT_INK))
+    } else if completed == 0 && failed > 0 {
+        row()
+            .size(20.0, 20.0)
+            .radius(10.0)
+            .center()
+            .no_shrink()
+            .bg(FAIL_RED)
+            .child(icon("close", 11.0, TEXT))
+    } else if failed > 0 {
+        row()
+            .size(20.0, 20.0)
+            .radius(10.0)
+            .center()
+            .no_shrink()
+            .bg(WARN_AMBER)
+            .child(icon("info", 11.0, Color::BLACK))
     } else {
         row()
             .size(20.0, 20.0)
@@ -237,9 +264,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         if batch_total <= 1 {
             "Downloading".to_string()
         } else if failed > 0 {
-            format!("Downloading {done_count}/{batch_total} · {failed} failed")
+            format!("Downloading {completed}/{batch_total} · {failed} failed")
         } else {
-            format!("Downloading {done_count}/{batch_total}")
+            format!("Downloading {completed}/{batch_total}")
         }
     } else if batch_total <= 1 {
         if failed > 0 {
@@ -247,6 +274,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         } else {
             "Downloaded".to_string()
         }
+    } else if completed == 0 && failed > 0 {
+        "Download paused".to_string()
     } else if failed > 0 {
         format!("Downloaded {completed}/{batch_total} · {failed} failed")
     } else {
@@ -349,7 +378,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             card = card.child(overall_track);
         }
     } else {
-        let subtitle = if batch_total <= 1 {
+        let subtitle = if failed > 0 && completed == 0 {
+            format!("{failed} failed — try again later")
+        } else if batch_total <= 1 {
             last_title.unwrap_or_else(|| "Ready for offline playback".to_string())
         } else {
             "Ready for offline playback".to_string()
@@ -391,6 +422,7 @@ mod tests {
         st.on_finished("b", false);
         assert_eq!(st.completed, 1);
         assert_eq!(st.failed, 1);
+        assert!((st.overall_fraction() - 0.5).abs() < 1e-4);
         assert_eq!(st.done_at, Some(None));
         assert!(st.is_visible());
         assert_eq!(st.last_title.as_deref(), Some("Song B"));
@@ -401,6 +433,23 @@ mod tests {
         assert_eq!(st.completed, 0);
         assert_eq!(st.failed, 0);
         assert!(st.last_title.is_none());
+    }
+
+    #[test]
+    fn halted_batch_removes_cancelled_without_counting_failed() {
+        let mut st = DownloadBarState::default();
+        for id in ["a", "b", "c", "d"] {
+            st.on_queued(id.into(), id.into(), "Art".into());
+        }
+        st.on_finished("a", false);
+        st.on_finished("b", false);
+        st.on_finished("c", false);
+        st.on_halted(&["d".to_string()]);
+        assert_eq!(st.completed, 0);
+        assert_eq!(st.failed, 3);
+        assert_eq!(st.overall_fraction(), 0.0);
+        assert_eq!(st.done_at, Some(None));
+        assert!(st.items.is_empty());
     }
 
     #[test]
