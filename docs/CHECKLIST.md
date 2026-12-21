@@ -31,6 +31,9 @@ Quy ước trạng thái: `[x]` Đã xong · `[~]` Đang làm · `[ ]` Chưa là
 - [x] Thêm nút **Download all** (tải toàn bộ thư viện hoặc Liked songs, kèm hủy nhanh) tại Library toolbar, tab **Liked**, tab **Downloaded**, và Settings → Storage
 - [x] Thêm thanh tiến độ tải nổi (`native/src/shell/download_bar.rs`) hiện tên bài đang tải, dung lượng, `%`, tiến độ tổng batch, mở rộng hàng đợi và nút hủy từng bài / hủy tất cả
 - [x] Offline Downloads ảnh bìa & trang chủ offline: ánh xạ canonical URL bìa → `offline/covers/` / tag `lofty` (0 request mạng khi mất mạng), nâng cấp chất lượng bìa tải lên `544px`, và hiển thị **Offline mode** kèm kệ *Ready offline* / *Downloaded* / *Local music* / *Your playlists* trên Home khi mất mạng
+- [x] Sửa lỗi lệch/khựng mép trái khi mở/đóng trang Playlist/Album và Artist trên desktop (`morph_transform` bù `-main.x*scale`, `-main.y*scale` trong `native/src/shell/mod.rs`) kèm unit test
+- [x] Tinh gọn CI `.github/workflows/release.yml` chỉ build Windows x64 + Linux phổ biến (`.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`) và trỏ `homepage` trong `scripts/nfpm.yaml` về fork
+- [x] Bổ sung quy trình kiểm thử, commit/push, nâng phiên bản và GitHub Actions Release vào [DEVELOPMENT.md](./DEVELOPMENT.md)
 - [ ] Offline Downloads Giai đoạn 4 (còn lại): lưu lời bài hát offline (`offline/lyrics/`)
 - [ ] Thiết lập key Last.fm / Discord (`~/.mochy-keys.env` hoặc Settings) — *để sau, ưu tiên thấp*
 
