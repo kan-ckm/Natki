@@ -27,7 +27,7 @@ pub(super) fn build_mirror(shell: &Shell) -> PlayerMirror {
         up_next,
         liked: shell.current_liked(),
         shuffle: shell.shuffle,
-        repeat: shell.repeat,
+        repeat: shell.repeat.to_link_wire() as u8,
         volume: shell.player.volume(),
         stream: super::song_details::stream_wire(shell),
     }
@@ -127,8 +127,8 @@ fn control(shell: &mut Shell, cmd: &serde_json::Value) {
             let on = value.and_then(|v| v.as_bool()).unwrap_or(!shell.shuffle);
             shell.set_shuffle(on);
         }
-        // the phone has a repeat for the whole queue too, which this computer doesn't, so any repeat is the one song here
-        "repeat" => shell.repeat = value.and_then(|v| v.as_i64()).map_or(!shell.repeat, |mode| mode != 0),
+        // 0 = off, 1 = repeat current song, 2 = repeat queue (cycles when no value is given)
+        "repeat" => shell.repeat = value.and_then(|v| v.as_i64()).map_or_else(|| shell.repeat.next(), super::RepeatMode::from_link_wire),
         // "see video" tapped on the controlling phone shows or hides the youtube video here too
         "video" => {
             let on = value.and_then(|v| v.as_bool()).unwrap_or(!yt_video_enabled(&shell.settings));

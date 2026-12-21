@@ -18,6 +18,7 @@ mod phone_player;
 mod pill;
 mod play_on;
 mod playback;
+pub use playback::RepeatMode;
 mod profiles;
 mod player;
 mod player_square;
@@ -98,7 +99,7 @@ pub struct Shell {
     pub sidebar_open: bool,
     pub pane: Option<PaneTab>,
     pub shuffle: bool,
-    pub repeat: bool,
+    pub repeat: RepeatMode,
     pub mac: bool,
     // the iphone layout, the page full screen with a mini player and tabs at its foot, and the screen edges the system keeps
     pub phone: bool,
@@ -308,7 +309,7 @@ impl Shell {
             sidebar_open: false,
             pane: None,
             shuffle: false,
-            repeat: false,
+            repeat: RepeatMode::Off,
             mac: cfg!(target_os = "macos"),
             phone: cfg!(target_os = "ios"),
             insets: Insets::default(),

@@ -1,6 +1,6 @@
 //! UI-thread handlers for local MCP commands on `Shell`.
 
-use super::Shell;
+use super::{RepeatMode, Shell};
 use crate::mcp::{song_to_mcp_track, McpCommand};
 use mochy_core::mcp::{McpPage, McpState, McpTrack};
 use serde_json::{json, Value};
@@ -56,7 +56,7 @@ impl Shell {
             current_index,
             queue_total: self.queue.len(),
             shuffle: self.shuffle,
-            repeat: if self.repeat { 2 } else { 0 },
+            repeat: self.repeat.to_mcp_wire(),
             volume: volume.clamp(0.0, 100.0),
             seeking: false,
             playback_error,
@@ -231,12 +231,13 @@ impl Shell {
                 answer(state_json(self), reply);
             }
             McpCommand::SetRepeat { mode, reply } => {
-                let on = mode != 0;
+                let next = RepeatMode::from_mcp_wire(mode);
                 if self.steered().is_some() {
                     self.backend
-                        .link_remote_command("repeat", Some(if on { 1.0 } else { 0.0 }));
+                        .link_remote_command("repeat", Some(next.to_link_wire() as f64));
                 } else {
-                    self.repeat = on;
+                    self.repeat = next;
+                    self.push_player_mirror(true);
                 }
                 answer(state_json(self), reply);
             }

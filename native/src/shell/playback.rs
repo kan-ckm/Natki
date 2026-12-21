@@ -33,6 +33,99 @@ const LINK_WAIT_SECS: f32 = 40.0;
 // a song that played this far proves the speaker and the connection work again
 const PLAYING_AGAIN_SECS: f64 = 2.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl RepeatMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+
+    pub fn is_on(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::One => "repeatOne",
+            _ => "repeat",
+        }
+    }
+
+    // Mochy Link (Android RemoteView.repeat): 0 = off, 1 = one, 2 = all
+    pub fn to_link_wire(self) -> i64 {
+        match self {
+            Self::Off => 0,
+            Self::One => 1,
+            Self::All => 2,
+        }
+    }
+
+    pub fn from_link_wire(v: i64) -> Self {
+        match v {
+            1 => Self::One,
+            2 => Self::All,
+            _ => Self::Off,
+        }
+    }
+
+    // MCP wire format: 0 = off, 1 = all (queue), 2 = one (track)
+    pub fn to_mcp_wire(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::All => 1,
+            Self::One => 2,
+        }
+    }
+
+    pub fn from_mcp_wire(v: u8) -> Self {
+        match v {
+            1 => Self::All,
+            2 => Self::One,
+            _ => Self::Off,
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn to_mpris(self) -> crate::mpris::MprisLoop {
+        // MprisLoop in mpris.rs currently supports None and Track only (dbus tests assert Playlist is rejected)
+        match self {
+            Self::One => crate::mpris::MprisLoop::Track,
+            _ => crate::mpris::MprisLoop::None,
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn from_mpris(mode: crate::mpris::MprisLoop) -> Self {
+        match mode {
+            crate::mpris::MprisLoop::Track => Self::One,
+            crate::mpris::MprisLoop::None => Self::Off,
+        }
+    }
+}
+
+fn next_queue_index_for(repeat: RepeatMode, index: usize, queue_len: usize) -> Option<usize> {
+    if repeat == RepeatMode::One || queue_len == 0 {
+        return None;
+    }
+    if index + 1 < queue_len {
+        Some(index + 1)
+    } else if repeat == RepeatMode::All && queue_len > 1 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 // how often the queue and the playhead are written down while a song plays, for "Save last state"
 const SESSION_SAVE_SECS: f32 = 10.0;
 
@@ -247,13 +340,17 @@ impl Shell {
         }
     }
 
-    // the one song over and over or not, here or on the steered phone
+    // cycles off -> repeat queue -> repeat one, here or on the steered phone
     pub(crate) fn toggle_repeat(&mut self) {
-        self.repeat = !self.repeat;
+        self.repeat = self.repeat.next();
         if self.steer.is_some() {
-            return self.backend.link_remote_set("repeat", serde_json::json!(if self.repeat { 1 } else { 0 }));
+            return self.backend.link_remote_set("repeat", serde_json::json!(self.repeat.to_link_wire()));
         }
         self.push_player_mirror(true);
+    }
+
+    fn next_queue_index(&self) -> Option<usize> {
+        next_queue_index_for(self.repeat, self.index, self.queue.len())
     }
 
     pub(super) fn shuffle_rest(&mut self) {
@@ -411,10 +508,11 @@ impl Shell {
         self.push_player_mirror(true);
     }
 
-    // whether next has somewhere to go, a later song in the queue or radio filling in after the last one
+    // whether next has somewhere to go, a later song, wrapping queue repeat, or radio filling in after the last one
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn can_go_next(&self) -> bool {
         self.index + 1 < self.queue.len()
+            || (self.repeat == RepeatMode::All && !self.queue.is_empty())
             || (autoplay_enabled(&self.settings) && self.current.is_some())
     }
 
@@ -424,6 +522,12 @@ impl Shell {
         }
         if self.index + 1 < self.queue.len() {
             self.play_index(self.index + 1);
+        } else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
+            if self.queue.len() == 1 {
+                self.seek_here(0.0);
+            } else {
+                self.play_index(0);
+            }
         } else if autoplay_enabled(&self.settings) && self.current.is_some() {
             self.play.resume_on_more = true;
             self.ask_more();
@@ -528,8 +632,8 @@ impl Shell {
         }
         if self.play.want_next.as_deref() == Some(song_id.as_str()) {
             self.play.want_next = None;
-            let still_next = self.queue.get(self.index + 1).is_some_and(|s| s.id == song_id);
-            if let (Ok(song), true, false) = (result, still_next, self.repeat) {
+            let still_next = self.next_queue_index().and_then(|i| self.queue.get(i)).is_some_and(|s| s.id == song_id);
+            if let (Ok(song), true) = (result, still_next) {
                 let loudness = if self.settings.normalize_volume { song.loudness_db } else { None };
                 let duration = song.duration.or(listed(self)).unwrap_or(0.0);
                 self.queued_stream_meta = Some(song.meta);
@@ -668,7 +772,8 @@ impl Shell {
         if self.steer.is_some() {
             return;
         }
-        self.player.set_crossfade(if self.repeat || self.sleep_timer.is_end_of_song() { 0.0 } else { crossfade_secs(&self.settings) });
+        let loop_single = self.repeat == RepeatMode::One || (self.repeat == RepeatMode::All && self.queue.len() <= 1);
+        self.player.set_crossfade(if loop_single || self.sleep_timer.is_end_of_song() { 0.0 } else { crossfade_secs(&self.settings) });
         if let Some(message) = self.player.error() {
             if self.reported.as_deref() != Some(message.as_str()) {
                 self.reported = Some(message.clone());
@@ -677,7 +782,14 @@ impl Shell {
         }
         if self.player.take_switched() {
             // the crossfade (or a gapless join) carried the sound into the queued song
-            let at = self.play.queued_id.take().and_then(|q| self.queue.iter().skip(self.index + 1).position(|s| s.id == q).map(|p| self.index + 1 + p));
+            let at = self.play.queued_id.take().and_then(|q| {
+                self.queue
+                    .iter()
+                    .skip(self.index + 1)
+                    .position(|s| s.id == q)
+                    .map(|p| self.index + 1 + p)
+                    .or_else(|| (self.repeat == RepeatMode::All && self.queue.first().is_some_and(|s| s.id == q)).then_some(0))
+            });
             if let Some(at) = at {
                 self.index = at;
                 self.reported = None;
@@ -695,10 +807,17 @@ impl Shell {
                 self.player.set_paused(true);
                 self.push_player_mirror(true);
                 self.toast("Sleep timer paused playback.".into());
-            } else if self.repeat {
+            } else if self.repeat == RepeatMode::One {
+                // instant in-ram restart with zero network traffic
                 self.seek_here(0.0);
             } else if self.index + 1 < self.queue.len() {
                 self.next();
+            } else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
+                if self.queue.len() == 1 {
+                    self.seek_here(0.0);
+                } else {
+                    self.play_index(0);
+                }
             } else if autoplay_enabled(&self.settings) {
                 self.play.resume_on_more = true;
                 self.ask_more();
@@ -718,15 +837,15 @@ impl Shell {
 
     // the next song's stream is fetched while this one still has a while to go, so it can fade in (or follow with no gap)
     fn prefetch_next(&mut self) {
-        let next_song = self.queue.get(self.index + 1).cloned();
+        let next_song = self.next_queue_index().and_then(|i| self.queue.get(i)).cloned();
         let next = next_song.as_ref().map(|s| s.id.clone());
-        if self.play.queued_id.is_some() && (self.repeat || self.sleep_timer.is_end_of_song() || self.play.queued_id != next) {
+        if self.play.queued_id.is_some() && (self.sleep_timer.is_end_of_song() || self.play.queued_id != next) {
             self.player.unqueue();
             self.play.queued_id = None;
             self.queued_stream_meta = None;
         }
         let Some(next) = next else { return };
-        if self.repeat || self.sleep_timer.is_end_of_song() || self.current.is_none() || self.steering_remote_name().is_some() {
+        if self.sleep_timer.is_end_of_song() || self.current.is_none() || self.steering_remote_name().is_some() {
             return;
         }
         if self.play.queued_id.is_some() || self.play.want_next.is_some() || self.play.want_now.is_some() || !self.player.has_song() {
@@ -743,7 +862,8 @@ impl Shell {
     }
 
     fn keep_queue_full(&mut self) {
-        if !autoplay_enabled(&self.settings) || self.current.is_none() || self.steering_remote_name().is_some() {
+        // skip radio autoplay requests while repeating so looped queues/tracks stay fixed and save network calls
+        if self.repeat != RepeatMode::Off || !autoplay_enabled(&self.settings) || self.current.is_none() || self.steering_remote_name().is_some() {
             return;
         }
         if self.queue.len() > self.index + AUTOPLAY_AHEAD {
@@ -877,4 +997,47 @@ impl Shell {
 
 fn is_output_error(message: &str) -> bool {
     message.contains("sound output") || message.contains("Couldn't set up playback")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeat_mode_cycles_icons_and_wire_mappings() {
+        let m = RepeatMode::Off;
+        assert!(!m.is_on());
+        assert_eq!(m.icon(), "repeat");
+        assert_eq!(m.next(), RepeatMode::All);
+        assert_eq!(RepeatMode::All.next(), RepeatMode::One);
+        assert_eq!(RepeatMode::One.next(), RepeatMode::Off);
+        assert_eq!(RepeatMode::One.icon(), "repeatOne");
+        assert!(RepeatMode::All.is_on() && RepeatMode::One.is_on());
+
+        // Mochy Link: 0 = off, 1 = one, 2 = all
+        for mode in [RepeatMode::Off, RepeatMode::All, RepeatMode::One] {
+            assert_eq!(RepeatMode::from_link_wire(mode.to_link_wire()), mode);
+            assert_eq!(RepeatMode::from_mcp_wire(mode.to_mcp_wire()), mode);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            assert_eq!(RepeatMode::from_mpris(RepeatMode::Off.to_mpris()), RepeatMode::Off);
+            assert_eq!(RepeatMode::from_mpris(RepeatMode::One.to_mpris()), RepeatMode::One);
+            assert_eq!(RepeatMode::All.to_mpris(), crate::mpris::MprisLoop::None);
+        }
+        assert_eq!(RepeatMode::One.to_link_wire(), 1);
+        assert_eq!(RepeatMode::All.to_link_wire(), 2);
+        assert_eq!(RepeatMode::All.to_mcp_wire(), 1);
+        assert_eq!(RepeatMode::One.to_mcp_wire(), 2);
+    }
+
+    #[test]
+    fn next_queue_index_respects_repeat_modes() {
+        assert_eq!(next_queue_index_for(RepeatMode::Off, 0, 3), Some(1));
+        assert_eq!(next_queue_index_for(RepeatMode::Off, 2, 3), None);
+        assert_eq!(next_queue_index_for(RepeatMode::All, 2, 3), Some(0));
+        assert_eq!(next_queue_index_for(RepeatMode::All, 0, 1), None);
+        assert_eq!(next_queue_index_for(RepeatMode::One, 0, 3), None);
+        assert_eq!(next_queue_index_for(RepeatMode::All, 0, 0), None);
+    }
 }

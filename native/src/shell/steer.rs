@@ -1,6 +1,6 @@
 // while this computer steers a phone, its own player shows the phone's song, queue and lyrics and every control goes to the phone, and this computer's queue waits aside until it stops
 
-use super::{LyricsState, Shell};
+use super::{LyricsState, RepeatMode, Shell};
 use crate::backend::LyricsPick;
 use mochy_core::link::RemoteView;
 use mochy_core::youtube::models::SongItem;
@@ -13,7 +13,7 @@ pub(crate) struct Steer {
     current: Option<SongItem>,
     unshuffled: Option<Vec<SongItem>>,
     shuffle: bool,
-    repeat: bool,
+    repeat: RepeatMode,
     // the phone's own queue spot behind each song shown after the playing one, for jumping and removing
     spots: Vec<i64>,
 }
@@ -61,7 +61,7 @@ fn show(shell: &mut Shell, remote: &RemoteView) {
     steer.spots = remote.up_next.iter().map(|(spot, _)| *spot).collect();
     // the shuffle and repeat buttons light up the way the phone has them
     shell.shuffle = remote.shuffle;
-    shell.repeat = remote.repeat != 0;
+    shell.repeat = RepeatMode::from_link_wire(remote.repeat);
     shell.queue = remote.song.iter().cloned().chain(remote.up_next.iter().map(|(_, s)| s.clone())).collect();
     shell.index = 0;
     if !changed {

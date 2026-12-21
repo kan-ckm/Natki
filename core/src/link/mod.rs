@@ -228,8 +228,9 @@ pub struct PlayerMirror {
     pub liked: bool,
     #[serde(default)]
     pub shuffle: bool,
+    // 0 is off, 1 repeats the current song, 2 repeats the whole queue (matching RemoteView.repeat)
     #[serde(default)]
-    pub repeat: bool,
+    pub repeat: u8,
     // this computer's own volume, 0 to 1, so a steering phone's slider starts where it really is
     #[serde(default = "full_volume")]
     pub volume: f32,
@@ -933,7 +934,7 @@ impl LinkHub {
             "upNext": up_next,
             "liked": mirror.liked,
             "shuffle": mirror.shuffle,
-            "repeat": if mirror.repeat { 1 } else { 0 },
+            "repeat": mirror.repeat,
             "volume": mirror.volume,
             "style": "FLAGSHIP",
             "styles": [],

@@ -605,7 +605,7 @@ pub(super) fn time_row<'a>(position: f64, duration: f64) -> El<'a> {
 // shuffle, previous, play, next and repeat in one row, the shell answers their clicks by id
 pub(super) fn transport_row<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
     let shuf_btn = mode_pill_button(ui, id("fp-shuffle"), "shuffle", shell.shuffle);
-    let rep_btn = mode_pill_button(ui, id("fp-repeat"), "repeat", shell.repeat);
+    let rep_btn = mode_pill_button(ui, id("fp-repeat"), shell.repeat.icon(), shell.repeat.is_on());
 
     let prev_id = id("fp-prev");
     let next_id = id("fp-next");

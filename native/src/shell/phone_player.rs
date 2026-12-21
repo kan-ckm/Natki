@@ -289,7 +289,7 @@ fn controls<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(round_button(ui, prev_id, prev_glyph, 56.0))
         .child(round_button(ui, play_id, play_glyph, 70.0))
         .child(round_button(ui, next_id, next_glyph, 56.0))
-        .child(mode_pill_button(ui, id("fp-repeat"), "repeat", shell.repeat));
+        .child(mode_pill_button(ui, id("fp-repeat"), shell.repeat.icon(), shell.repeat.is_on()));
     col().w_full().h_full().child(line).child(times).child(transport)
 }
 

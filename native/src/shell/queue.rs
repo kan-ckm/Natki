@@ -67,7 +67,7 @@ pub(super) fn view<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, top: f32, bot
     for item in now {
         list = list.child(song_row(shell, ui, scale, item, 1.0, true, None));
     }
-    let toggles = row().gap(8.0).child(toggle(ui, id("fpq-shuffle"), "shuffle", shell.shuffle)).child(toggle(ui, id("fpq-repeat"), "repeat", shell.repeat));
+    let toggles = row().gap(8.0).child(toggle(ui, id("fpq-shuffle"), "shuffle", shell.shuffle)).child(toggle(ui, id("fpq-repeat"), shell.repeat.icon(), shell.repeat.is_on()));
     list = list.child(heading("Playing next", Some(toggles)));
     if upcoming.is_empty() {
         list = list.child(text("Nothing's queued after this song yet.", font(14.0, Color::WHITE.with_alpha(0.6))).margin(6.0, 0.0, 0.0, 6.0));

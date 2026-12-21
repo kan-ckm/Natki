@@ -113,7 +113,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(skip_button(ui, id("pill-prev"), true, 30.0))
         .child(play_btn)
         .child(skip_button(ui, id("pill-next"), false, 30.0))
-        .child(mode_button(ui, id("pill-repeat"), "repeat", 28.0, shell.repeat, false));
+        .child(mode_button(ui, id("pill-repeat"), shell.repeat.icon(), 28.0, shell.repeat.is_on(), false));
 
     let duration = shell.duration();
     let position = shell.position();

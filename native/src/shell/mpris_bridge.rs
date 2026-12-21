@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use super::WindowRequest;
-use super::Shell;
-use crate::mpris::{estimated_position_secs, MprisCommand, MprisLoop, MprisPlayback, MprisService, MprisSnapshot, MprisTrack};
+use super::{RepeatMode, Shell};
+use crate::mpris::{estimated_position_secs, MprisCommand, MprisPlayback, MprisService, MprisSnapshot, MprisTrack};
 
 // how far the reported position may drift from mpris's own clock before it hears the real one
 const DRIFT: f64 = 0.4;
@@ -68,7 +68,7 @@ impl Shell {
                 }
                 MprisCommand::SeekTo(pos) => self.seek(pos),
                 MprisCommand::SetLoop(mode) => {
-                    self.repeat = mode == MprisLoop::Track;
+                    self.repeat = RepeatMode::from_mpris(mode);
                     self.push_player_mirror(true);
                 }
                 MprisCommand::SetShuffle(on) => {
@@ -158,7 +158,7 @@ impl Shell {
             position_secs,
             measured_at: now,
             seek_seq: self.mpris.seek_seq,
-            loop_mode: if self.repeat { MprisLoop::Track } else { MprisLoop::None },
+            loop_mode: self.repeat.to_mpris(),
             shuffle: self.shuffle,
             volume: self.player.volume() as f64,
             can_next: self.can_go_next(),

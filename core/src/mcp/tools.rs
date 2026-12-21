@@ -272,7 +272,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "set_repeat",
-            description: "Set repeat to 0 (off) or 1/2 (repeat current track).",
+            description: "Set repeat to 0 (off), 1 (repeat queue), or 2 (repeat current track).",
             input: obj(json!({"mode": {"type": "integer", "enum": [0, 1, 2]}}), &["mode"]),
             output: state.clone(),
             annotations: ann(false, false, true, false),
