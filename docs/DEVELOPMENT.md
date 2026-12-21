@@ -30,22 +30,29 @@ Binary sau khi build release:
 - `native/target/release/mochy-native` (ứng dụng chính)
 - `native/target/release/mochy-mcp` (cầu nối stdio MCP)
 
-Cài vào `~/.local/bin` và launcher desktop (chỉ chạy khi bạn muốn):
+Cài bản build cá nhân vào `~/.local/bin` và menu ứng dụng (tách riêng khỏi `scripts/build-linux.sh` để không conflict khi sync `upstream`):
 ```bash
-./scripts/build-linux.sh --install
+./scripts/install-local.sh              # Build release và cài
+./scripts/install-local.sh --skip-build # Cài ngay binary đã build sẵn
+./scripts/install-local.sh --dev        # Build & cài bản debug
 ```
 
-## 3. Đồng bộ với repo gốc (`upstream`)
+> Lưu ý: nếu máy có cài gói hệ thống `/usr/bin/mochy` (`pacman`), `~/.local/bin/mochy` sẽ được ưu tiên hơn trong `PATH`. Có thể gỡ gói cũ tùy chọn bằng `sudo pacman -R mochy`.
 
-Repo gốc: `https://github.com/ryukeicii/Mochy-Desktop.git` (fork của bạn là `origin`: `kan-ckm/Mochy-Desktop`).
+## 3. Quy trình nhánh & đồng bộ với repo gốc (`upstream`)
+
+- Nhánh `main`: giữ nền tảng sạch (trỏ fork `kan-ckm/Mochy-Desktop`, docs, `AGENTS.md`) để dễ merge từ `upstream`.
+- Nhánh `dev`: nhánh chính để phát triển các tùy biến cá nhân.
+
+Repo gốc: `https://github.com/ryukeicii/Mochy-Desktop.git` (remote `upstream` đã cấu hình).
 
 ```bash
-# Thêm remote upstream (chỉ cần chạy 1 lần)
-git remote add upstream https://github.com/ryukeicii/Mochy-Desktop.git
-
-# Kéo cập nhật mới
+# Kéo cập nhật mới về main rồi rebase/merge sang dev
+git checkout main
 git fetch upstream
 git merge upstream/main
+git checkout dev
+git merge main
 ```
 
 Sau mỗi lần merge từ `upstream`, **kiểm tra lại 2 file đã trỏ về fork** để tránh bị ghi đè:

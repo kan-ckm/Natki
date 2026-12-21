@@ -16,16 +16,22 @@ Quy ước trạng thái: `[x]` Đã xong · `[~]` Đang làm · `[ ]` Chưa là
 - [x] Cài Rust toolchain (user-space via `rustup`, `rustc 1.100.1` / `cargo 1.100.1`) và build bản release local (`mochy-native` 78M, `mochy-mcp` 681K)
 - [x] Chạy kiểm thử unit tests (`core` và `native --lib` đều pass 0 failed)
 - [x] Xây dựng đồ thị Graphify (`graphify-out/graph.json`, `GRAPH_REPORT.md`, `graph.html` — 5,515 nodes, 15,769 edges, 214 communities)
+- [x] Giữ auto-update kiểm tra từ repo fork `kan-ckm/Mochy-Desktop`
+- [x] Thêm `upstream` remote (`https://github.com/ryukeicii/Mochy-Desktop.git`) để kéo bản vá từ gốc
+- [x] Tạo script build & cài local `scripts/install-local.sh`
+- [x] Commit nền tảng lên `main` và tách nhánh `dev` để phát triển
+- [x] Viết tài liệu thiết kế Native Theme ([NATIVE_THEME_PLAN.md](./NATIVE_THEME_PLAN.md)) cho Tomato dotfiles
 
-## 2. Backlog tùy biến cá nhân (bổ sung theo ý bạn)
+## 2. Đang lên kế hoạch / Backlog ưu tiên
 
-- [ ] Thêm `upstream` remote (`git remote add upstream https://github.com/ryukeicii/Mochy-Desktop.git`) nếu muốn kéo bản vá từ gốc
-- [ ] Quyết định tắt hẳn tự kiểm tra update hay giữ kiểm tra từ fork `kan-ckm/Mochy-Desktop`
-- [ ] Quyết định có tách `MOCHY_DATA_DIR` / tên thư mục dữ liệu để chạy song song với Mochy gốc không
-- [ ] Cài vào menu ứng dụng bằng `./scripts/build-linux.sh --install` (nếu muốn)
-- [ ] Tùy biến giao diện / theme / phím tắt (`native/src/theme.rs`, `native/src/shell/`)
-- [ ] Bổ sung dịch tiếng Việt (`native/src/i18n.rs`)
-- [ ] Thiết lập key build (`LASTFM_API_KEY`, `LASTFM_SECRET`, `DISCORD_CLIENT_ID`) nếu cần
+- [ ] Chạy `./scripts/install-local.sh --skip-build` để cài bản release hiện tại vào `~/.local/bin/mochy`
+- [ ] Duyệt & triển khai **Native Theme (Tomato Dotfiles)** theo [NATIVE_THEME_PLAN.md](./NATIVE_THEME_PLAN.md) (runtime palette → loader `colors.json` → toggle Settings → hot-reload)
+- [ ] Thiết lập key Last.fm / Discord (`~/.mochy-keys.env` hoặc Settings) — *để sau, ưu tiên thấp*
+
+## 2b. Đã chốt không làm / tạm hoãn
+
+- Không tách thư mục dữ liệu (`MOCHY_DATA_DIR`) — dùng fork này làm bản chính trên `~/.local/share/Mochy`
+- Tạm chưa làm bản dịch tiếng Việt (`native/src/i18n.rs`)
 
 ## 3. Checklist trước khi hoàn tất mỗi thay đổi (DoD)
 
