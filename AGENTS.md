@@ -2,7 +2,15 @@
 
 Repo này là bản fork cá nhân `kan-ckm/Mochy-Desktop` (Rust GPU-native music player: `core/` + `native/`). Luôn tuân thủ các quy tắc dưới đây để làm việc chính xác, an toàn và tiết kiệm token.
 
-## 1. Graphify-First & Tiết kiệm token
+## 1. Trải nghiệm người dùng là ưu tiên hàng đầu (UX-First)
+
+- **Phản hồi tức thì & không giật lag:** mọi thao tác (play/pause, seek, chuyển bài, mở sheet/settings, cuộn) phải phản hồi ngay trên UI; tuyệt đối không làm đơ giao diện hay gián đoạn nhạc đang phát.
+- **Trạng thái rõ ràng, không gây khó hiểu:** mọi chế độ/nút bấm phải thể hiện trực quan trạng thái đang bật (ví dụ `RepeatMode` dùng đúng icon `repeatOne` khi lặp 1 bài, toast/thông báo lỗi ngắn gọn, dễ hiểu thay vì im lặng hoặc báo mã lỗi kỹ thuật thô).
+- **Không nháy hình / lỗi thị giác:** tránh flash ô trống, mất focus bất ngờ, nhảy layout hoặc lệch thẩm mỹ kính mờ tối giản của app.
+- **Tôn trọng ngữ cảnh đang nghe:** không tự ý dừng nhạc, xóa hàng đợi hay ghi đè cài đặt/dữ liệu của người dùng nếu không được yêu cầu rõ; luôn có fallback mượt mà khi mạng chậm, file thiếu hoặc dịch vụ ngoài lỗi.
+- **Ưu tiên độ mượt cảm nhận thực tế:** mọi quyết định kỹ thuật (hiệu ứng, cache, prefetch, layout) đều phải phục vụ trải nghiệm nghe nhạc thoải mái nhất — đơn giản, tự nhiên, không phô trương.
+
+## 2. Graphify-First & Tiết kiệm token
 
 - **Trước khi grep diện rộng hoặc đọc nhiều file `.rs`**, hãy kiểm tra `graphify-out/GRAPH_REPORT.md` hoặc chạy:
   - `graphify query "<câu hỏi>" --budget 1500`
@@ -12,13 +20,13 @@ Repo này là bản fork cá nhân `kan-ckm/Mochy-Desktop` (Rust GPU-native musi
 - **Không đọc `docs/archive/`** trừ khi người dùng yêu cầu rõ việc tra cứu tài liệu cũ/lịch sử.
 - Không đọc `native/assets/` hoặc các file `*.lock` nếu không liên quan trực tiếp đến tác vụ.
 
-## 2. Quản lý Docs & Checklist
+## 3. Quản lý Docs & Checklist
 
 - Với thay đổi không tầm thường, đọc [docs/README.md](./docs/README.md) và [docs/CHECKLIST.md](./docs/CHECKLIST.md) trước khi sửa.
 - Cập nhật [docs/CHECKLIST.md](./docs/CHECKLIST.md) ngay khi hoàn thành, bắt đầu, hoặc phát sinh đầu việc được theo dõi.
 - Khi một tài liệu/kế hoạch trở nên lỗi thời, chuyển nó sang `docs/archive/YYYY-MM-DD-<ten-ngan>.md` (kèm dòng ghi chú lý do lưu trữ ở đầu file) thay vì để song song hai phiên bản mâu thuẫn trong `docs/`.
 
-## 3. Ranh giới Fork & Tương thích
+## 4. Ranh giới Fork & Tương thích
 
 - Giữ nguyên trỏ fork (không revert về `ryukeicii/Mochy-Desktop`):
   - `core/src/updater.rs`: `pub const REPO: &str = "kan-ckm/Mochy-Desktop";`
@@ -27,7 +35,7 @@ Repo này là bản fork cá nhân `kan-ckm/Mochy-Desktop` (Rust GPU-native musi
 - Không sửa định danh tương thích Mochy Link / cloud backup (`_mochylink._tcp.local.`, `_mochytv._tcp.local.`, `Mochy%20Backups/`, `mochy-seal-v1`) trừ khi người dùng yêu cầu rõ.
 - **Không bao giờ commit secrets**: `LASTFM_API_KEY`, `LASTFM_SECRET`, `DISCORD_CLIENT_ID`, `.env`, keystore Android/chứng chỉ ký.
 
-## 4. Kỷ luật kỹ thuật & Cổng kiểm chứng
+## 5. Kỷ luật kỹ thuật & Cổng kiểm chứng
 
 - Ưu tiên thay đổi nhỏ nhất, bám sát quy ước code hiện có (comment giải thích *tại sao*, không lặp lại *cái gì*).
 - Không tự ý thêm crate mới hoặc lớp trừu tượng nặng nếu không thật sự cần.
@@ -36,7 +44,7 @@ Repo này là bản fork cá nhân `kan-ckm/Mochy-Desktop` (Rust GPU-native musi
   - `cargo test --manifest-path core/Cargo.toml` (và `cargo test --manifest-path native/Cargo.toml --lib` khi chạm vào `native/`)
 - Sau thay đổi cấu trúc (thêm/xóa/đổi tên module, struct, hàm chính), chạy `graphify update .` để cập nhật đồ thị AST mà không tốn token LLM.
 
-## 5. Quy chuẩn Hiệu ứng, Chuyển động & Shader (Motion & Visual Effects)
+## 6. Quy chuẩn Hiệu ứng, Chuyển động & Shader (Motion & Visual Effects)
 
 Bám sát ngôn ngữ chuyển động và kính mờ hiện có để hiệu ứng mới khớp với toàn app:
 
@@ -62,7 +70,27 @@ Bám sát ngôn ngữ chuyển động và kính mờ hiện có để hiệu �
   - Sau mọi thay đổi shader, bắt buộc chạy test xác thực downlevel:
     `source "$HOME/.cargo/env" && cargo test --manifest-path native/Cargo.toml --lib all_builtin_wgsl_and_agsl_shaders_validate_with_downlevel_capabilities`
 
-## 6. Ranh giới an toàn
+## 7. Quy chuẩn Hiệu suất (Performance Rules)
+
+Mọi thay đổi mới phải giữ ứng dụng nhẹ, mượt và không đốt CPU/GPU khi rảnh:
+
+- **Audio & Real-time Thread (`native/src/audio/`)**:
+  - Callback `cpal` (`output.rs`) tuyệt đối **không** cấp phát heap, không lock `Mutex`, không I/O và không `sleep`.
+  - Thread `decode.rs` phải ngủ trên `commands.recv()` khi rảnh hoặc khi chờ ở cuối bài (`finished && ready.is_empty()`, 0% CPU); không được busy-spin.
+  - Tái sử dụng scratch buffer (`scratch`, `resample_in`, `resample_out`) thay vì cấp phát `Vec` mới theo từng chunk âm thanh.
+  - Lặp bài (`RepeatMode::One`) và seek sau EOF phải phát lại tại chỗ từ `StreamBuffer` trong RAM, không tải lại từ mạng.
+- **Render Loop & GPU (`native/src/lib.rs`, `gfx/`, `ui/`, `shell/`)**:
+  - Giữ trạng thái nghỉ `0 FPS`: chỉ gọi `ui.keep_moving()` khi chuyển động thực sự đang chạy và dừng ngay khi `settled`.
+  - Không thực hiện I/O mạng/đĩa/SQLite hay giải mã ảnh/video đồng bộ trong `frame()`; đẩy sang `backend.rs` hoặc worker thread.
+  - Tái sử dụng buffer/atlas (`FrameSlot`, texture pool, `Images` cache), tránh `clone()` dữ liệu lớn mỗi frame; tôn trọng `CAPPED_FRAME` (30 FPS) và `UNFOCUSED_RESTRICT_AFTER`.
+- **Mạng, Bộ nhớ & Prefetch (`core/src/`, `shell/playback.rs`)**:
+  - Tránh gọi API thừa: không `prefetch_next` khi lặp 1 bài, không gọi radio `keep_queue_full()` khi đang bật `RepeatMode::All`/`One`.
+  - Ưu tiên zero-copy (`youtube/json.rs`) và giải phóng tài nguyên khi vào nền (`trim_background()`, `stop_and_take_textures()`).
+- **Đo kiểm đúng cách**:
+  - Ưu tiên giải pháp đơn giản, không thêm crate nặng nếu không thật sự cần.
+  - Đánh giá độ mượt/hiệu năng trên bản `--release` và viết unit test cho các luồng nóng (decoder, replay/seek, state transitions).
+
+## 8. Ranh giới an toàn
 
 - **Không** xóa hoặc sửa dữ liệu runtime người dùng (`~/.local/share/Mochy`), **không** `git push --force` lên `main`, và **không** cài/ghi file hệ thống ngoài repo (`sudo`, `/usr`, `~/.local/bin`, `.desktop`) nếu người dùng chưa xác nhận rõ.
 - Không tự ý báo "đã build/test pass" khi chưa chạy thật; nếu bị chặn hoặc có lỗi, báo nguyên trạng.

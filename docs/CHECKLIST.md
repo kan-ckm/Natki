@@ -28,6 +28,10 @@ Quy ước trạng thái: `[x]` Đã xong · `[~]` Đang làm · `[ ]` Chưa là
 - [ ] Duyệt & triển khai **Native Theme (Tomato Dotfiles)** theo [NATIVE_THEME_PLAN.md](./NATIVE_THEME_PLAN.md) (runtime palette → loader `colors.json` → toggle Settings → hot-reload)
 - [ ] Thiết lập key Last.fm / Discord (`~/.mochy-keys.env` hoặc Settings) — *để sau, ưu tiên thấp*
 
+- [x] Sửa lỗi lặp lại bài (giữ `current` ở EOF + `finished` guard trong `decode.rs`, tránh race khi `flush()`), nâng cấp `RepeatMode` 3 trạng thái (`Off` → `All` → `One`, dùng icon `repeatOne` có sẵn), tái sử dụng buffer resample và tắt radio autoplay thừa khi đang bật lặp
+- [x] Bổ sung quy chuẩn hiệu suất (Audio/GPU/Prefetch/Bench) vào `AGENTS.md`
+- [x] Đặt nguyên tắc **Trải nghiệm người dùng là ưu tiên hàng đầu (UX-First)** lên mục 1 trong `AGENTS.md`
+
 ## 2b. Đã chốt không làm / tạm hoãn
 
 - Không tách thư mục dữ liệu (`MOCHY_DATA_DIR`) — dùng fork này làm bản chính trên `~/.local/share/Mochy`
