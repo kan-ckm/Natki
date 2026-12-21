@@ -1,4 +1,4 @@
-# builds release packages for windows, macos, linux, android and ios and attaches them to a tag or draft release
+# builds release packages for windows x64 and popular linux distros (.tar.gz, .deb, .rpm, .pkg.tar.zst) and attaches them to a GitHub release
 
 name: Release
 
@@ -15,8 +15,12 @@ on:
       platforms:
         description: "What to build (a v tag always builds everything)"
         type: choice
-        options: [ all, macos-x86_64 ]
+        options: [ all, linux, windows ]
         default: all
+      publish_release:
+        description: "Publish a non-draft GitHub release for v<version>"
+        type: boolean
+        default: false
       draft_release:
         description: "Upload artifacts to a draft GitHub release for v<version>"
         type: boolean
@@ -27,7 +31,7 @@ permissions:
 
 jobs:
   windows:
-    if: inputs.platforms != 'macos-x86_64'
+    if: github.ref_type == 'tag' || inputs.platforms != 'linux'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -36,9 +40,6 @@ jobs:
           - target: x86_64-pc-windows-msvc
             word: x64
             short: win64
-          - target: i686-pc-windows-msvc
-            word: x86
-            short: win32
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -79,7 +80,7 @@ jobs:
           DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
         run: cargo build --release --target ${{ matrix.target }}
 
-      # the zip is what the in-app updater looks for (windows-x64 or windows-x86), and the bare exe is for people downloading by hand
+      # the zip is what the in-app updater looks for (windows-x64), and the bare exe is for people downloading by hand
       - name: Package Windows zip and exe
         shell: pwsh
         run: |
@@ -98,92 +99,8 @@ jobs:
             dist/Mochy-*-${{ matrix.short }}.exe
           if-no-files-found: error
 
-  macos:
-    runs-on: macos-latest
-    env:
-      # a hand run can ask for the intel mac build alone, which skips arm64 and universal
-      INTEL_ONLY: ${{ inputs.platforms == 'macos-x86_64' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native
-
-      - name: Resolve release version
-        shell: bash
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [ "$REF_TYPE" = "tag" ]; then
-            raw="$REF_NAME"
-          elif [ -n "$INPUT_VERSION" ]; then
-            raw="$INPUT_VERSION"
-          else
-            raw="0.1.0-dev"
-          fi
-          echo "VERSION=${raw#v}" >> "$GITHUB_ENV"
-
-      - name: Build Apple Silicon and Intel binaries
-        working-directory: native
-        env:
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
-          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
-        run: |
-          cargo build --release --target x86_64-apple-darwin
-          if [ "$INTEL_ONLY" != "true" ]; then
-            cargo build --release --target aarch64-apple-darwin
-          fi
-
-      - name: Package macOS zips and dmgs
-        shell: bash
-        run: |
-          chmod +x scripts/package-macos.sh
-          ./scripts/package-macos.sh native/target/x86_64-apple-darwin/release/mochy-native "$VERSION" dist x86_64
-          suffixes="x86_64"
-
-          if [ "$INTEL_ONLY" != "true" ]; then
-            mkdir -p dist/universal
-            lipo -create \
-              native/target/aarch64-apple-darwin/release/mochy-native \
-              native/target/x86_64-apple-darwin/release/mochy-native \
-              -output dist/universal/mochy-native
-            ./scripts/package-macos.sh native/target/aarch64-apple-darwin/release/mochy-native "$VERSION" dist arm64
-            ./scripts/package-macos.sh dist/universal/mochy-native "$VERSION" dist universal
-            suffixes="arm64 x86_64 universal"
-          fi
-
-          # omit the macos- prefix on dmgs so the in-app updater always picks the zip archives
-          chmod +x scripts/make-dmg.sh
-          for suffix in $suffixes; do
-            ./scripts/make-dmg.sh "dist/Mochy-${VERSION}-macos-${suffix}.zip" "dist/Mochy-${VERSION}-${suffix}.dmg"
-          done
-
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          path: |
-            dist/Mochy-*-macos-arm64.zip
-            dist/Mochy-*-arm64.dmg
-            dist/Mochy-*-macos-x86_64.zip
-            dist/Mochy-*-x86_64.dmg
-            dist/Mochy-*-macos-universal.zip
-            dist/Mochy-*-universal.dmg
-          if-no-files-found: error
-
   linux-x64:
-    if: inputs.platforms != 'macos-x86_64'
+    if: github.ref_type == 'tag' || inputs.platforms != 'windows'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -357,132 +274,13 @@ jobs:
           test -f /usr/share/pixmaps/mochy.png
           if ldd /usr/bin/mochy 2>&1 | grep 'not found'; then exit 1; fi
 
-  # the same app as an arm64 apk named Mochy Native, which installs beside the kotlin Mochy Music instead of over it
-  android:
-    if: inputs.platforms != 'macos-x86_64'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native
-          key: aarch64-linux-android
-
-      - name: Resolve release version
-        shell: bash
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [ "$REF_TYPE" = "tag" ]; then
-            raw="$REF_NAME"
-          elif [ -n "$INPUT_VERSION" ]; then
-            raw="$INPUT_VERSION"
-          else
-            raw="0.1.0-dev"
-          fi
-          echo "MOCHY_VERSION=${raw#v}" >> "$GITHUB_ENV"
-
-      # the runner's sdk already has the ndk and build tools, the script links against android 34 and shrinks the icon with imagemagick
-      - name: Install the Android platform and ImageMagick
-        shell: bash
-        run: |
-          if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34"
-          fi
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends imagemagick
-
-      # the signing key comes from a secret so every apk installs over the one before, without it the build signs with a throwaway key
-      - name: Restore the signing key
-        shell: bash
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/mochy-native.keystore"
-            echo "MOCHY_ANDROID_KEYSTORE=$RUNNER_TEMP/mochy-native.keystore" >> "$GITHUB_ENV"
-          else
-            echo "::warning::There's no ANDROID_KEYSTORE_BASE64 secret, so this APK is signed with a throwaway key and won't install over an earlier one."
-          fi
-
-      - name: Build the APK
-        shell: bash
-        env:
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
-          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
-        run: bash scripts/build-android.sh --release
-
-      - name: Upload the APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: android
-          path: dist/Mochy-Native-*-arm64.apk
-          if-no-files-found: error
-
-  # the same rust app as an unsigned arm64 ipa for sideloading on iphone (AltStore / Sideloadly / TrollStore)
-  ios:
-    if: inputs.platforms != 'macos-x86_64'
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native
-          key: aarch64-apple-ios
-
-      - name: Resolve release version
-        shell: bash
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [ "$REF_TYPE" = "tag" ]; then
-            raw="$REF_NAME"
-          elif [ -n "$INPUT_VERSION" ]; then
-            raw="$INPUT_VERSION"
-          else
-            raw="0.1.0-dev"
-          fi
-          echo "MOCHY_VERSION=${raw#v}" >> "$GITHUB_ENV"
-
-      - name: Build the IPA
-        shell: bash
-        env:
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
-          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
-        run: bash scripts/build-ios.sh --release
-
-      - name: Upload the IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios
-          path: dist/Mochy-*-ios.ipa
-          if-no-files-found: error
-
   release:
-    needs: [windows, macos, linux-x64, linux-packages-check, android, ios]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.draft_release && inputs.version != '')
+    needs: [windows, linux-x64, linux-packages, linux-packages-check]
+    if: >-
+      always()
+      && !contains(needs.*.result, 'failure')
+      && !contains(needs.*.result, 'cancelled')
+      && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.version != '' && (inputs.publish_release || inputs.draft_release)))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -493,23 +291,32 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Publish GitHub release
+      - name: Publish GitHub release (tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*
           generate_release_notes: true
 
-      - name: Upload to draft GitHub release
-        if: github.event_name == 'workflow_dispatch' && inputs.draft_release
+      - name: Publish or draft GitHub release (manual)
+        if: github.event_name == 'workflow_dispatch' && inputs.version != '' && (inputs.publish_release || inputs.draft_release)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ inputs.version }}
           VERSION: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish_release }}
         run: |
           if gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --target "${{ github.sha }}"
+            if [ "$PUBLISH" = "true" ]; then
+              gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false --target "${{ github.sha }}"
+            else
+              gh release edit "$TAG" --repo "${{ github.repository }}" --target "${{ github.sha }}"
+            fi
             gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" --draft --target "${{ github.sha }}" --title "Mochy $VERSION" --generate-notes
+            extra=""
+            if [ "$PUBLISH" != "true" ]; then
+              extra="--draft"
+            fi
+            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" $extra --target "${{ github.sha }}" --title "Mochy $VERSION" --generate-notes
           fi

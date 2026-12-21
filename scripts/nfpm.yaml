@@ -9,7 +9,7 @@ priority: optional
 maintainer: realidkroo <123474119+realidkroo@users.noreply.github.com>
 description: Mochy Music for your computer, a music player drawn natively on the GPU.
 vendor: Mochy
-homepage: https://github.com/ryukeicii/Mochy-Desktop
+homepage: https://github.com/kan-ckm/Mochy-Desktop
 license: GPL-3.0
 
 # the workflow unpacks the linux tarball into build/linux first, so every package carries the very same program
