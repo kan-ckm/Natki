@@ -288,6 +288,8 @@ impl Player {
         if let Some(stalled) = &mut self.stalled {
             stalled.at = seconds;
         }
+        // clear decoded_all before ended so the output callback cannot re-latch ended before the decoder processes seek
+        self.shared.decoded_all.store(false, Ordering::Release);
         self.shared.ended.store(false, Ordering::Release);
         self.send(Command::Seek(seconds));
     }

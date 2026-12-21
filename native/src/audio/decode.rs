@@ -178,14 +178,14 @@ impl Decoder {
                 }
                 if let Some(track) = &mut self.current {
                     self.ready.clear();
-                    if !track.session.seek(seconds) {
-                        // reopen from the already-in-memory StreamBuffer if the container cannot seek back from eof
-                        if let Ok(mut fresh) = open(track.buffer.clone(), self.rate) {
-                            if seconds > 0.0 {
-                                let _ = fresh.seek(seconds);
-                            }
-                            track.session = fresh;
+                    if self.finished {
+                        // fragmented mp4/webm containers can stall or return empty when seeking backward from eof,
+                        // so reopen the demuxer/decoder from the in-memory StreamBuffer while reusing the resampler
+                        if track.session.reopen(track.buffer.clone()) && seconds > 0.0 {
+                            let _ = track.session.seek(seconds);
                         }
+                    } else if !track.session.seek(seconds) && track.session.reopen(track.buffer.clone()) && seconds > 0.0 {
+                        let _ = track.session.seek(seconds);
                     }
                     track.frames = (seconds * self.rate as f64) as u64;
                     self.finished = false;
@@ -379,7 +379,7 @@ fn codecs() -> &'static CodecRegistry {
     })
 }
 
-fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
+fn open_demuxer_and_decoder(buffer: Arc<StreamBuffer>) -> Result<(Box<dyn FormatReader>, Box<dyn AudioDecoder>, u32, super::DecodedMeta, u32), String> {
     let failed = buffer.clone();
     let source = MediaSourceStream::new(Box::new(Reader::new(buffer)), MediaSourceStreamOptions::default());
     let mut hint = Hint::new();
@@ -404,10 +404,18 @@ fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
         sample_rate: params.sample_rate,
         channels,
         bit_depth: params.bits_per_sample,
-        resampled_from: (in_rate != out_rate).then_some(in_rate),
-        resampled_to: (in_rate != out_rate).then_some(out_rate),
+        resampled_from: None,
+        resampled_to: None,
     };
-    let resampler = if in_rate == out_rate {
+    Ok((format, decoder, track_id, meta, in_rate))
+}
+
+fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
+    let (format, decoder, track_id, mut meta, in_rate) = open_demuxer_and_decoder(buffer)?;
+    let resampled = in_rate != out_rate;
+    meta.resampled_from = resampled.then_some(in_rate);
+    meta.resampled_to = resampled.then_some(out_rate);
+    let resampler = if !resampled {
         None
     } else {
         Some(Fft::<f32>::new(in_rate as usize, out_rate as usize, CHUNK, 2, FixedSync::Input).map_err(|_| "Couldn't match the speaker's sample rate.".to_string())?)
@@ -416,6 +424,21 @@ fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
 }
 
 impl Session {
+    fn reopen(&mut self, buffer: Arc<StreamBuffer>) -> bool {
+        let Ok((format, decoder, track_id, _, _)) = open_demuxer_and_decoder(buffer) else {
+            return false;
+        };
+        self.format = format;
+        self.decoder = decoder;
+        self.track = track_id;
+        self.skip = 0;
+        self.pending.clear();
+        if let Some(r) = &mut self.resampler {
+            r.reset();
+        }
+        true
+    }
+
     fn seek(&mut self, seconds: f64) -> bool {
         let Some(time) = Time::try_from_secs_f64(seconds.max(0.0)) else { return false };
         let ok = match self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) {
@@ -555,21 +578,22 @@ mod tests {
 
     #[test]
     fn seek_after_eof_replays_from_memory_buffer() {
-        let rate = 48_000;
-        let frames = 256u32;
+        let in_rate = 44_100;
+        let out_rate = 48_000;
+        let frames = 2048u32;
         let buf = StreamBuffer::new();
-        let wav = tiny_wav(frames, rate);
+        let wav = tiny_wav(frames, in_rate);
         buf.set_total(wav.len() as u64);
         buf.push(&wav);
         buf.finish(true);
 
         let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::channel();
-        let (prod, mut cons) = RingBuffer::<f32>::new(4096);
+        let (prod, mut cons) = RingBuffer::<f32>::new(16384);
         let shared_thread = shared.clone();
-        let handle = std::thread::spawn(move || run(rx, prod, shared_thread, rate, 2));
+        let handle = std::thread::spawn(move || run(rx, prod, shared_thread, out_rate, 2));
 
-        tx.send(Command::Load { buffer: buf, gain: 1.0, duration: frames as f64 / rate as f64 }).unwrap();
+        tx.send(Command::Load { buffer: buf, gain: 1.0, duration: frames as f64 / in_rate as f64 }).unwrap();
         let wait_flag = |flag: &dyn Fn() -> bool| {
             let start = std::time::Instant::now();
             while !flag() {
@@ -590,7 +614,7 @@ mod tests {
         let first_samples = drain_ring(&mut cons);
         assert!(first_samples > 0, "expected samples on first play");
 
-        // Simulate output callback marking flush complete and seeking back to 0 for repeat.
+        // Simulate output callback marking flush complete and seeking back to 0 twice for repeat-one.
         let flusher_shared = shared.clone();
         let flusher_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_flag = flusher_stop.clone();
@@ -603,12 +627,14 @@ mod tests {
             }
         });
 
-        shared.ended.store(true, Ordering::Release);
-        tx.send(Command::Seek(0.0)).unwrap();
-        wait_flag(&|| !shared.ended.load(Ordering::Acquire));
-        wait_flag(&|| shared.decoded_all.load(Ordering::Acquire));
-        let replay_samples = drain_ring(&mut cons);
-        assert!(replay_samples > 0, "expected samples after seeking back from eof");
+        for loop_idx in 1..=2 {
+            shared.ended.store(true, Ordering::Release);
+            tx.send(Command::Seek(0.0)).unwrap();
+            wait_flag(&|| !shared.ended.load(Ordering::Acquire));
+            wait_flag(&|| shared.decoded_all.load(Ordering::Acquire));
+            let replay_samples = drain_ring(&mut cons);
+            assert!(replay_samples > 0, "expected samples on replay #{loop_idx} after eof");
+        }
 
         flusher_stop.store(true, Ordering::Release);
         drop(tx);
