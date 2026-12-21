@@ -3,6 +3,7 @@
 mod alert;
 mod cover_fade;
 mod devices;
+mod download_bar;
 mod integrations;
 mod lyrics;
 mod lyrics_anim;
@@ -216,6 +217,12 @@ pub struct Shell {
     settings_loaded: bool,
     library_empty: Option<bool>,
     liked_ids: HashSet<String>,
+    pub(crate) offline_ids: HashSet<String>,
+    pub(crate) offline_broken: HashSet<String>,
+    pub(crate) offline_active: std::collections::HashMap<String, f32>,
+    pub(crate) offline_dir: String,
+    pub(crate) offline_clear_armed: bool,
+    pub(crate) download_bar: download_bar::DownloadBarState,
     mirror_pushed_at: f32,
     mirror_sig: u64,
     home: Home,
@@ -392,6 +399,12 @@ impl Shell {
             settings_loaded: false,
             library_empty: None,
             liked_ids: HashSet::new(),
+            offline_ids: HashSet::new(),
+            offline_broken: HashSet::new(),
+            offline_active: std::collections::HashMap::new(),
+            offline_dir: String::new(),
+            offline_clear_armed: false,
+            download_bar: download_bar::DownloadBarState::default(),
             mirror_pushed_at: -10.0,
             mirror_sig: 0,
             home: Home::new(),
@@ -774,6 +787,34 @@ impl Shell {
             Reply::Storage(stats) => self.storage = stats,
             Reply::Session(session) => self.restore_session(session),
             Reply::LocalTracks { tracks, scanning } => self.local.accept(tracks, scanning),
+            Reply::Offline(news) => match news {
+                crate::backend::OfflineNews::Snapshot(snap) => {
+                    use mochy_core::offline::OfflineStatus;
+                    self.offline_dir = snap.downloads_dir;
+                    self.offline_ids = snap.entries.iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song.id.clone()).collect();
+                    self.offline_broken = snap.entries.iter().filter(|e| e.status == OfflineStatus::Broken).map(|e| e.song.id.clone()).collect();
+                    for id in &self.offline_ids {
+                        self.offline_active.remove(id);
+                    }
+                    let songs: Vec<SongItem> = snap.entries.into_iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song).collect();
+                    self.library.set_offline_songs(songs);
+                }
+                crate::backend::OfflineNews::Queued { song_id, title, artist } => {
+                    self.offline_active.entry(song_id.clone()).or_insert(0.0);
+                    self.download_bar.on_queued(song_id, title, artist);
+                }
+                crate::backend::OfflineNews::Progress { song_id, fraction, downloaded_bytes, total_bytes } => {
+                    self.offline_active.insert(song_id.clone(), fraction);
+                    self.download_bar.on_progress(&song_id, fraction, downloaded_bytes, total_bytes);
+                }
+                crate::backend::OfflineNews::Finished { song_id, ok, message } => {
+                    self.offline_active.remove(&song_id);
+                    self.download_bar.on_finished(&song_id, ok);
+                    if let Some(msg) = message {
+                        self.toast(msg);
+                    }
+                }
+            },
             Reply::Outputs(list) => self.accept_outputs(list),
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             Reply::Toast(msg) => {
@@ -1049,7 +1090,7 @@ impl Shell {
     pub fn next_wakeup(&self, ui: &Ui, viewport_h: f32, time: f32) -> Option<Duration> {
         if self.restricted {
             // while unfocused with background restriction on, skip decorative animations and tick slowly only when playing
-            if self.playing() || self.sleep_timer.is_running() || self.toast.is_some() {
+            if self.playing() || self.sleep_timer.is_running() || self.toast.is_some() || self.download_bar.done_at.is_some() {
                 return Some(Duration::from_secs(1));
             }
             return None;
@@ -1119,6 +1160,15 @@ impl Shell {
             match shown {
                 Some(since) => {
                     let left = (6.05 - (time - *since)).max(0.0);
+                    push(Duration::from_secs_f32(left));
+                }
+                None => return Some(Duration::ZERO),
+            }
+        }
+        if let Some(shown) = self.download_bar.done_at {
+            match shown {
+                Some(since) => {
+                    let left = (3.55 - (time - since)).max(0.0);
                     push(Duration::from_secs_f32(left));
                 }
                 None => return Some(Duration::ZERO),
@@ -1372,6 +1422,14 @@ impl Shell {
             if full > 0.001 {
                 let from = self.pill_rect.unwrap_or(bottom_bar_rect);
                 player::draw(self, ui, scene, text, m.width, m.height, full, from, time);
+            }
+            if !self.full_open && !self.onboarding.active() {
+                let dl_bounds = if m.phone {
+                    Rect::new(main.x, main.y, main.w, (phone::foot_top(self, &m) - main.y).max(0.0))
+                } else {
+                    main
+                };
+                download_bar::draw(self, ui, scene, text, dl_bounds, time);
             }
             sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());
             playlist_form::draw(self, ui, scene, text, m.width, m.height, scene.scale());
@@ -1879,13 +1937,20 @@ impl Shell {
             }
             Tab::Library => {
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let (view, action) = self.library.view(ui, &mut covers, &frame);
+                let (view, action) = self.library.view(ui, &mut covers, &frame, &self.offline_ids, &self.offline_active);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
                 match action {
                     LibraryAction::Play(songs, i) => self.play_list(songs, i),
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
+                    LibraryAction::DownloadAllLibrary => {
+                        self.backend.download_all_library(settings_prefs::high_quality_stream(&self.settings));
+                    }
+                    LibraryAction::DownloadSongs(songs) => {
+                        self.backend.download_batch(songs, settings_prefs::high_quality_stream(&self.settings));
+                    }
+                    LibraryAction::CancelDownloads => self.backend.cancel_all_downloads(),
                     other => {
                         if let Some(opened) = self.library.handle(other, &self.backend) {
                             self.open(opened, clicked_rect);
@@ -1995,7 +2060,7 @@ impl Shell {
         let action = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
             page.backdrop(scene, &mut covers, main, theme);
-            let (view, action) = page.view(ui, &mut covers, &frame, main, playing_id.as_deref(), sounding, &drag);
+            let (view, action) = page.view(ui, &mut covers, &frame, main, playing_id.as_deref(), sounding, &drag, &self.offline_ids, &self.offline_broken, &self.offline_active);
             ui.render(scene, text, view, main);
             action
         };
@@ -2019,6 +2084,17 @@ impl Shell {
             Action::Shuffle => {
                 self.play_list(songs, 0);
                 self.set_shuffle(true);
+            }
+            Action::DownloadAll => {
+                let hq = settings_prefs::high_quality_stream(&self.settings);
+                self.backend.download_batch(songs, hq);
+            }
+            Action::CancelDownloads => {
+                for song in &songs {
+                    if self.offline_active.contains_key(&song.id) {
+                        self.backend.cancel_download(song.id.clone());
+                    }
+                }
             }
             Action::Menu(i, at_pointer) => {
                 if let Some(song) = songs.get(i).cloned() {

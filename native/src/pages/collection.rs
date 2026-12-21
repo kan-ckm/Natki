@@ -8,12 +8,14 @@ use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, PILL_ACTIVE, S
 use crate::transport::play_glyph;
 use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Reorder, Ui};
 use crate::widgets::{bounce, hover};
+use std::collections::{HashMap, HashSet};
 
 // unified 48px track table row (40px thumb + 4px vertical padding each side) with 2px gap => stride 50
 const THUMB: f32 = 40.0;
 const ROW_PAD: f32 = 4.0;
 const NAME_GAP: f32 = 10.0;
 const INDEX_W: f32 = 26.0;
+const OFFLINE_W: f32 = 22.0;
 const TIME_W: f32 = 52.0;
 const MORE_W: f32 = 28.0;
 const GRIP_W: f32 = 28.0;
@@ -34,6 +36,8 @@ pub enum Action {
     None,
     Play(usize),
     Shuffle,
+    DownloadAll,
+    CancelDownloads,
     Back,
     Retry,
     // a song's menu, from its ••• (anchored there) or a right click (at the pointer)
@@ -92,7 +96,19 @@ impl CollectionPage {
 
     // playing is the song playing now, if any, so its row and the play pill can show it
     #[allow(clippy::too_many_arguments)]
-    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, playing: Option<&str>, sounding: bool, drag: &Reorder) -> (El<'a>, Action) {
+    pub fn view<'a>(
+        &'a self,
+        ui: &mut Ui,
+        covers: &mut Covers<'_>,
+        frame: &Frame,
+        area: Rect,
+        playing: Option<&str>,
+        sounding: bool,
+        drag: &Reorder,
+        offline_ids: &HashSet<String>,
+        offline_broken: &HashSet<String>,
+        offline_active: &HashMap<String, f32>,
+    ) -> (El<'a>, Action) {
         let mut action = Action::None;
         if ui.clicked(id("collection-back")) {
             action = Action::Back;
@@ -105,6 +121,18 @@ impl CollectionPage {
         }
         if ui.clicked(id("collection-retry")) {
             action = Action::Retry;
+        }
+        let songs = self.songs();
+        let downloadable_count = songs.iter().filter(|s| s.source.is_none()).count();
+        let done_count = songs.iter().filter(|s| offline_ids.contains(&s.id)).count();
+        let active_count = songs.iter().filter(|s| offline_active.contains_key(&s.id)).count();
+        let all_downloaded = downloadable_count > 0 && done_count >= downloadable_count;
+        if ui.clicked(id("collection-download")) && downloadable_count > 0 {
+            if active_count > 0 {
+                action = Action::CancelDownloads;
+            } else if !all_downloaded {
+                action = Action::DownloadAll;
+            }
         }
         let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
         let cover_size = if usable < 560.0 { 116.0 } else { 172.0 };
@@ -169,6 +197,29 @@ impl CollectionPage {
             .child(icon("shuffle", 14.0, TEXT))
             .child(text("Shuffle", bold(13.0, TEXT)));
 
+        let dl_id = id("collection-download");
+        let dl_lit = hover(ui, dl_id);
+        let dl_press = bounce(ui, dl_id, 1.0, 0.94);
+        let (dl_icon, dl_label) = if active_count > 0 {
+            ("close", format!("Downloading ({done_count}/{downloadable_count})"))
+        } else if all_downloaded {
+            ("check", "Downloaded".to_string())
+        } else {
+            ("download", "Download".to_string())
+        };
+        let dl_btn = row()
+            .id(dl_id)
+            .h(PILL_H)
+            .px(14.0)
+            .gap(6.0)
+            .radius(PILL_H * 0.5)
+            .align_center()
+            .bg(if all_downloaded { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, dl_lit) })
+            .stroke(1.0, BORDER_SUBTLE)
+            .scale(dl_press)
+            .child(icon(dl_icon, 13.0, if all_downloaded || active_count > 0 { ACCENT } else { TEXT }))
+            .child(text(dl_label, bold(13.0, TEXT)));
+
         let cover_img = self.cover().and_then(|u| covers.get(u, cover_size, cover_size));
         let cover_box = match cover_img {
             Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(12.0).stroke(1.0, BORDER_SUBTLE),
@@ -189,7 +240,7 @@ impl CollectionPage {
             .child(text(eyebrow, font(12.0, TEXT_SECONDARY)))
             .child(text_raw(title, bold(28.0, TEXT).line_height(1.1).lines(2)))
             .child_if(!subtitle.is_empty(), || text_raw(subtitle, font(13.0, TEXT_SECONDARY).lines(1)))
-            .child(row().gap(8.0).align_center().margin(6.0, 0.0, 0.0, 0.0).child(play).child(shuffle));
+            .child(row().gap(8.0).align_center().margin(6.0, 0.0, 0.0, 0.0).child(play).child(shuffle).child_if(downloadable_count > 0, || dl_btn));
 
         let hero_block_h = 32.0 + 16.0 + cover_size + 16.0;
         let hero_block = col()
@@ -200,7 +251,7 @@ impl CollectionPage {
             .child(row().w_full().h(cover_size).gap(20.0).align_center().child(cover_box).child(meta_col));
 
         let head_h = frame.top + hero_block_h + 2.0 + 30.0 + 2.0;
-        let view = self.rows(ui, covers, frame, hero_block, head_h, area.h, show_album, album_w, playing, drag, &mut action);
+        let view = self.rows(ui, covers, frame, hero_block, head_h, area.h, show_album, album_w, playing, drag, offline_ids, offline_broken, offline_active, &mut action);
         (view, action)
     }
 
@@ -217,6 +268,9 @@ impl CollectionPage {
         album_w: f32,
         playing: Option<&str>,
         drag: &Reorder,
+        offline_ids: &HashSet<String>,
+        offline_broken: &HashSet<String>,
+        offline_active: &HashMap<String, f32>,
         action: &mut Action,
     ) -> El<'a> {
         let list_id = id("collection-rows");
@@ -311,6 +365,21 @@ impl CollectionPage {
                                 .child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))),
                         )
                         .child_if(show_album, || text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).w(album_w).no_shrink())
+                        .child(
+                            row()
+                                .w(OFFLINE_W)
+                                .no_shrink()
+                                .justify_center()
+                                .child_opt(if offline_active.contains_key(&song.id) {
+                                    Some(icon("download", 12.0, ACCENT))
+                                } else if offline_broken.contains(&song.id) {
+                                    Some(icon("info", 12.0, Color::hex(0xff8a80)))
+                                } else if offline_ids.contains(&song.id) {
+                                    Some(icon("check", 12.0, ACCENT))
+                                } else {
+                                    None
+                                }),
+                        )
                         .child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, TEXT_TERTIARY).lines(1)).w(TIME_W).no_shrink())
                         .child(more_button);
                     if self.editable {
@@ -347,6 +416,7 @@ fn header<'a>(show_album: bool, album_w: f32, editable: bool) -> El<'a> {
         .child(div().w(THUMB).no_shrink())
         .child(row().grow(1.0).min_w(0.0).child(label("Title")))
         .child_if(show_album, || row().w(album_w).no_shrink().child(label("Album")))
+        .child(div().w(OFFLINE_W).no_shrink())
         .child(row().w(TIME_W).no_shrink().child(label("Time")))
         .child(div().w(MORE_W).no_shrink())
         .child_if(editable, || div().w(GRIP_W).no_shrink())

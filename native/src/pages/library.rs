@@ -10,6 +10,7 @@ use crate::ui::{col, div, icon, id, id_at, row, sub, text, text_raw, Curve, El, 
 use crate::widgets::{bounce, filter_capsule, hover};
 use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
 use mochy_core::youtube::models::{PlaylistItem, SongItem, YTItem};
+use std::collections::{HashMap, HashSet};
 
 // compact bento tile measurements
 const TILE_W: f32 = 152.0;
@@ -56,16 +57,20 @@ pub enum LibraryAction {
     Menu(YTItem),
     // the new playlist tile, which opens the playlist sheet
     NewPlaylist,
+    DownloadAllLibrary,
+    DownloadSongs(Vec<SongItem>),
+    CancelDownloads,
     TogglePin(String),
     Delete(String),
 }
 
-// the chips along the top, the phone's library tabs
-pub const FILTERS: [&str; 5] = ["All", "Playlists", "Liked", "History", "From devices"];
+// the chips along the top, keeping "Liked" at index 2 for the rail shortcut
+pub const FILTERS: [&str; 6] = ["All", "Playlists", "Liked", "Downloaded", "History", "From devices"];
 
 #[derive(Default)]
 pub struct LibraryPage {
     snapshot: Option<LibrarySnapshot>,
+    offline_songs: Vec<SongItem>,
     // parsed once whenever a snapshot lands so every frame borrows from self with no allocation
     choices: Vec<Option<CoverChoice>>,
     device_choices: Vec<Option<CoverChoice>>,
@@ -90,6 +95,10 @@ impl LibraryPage {
             }
         }
         self.snapshot = Some(snapshot);
+    }
+
+    pub fn set_offline_songs(&mut self, songs: Vec<SongItem>) {
+        self.offline_songs = songs;
     }
 
     pub fn snapshot(&self) -> Option<&LibrarySnapshot> {
@@ -151,11 +160,23 @@ impl LibraryPage {
             }
             // playing and the song menu are the shell's to do
             // the shell answers these itself
-            LibraryAction::Play(..) | LibraryAction::Menu(_) | LibraryAction::NewPlaylist => None,
+            LibraryAction::Play(..)
+            | LibraryAction::Menu(_)
+            | LibraryAction::NewPlaylist
+            | LibraryAction::DownloadAllLibrary
+            | LibraryAction::DownloadSongs(_)
+            | LibraryAction::CancelDownloads => None,
         }
     }
 
-    pub fn view<'a>(&'a mut self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame) -> (El<'a>, LibraryAction) {
+    pub fn view<'a>(
+        &'a mut self,
+        ui: &mut Ui,
+        covers: &mut Covers<'_>,
+        frame: &Frame,
+        offline_ids: &HashSet<String>,
+        offline_active: &HashMap<String, f32>,
+    ) -> (El<'a>, LibraryAction) {
         let mut action = LibraryAction::None;
         for i in 0..FILTERS.len() {
             if ui.clicked(id_at("lib-chip", i)) {
@@ -166,12 +187,43 @@ impl LibraryPage {
         if ui.clicked(id("lib-new")) || ui.clicked(id("lib-new-header")) {
             action = LibraryAction::NewPlaylist;
         }
+        let downloading_count = offline_active.len();
+        if ui.clicked(id("lib-download-all")) {
+            action = if downloading_count > 0 {
+                LibraryAction::CancelDownloads
+            } else {
+                LibraryAction::DownloadAllLibrary
+            };
+        }
         let this: &'a Self = self;
         let mut page = col().scroll_y(id("library")).w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x);
         let subtitle = match &this.snapshot {
             None => "Loading your library…".to_string(),
             Some(snap) => library_summary(snap),
         };
+        let dl_all_id = id("lib-download-all");
+        let dl_all_lit = hover(ui, dl_all_id);
+        let dl_all_press = bounce(ui, dl_all_id, 1.0, 0.96);
+        let dl_all_btn = row()
+            .id(dl_all_id)
+            .h(38.0)
+            .px(16.0)
+            .gap(6.0)
+            .radius(19.0)
+            .align_center()
+            .no_shrink()
+            .bg(if downloading_count > 0 { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, dl_all_lit) })
+            .stroke(1.0, BORDER_SUBTLE)
+            .scale(dl_all_press)
+            .child(icon(if downloading_count > 0 { "close" } else { "download" }, 13.0, if downloading_count > 0 { ACCENT } else { TEXT }))
+            .child(text(
+                if downloading_count > 0 {
+                    format!("Cancel downloads ({downloading_count})")
+                } else {
+                    "Download all".to_string()
+                },
+                bold(13.0, TEXT),
+            ));
         let new_h_id = id("lib-new-header");
         let new_h_lit = hover(ui, new_h_id);
         let new_h_press = bounce(ui, new_h_id, 1.0, 0.96);
@@ -193,6 +245,7 @@ impl LibraryPage {
             .scale(new_h_press)
             .child(icon("plus", 13.0, TEXT))
             .child(text("New playlist", bold(13.0, TEXT)));
+        let actions_row = row().gap(8.0).align_center().no_shrink().child(dl_all_btn).child(new_btn);
         let toolbar = row()
             .w_full()
             .wrap()
@@ -201,7 +254,7 @@ impl LibraryPage {
             .gap(10.0)
             .margin(16.0, 0.0, 0.0, 0.0)
             .child(filter_capsule(ui, "lib-chip", &FILTERS, this.filter))
-            .child(new_btn);
+            .child(actions_row);
         page = page.child(header_row).child(toolbar);
         let Some(snap) = &this.snapshot else {
             return (div().w_full().h_full().child(page.child(skeleton_grid())), action);
@@ -240,24 +293,109 @@ impl LibraryPage {
                 if ui.clicked(id("lib-liked-play")) && !snap.liked_songs.is_empty() {
                     action = LibraryAction::Play(snap.liked_songs.clone(), 0);
                 }
+                let downloadable = snap.liked_songs.iter().filter(|s| s.source.is_none()).count();
+                let done = snap.liked_songs.iter().filter(|s| offline_ids.contains(&s.id)).count();
+                let active = snap.liked_songs.iter().filter(|s| offline_active.contains_key(&s.id)).count();
+                let all_done = downloadable > 0 && done >= downloadable;
+                if ui.clicked(id("lib-liked-download")) && downloadable > 0 {
+                    if active > 0 {
+                        action = LibraryAction::CancelDownloads;
+                    } else if !all_done {
+                        action = LibraryAction::DownloadSongs(snap.liked_songs.clone());
+                    }
+                }
                 let play = row()
                     .id(id("lib-liked-play"))
-                    .self_start()
                     .h(34.0)
                     .px(16.0)
                     .gap(7.0)
                     .radius(17.0)
                     .align_center()
                     .bg(ACCENT)
-                    .margin(18.0, 0.0, 12.0, 0.0)
                     .child(icon("play", 12.0, ACCENT_INK))
                     .child(text("Play all", bold(13.0, ACCENT_INK)));
-                page = page.child_if(!snap.liked_songs.is_empty(), || play).child(song_list(ui, covers, &snap.liked_songs, 500, width, "lib-liked-row", "lib-liked-more", &mut action));
+                let dl_id = id("lib-liked-download");
+                let dl_lit = hover(ui, dl_id);
+                let dl_press = bounce(ui, dl_id, 1.0, 0.94);
+                let (dl_icon, dl_label) = if active > 0 {
+                    ("close", format!("Downloading ({done}/{downloadable})"))
+                } else if all_done {
+                    ("check", "Downloaded".to_string())
+                } else {
+                    ("download", "Download all".to_string())
+                };
+                let dl_liked = row()
+                    .id(dl_id)
+                    .h(34.0)
+                    .px(14.0)
+                    .gap(6.0)
+                    .radius(17.0)
+                    .align_center()
+                    .bg(if all_done || active > 0 { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, dl_lit) })
+                    .stroke(1.0, BORDER_SUBTLE)
+                    .scale(dl_press)
+                    .child(icon(dl_icon, 12.0, if all_done || active > 0 { ACCENT } else { TEXT }))
+                    .child(text(dl_label, bold(13.0, TEXT)));
+                let controls = row()
+                    .self_start()
+                    .gap(8.0)
+                    .align_center()
+                    .margin(18.0, 0.0, 12.0, 0.0)
+                    .child(play)
+                    .child_if(downloadable > 0, || dl_liked);
+                page = page.child_if(!snap.liked_songs.is_empty(), || controls).child(song_list(ui, covers, &snap.liked_songs, 500, width, "lib-liked-row", "lib-liked-more", &mut action));
                 if snap.liked_songs.is_empty() {
                     page = page.child(text("Songs you like show up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
             3 => {
+                if ui.clicked(id("lib-offline-play")) && !this.offline_songs.is_empty() {
+                    action = LibraryAction::Play(this.offline_songs.clone(), 0);
+                }
+                if ui.clicked(id("lib-offline-cancel")) && downloading_count > 0 {
+                    action = LibraryAction::CancelDownloads;
+                }
+                let play = row()
+                    .id(id("lib-offline-play"))
+                    .h(34.0)
+                    .px(16.0)
+                    .gap(7.0)
+                    .radius(17.0)
+                    .align_center()
+                    .bg(ACCENT)
+                    .child(icon("play", 12.0, ACCENT_INK))
+                    .child(text("Play all", bold(13.0, ACCENT_INK)));
+                let cancel_id = id("lib-offline-cancel");
+                let cancel_lit = hover(ui, cancel_id);
+                let cancel_press = bounce(ui, cancel_id, 1.0, 0.94);
+                let cancel = row()
+                    .id(cancel_id)
+                    .h(34.0)
+                    .px(14.0)
+                    .gap(6.0)
+                    .radius(17.0)
+                    .align_center()
+                    .bg(PILL_ACTIVE.lerp(SURFACE_HOVER, cancel_lit))
+                    .stroke(1.0, BORDER_SUBTLE)
+                    .scale(cancel_press)
+                    .child(icon("close", 12.0, ACCENT))
+                    .child(text(format!("Downloading ({downloading_count}) · Cancel"), bold(13.0, TEXT)));
+                let has_controls = !this.offline_songs.is_empty() || downloading_count > 0;
+                let controls = row()
+                    .self_start()
+                    .gap(8.0)
+                    .align_center()
+                    .margin(18.0, 0.0, 12.0, 0.0)
+                    .child_if(!this.offline_songs.is_empty(), || play)
+                    .child_if(downloading_count > 0, || cancel);
+                page = page
+                    .child_if(has_controls, || controls)
+                    .child(song_list(ui, covers, &this.offline_songs, 1000, width, "lib-offline-row", "lib-offline-more", &mut action));
+                if this.offline_songs.is_empty() && downloading_count == 0 {
+                    page = page.child(text("Downloaded songs show up here for offline playback.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
+                }
+            }
+            4 => {
                 page = page.child(song_list(ui, covers, &snap.recent_songs, 200, width, "lib-history", "lib-history-more", &mut action).margin(18.0, 0.0, 0.0, 0.0));
                 if snap.recent_songs.is_empty() {
                     page = page.child(text("What you play shows up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
@@ -336,8 +474,8 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut Libra
     let cards: [(&'static str, &'static str, String, usize); 4] = [
         ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), 2),
         ("libraryFilled", "Playlists", format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()), 1),
-        ("clock", "Played lately", song_count(snap.recent_songs.len()), 3),
-        ("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), 4),
+        ("clock", "Played lately", song_count(snap.recent_songs.len()), 4),
+        ("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), 5),
     ];
     let mut grid = row().w_full().gap(10.0).wrap();
     for (k, (glyph, title, count, filter)) in cards.into_iter().enumerate() {

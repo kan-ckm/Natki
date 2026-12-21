@@ -1,6 +1,6 @@
 // the sheet every menu shares, the phone's song menu look (YouTubeSongMenu.kt), big cards up top and groups of rows under, rising from the button or pointer that opened it
 
-use super::settings_prefs::{animated_covers_enabled, blur_enabled, canvas_high_quality, pref_bool, set_pref, yt_video_enabled};
+use super::settings_prefs::{animated_covers_enabled, blur_enabled, canvas_high_quality, high_quality_stream, pref_bool, set_pref, yt_video_enabled};
 use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
@@ -255,11 +255,15 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             if !take_out.is_empty() {
                 groups.push(take_out);
             }
-            let download = match song.source.as_deref() {
-                Some(s) if s.starts_with("link:") => "Copy to this computer",
-                _ => "Download",
+            let (dl_icon, download) = match song.source.as_deref() {
+                Some(s) if s.starts_with("link:") => ("download", "Copy to this computer"),
+                Some("local") => ("check", "Already on computer"),
+                _ if shell.offline_active.contains_key(&song.id) => ("close", "Cancel download"),
+                _ if shell.offline_broken.contains(&song.id) => ("download", "Re-download"),
+                _ if shell.offline_ids.contains(&song.id) => ("check", "Remove download"),
+                _ => ("download", "Download"),
             };
-            ([Item(Act::Download, "download", download), Item(Act::PlayNext, "playlistPlay", "Play next")], groups)
+            ([Item(Act::Download, dl_icon, download), Item(Act::PlayNext, "playlistPlay", "Play next")], groups)
         }
         Target::Album(album) => {
             let mut more = vec![Item(Act::Share, "share", "Share")];
@@ -403,7 +407,16 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                 shell.toast("Copying from the phone...".into());
             }
             Some("local") => shell.toast("This song is already on this computer.".into()),
-            _ => shell.toast("Downloads aren't available on desktop yet.".into()),
+            _ if shell.offline_active.contains_key(&song.id) => {
+                shell.backend.cancel_download(song.id.clone());
+            }
+            _ if shell.offline_ids.contains(&song.id) && !shell.offline_broken.contains(&song.id) => {
+                shell.backend.remove_offline(song.id.clone(), true);
+            }
+            _ => {
+                let hq = high_quality_stream(&shell.settings);
+                shell.backend.download_song(song.clone(), hq);
+            }
         },
         (Act::PlayNext, Target::Song { song, .. }) => {
             let again = shell.current.as_ref().is_some_and(|c| c.id == song.id);

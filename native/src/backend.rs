@@ -5,6 +5,7 @@ use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
 use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession};
 use mochy_core::modules::{self, Module};
+use mochy_core::offline::{self, LookupResult, OfflineEntry, OfflineSnapshot, OfflineStatus, OfflineStore};
 use mochy_core::profiles::{self, Check, Registry};
 use mochy_core::updater::{self, Prepared, Release};
 use mochy_core::link::{DeviceView, LinkHub, LinkStateView, PairingView, PlayerMirror};
@@ -15,9 +16,13 @@ use mochy_core::recommend::{self, Recommender, RowKind, Taste};
 use mochy_core::youtube::innertube::InnerTube;
 use mochy_core::youtube::models::{ArtistPage, FeedSection, HomePage, MoodSection, NextResult, SearchSuggestions, SongItem, StreamInfo, WatchEndpoint, YTItem};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
+use tokio::task::AbortHandle;
 
 // id for the local liked songs collection when opened from home or the library tab
 #[allow(dead_code)]
@@ -37,6 +42,10 @@ const LINK_CHUNK: u64 = 4 << 20;
 const LINK_TRIES: usize = 6;
 const STREAM_TIMEOUT: Duration = Duration::from_secs(25);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CONCURRENT_DOWNLOADS: usize = 2;
+const DOWNLOAD_WRITE_BATCH: usize = 256 * 1024;
+const DOWNLOAD_PROGRESS_STEP: f32 = 0.02;
+const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
 
 // pixels ready for the gpu, premultiplied rgba plus colour stats worked out off the main thread
 pub struct Pixels {
@@ -94,6 +103,8 @@ pub struct StorageStats {
     pub local_tracks: usize,
     pub local_bytes: u64,
     pub covers_bytes: u64,
+    pub offline_tracks: usize,
+    pub offline_bytes: u64,
 }
 
 pub enum Reply {
@@ -140,6 +151,15 @@ pub enum Reply {
     SongAbout { song_id: String, about: mochy_core::song_about::SongAbout },
     VideoStream { song_id: String, stream: Option<mochy_core::youtube::models::VideoStreamInfo> },
     LocalTracks { tracks: Vec<mochy_core::local::LocalTrack>, scanning: bool },
+    Offline(OfflineNews),
+}
+
+// updates from the offline download queue and index
+pub enum OfflineNews {
+    Snapshot(OfflineSnapshot),
+    Queued { song_id: String, title: String, artist: String },
+    Progress { song_id: String, fraction: f32, downloaded_bytes: u64, total_bytes: Option<u64> },
+    Finished { song_id: String, ok: bool, message: Option<String> },
 }
 
 // what came back from the profile list, either the list after a change, a passcode check, or a problem
@@ -269,6 +289,15 @@ enum Request {
     Outputs,
     // a song living on a paired phone, copied into this computer's music folder
     SaveFromDevice(SongItem),
+    DownloadSong { song: SongItem, high_quality: bool },
+    DownloadBatch { songs: Vec<SongItem>, high_quality: bool },
+    DownloadAllLibrary { high_quality: bool },
+    CancelDownload(String),
+    CancelAllDownloads,
+    RemoveOffline { song_id: String, delete_file: bool },
+    VerifyOffline,
+    ClearOffline { delete_files: bool },
+    PickDownloadsDir,
     ToggleLike(SongItem),
     Playlist(PlaylistEdit),
     RecordPlay { song: SongItem, at: i64 },
@@ -464,6 +493,10 @@ impl Backend {
 
                     // send initial settings and link state right away
                     let initial_settings = library.get_settings().await;
+                    let downloads_dir = downloads_dir_from_settings(&initial_settings);
+                    let offline = OfflineStore::open(&library.data_dir(), downloads_dir);
+                    let download_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
+                    let active_downloads: Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
                     let mcp_host = Arc::new(tokio::sync::Mutex::new(crate::mcp::McpHost::new(
                         innertube.clone(),
                         library.clone(),
@@ -475,8 +508,28 @@ impl Backend {
                     let _ = outgoing.send(Reply::Settings(initial_settings.clone()));
                     let _ = outgoing.send(Reply::Session(library.get_session().await));
                     let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
+                    let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
+                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
                     let _ = link_outgoing.send(LinkReply::State(link.state().await));
                     wake();
+
+                    // reconcile offline downloads once in the background without blocking startup (cleans orphan .part files and heals renames)
+                    {
+                        let off_bg = offline.clone();
+                        let lib_bg = library.clone();
+                        let loc_bg = local.clone();
+                        let out_bg = outgoing.clone();
+                        let wk_bg = wake.clone();
+                        tokio::spawn(async move {
+                            let off_work = off_bg.clone();
+                            let rep = tokio::task::spawn_blocking(move || off_work.reconcile()).await.ok();
+                            if rep.is_some_and(|r| r.changed()) {
+                                let _ = out_bg.send(Reply::Offline(OfflineNews::Snapshot(off_bg.snapshot())));
+                                let _ = out_bg.send(Reply::Storage(compute_storage(&lib_bg, &loc_bg, &off_bg).await));
+                                wk_bg();
+                            }
+                        });
+                    }
 
                     // rescan local music folders and imported files in the background without blocking startup
                     {
@@ -502,6 +555,9 @@ impl Backend {
                         let image_gate = image_gate.clone();
                         let mood_gate = mood_gate.clone();
                         let mcp_host = mcp_host.clone();
+                        let offline = offline.clone();
+                        let download_sem = download_sem.clone();
+                        let active_downloads = active_downloads.clone();
                         let (innertube, lyrics, library, local, link, outgoing, lib_outgoing, link_outgoing, wake) = (
                             innertube.clone(),
                             lyrics.clone(),
@@ -607,10 +663,64 @@ impl Backend {
                                     if fresh {
                                         innertube.invalidate_stream(&song_id).await;
                                     }
-                                    // a module that plays songs gets the first go, and youtube plays what none of them have
-                                    let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
                                     let mut result = linked_or_local(&link, &local, &song).await;
-                                    if song.source.is_none() {
+                                    // offline-first lookup: O(1) ram check + lazy stat(), zero network requests on hit
+                                    if result.is_none() && song.source.is_none() {
+                                        match offline.lookup_for_playback(&song_id) {
+                                            LookupResult::Ready { entry, path } => {
+                                                if let Some(buffer) = StreamBuffer::from_file(path) {
+                                                    let file_size = Some(buffer.len());
+                                                    let meta = StreamMeta {
+                                                        provider: "Offline (Mochy)".into(),
+                                                        codec: entry.codec,
+                                                        mime: Some(entry.mime),
+                                                        sample_rate: None,
+                                                        bitrate: None,
+                                                        loudness_db: entry.loudness_db,
+                                                        file_size,
+                                                        media_id: song_id.clone(),
+                                                        device: None,
+                                                    };
+                                                    result = Some(Ok(Playable {
+                                                        buffer,
+                                                        duration: entry.duration_secs.or_else(|| song.duration.map(|d| d as f64)),
+                                                        loudness_db: entry.loudness_db,
+                                                        meta,
+                                                    }));
+                                                } else {
+                                                    offline.mark_broken(&song_id);
+                                                    let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
+                                                    let _ = outgoing.send(Reply::Toast("Local file is damaged — streaming online instead.".into()));
+                                                    wake();
+                                                }
+                                            }
+                                            LookupResult::Broken { .. } => {
+                                                let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
+                                                let _ = outgoing.send(Reply::Toast("Local file is damaged — streaming online instead.".into()));
+                                                wake();
+                                            }
+                                            LookupResult::Missing => {
+                                                let off_bg = offline.clone();
+                                                let lib_bg = library.clone();
+                                                let loc_bg = local.clone();
+                                                let out_bg = outgoing.clone();
+                                                let wk_bg = wake.clone();
+                                                tokio::spawn(async move {
+                                                    let off_work = off_bg.clone();
+                                                    let rep = tokio::task::spawn_blocking(move || off_work.reconcile()).await.ok();
+                                                    if rep.is_some_and(|r| r.changed()) {
+                                                        let _ = out_bg.send(Reply::Offline(OfflineNews::Snapshot(off_bg.snapshot())));
+                                                        let _ = out_bg.send(Reply::Storage(compute_storage(&lib_bg, &loc_bg, &off_bg).await));
+                                                        wk_bg();
+                                                    }
+                                                });
+                                            }
+                                            LookupResult::NotFound => {}
+                                        }
+                                    }
+                                    // a module that plays songs gets the next go, and youtube plays what none of them have
+                                    if result.is_none() && song.source.is_none() {
+                                        let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
                                         for module in &sources {
                                             if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
                                                 if library.get_settings().await.prefs.pointer("/advanced/showStreamSourceToast").and_then(Value::as_bool) == Some(true) {
@@ -777,16 +887,174 @@ impl Backend {
                                     mcp_host.lock().await.sync(crate::mcp::mcp_enabled(&saved)).await;
                                     Some(Reply::Settings(saved))
                                 }
-                                Request::StorageStats => Some(Reply::Storage(compute_storage(&library, &local).await)),
+                                Request::StorageStats => Some(Reply::Storage(compute_storage(&library, &local, &offline).await)),
                                 Request::ClearCache => {
                                     let cleared = clear_covers_cache(&library);
-                                    let stats = compute_storage(&library, &local).await;
+                                    let stats = compute_storage(&library, &local, &offline).await;
                                     let _ = outgoing.send(Reply::Storage(stats));
                                     Some(Reply::Toast(if cleared > 0 {
                                         format!("Cleared cached files ({} freed).", format_bytes(cleared))
                                     } else {
                                         "Cache is already clean.".into()
                                     }))
+                                }
+                                Request::DownloadSong { song, high_quality } => {
+                                    let _ = enqueue_offline_download(
+                                        song,
+                                        high_quality,
+                                        &innertube,
+                                        &offline,
+                                        &library,
+                                        &local,
+                                        &download_sem,
+                                        &active_downloads,
+                                        &outgoing,
+                                        &wake,
+                                    )
+                                    .await;
+                                    None
+                                }
+                                Request::DownloadBatch { songs, high_quality } => {
+                                    let mut queued = 0usize;
+                                    for song in songs {
+                                        if enqueue_offline_download(
+                                            song,
+                                            high_quality,
+                                            &innertube,
+                                            &offline,
+                                            &library,
+                                            &local,
+                                            &download_sem,
+                                            &active_downloads,
+                                            &outgoing,
+                                            &wake,
+                                        )
+                                        .await
+                                        {
+                                            queued += 1;
+                                        }
+                                    }
+                                    if queued == 0 {
+                                        Some(Reply::Toast("All songs are already downloaded or downloading.".into()))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Request::DownloadAllLibrary { high_quality } => {
+                                    let songs = library.all_library_songs().await;
+                                    if songs.is_empty() {
+                                        Some(Reply::Toast("No downloadable songs in your library yet.".into()))
+                                    } else {
+                                        let mut queued = 0usize;
+                                        for song in songs {
+                                            if enqueue_offline_download(
+                                                song,
+                                                high_quality,
+                                                &innertube,
+                                                &offline,
+                                                &library,
+                                                &local,
+                                                &download_sem,
+                                                &active_downloads,
+                                                &outgoing,
+                                                &wake,
+                                            )
+                                            .await
+                                            {
+                                                queued += 1;
+                                            }
+                                        }
+                                        if queued == 0 {
+                                            Some(Reply::Toast("All library songs are already downloaded or downloading.".into()))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                }
+                                Request::CancelDownload(song_id) => {
+                                    let aborted = {
+                                        let mut active = active_downloads.lock().await;
+                                        active.remove(&song_id).map(|h| h.abort()).is_some()
+                                    };
+                                    if aborted {
+                                        let _ = outgoing.send(Reply::Offline(OfflineNews::Finished {
+                                            song_id,
+                                            ok: false,
+                                            message: Some("Download cancelled.".into()),
+                                        }));
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::CancelAllDownloads => {
+                                    let cancelled: Vec<String> = {
+                                        let mut active = active_downloads.lock().await;
+                                        active.drain().map(|(id, h)| {
+                                            h.abort();
+                                            id
+                                        }).collect()
+                                    };
+                                    for song_id in cancelled {
+                                        let _ = outgoing.send(Reply::Offline(OfflineNews::Finished {
+                                            song_id,
+                                            ok: false,
+                                            message: None,
+                                        }));
+                                    }
+                                    Some(Reply::Toast("Cancelled active downloads.".into()))
+                                }
+                                Request::RemoveOffline { song_id, delete_file } => {
+                                    let removed = offline.remove(&song_id, delete_file);
+                                    let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
+                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
+                                    if removed.is_some() {
+                                        Some(Reply::Toast(if delete_file { "Removed downloaded file.".into() } else { "Removed from offline index.".into() }))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Request::VerifyOffline => {
+                                    let off_work = offline.clone();
+                                    let rep = tokio::task::spawn_blocking(move || off_work.reconcile()).await.unwrap_or_default();
+                                    let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
+                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
+                                    let msg = if rep.changed() {
+                                        format!("Verified downloads: {} healed, {} updated, {} removed, {} damaged.", rep.healed, rep.updated, rep.removed, rep.broken)
+                                    } else {
+                                        "All downloads look good.".into()
+                                    };
+                                    Some(Reply::Toast(msg))
+                                }
+                                Request::ClearOffline { delete_files } => {
+                                    {
+                                        let mut active = active_downloads.lock().await;
+                                        for (_, h) in active.drain() {
+                                            h.abort();
+                                        }
+                                    }
+                                    let (count, freed) = offline.clear_all(delete_files);
+                                    let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
+                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
+                                    Some(Reply::Toast(if count > 0 {
+                                        format!("Cleared {count} downloads ({} freed).", format_bytes(freed))
+                                    } else {
+                                        "No offline downloads to clear.".into()
+                                    }))
+                                }
+                                Request::PickDownloadsDir => {
+                                    if let Some(folder) = crate::system::pick_folder("Choose downloads folder").await {
+                                        let path = folder.to_string_lossy().into_owned();
+                                        offline.set_downloads_dir(folder);
+                                        let mut s = library.get_settings().await;
+                                        set_json_path(&mut s.prefs, &["storage", "downloadsDir"], json!(path));
+                                        let saved = library.update_settings(s).await;
+                                        let _ = outgoing.send(Reply::Settings(saved));
+                                        let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
+                                        let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
+                                        let _ = outgoing.send(Reply::Toast("Updated offline downloads folder.".into()));
+                                        wake();
+                                    }
+                                    None
                                 }
                                 Request::ExportUserData => {
                                     export_user_data(&library, &outgoing, &wake).await;
@@ -809,7 +1077,7 @@ impl Backend {
                                             wake();
                                             let count = local.rescan(saved.shared_folders.clone(), saved.local_files.clone()).await;
                                             let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
-                                            let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local).await));
+                                            let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
                                             let _ = link_outgoing.send(LinkReply::State(link.state().await));
                                             let _ = outgoing.send(Reply::Toast(format!("Indexed {count} local tracks.")));
                                             wake();
@@ -836,7 +1104,7 @@ impl Backend {
                                             wake();
                                             local.rescan(saved.shared_folders.clone(), saved.local_files.clone()).await;
                                             let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
-                                            let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local).await));
+                                            let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
                                             let _ = link_outgoing.send(LinkReply::State(link.state().await));
                                             let msg = if added == 1 { "Imported 1 song in-place.".into() } else { format!("Imported {added} songs in-place.") };
                                             let _ = outgoing.send(Reply::Toast(msg));
@@ -863,7 +1131,7 @@ impl Backend {
                                         let _ = outgoing.send(Reply::Settings(saved));
                                     }
                                     let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
-                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local).await));
+                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
                                     let _ = link_outgoing.send(LinkReply::State(link.state().await));
                                     Some(Reply::Toast(format!("Found {count} local songs.")))
                                 }
@@ -874,7 +1142,7 @@ impl Backend {
                                     let _ = outgoing.send(Reply::Settings(saved.clone()));
                                     local.rescan(saved.shared_folders.clone(), saved.local_files.clone()).await;
                                     let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
-                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local).await));
+                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
                                     let _ = link_outgoing.send(LinkReply::State(link.state().await));
                                     wake();
                                     None
@@ -886,7 +1154,7 @@ impl Backend {
                                     let _ = outgoing.send(Reply::Settings(saved.clone()));
                                     local.rescan(saved.shared_folders.clone(), saved.local_files.clone()).await;
                                     let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
-                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local).await));
+                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
                                     let _ = link_outgoing.send(LinkReply::State(link.state().await));
                                     wake();
                                     None
@@ -898,7 +1166,7 @@ impl Backend {
                                     let count = local.rescan(s.shared_folders, s.local_files).await;
                                     let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
                                     let _ = link_outgoing.send(LinkReply::State(link.state().await));
-                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local).await));
+                                    let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
                                     Some(Reply::Toast(format!("Indexed {count} local tracks.")))
                                 }
                                 Request::LinkState => {
@@ -1365,6 +1633,42 @@ impl Backend {
         let _ = self.requests.send(Request::SaveFromDevice(song));
     }
 
+    pub fn download_song(&self, song: SongItem, high_quality: bool) {
+        let _ = self.requests.send(Request::DownloadSong { song, high_quality });
+    }
+
+    pub fn download_batch(&self, songs: Vec<SongItem>, high_quality: bool) {
+        let _ = self.requests.send(Request::DownloadBatch { songs, high_quality });
+    }
+
+    pub fn download_all_library(&self, high_quality: bool) {
+        let _ = self.requests.send(Request::DownloadAllLibrary { high_quality });
+    }
+
+    pub fn cancel_download(&self, song_id: String) {
+        let _ = self.requests.send(Request::CancelDownload(song_id));
+    }
+
+    pub fn cancel_all_downloads(&self) {
+        let _ = self.requests.send(Request::CancelAllDownloads);
+    }
+
+    pub fn remove_offline(&self, song_id: String, delete_file: bool) {
+        let _ = self.requests.send(Request::RemoveOffline { song_id, delete_file });
+    }
+
+    pub fn verify_offline(&self) {
+        let _ = self.requests.send(Request::VerifyOffline);
+    }
+
+    pub fn clear_offline(&self, delete_files: bool) {
+        let _ = self.requests.send(Request::ClearOffline { delete_files });
+    }
+
+    pub fn pick_downloads_dir(&self) {
+        let _ = self.requests.send(Request::PickDownloadsDir);
+    }
+
     // a picture for a playlist that doesn't exist yet, cropped once the playlist is made
     pub fn pick_picture(&self) {
         let _ = self.requests.send(Request::PickPicture);
@@ -1765,16 +2069,411 @@ pub fn save_picked_cover(covers_dir: &Path, playlist_id: &str, source: &Path) ->
     Ok(dest.to_string_lossy().into_owned())
 }
 
-async fn compute_storage(library: &Library, local: &LocalMusic) -> StorageStats {
+async fn compute_storage(library: &Library, local: &LocalMusic, offline: &OfflineStore) -> StorageStats {
     let tracks = local.all().await;
     let local_bytes: u64 = tracks.iter().map(|t| t.bytes).sum();
     let covers_bytes = dir_bytes(&library.covers_dir());
+    let (offline_tracks, offline_bytes) = offline.storage_stats();
     StorageStats {
         library_bytes: library.store_size_bytes(),
         local_tracks: tracks.len(),
         local_bytes,
         covers_bytes,
+        offline_tracks,
+        offline_bytes,
     }
+}
+
+fn downloads_dir_from_settings(settings: &AppSettings) -> PathBuf {
+    settings
+        .prefs
+        .pointer("/storage/downloadsDir")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(offline::default_downloads_dir)
+}
+
+fn set_json_path(root: &mut Value, path: &[&str], value: Value) {
+    if !root.is_object() {
+        *root = json!({});
+    }
+    let mut cur = root;
+    for key in &path[..path.len() - 1] {
+        cur = cur.as_object_mut().unwrap().entry((*key).to_string()).or_insert_with(|| json!({}));
+        if !cur.is_object() {
+            *cur = json!({});
+        }
+    }
+    cur.as_object_mut().unwrap().insert(path[path.len() - 1].to_string(), value);
+}
+
+// removes leftover .part / .tagged.m4a files if a download task errors out or is aborted mid-flight
+struct PartCleanupGuard {
+    paths: Vec<PathBuf>,
+    armed: bool,
+}
+
+impl PartCleanupGuard {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        Self { paths, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartCleanupGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            for p in &self.paths {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enqueue_offline_download(
+    song: SongItem,
+    high_quality: bool,
+    innertube: &Arc<InnerTube>,
+    offline: &Arc<OfflineStore>,
+    library: &Arc<Library>,
+    local: &Arc<LocalMusic>,
+    sem: &Arc<Semaphore>,
+    active: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
+    outgoing: &mpsc::Sender<Reply>,
+    wake: &Wake,
+) -> bool {
+    if song.id.is_empty() || song.source.is_some() || offline.has_ready(&song.id) {
+        return false;
+    }
+    let mut map = active.lock().await;
+    if map.contains_key(&song.id) {
+        return false;
+    }
+    let song_id = song.id.clone();
+    let _ = outgoing.send(Reply::Offline(OfflineNews::Queued {
+        song_id: song_id.clone(),
+        title: song.title.clone(),
+        artist: song.artist_names(),
+    }));
+    wake();
+    let (it, off, lib, loc, sem, active_map, out, wk) = (
+        innertube.clone(),
+        offline.clone(),
+        library.clone(),
+        local.clone(),
+        sem.clone(),
+        active.clone(),
+        outgoing.clone(),
+        wake.clone(),
+    );
+    let sid = song_id.clone();
+    let handle = tokio::spawn(async move {
+        let res = download_song_to_disk(song, high_quality, &it, &off, &sem, &out, &wk).await;
+        active_map.lock().await.remove(&sid);
+        match res {
+            Ok(()) => {
+                let _ = out.send(Reply::Offline(OfflineNews::Finished { song_id: sid, ok: true, message: None }));
+                let _ = out.send(Reply::Offline(OfflineNews::Snapshot(off.snapshot())));
+                let _ = out.send(Reply::Storage(compute_storage(&lib, &loc, &off).await));
+            }
+            Err(msg) => {
+                crate::diag::log(&format!("offline download failed for {sid}: {msg}"));
+                let _ = out.send(Reply::Offline(OfflineNews::Finished { song_id: sid, ok: false, message: Some(msg) }));
+            }
+        }
+        wk();
+    });
+    map.insert(song_id, handle.abort_handle());
+    true
+}
+
+async fn flush_chunk(file: std::fs::File, buf: Vec<u8>) -> Result<std::fs::File, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut f = file;
+        f.write_all(&buf).map_err(|e| format!("Disk write failed ({e})."))?;
+        Ok(f)
+    })
+    .await
+    .map_err(|e| format!("Disk writer stopped ({e})."))?
+}
+
+async fn download_song_to_disk(
+    song: SongItem,
+    high_quality: bool,
+    innertube: &Arc<InnerTube>,
+    offline: &Arc<OfflineStore>,
+    sem: &Arc<Semaphore>,
+    outgoing: &mpsc::Sender<Reply>,
+    wake: &Wake,
+) -> Result<(), String> {
+    let _permit = sem.clone().acquire_owned().await.map_err(|_| "Download queue closed.".to_string())?;
+    let song_id = song.id.clone();
+    let _ = outgoing.send(Reply::Offline(OfflineNews::Progress {
+        song_id: song_id.clone(),
+        fraction: 0.0,
+        downloaded_bytes: 0,
+        total_bytes: None,
+    }));
+    wake();
+    let asked = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&song_id, high_quality)).await;
+    let mut info = match asked {
+        Ok(Ok(info)) => info,
+        Ok(Err(reason)) => return Err(classify_stream_error(&reason)),
+        Err(_) => return Err("YouTube took too long to answer. Try again in a moment.".into()),
+    };
+    if info.codec != "AAC" && info.codec != "Opus" {
+        return Err("This song comes in a format that can't be downloaded yet.".into());
+    }
+    let is_webm = info.mime_type.as_deref().is_some_and(|m| m.to_ascii_lowercase().contains("webm"));
+    let (ext, mime) = if is_webm {
+        ("webm", "audio/webm")
+    } else {
+        ("m4a", "audio/mp4")
+    };
+    let downloads_dir = offline.downloads_dir();
+    let (final_path, part_path) = offline::allocate_target(&downloads_dir, &song, ext)?;
+    let tagged_path = final_path.with_extension(format!("tagged.{ext}"));
+    let mut cleanup = PartCleanupGuard::new(vec![part_path.clone(), tagged_path.clone()]);
+
+    let part_create = part_path.clone();
+    let mut file = tokio::task::spawn_blocking(move || std::fs::File::create(&part_create))
+        .await
+        .map_err(|e| format!("Couldn't start download ({e})."))?
+        .map_err(|e| format!("Couldn't create temp file ({e})."))?;
+
+    let mut at = 0u64;
+    let mut total: Option<u64> = info.content_length.filter(|&n| n > 0);
+    if total.is_some() {
+        let _ = outgoing.send(Reply::Offline(OfflineNews::Progress {
+            song_id: song_id.clone(),
+            fraction: 0.0,
+            downloaded_bytes: 0,
+            total_bytes: total,
+        }));
+        wake();
+    }
+    let mut refreshes = 0usize;
+    let mut stalls = 0usize;
+    let mut last_frac = 0.0f32;
+    let mut last_emit = Instant::now();
+    let mut batch = Vec::with_capacity(DOWNLOAD_WRITE_BATCH);
+
+    loop {
+        let http = innertube.play_http();
+        let mut fetched = None;
+        for attempt in 0..DOWNLOAD_TRIES {
+            let mut request = http
+                .get(&info.url)
+                .header("Range", format!("bytes={}-{}", at, at + DOWNLOAD_CHUNK - 1))
+                .timeout(Duration::from_secs(20));
+            for (k, v) in &info.headers {
+                request = request.header(k, v);
+            }
+            match request.send().await.and_then(|r| r.error_for_status()) {
+                Ok(r) => {
+                    fetched = Some(r);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(300 * (attempt as u64 + 1))).await,
+            }
+        }
+        let Some(mut response) = fetched else {
+            if refreshes < MAX_REFRESHES && info.expires_at_unix > 0 {
+                refreshes += 1;
+                innertube.invalidate_stream(&song_id).await;
+                if let Ok(Ok(fresh)) = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&song_id, high_quality)).await {
+                    if fresh.codec == info.codec {
+                        info = fresh;
+                        continue;
+                    }
+                }
+            }
+            return Err("Connection dropped while downloading.".into());
+        };
+
+        let from_range = response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|t| t.parse::<u64>().ok());
+        let size = from_range.or(if at == 0 { response.content_length() } else { None });
+        match (total, size) {
+            (None, Some(t)) => total = Some(t),
+            (Some(known), Some(t)) if known != t => return Err("Stream changed mid-download.".into()),
+            _ => {}
+        }
+
+        let before = at;
+        let mut cut = false;
+        let mut skip = if response.status().as_u16() == 200 { at as usize } else { 0 };
+        loop {
+            match response.chunk().await {
+                Ok(Some(bytes)) => {
+                    let fresh = &bytes[skip.min(bytes.len())..];
+                    skip -= skip.min(bytes.len());
+                    if !fresh.is_empty() {
+                        at += fresh.len() as u64;
+                        batch.extend_from_slice(fresh);
+                        if batch.len() >= DOWNLOAD_WRITE_BATCH {
+                            let to_write = std::mem::take(&mut batch);
+                            file = flush_chunk(file, to_write).await?;
+                        }
+                        if let Some(t) = total.filter(|&n| n > 0) {
+                            let frac = (at as f64 / t as f64).clamp(0.0, 0.99) as f32;
+                            if frac - last_frac >= DOWNLOAD_PROGRESS_STEP || last_emit.elapsed() >= DOWNLOAD_PROGRESS_INTERVAL {
+                                last_frac = frac;
+                                last_emit = Instant::now();
+                                let _ = outgoing.send(Reply::Offline(OfflineNews::Progress {
+                                    song_id: song_id.clone(),
+                                    fraction: frac,
+                                    downloaded_bytes: at,
+                                    total_bytes: total,
+                                }));
+                                wake();
+                            }
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    cut = true;
+                    break;
+                }
+            }
+        }
+        if !batch.is_empty() {
+            let to_write = std::mem::take(&mut batch);
+            file = flush_chunk(file, to_write).await?;
+        }
+        if total.is_none_or(|t| at >= t) && !cut {
+            break;
+        }
+        stalls = if at > before { 0 } else { stalls + 1 };
+        if stalls > DOWNLOAD_TRIES {
+            return Err("Download stalled repeatedly.".into());
+        }
+    }
+
+    let synced = tokio::task::spawn_blocking(move || {
+        let _ = file.sync_all();
+    })
+    .await;
+    let _ = synced;
+
+    // verify downloaded audio container with symphonia before committing or tagging
+    let probe_path = part_path.clone();
+    let probed_dur = tokio::task::spawn_blocking(move || crate::audio::probe_file(&probe_path))
+        .await
+        .map_err(|e| format!("Verification task failed ({e})."))??;
+
+    // best-effort cover download for offline UI display and m4a embedding
+    let cover_bytes = if !song.thumbnail.is_empty() {
+        innertube
+            .http
+            .get(&song.thumbnail)
+            .timeout(IMAGE_TIMEOUT)
+            .send()
+            .await
+            .ok()
+            .filter(|r| r.status().is_success())
+            .map(|r| r.bytes())
+    } else {
+        None
+    };
+    let cover_bytes = match cover_bytes {
+        Some(fut) => fut.await.ok().map(|b| b.to_vec()),
+        None => None,
+    };
+    let cover_file = if let Some(ref bytes) = cover_bytes {
+        let cover_path = offline.cover_path_for(&song_id);
+        let bytes_clone = bytes.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            if let Some(parent) = cover_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(&cover_path, &bytes_clone).is_ok() {
+                Some(cover_path.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+        saved
+    } else {
+        None
+    };
+
+    // copy-tag-verify pattern: never let lofty corrupt a valid downloaded file
+    let mut tag_embedded = false;
+    let final_move = if !is_webm {
+        let src = part_path.clone();
+        let dst = tagged_path.clone();
+        let song_tag = song.clone();
+        let cover_tag = cover_bytes.clone();
+        let ext_owned = ext.to_string();
+        let ok = tokio::task::spawn_blocking(move || {
+            if std::fs::copy(&src, &dst).is_err() {
+                return false;
+            }
+            let tagged = offline::embed_tags_safe(&dst, &song_tag, cover_tag.as_deref(), &ext_owned);
+            tagged && crate::audio::probe_file(&dst).is_ok()
+        })
+        .await
+        .unwrap_or(false);
+        if ok {
+            tag_embedded = true;
+            tagged_path.clone()
+        } else {
+            let _ = std::fs::remove_file(&tagged_path);
+            part_path.clone()
+        }
+    } else {
+        part_path.clone()
+    };
+
+    let move_dst = final_path.clone();
+    let src_cleanup = part_path.clone();
+    let (bytes, modified_ms, inode, fingerprint) = tokio::task::spawn_blocking(move || {
+        std::fs::rename(&final_move, &move_dst).map_err(|e| format!("Couldn't save file ({e})."))?;
+        if final_move != src_cleanup {
+            let _ = std::fs::remove_file(&src_cleanup);
+        }
+        let (bytes, modified_ms, inode) = offline::file_meta(&move_dst).ok_or_else(|| "Saved file disappeared.".to_string())?;
+        let fingerprint = offline::file_fingerprint(&move_dst);
+        Ok::<_, String>((bytes, modified_ms, inode, fingerprint))
+    })
+    .await
+    .map_err(|e| format!("Commit task failed ({e})."))??;
+
+    let entry = OfflineEntry {
+        song,
+        file_path: String::new(),
+        cover_file,
+        mime: mime.to_string(),
+        codec: info.codec,
+        bytes,
+        modified_ms,
+        duration_secs: probed_dur.or(info.approx_duration),
+        loudness_db: info.loudness_db,
+        inode,
+        fingerprint,
+        tag_embedded,
+        status: OfflineStatus::Ready,
+        high_quality,
+        downloaded_at: offline::now_ms(),
+    };
+    offline.upsert(entry, &final_path)?;
+    cleanup.disarm();
+    Ok(())
 }
 
 fn dir_bytes(dir: &Path) -> u64 {

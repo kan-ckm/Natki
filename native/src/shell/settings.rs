@@ -4,7 +4,7 @@ use super::devices;
 use super::settings_integrations::{self, IntegrationsUi};
 use super::settings_prefs::{
     animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality, build_eq_settings,
-    canvas_background_enabled, canvas_high_quality, element_blur_enabled, eq_gains, high_bloom_enabled, pref_bool, pref_f32, pref_str,
+    canvas_background_enabled, canvas_high_quality, element_blur_enabled, eq_gains, high_bloom_enabled, high_quality_stream, pref_bool, pref_f32, pref_str,
     romanize_enabled, search_matches, set_eq_gains, set_pref, square_player, yt_video_enabled, Category, EQ_FREQS, EQ_LABELS, EQ_PRESETS,
 };
 use super::transition_picture;
@@ -1707,6 +1707,30 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     if ui.clicked(id("st-import")) {
         shell.backend.import_user_data();
     }
+    if ui.clicked(id("st-dl-all")) {
+        shell.offline_clear_armed = false;
+        if shell.offline_active.is_empty() {
+            shell.backend.download_all_library(high_quality_stream(&shell.settings));
+        } else {
+            shell.backend.cancel_all_downloads();
+        }
+    }
+    if ui.clicked(id("st-dl-dir")) {
+        shell.offline_clear_armed = false;
+        shell.backend.pick_downloads_dir();
+    }
+    if ui.clicked(id("st-dl-verify")) {
+        shell.offline_clear_armed = false;
+        shell.backend.verify_offline();
+    }
+    if ui.clicked(id("st-dl-clear")) {
+        if shell.offline_clear_armed {
+            shell.offline_clear_armed = false;
+            shell.backend.clear_offline(true);
+        } else {
+            shell.offline_clear_armed = true;
+        }
+    }
     let st = shell.storage;
     let stat_box = |label: &'static str, value: String| {
         col()
@@ -1717,20 +1741,72 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .bg(CARD_BG)
             .gap(4.0)
             .child(text(label, font(12.0, TEXT_SECONDARY)))
-            .child(text(value, bold(20.0, TEXT)))
+            .child(text(value, bold(18.0, TEXT).lines(1)))
+    };
+
+    let offline_summary = if st.offline_tracks == 1 {
+        format!("1 · {}", format_bytes(st.offline_bytes))
+    } else {
+        format!("{} · {}", st.offline_tracks, format_bytes(st.offline_bytes))
     };
 
     let stats_row = row()
         .w_full()
+        .wrap()
         .gap(10.0)
         .child(stat_box("Library DB", format_bytes(st.library_bytes)))
         .child(stat_box("Local Audio", format_bytes(st.local_bytes)))
-        .child(stat_box("Playlist Covers", format_bytes(st.covers_bytes)));
+        .child(stat_box("Playlist Covers", format_bytes(st.covers_bytes)))
+        .child(stat_box("Offline Downloads", offline_summary));
+
+    let dl_dir = if shell.offline_dir.is_empty() {
+        "~/Music/Mochy/Downloads".to_string()
+    } else {
+        shell.offline_dir.clone()
+    };
+    let armed = shell.offline_clear_armed;
+    let active_dl = shell.offline_active.len();
 
     col()
         .w_full()
         .child(page_title("Storage"))
         .child(stats_row)
+        .child(section_title("Offline Downloads"))
+        .child(
+            card_group().pad(14.0, 14.0, 14.0, 14.0).gap(12.0)
+                .child(
+                    col()
+                        .gap(3.0)
+                        .child(text("Downloads folder", bold(13.5, TEXT)))
+                        .child(text_raw(dl_dir, font(12.0, TEXT_SECONDARY).lines(2))),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .wrap()
+                        .gap(10.0)
+                        .child(action_pill(
+                            ui,
+                            id("st-dl-all"),
+                            if active_dl > 0 {
+                                format!("Cancel Downloads ({active_dl})")
+                            } else {
+                                "Download All Library".to_string()
+                            },
+                            active_dl > 0,
+                            false,
+                        ))
+                        .child(action_pill(ui, id("st-dl-dir"), "Change Folder", false, false))
+                        .child(action_pill(ui, id("st-dl-verify"), "Verify / Rescan", false, false))
+                        .child(action_pill(
+                            ui,
+                            id("st-dl-clear"),
+                            if armed { "Confirm Clear" } else { "Clear Downloads" },
+                            true,
+                            false,
+                        )),
+                ),
+        )
         .child(section_title("Maintenance & Backups"))
         .child(
             card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
