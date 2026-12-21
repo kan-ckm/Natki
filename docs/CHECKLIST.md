@@ -22,6 +22,7 @@ Quy ước trạng thái: `[x]` Đã xong · `[~]` Đang làm · `[ ]` Chưa là
 - [x] Commit nền tảng lên `main` và tách nhánh `dev` để phát triển
 - [x] Viết tài liệu thiết kế Native Theme ([NATIVE_THEME_PLAN.md](./NATIVE_THEME_PLAN.md)) cho Tomato dotfiles
 - [x] Viết tài liệu thiết kế tải nhạc offline ([OFFLINE_DOWNLOAD_PLAN.md](./OFFLINE_DOWNLOAD_PLAN.md)) theo hướng `~/Music/Mochy/Downloads` + ánh xạ `video_id` & tự khôi phục khi sửa/đổi tên/xóa file
+- [x] Viết tài liệu thiết kế tự đồng bộ nhạc Spotify ([SPOTIFY_SYNC_PLAN.md](./SPOTIFY_SYNC_PLAN.md)) theo hướng OAuth 2.0 PKCE + Import CSV/JSON + Matcher & incremental sync
 
 ## 2. Đang lên kế hoạch / Backlog ưu tiên
 
@@ -35,6 +36,8 @@ Quy ước trạng thái: `[x]` Đã xong · `[~]` Đang làm · `[ ]` Chưa là
 - [x] Tinh gọn CI `.github/workflows/release.yml` chỉ build Windows x64 + Linux phổ biến (`.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`) và trỏ `homepage` trong `scripts/nfpm.yaml` về fork
 - [x] Bổ sung quy trình kiểm thử, commit/push, nâng phiên bản và GitHub Actions Release vào [DEVELOPMENT.md](./DEVELOPMENT.md)
 - [ ] Offline Downloads Giai đoạn 4 (còn lại): lưu lời bài hát offline (`offline/lyrics/`)
+- [x] Triển khai **Spotify Sync** đủ 4 giai đoạn trên `dev` theo [SPOTIFY_SYNC_PLAN.md](./SPOTIFY_SYNC_PLAN.md) (`core/src/integrations/spotify.rs` + `Library::like_songs_batch`/undo + **Embedded WebView subprocess** `native/src/spotify_webview.rs` (`wry`+`tao`, 0 MB RAM khi rảnh, không cần API key/Client ID) + Pathfinder-first & tự dò hash JS bundle + **bộ chọn Playlist & từng bài kèm thanh tìm kiếm** + đồng bộ UI đa chiều tức thì + thanh tìm kiếm bài trong trang Playlist/Album `collection.rs`)
+- [x] Bổ sung luật **Đồng bộ trạng thái đa chiều trên toàn UI (Cross-View State Sync)** vào mục 1 `AGENTS.md` (giữ local, không push GitHub)
 - [ ] Thiết lập key Last.fm / Discord (`~/.mochy-keys.env` hoặc Settings) — *để sau, ưu tiên thấp*
 
 - [x] Sửa lỗi lặp lại bài (giữ `current` ở EOF + `finished` guard trong `decode.rs`, tránh race khi `flush()`), nâng cấp `RepeatMode` 3 trạng thái (`Off` → `All` → `One`, dùng icon `repeatOne` có sẵn), tái sử dụng buffer resample và tắt radio autoplay thừa khi đang bật lặp

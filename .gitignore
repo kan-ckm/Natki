@@ -36,10 +36,14 @@ desktop.ini
 .env.*
 *.log
 
-# extra root markdown notes (keep README, AGENTS, and docs/ tracked)
+# extra root markdown notes (keep only README tracked)
 /*.md
 !README.md
-!AGENTS.md
+
+# local AI rules & personal docs (keep on disk only, never push to GitHub)
+AGENTS.md
+docs/
+.graphifyignore
 
 # graphify generated outputs & caches (rebuild locally with `graphify update .`)
 graphify-out/

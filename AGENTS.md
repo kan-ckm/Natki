@@ -5,6 +5,7 @@ Repo này là bản fork cá nhân `kan-ckm/Mochy-Desktop` (Rust GPU-native musi
 ## 1. Trải nghiệm người dùng là ưu tiên hàng đầu (UX-First)
 
 - **Phản hồi tức thì & không giật lag:** mọi thao tác (play/pause, seek, chuyển bài, mở sheet/settings, cuộn) phải phản hồi ngay trên UI; tuyệt đối không làm đơ giao diện hay gián đoạn nhạc đang phát.
+- **Đồng bộ trạng thái đa chiều trên toàn UI (Cross-View State Sync):** mọi tính năng và tác vụ nền làm thay đổi dữ liệu (đồng bộ Spotify, import, tải offline, like/unlike, tạo/sửa/xóa playlist, đăng nhập/đăng xuất, đổi cài đặt) bắt buộc phải phát cập nhật ngay tới **mọi bề mặt UI liên quan** (Sidebar, Library, Home, trang Playlist/Album đang mở, Settings, Player bar) và gọi `wake()` ngay khi thay đổi xảy ra — tuyệt đối không để người dùng phải chuyển tab hay đóng/mở lại app mới thấy dữ liệu mới để thao tác hoặc phát nhạc.
 - **Trạng thái rõ ràng, không gây khó hiểu:** mọi chế độ/nút bấm phải thể hiện trực quan trạng thái đang bật (ví dụ `RepeatMode` dùng đúng icon `repeatOne` khi lặp 1 bài, toast/thông báo lỗi ngắn gọn, dễ hiểu thay vì im lặng hoặc báo mã lỗi kỹ thuật thô).
 - **Không nháy hình / lỗi thị giác:** tránh flash ô trống, mất focus bất ngờ, nhảy layout hoặc lệch thẩm mỹ kính mờ tối giản của app.
 - **Tôn trọng ngữ cảnh đang nghe:** không tự ý dừng nhạc, xóa hàng đợi hay ghi đè cài đặt/dữ liệu của người dùng nếu không được yêu cầu rõ; luôn có fallback mượt mà khi mạng chậm, file thiếu hoặc dịch vụ ngoài lỗi.
@@ -93,4 +94,5 @@ Mọi thay đổi mới phải giữ ứng dụng nhẹ, mượt và không đ�
 ## 8. Ranh giới an toàn
 
 - **Không** xóa hoặc sửa dữ liệu runtime người dùng (`~/.local/share/Mochy`), **không** `git push --force` lên `main`, và **không** cài/ghi file hệ thống ngoài repo (`sudo`, `/usr`, `~/.local/bin`, `.desktop`) nếu người dùng chưa xác nhận rõ.
+- **Không** bao giờ `git add -f`, commit, hay push `AGENTS.md`, `docs/`, `.graphifyignore` lên GitHub — giữ toàn bộ tài liệu & luật agent cục bộ trên máy.
 - Không tự ý báo "đã build/test pass" khi chưa chạy thật; nếu bị chặn hoặc có lỗi, báo nguyên trạng.
