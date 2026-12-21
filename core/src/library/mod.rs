@@ -567,6 +567,28 @@ impl Library {
         is_liked
     }
 
+    // likes a batch of songs idempotently (preserving existing liked_at timestamps) and returns only newly-liked IDs for undo
+    pub async fn like_songs_batch(&self, songs: Vec<SongItem>) -> Vec<String> {
+        if songs.is_empty() {
+            return Vec::new();
+        }
+        let mut store = self.data.write().await;
+        let now = Self::now_ms();
+        let mut newly_liked = Vec::new();
+        for song in songs {
+            let entry = Self::upsert_song(&mut store, &song);
+            if entry.liked_at.is_none() {
+                entry.liked_at = Some(now);
+                if Self::journaled(&song) {
+                    Self::journal(&mut store, "like", &song.id, now, 0);
+                }
+                newly_liked.push(song.id);
+            }
+        }
+        self.save(&store).await;
+        newly_liked
+    }
+
     // at is when it started, the same moment record_listen later sends to the devices, so a play that comes back from one is known as this one
     pub async fn record_play(&self, song: SongItem, at: i64) {
         let mut store = self.data.write().await;
@@ -1058,18 +1080,76 @@ impl Library {
 
     // songs into a playlist, a whole album or playlist at once, saved once instead of once per song, and songs already there are left where they are
     pub async fn add_all_to_playlist(&self, songs: Vec<SongItem>, playlist_id: &str) {
+        let _ = self.add_all_to_playlist_returning_new(songs, playlist_id).await;
+    }
+
+    // same as add_all_to_playlist, returning only the song IDs newly appended so sync undo can revert them cleanly
+    pub async fn add_all_to_playlist_returning_new(&self, songs: Vec<SongItem>, playlist_id: &str) -> Vec<String> {
         let mut store = self.data.write().await;
         for song in &songs {
             Self::upsert_song(&mut store, song);
         }
+        let mut added = Vec::new();
         if let Some(p) = store.playlists.iter_mut().find(|p| p.id == playlist_id) {
             for song in songs {
                 if !p.song_ids.contains(&song.id) {
-                    p.song_ids.push(song.id);
+                    p.song_ids.push(song.id.clone());
+                    added.push(song.id);
                 }
             }
         }
         self.save(&store).await;
+        added
+    }
+
+    // reverts the most recent Spotify sync batch without touching pre-existing likes or user playlists
+    pub async fn undo_spotify_sync(
+        &self,
+        liked_ids: &[String],
+        created_playlist_ids: &[String],
+        added_to_playlists: &[(String, Vec<String>)],
+    ) -> usize {
+        let (reverted, old_covers) = {
+            let mut store = self.data.write().await;
+            let now = Self::now_ms();
+            let mut reverted = 0usize;
+            for id in liked_ids {
+                if let Some(entry) = store.songs.get_mut(id) {
+                    if entry.liked_at.is_some() {
+                        entry.liked_at = None;
+                        reverted += 1;
+                        if Self::journaled(&entry.item) {
+                            Self::journal(&mut store, "unlike", id, now, 0);
+                        }
+                    }
+                }
+            }
+            let created_set: HashSet<&str> = created_playlist_ids.iter().map(String::as_str).collect();
+            let old_covers: Vec<Option<String>> = store
+                .playlists
+                .iter()
+                .filter(|p| created_set.contains(p.id.as_str()))
+                .map(|p| p.cover.clone())
+                .collect();
+            let before_pl = store.playlists.len();
+            store.playlists.retain(|p| !created_set.contains(p.id.as_str()));
+            reverted += before_pl.saturating_sub(store.playlists.len());
+
+            for (pid, sids) in added_to_playlists {
+                if let Some(p) = store.playlists.iter_mut().find(|p| p.id == *pid) {
+                    let remove_set: HashSet<&str> = sids.iter().map(String::as_str).collect();
+                    let before = p.song_ids.len();
+                    p.song_ids.retain(|sid| !remove_set.contains(sid.as_str()));
+                    reverted += before.saturating_sub(p.song_ids.len());
+                }
+            }
+            self.save(&store).await;
+            (reverted, old_covers)
+        };
+        for cover in old_covers {
+            self.remove_managed_cover(cover.as_deref());
+        }
+        reverted
     }
 
     pub async fn remove_from_playlist(&self, song_id: &str, playlist_id: &str) {
@@ -1751,6 +1831,48 @@ mod tests {
         }
         let ids: Vec<String> = lib.all_library_songs().await.into_iter().map(|s| s.id).collect();
         assert_eq!(ids, vec!["s1", "s2", "s3"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn like_songs_batch_and_undo_are_idempotent() {
+        let dir = temp_dir("spotify-batch-undo");
+        let lib = Library::open(dir.join("Library.json"));
+        let s1 = yt_song("sp1", 180);
+        let s2 = yt_song("sp2", 200);
+        let s3 = yt_song("sp3", 210);
+        let existing = yt_song("existing", 190);
+
+        lib.toggle_like(existing.clone()).await;
+        let existing_liked_at = lib.data.read().await.songs["existing"].liked_at;
+
+        let first = lib.like_songs_batch(vec![s1.clone(), s2.clone()]).await;
+        assert_eq!(first, vec!["sp1", "sp2"]);
+        let sp1_liked_at = lib.data.read().await.songs["sp1"].liked_at;
+
+        // liking again keeps original timestamp and only reports newly-liked songs
+        let second = lib.like_songs_batch(vec![s1.clone(), s3.clone()]).await;
+        assert_eq!(second, vec!["sp3"]);
+        assert_eq!(lib.data.read().await.songs["sp1"].liked_at, sp1_liked_at);
+
+        lib.create_playlist("user-pl".into(), "User PL".into(), None, None).await;
+        let added_existing = lib.add_all_to_playlist_returning_new(vec![existing.clone(), s3.clone()], "user-pl").await;
+        assert_eq!(added_existing, vec!["existing", "sp3"]);
+        lib.create_playlist("sp-pl".into(), "Spotify PL".into(), None, None).await;
+        let added_sp = lib.add_all_to_playlist_returning_new(vec![s1.clone(), s2.clone()], "sp-pl").await;
+        assert_eq!(added_sp, vec!["sp1", "sp2"]);
+
+        let reverted = lib
+            .undo_spotify_sync(&second, &["sp-pl".into()], &[("user-pl".into(), vec!["sp3".into()])])
+            .await;
+        assert_eq!(reverted, 3);
+        assert_eq!(lib.data.read().await.songs["existing"].liked_at, existing_liked_at);
+        assert!(lib.is_liked("sp1").await);
+        assert!(!lib.is_liked("sp3").await);
+        let snap = lib.snapshot().await;
+        assert_eq!(snap.playlists.len(), 1);
+        assert_eq!(snap.playlists[0].id, "user-pl");
+        assert_eq!(snap.playlists[0].song_ids, vec!["existing"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }
