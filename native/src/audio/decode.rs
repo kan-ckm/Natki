@@ -46,6 +46,8 @@ struct Session {
     // frames to throw away after a seek, which lands a little before where it was asked to
     skip: u64,
     scratch: Vec<f32>,
+    resample_in: Vec<f32>,
+    resample_out: Vec<f32>,
 }
 
 // a song with what it needs around its session, its bytes, its loudness evening, its length and how far it has been decoded
@@ -82,16 +84,18 @@ struct Decoder {
     current: Option<Track>,
     queued: Option<Queued>,
     fade: Option<Fade>,
+    // true after the current track reached eof while still kept around for instant repeat/seek-from-end
+    finished: bool,
     // samples ready for the ring, and the frames written into it so far
     ready: Vec<f32>,
     written: u64,
 }
 
 pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: Arc<Shared>, out_rate: u32, out_channels: usize) {
-    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, ready: Vec::new(), written: 0 };
+    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, finished: false, ready: Vec::new(), written: 0 };
     loop {
-        // when idle it sleeps until told to do something, and when busy it only glances at the mailbox between chunks
-        let command = if d.current.is_none() && d.ready.is_empty() {
+        // sleep at 0% cpu when idle or waiting at eof (for repeat/seek) instead of spinning
+        let command = if (d.current.is_none() || d.finished) && d.ready.is_empty() {
             match commands.recv() {
                 Ok(c) => Some(c),
                 Err(_) => return,
@@ -133,6 +137,7 @@ impl Decoder {
                 self.ready.clear();
                 self.fade = None;
                 self.queued = None;
+                self.finished = false;
                 self.flush(0.0);
                 self.shared.decoded_all.store(false, Ordering::Release);
                 self.shared.ended.store(false, Ordering::Release);
@@ -173,10 +178,21 @@ impl Decoder {
                 }
                 if let Some(track) = &mut self.current {
                     self.ready.clear();
-                    track.session.seek(seconds);
+                    if !track.session.seek(seconds) {
+                        // reopen from the already-in-memory StreamBuffer if the container cannot seek back from eof
+                        if let Ok(mut fresh) = open(track.buffer.clone(), self.rate) {
+                            if seconds > 0.0 {
+                                let _ = fresh.seek(seconds);
+                            }
+                            track.session = fresh;
+                        }
+                    }
                     track.frames = (seconds * self.rate as f64) as u64;
-                    self.flush(seconds);
+                    self.finished = false;
+                    // clear decoded_all before flush so the output callback cannot re-latch ended on the drained ring
                     self.shared.decoded_all.store(false, Ordering::Release);
+                    self.shared.ended.store(false, Ordering::Release);
+                    self.flush(seconds);
                     self.shared.ended.store(false, Ordering::Release);
                 }
             }
@@ -184,6 +200,7 @@ impl Decoder {
                 self.current = None;
                 self.queued = None;
                 self.fade = None;
+                self.finished = false;
                 self.ready.clear();
                 self.flush(0.0);
             }
@@ -259,10 +276,12 @@ impl Decoder {
                 }
                 self.mark_switch();
                 self.current = Some(next);
+                self.finished = false;
                 return;
             }
         }
-        self.current = None;
+        // keep current track alive at eof so repeat-one and post-end seek restart from ram with zero network traffic
+        self.finished = true;
         self.shared.decoded_all.store(true, Ordering::Release);
     }
 
@@ -393,20 +412,28 @@ fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
     } else {
         Some(Fft::<f32>::new(in_rate as usize, out_rate as usize, CHUNK, 2, FixedSync::Input).map_err(|_| "Couldn't match the speaker's sample rate.".to_string())?)
     };
-    Ok(Session { format, decoder, track: track_id, meta, resampler, pending: Vec::new(), skip: 0, scratch: Vec::new() })
+    Ok(Session { format, decoder, track: track_id, meta, resampler, pending: Vec::new(), skip: 0, scratch: Vec::new(), resample_in: Vec::new(), resample_out: Vec::new() })
 }
 
 impl Session {
-    fn seek(&mut self, seconds: f64) {
-        let Some(time) = Time::try_from_secs_f64(seconds.max(0.0)) else { return };
-        if let Ok(seeked) = self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) {
-            self.skip = seeked.required_ts.get().saturating_sub(seeked.actual_ts.get()) as u64;
-        }
+    fn seek(&mut self, seconds: f64) -> bool {
+        let Some(time) = Time::try_from_secs_f64(seconds.max(0.0)) else { return false };
+        let ok = match self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) {
+            Ok(seeked) => {
+                self.skip = seeked.required_ts.get().saturating_sub(seeked.actual_ts.get()) as u64;
+                true
+            }
+            Err(_) => {
+                self.skip = 0;
+                false
+            }
+        };
         self.decoder.reset();
         self.pending.clear();
         if let Some(r) = &mut self.resampler {
             r.reset();
         }
+        ok
     }
 
     // the next stretch of the song as interleaved stereo at the speaker's rate, or none at the end
@@ -450,17 +477,18 @@ impl Session {
         let Some(resampler) = &mut self.resampler else { return stereo };
         self.pending.extend_from_slice(&stereo);
         let mut out = Vec::new();
-        let mut chunk_out = vec![0.0f32; resampler.output_frames_max() * 2];
+        let out_frames = resampler.output_frames_max();
+        self.resample_out.resize(out_frames * 2, 0.0);
         while self.pending.len() >= CHUNK * 2 || (last && !self.pending.is_empty()) {
             let frames = (self.pending.len() / 2).min(CHUNK);
-            let mut input = self.pending[..frames * 2].to_vec();
+            self.resample_in.clear();
+            self.resample_in.extend_from_slice(&self.pending[..frames * 2]);
             // the final short chunk is padded with silence because the resampler only takes whole chunks
-            input.resize(CHUNK * 2, 0.0);
-            let Ok(input_adapter) = InterleavedSlice::new(&input, 2, CHUNK) else { break };
-            let out_frames = resampler.output_frames_max();
-            let Ok(mut output_adapter) = InterleavedSlice::new_mut(&mut chunk_out, 2, out_frames) else { break };
+            self.resample_in.resize(CHUNK * 2, 0.0);
+            let Ok(input_adapter) = InterleavedSlice::new(&self.resample_in, 2, CHUNK) else { break };
+            let Ok(mut output_adapter) = InterleavedSlice::new_mut(&mut self.resample_out, 2, out_frames) else { break };
             let Ok((_, produced)) = resampler.process_into_buffer(&input_adapter, &mut output_adapter, None) else { break };
-            out.extend_from_slice(&chunk_out[..produced * 2]);
+            out.extend_from_slice(&self.resample_out[..produced * 2]);
             self.pending.drain(..frames * 2);
         }
         out
@@ -490,5 +518,101 @@ fn spread(stereo: &[f32], channels: usize, out: &mut Vec<f32>) {
                 out.extend(std::iter::repeat_n(0.0, channels - 2));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rtrb::RingBuffer;
+    use std::sync::mpsc;
+
+    fn tiny_wav(frames: u32, sample_rate: u32) -> Vec<u8> {
+        let channels: u16 = 2;
+        let bits: u16 = 16;
+        let block_align = channels * (bits / 8);
+        let data_bytes = frames * block_align as u32;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * block_align as u32).to_le_bytes());
+        wav.extend_from_slice(&block_align.to_le_bytes());
+        wav.extend_from_slice(&bits.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..frames {
+            let sample = ((i as f32 * 0.1).sin() * 12000.0) as i16;
+            wav.extend_from_slice(&sample.to_le_bytes());
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    #[test]
+    fn seek_after_eof_replays_from_memory_buffer() {
+        let rate = 48_000;
+        let frames = 256u32;
+        let buf = StreamBuffer::new();
+        let wav = tiny_wav(frames, rate);
+        buf.set_total(wav.len() as u64);
+        buf.push(&wav);
+        buf.finish(true);
+
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = mpsc::channel();
+        let (prod, mut cons) = RingBuffer::<f32>::new(4096);
+        let shared_thread = shared.clone();
+        let handle = std::thread::spawn(move || run(rx, prod, shared_thread, rate, 2));
+
+        tx.send(Command::Load { buffer: buf, gain: 1.0, duration: frames as f64 / rate as f64 }).unwrap();
+        let wait_flag = |flag: &dyn Fn() -> bool| {
+            let start = std::time::Instant::now();
+            while !flag() {
+                assert!(start.elapsed() < Duration::from_secs(3), "timed out waiting for decoder flag");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let drain_ring = |c: &mut rtrb::Consumer<f32>| -> usize {
+            let mut count = 0;
+            while c.pop().is_ok() {
+                count += 1;
+            }
+            count
+        };
+
+        // First play runs to EOF and sets decoded_all.
+        wait_flag(&|| shared.decoded_all.load(Ordering::Acquire));
+        let first_samples = drain_ring(&mut cons);
+        assert!(first_samples > 0, "expected samples on first play");
+
+        // Simulate output callback marking flush complete and seeking back to 0 for repeat.
+        let flusher_shared = shared.clone();
+        let flusher_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = flusher_stop.clone();
+        let flusher = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::Acquire) {
+                if flusher_shared.flush.load(Ordering::Acquire) {
+                    flusher_shared.flush.store(false, Ordering::Release);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        shared.ended.store(true, Ordering::Release);
+        tx.send(Command::Seek(0.0)).unwrap();
+        wait_flag(&|| !shared.ended.load(Ordering::Acquire));
+        wait_flag(&|| shared.decoded_all.load(Ordering::Acquire));
+        let replay_samples = drain_ring(&mut cons);
+        assert!(replay_samples > 0, "expected samples after seeking back from eof");
+
+        flusher_stop.store(true, Ordering::Release);
+        drop(tx);
+        flusher.join().unwrap();
+        handle.join().unwrap();
     }
 }
