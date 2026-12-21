@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-pub const REPO: &str = "ryukeicii/Mochy-Desktop";
+pub const REPO: &str = "kan-ckm/Mochy-Desktop";
 
 #[derive(Clone, Debug)]
 pub struct Release {

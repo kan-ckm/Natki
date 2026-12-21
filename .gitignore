@@ -8,7 +8,6 @@ dist/
 .claude/
 CLAUDE.md
 CLAUDE.local.md
-AGENTS.md
 GEMINI.md
 .gemini/
 .codex/
@@ -37,7 +36,10 @@ desktop.ini
 .env.*
 *.log
 
-# extra docs and markdown notes, keep only readme tracked
-docs/
-*.md
+# extra root markdown notes (keep README, AGENTS, and docs/ tracked)
+/*.md
 !README.md
+!AGENTS.md
+
+# graphify generated outputs & caches (rebuild locally with `graphify update .`)
+graphify-out/

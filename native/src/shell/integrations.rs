@@ -18,7 +18,7 @@ const PRESENCE_EVERY: f32 = 15.0;
 // seconds heard between saves of the song playing now
 const CHECKPOINT_EVERY: f64 = 30.0;
 
-pub(crate) const GITHUB_URL: &str = "https://github.com/ryukeicii/Mochy-Desktop";
+pub(crate) const GITHUB_URL: &str = "https://github.com/kan-ckm/Mochy-Desktop";
 
 #[derive(Default)]
 pub(crate) struct Integrations {
