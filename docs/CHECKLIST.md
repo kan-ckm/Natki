@@ -21,11 +21,16 @@ Quy ước trạng thái: `[x]` Đã xong · `[~]` Đang làm · `[ ]` Chưa là
 - [x] Tạo script build & cài local `scripts/install-local.sh`
 - [x] Commit nền tảng lên `main` và tách nhánh `dev` để phát triển
 - [x] Viết tài liệu thiết kế Native Theme ([NATIVE_THEME_PLAN.md](./NATIVE_THEME_PLAN.md)) cho Tomato dotfiles
+- [x] Viết tài liệu thiết kế tải nhạc offline ([OFFLINE_DOWNLOAD_PLAN.md](./OFFLINE_DOWNLOAD_PLAN.md)) theo hướng `~/Music/Mochy/Downloads` + ánh xạ `video_id` & tự khôi phục khi sửa/đổi tên/xóa file
 
 ## 2. Đang lên kế hoạch / Backlog ưu tiên
 
 - [ ] Chạy `./scripts/install-local.sh --skip-build` để cài bản release hiện tại vào `~/.local/bin/mochy`
 - [ ] Duyệt & triển khai **Native Theme (Tomato Dotfiles)** theo [NATIVE_THEME_PLAN.md](./NATIVE_THEME_PLAN.md) (runtime palette → loader `colors.json` → toggle Settings → hot-reload)
+- [x] Triển khai **Offline Downloads Giai đoạn 1–3 (`~/Music/Mochy/Downloads` + ánh xạ `video_id`, self-heal 3 lớp, hàng đợi tải `Semaphore(2)`, gắn tag `lofty` kèm verify Symphonia, UI sheet/collection/library/settings)** theo [OFFLINE_DOWNLOAD_PLAN.md](./OFFLINE_DOWNLOAD_PLAN.md)
+- [x] Thêm nút **Download all** (tải toàn bộ thư viện hoặc Liked songs, kèm hủy nhanh) tại Library toolbar, tab **Liked**, tab **Downloaded**, và Settings → Storage
+- [x] Thêm thanh tiến độ tải nổi (`native/src/shell/download_bar.rs`) hiện tên bài đang tải, dung lượng, `%`, tiến độ tổng batch, mở rộng hàng đợi và nút hủy từng bài / hủy tất cả
+- [ ] Offline Downloads Giai đoạn 4: lưu lời bài hát offline (`offline/lyrics/`) và dùng ảnh bìa cache (`offline/covers/`) khi mất internet hoàn toàn
 - [ ] Thiết lập key Last.fm / Discord (`~/.mochy-keys.env` hoặc Settings) — *để sau, ưu tiên thấp*
 
 - [x] Sửa lỗi lặp lại bài (giữ `current` ở EOF + `finished` guard trong `decode.rs`, tránh race khi `flush()`), nâng cấp `RepeatMode` 3 trạng thái (`Off` → `All` → `One`, dùng icon `repeatOne` có sẵn), tái sử dụng buffer resample và tắt radio autoplay thừa khi đang bật lặp
@@ -39,8 +44,8 @@ Quy ước trạng thái: `[x]` Đã xong · `[~]` Đang làm · `[ ]` Chưa là
 
 ## 3. Checklist trước khi hoàn tất mỗi thay đổi (DoD)
 
-- [ ] Đã kiểm chứng `source "$HOME/.cargo/env" && cargo check` (và `cargo test` với vùng logic bị sửa)
-- [ ] Không commit secrets, file build (`target/`, `dist/`), hay `graphify-out/`
-- [ ] Không vô tình đổi ngược `updater.rs` / `integrations.rs` về repo gốc hoặc phá vỡ định danh Mochy Link
-- [ ] Nếu có thay đổi cấu trúc code (thêm/xóa/di chuyển module hoặc hàm chính), đã chạy `graphify update .`
-- [ ] Đã cập nhật `docs/CHECKLIST.md` và chuyển tài liệu cũ (nếu có) vào `docs/archive/`
+- [x] Đã kiểm chứng `source "$HOME/.cargo/env" && cargo check` (và `cargo test` với vùng logic bị sửa)
+- [x] Không commit secrets, file build (`target/`, `dist/`), hay `graphify-out/`
+- [x] Không vô tình đổi ngược `updater.rs` / `integrations.rs` về repo gốc hoặc phá vỡ định danh Mochy Link
+- [x] Nếu có thay đổi cấu trúc code (thêm/xóa/di chuyển module hoặc hàm chính), đã chạy `graphify update .`
+- [x] Đã cập nhật `docs/CHECKLIST.md` và chuyển tài liệu cũ (nếu có) vào `docs/archive/`

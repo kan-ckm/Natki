@@ -19,6 +19,7 @@ Tài liệu ngữ cảnh nội bộ cho bản fork cá nhân `kan-ckm/Mochy-Desk
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | Sơ đồ module, luồng dữ liệu, tích hợp OS, biến môi trường |
 | [DEVELOPMENT.md](./DEVELOPMENT.md) | Hướng dẫn build/run/test, quản lý fork & Graphify |
 | [NATIVE_THEME_PLAN.md](./NATIVE_THEME_PLAN.md) | Thiết kế chế độ Native Theme lấy màu từ Tomato dotfiles (`matugen` / `colors.json`) |
+| [OFFLINE_DOWNLOAD_PLAN.md](./OFFLINE_DOWNLOAD_PLAN.md) | Thiết kế tải nhạc offline lưu trong Mochy + ánh xạ `video_id` |
 | [CHECKLIST.md](./CHECKLIST.md) | Danh sách việc cần làm, đang làm và đã hoàn thành |
 | [archive/](./archive/README.md) | Kho lưu trữ tài liệu/kế hoạch cũ đã lỗi thời (agent **không** tự đọc) |
 
