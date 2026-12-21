@@ -200,7 +200,13 @@ fn mode_button<'a>(ui: &mut Ui, me: Id, name: &'static str, size: f32, on: bool,
     let h = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.90);
     let lit = if on || pane { 1.0 } else { h };
-    let bg = if pane { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
+    let bg = if pane {
+        PILL_ACTIVE
+    } else if on {
+        PILL_ACTIVE.with_alpha(0.75 + 0.25 * h)
+    } else {
+        SURFACE_HOVER.with_alpha(h)
+    };
     row()
         .id(me)
         .size(size, size)

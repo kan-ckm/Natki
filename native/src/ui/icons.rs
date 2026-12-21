@@ -101,4 +101,15 @@ mod tests {
             assert!(mask.iter().any(|a| *a > 0), "{name} came out blank");
         }
     }
+
+    #[test]
+    fn repeat_one_differs_from_repeat_icon() {
+        let options = usvg::Options::default();
+        let render = |target: &str| {
+            let svg = SOURCES.iter().find(|(n, _)| *n == target).expect("icon exists").1;
+            let tree = usvg::Tree::from_str(svg, &options).expect("icon parses");
+            rasterize(&tree, 24, 24)
+        };
+        assert_ne!(render("repeat"), render("repeatOne"), "repeatOne must render a distinct vector digit '1' without font support");
+    }
 }

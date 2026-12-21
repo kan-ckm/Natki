@@ -631,7 +631,7 @@ pub(super) fn mode_pill_button<'a>(ui: &mut Ui, me: Id, name: &'static str, on: 
         .radius(19.0)
         .center()
         .no_shrink()
-        .bg(Color::WHITE.with_alpha(0.11 * h))
+        .bg(Color::WHITE.with_alpha(if on { 0.14 + 0.08 * h } else { 0.11 * h }))
         .scale(press)
         .child(icon(name, 17.0, fg))
         .child_if(on, || div().absolute(None, None, Some(3.0), Some(17.0)).size(4.0, 4.0).radius(2.0).bg(Color::WHITE))
