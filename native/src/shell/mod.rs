@@ -1793,8 +1793,7 @@ impl Shell {
                 let lerp = |a: f32, b: f32| a + (b - a) * route_open;
                 let rect = Rect::new(lerp(from.x, main.x), lerp(from.y, main.y), lerp(from.w, main.w), lerp(from.h, main.h));
                 let radius = 16.0 * (1.0 - route_open) + 28.0 * (std::f32::consts::PI * route_open).sin();
-                let scale = (rect.w / main.w.max(1.0)).max(rect.h / main.h.max(1.0));
-                let offset = (rect.x + (rect.w - main.w * scale) * 0.5, rect.y + (rect.h - main.h * scale) * 0.5);
+                let (scale, offset) = morph_transform(main, rect);
                 scene.push_clip(rect, radius);
                 scene.push_transform(scale, (0.0, 0.0), offset);
                 scene.push_opacity((route_open * 2.8).min(1.0));
@@ -1844,8 +1843,7 @@ impl Shell {
             let lerp = |a: f32, b: f32| a + (b - a) * open;
             let rect = Rect::new(lerp(from.x, main.x), lerp(from.y, main.y), lerp(from.w, main.w), lerp(from.h, main.h));
             let radius = from.w.min(from.h) * 0.5 * (1.0 - open) + 28.0 * (std::f32::consts::PI * open).sin();
-            let scale = (rect.w / main.w.max(1.0)).max(rect.h / main.h.max(1.0));
-            let offset = (rect.x + (rect.w - main.w * scale) * 0.5, rect.y + (rect.h - main.h * scale) * 0.5);
+            let (scale, offset) = morph_transform(main, rect);
             scene.push_clip(rect, radius);
             scene.push_transform(scale, (0.0, 0.0), offset);
             scene.push_opacity((open * 2.8).min(1.0));
@@ -2126,5 +2124,38 @@ impl Shell {
                 }
             }
         }
+    }
+}
+
+// maps main into the morphing card rect without adding a spurious main.x/main.y shift when main is inset by the sidebar
+fn morph_transform(main: Rect, rect: Rect) -> (f32, (f32, f32)) {
+    let scale = (rect.w / main.w.max(1.0)).max(rect.h / main.h.max(1.0));
+    let offset = (
+        rect.x - main.x * scale + (rect.w - main.w * scale) * 0.5,
+        rect.y - main.y * scale + (rect.h - main.h * scale) * 0.5,
+    );
+    (scale, offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn morph_transform_aligns_inset_main_at_both_ends() {
+        let main = Rect::new(220.0, 12.0, 1600.0, 960.0);
+        let from = Rect::new(260.0, 200.0, 150.0, 150.0);
+
+        let (end_scale, end_offset) = morph_transform(main, main);
+        assert!((end_scale - 1.0).abs() < 1e-5);
+        assert!(end_offset.0.abs() < 1e-3 && end_offset.1.abs() < 1e-3);
+
+        let (start_scale, start_offset) = morph_transform(main, from);
+        let main_cx = main.x + main.w * 0.5;
+        let main_cy = main.y + main.h * 0.5;
+        let mapped_cx = main_cx * start_scale + start_offset.0;
+        let mapped_cy = main_cy * start_scale + start_offset.1;
+        assert!((mapped_cx - (from.x + from.w * 0.5)).abs() < 1e-3);
+        assert!((mapped_cy - (from.y + from.h * 0.5)).abs() < 1e-3);
     }
 }
