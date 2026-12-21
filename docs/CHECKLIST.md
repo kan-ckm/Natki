@@ -30,7 +30,8 @@ Quy ước trạng thái: `[x]` Đã xong · `[~]` Đang làm · `[ ]` Chưa là
 - [x] Triển khai **Offline Downloads Giai đoạn 1–3 (`~/Music/Mochy/Downloads` + ánh xạ `video_id`, self-heal 3 lớp, hàng đợi tải `Semaphore(2)`, gắn tag `lofty` kèm verify Symphonia, UI sheet/collection/library/settings)** theo [OFFLINE_DOWNLOAD_PLAN.md](./OFFLINE_DOWNLOAD_PLAN.md)
 - [x] Thêm nút **Download all** (tải toàn bộ thư viện hoặc Liked songs, kèm hủy nhanh) tại Library toolbar, tab **Liked**, tab **Downloaded**, và Settings → Storage
 - [x] Thêm thanh tiến độ tải nổi (`native/src/shell/download_bar.rs`) hiện tên bài đang tải, dung lượng, `%`, tiến độ tổng batch, mở rộng hàng đợi và nút hủy từng bài / hủy tất cả
-- [ ] Offline Downloads Giai đoạn 4: lưu lời bài hát offline (`offline/lyrics/`) và dùng ảnh bìa cache (`offline/covers/`) khi mất internet hoàn toàn
+- [x] Offline Downloads ảnh bìa & trang chủ offline: ánh xạ canonical URL bìa → `offline/covers/` / tag `lofty` (0 request mạng khi mất mạng), nâng cấp chất lượng bìa tải lên `544px`, và hiển thị **Offline mode** kèm kệ *Ready offline* / *Downloaded* / *Local music* / *Your playlists* trên Home khi mất mạng
+- [ ] Offline Downloads Giai đoạn 4 (còn lại): lưu lời bài hát offline (`offline/lyrics/`)
 - [ ] Thiết lập key Last.fm / Discord (`~/.mochy-keys.env` hoặc Settings) — *để sau, ưu tiên thấp*
 
 - [x] Sửa lỗi lặp lại bài (giữ `current` ở EOF + `finished` guard trong `decode.rs`, tránh race khi `flush()`), nâng cấp `RepeatMode` 3 trạng thái (`Off` → `All` → `One`, dùng icon `repeatOne` có sẵn), tái sử dụng buffer resample và tắt radio autoplay thừa khi đang bật lặp

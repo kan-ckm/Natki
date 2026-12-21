@@ -1,6 +1,6 @@
 # Kế hoạch: Tải nhạc Offline (`~/Music/Mochy/Downloads` + Ánh xạ `video_id` & Tự khôi phục)
 
-> **Trạng thái:** Đã triển khai Giai đoạn 1–3 trên nhánh `dev` (chưa commit, chưa cài ra `~/.local/bin/mochy`). Giai đoạn 4 (lời bài hát offline trong `offline/lyrics/` & nạp bìa cache khi hoàn toàn mất mạng) còn lại.
+> **Trạng thái:** Đã triển khai Giai đoạn 1–3, ảnh bìa offline và trang chủ Offline Mode trên nhánh `dev` (chưa cài ra `~/.local/bin/mochy`). Phần còn lại của Giai đoạn 4 là lưu lời bài hát offline (`offline/lyrics/`).
 
 ## 1. Mục tiêu & Phạm vi
 
@@ -77,6 +77,7 @@ Nhờ `ReaderSource::File` sẵn có trong `native/src/audio/stream.rs`, bản o
 ## 5. Hàng đợi tải & Tối ưu hiệu suất
 
 - **Giới hạn đồng thời:** `MAX_CONCURRENT_DOWNLOADS = 2` bằng `tokio::sync::Semaphore` để không bóp băng thông bài đang nghe và tránh YouTube rate-limit khi tải cả playlist (ví dụ *Liked songs* 232 bài).
+- **Chống rate-limit & Circuit breaker:** tải batch tự giãn nhịp `1.6s` giữa các bài (giữ permit trong lúc nghỉ), tự dừng/hủy phần còn lại sau **3 lỗi liên tiếp** từ YouTube, và ghi raw error reason vào `mochy.log`.
 - **Ghi trực tiếp theo chunk 1 MiB:** tái sử dụng chiến lược retry/refresh URL của `backend.rs::download`, ghi thẳng ra `tokio::fs::File` (`.part`) — RAM phẳng.
 - **Chống trùng & hủy an toàn:** dedup theo `video_id`; hỗ trợ `CancelDownload`, `RemoveOffline` (xóa file hoặc chỉ gỡ ánh xạ theo lựa chọn), `ClearOffline`.
 - **Throttle tiến độ về UI:** chỉ gửi cập nhật khi tăng `>= 2%` hoặc sau `~150ms`, giữ trạng thái nghỉ `0 FPS` theo [AGENTS.md](../AGENTS.md) mục 7.
