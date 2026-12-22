@@ -385,6 +385,10 @@ pub struct SavedCollection {
     pub subtitle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<String>,
+    #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_cover: Option<String>,
     pub saved_at: i64,
 }
 
@@ -1049,16 +1053,22 @@ impl Library {
         playlist
     }
 
-    // saves a generated style key or picked cover path, or clears it back to the songs' covers
+    // saves a generated style key or picked cover path, or clears it back to the songs'/original cover
     pub async fn set_playlist_cover(&self, id: &str, cover: Option<String>) -> bool {
         let next = cover.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
         let old = {
             let mut store = self.data.write().await;
-            let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) else {
+            let prev = if let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) {
+                let prev = p.cover.clone();
+                p.cover = next.clone();
+                prev
+            } else if let Some(c) = store.saved_collections.iter_mut().find(|c| c.id == id) {
+                let prev = c.custom_cover.clone();
+                c.custom_cover = next.clone();
+                prev
+            } else {
                 return false;
             };
-            let prev = p.cover.clone();
-            p.cover = next.clone();
             self.save(&store).await;
             prev
         };
@@ -1094,6 +1104,9 @@ impl Library {
         let mut store = self.data.write().await;
         if let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) {
             p.is_pinned = !p.is_pinned;
+            self.save(&store).await;
+        } else if let Some(c) = store.saved_collections.iter_mut().find(|c| c.id == id) {
+            c.is_pinned = !c.is_pinned;
             self.save(&store).await;
         }
     }
@@ -1236,6 +1249,11 @@ impl Library {
                 cover_map.insert(p.id.clone(), serde_json::Value::String(uri));
             }
         }
+        for c in &store.saved_collections {
+            if let Some(uri) = c.custom_cover.as_deref().and_then(cover_as_data_uri) {
+                cover_map.insert(c.id.clone(), serde_json::Value::String(uri));
+            }
+        }
         if !cover_map.is_empty() {
             if let Some(obj) = value.as_object_mut() {
                 obj.insert("playlistCoverData".into(), serde_json::Value::Object(cover_map));
@@ -1256,6 +1274,17 @@ impl Library {
                         let dest = dir.join(format!("img.{safe}.restored.{ext}"));
                         if fs::write(&dest, &bytes).is_ok() {
                             p.cover = Some(dest.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+            }
+            for c in &mut parsed.saved_collections {
+                if let Some(uri) = map.get(&c.id).and_then(|v| v.as_str()) {
+                    if let Some((bytes, ext)) = decode_data_uri(uri) {
+                        let safe: String = c.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+                        let dest = dir.join(format!("img.{safe}.restored.{ext}"));
+                        if fs::write(&dest, &bytes).is_ok() {
+                            c.custom_cover = Some(dest.to_string_lossy().into_owned());
                         }
                     }
                 }
@@ -1503,25 +1532,54 @@ impl Library {
         subtitle: Option<String>,
         cover: Option<String>,
     ) -> bool {
-        let mut store = self.data.write().await;
-        if let Some(pos) = store.saved_collections.iter().position(|c| c.kind == kind && c.id == id) {
-            store.saved_collections.remove(pos);
+        let removed_cover = {
+            let mut store = self.data.write().await;
+            if let Some(pos) = store.saved_collections.iter().position(|c| c.kind == kind && c.id == id) {
+                let removed = store.saved_collections.remove(pos);
+                self.save(&store).await;
+                removed.custom_cover
+            } else if kind == SavedCollectionKind::Playlist && store.playlists.iter().any(|p| p.id == id) {
+                return false;
+            } else {
+                store.saved_collections.push(SavedCollection {
+                    id,
+                    kind,
+                    title,
+                    subtitle: subtitle.filter(|s| !s.trim().is_empty()),
+                    cover: cover.filter(|s| !s.trim().is_empty()),
+                    is_pinned: false,
+                    custom_cover: None,
+                    saved_at: Self::now_ms(),
+                });
+                self.save(&store).await;
+                return true;
+            }
+        };
+        self.remove_managed_cover(removed_cover.as_deref());
+        false
+    }
+
+    pub async fn remove_saved_collection(&self, kind: SavedCollectionKind, id: &str) -> bool {
+        let removed_cover = {
+            let mut store = self.data.write().await;
+            let Some(pos) = store.saved_collections.iter().position(|c| c.kind == kind && c.id == id) else {
+                return false;
+            };
+            let removed = store.saved_collections.remove(pos);
             self.save(&store).await;
-            return false;
-        }
-        if kind == SavedCollectionKind::Playlist && store.playlists.iter().any(|p| p.id == id) {
-            return false;
-        }
-        store.saved_collections.push(SavedCollection {
-            id,
-            kind,
-            title,
-            subtitle: subtitle.filter(|s| !s.trim().is_empty()),
-            cover: cover.filter(|s| !s.trim().is_empty()),
-            saved_at: Self::now_ms(),
-        });
-        self.save(&store).await;
+            removed.custom_cover
+        };
+        self.remove_managed_cover(removed_cover.as_deref());
         true
+    }
+
+    pub async fn saved_custom_cover(&self, kind: SavedCollectionKind, id: &str) -> Option<String> {
+        let store = self.data.read().await;
+        store
+            .saved_collections
+            .iter()
+            .find(|c| c.kind == kind && c.id == id)
+            .and_then(|c| c.custom_cover.clone())
     }
 
     // saves or clears a per-song lyrics timing offset in milliseconds
@@ -1984,13 +2042,23 @@ mod tests {
             .toggle_saved_collection("local-pl".into(), SavedCollectionKind::Playlist, "Mine".into(), None, None)
             .await);
 
-        // toggling again removes it cleanly
+        // saved collections support pinning and custom cover styles/paths
+        assert!(reopened.set_playlist_cover("PL1", Some("bl".into())).await);
+        reopened.toggle_pin("PL1").await;
+        assert_eq!(reopened.saved_custom_cover(SavedCollectionKind::Playlist, "PL1").await.as_deref(), Some("bl"));
+        let snap = Library::open(dir.join("Library.json")).snapshot().await;
+        let pl1 = snap.saved_collections.iter().find(|c| c.id == "PL1").unwrap();
+        assert!(pl1.is_pinned);
+        assert_eq!(pl1.custom_cover.as_deref(), Some("bl"));
+
+        // toggling or removing cleans up cleanly
         assert!(!reopened
             .toggle_saved_collection("PL1".into(), SavedCollectionKind::Playlist, "Late Night".into(), None, None)
             .await);
+        assert!(reopened.remove_saved_collection(SavedCollectionKind::Album, "MPREb_1").await);
+        assert!(!reopened.remove_saved_collection(SavedCollectionKind::Album, "MPREb_1").await);
         let snap = reopened.snapshot().await;
-        assert_eq!(snap.saved_collections.len(), 1);
-        assert_eq!(snap.saved_collections[0].id, "MPREb_1");
+        assert!(snap.saved_collections.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -237,14 +237,17 @@ fn rail_playlists(shell: &Shell) -> Vec<RailPlaylist> {
             }
         })
         .collect();
-    list.extend(snap.saved_collections.iter().map(|c| RailPlaylist {
-        collection_id: match c.kind {
-            SavedCollectionKind::Playlist => CollectionId::Playlist(c.id.clone()),
-            SavedCollectionKind::Album => CollectionId::Album(c.id.clone()),
-        },
-        name: c.title.clone(),
-        art: c.cover.clone(),
-        menu_item: crate::pages::library::saved_item(c),
+    list.extend(snap.saved_collections.iter().map(|c| {
+        let picked = c.custom_cover.as_deref().filter(|p| std::path::Path::new(p).is_absolute()).map(str::to_string);
+        RailPlaylist {
+            collection_id: match c.kind {
+                SavedCollectionKind::Playlist => CollectionId::Playlist(c.id.clone()),
+                SavedCollectionKind::Album => CollectionId::Album(c.id.clone()),
+            },
+            name: c.title.clone(),
+            art: picked.or_else(|| c.cover.clone()),
+            menu_item: crate::pages::library::saved_item(c),
+        }
     }));
     list
 }

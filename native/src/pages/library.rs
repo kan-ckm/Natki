@@ -48,6 +48,13 @@ pub enum LibraryAction {
     None,
     Open(Opened),
     OpenPicker(String),
+    OpenSavedPicker {
+        id: String,
+        kind: SavedCollectionKind,
+        tile_prefix: &'static str,
+        more_prefix: &'static str,
+        anchor_index: usize,
+    },
     ClosePicker,
     SetCover { playlist_id: String, cover: Option<String> },
     PickPicture { playlist_id: String },
@@ -63,6 +70,29 @@ pub enum LibraryAction {
     CancelDownloads,
     TogglePin(String),
     Delete(String),
+    RemoveSaved { id: String, kind: SavedCollectionKind },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PickerTarget {
+    Playlist { id: String },
+    Saved {
+        id: String,
+        kind: SavedCollectionKind,
+        tile_prefix: &'static str,
+        more_prefix: &'static str,
+        anchor_index: usize,
+    },
+}
+
+struct PickerItem<'a> {
+    id: &'a str,
+    title: &'a str,
+    top_art: Option<&'a str>,
+    is_pinned: bool,
+    saved_kind: Option<SavedCollectionKind>,
+    anchor_more: crate::ui::Id,
+    anchor_tile: crate::ui::Id,
 }
 
 // the chips along the top, keeping "Liked" at index 2 for the rail shortcut
@@ -75,9 +105,10 @@ pub struct LibraryPage {
     // parsed once whenever a snapshot lands so every frame borrows from self with no allocation
     choices: Vec<Option<CoverChoice>>,
     device_choices: Vec<Option<CoverChoice>>,
-    picker: Option<String>,
+    saved_choices: Vec<Option<CoverChoice>>,
+    picker: Option<PickerTarget>,
     filter: usize,
-    // a delete waiting for its second press
+    // a delete/remove waiting for its second press
     delete_armed: Option<String>,
 }
 
@@ -90,10 +121,15 @@ impl LibraryPage {
     pub fn accept(&mut self, snapshot: LibrarySnapshot) {
         self.choices = snapshot.playlists.iter().map(|p| parse_cover_choice(p.cover.as_deref())).collect();
         self.device_choices = snapshot.device_playlists.iter().map(|p| parse_cover_choice(p.cover.as_deref())).collect();
-        if let Some(open_id) = &self.picker {
-            if !snapshot.playlists.iter().any(|p| &p.id == open_id) {
-                self.picker = None;
-            }
+        self.saved_choices = snapshot.saved_collections.iter().map(|c| parse_cover_choice(c.custom_cover.as_deref())).collect();
+        let still_exists = match &self.picker {
+            Some(PickerTarget::Playlist { id }) => snapshot.playlists.iter().any(|p| &p.id == id),
+            Some(PickerTarget::Saved { id, kind, .. }) => snapshot.saved_collections.iter().any(|c| c.kind == *kind && &c.id == id),
+            None => true,
+        };
+        if !still_exists {
+            self.picker = None;
+            self.delete_armed = None;
         }
         self.snapshot = Some(snapshot);
     }
@@ -112,6 +148,7 @@ impl LibraryPage {
 
     pub fn close_picker(&mut self) {
         self.picker = None;
+        self.delete_armed = None;
     }
 
     // applies a library action, sending cover updates to the backend and handing back any playlist to open
@@ -119,24 +156,35 @@ impl LibraryPage {
         match action {
             LibraryAction::None => None,
             LibraryAction::Open(opened) => {
-                self.picker = None;
+                self.close_picker();
                 Some(opened)
             }
             LibraryAction::OpenPicker(id) => {
-                self.picker = if self.picker.as_deref() == Some(id.as_str()) { None } else { Some(id) };
+                let same = matches!(&self.picker, Some(PickerTarget::Playlist { id: cur }) if cur == &id);
+                self.delete_armed = None;
+                self.picker = (!same).then_some(PickerTarget::Playlist { id });
+                None
+            }
+            LibraryAction::OpenSavedPicker { id, kind, tile_prefix, more_prefix, anchor_index } => {
+                let same = matches!(
+                    &self.picker,
+                    Some(PickerTarget::Saved { id: cur, kind: cur_kind, .. }) if cur == &id && cur_kind == &kind
+                );
+                self.delete_armed = None;
+                self.picker = (!same).then_some(PickerTarget::Saved { id, kind, tile_prefix, more_prefix, anchor_index });
                 None
             }
             LibraryAction::ClosePicker => {
-                self.picker = None;
+                self.close_picker();
                 None
             }
             LibraryAction::SetCover { playlist_id, cover } => {
-                self.picker = None;
+                self.close_picker();
                 backend.set_playlist_cover(playlist_id, cover);
                 None
             }
             LibraryAction::PickPicture { playlist_id } => {
-                self.picker = None;
+                self.close_picker();
                 backend.pick_playlist_cover(playlist_id);
                 None
             }
@@ -145,15 +193,23 @@ impl LibraryPage {
                 None
             }
             LibraryAction::TogglePin(id) => {
-                self.picker = None;
+                self.close_picker();
                 backend.playlist(PlaylistEdit::TogglePin(id));
                 None
             }
             LibraryAction::Delete(id) => {
                 if self.delete_armed.as_deref() == Some(id.as_str()) {
-                    self.picker = None;
-                    self.delete_armed = None;
+                    self.close_picker();
                     backend.playlist(PlaylistEdit::Delete(id));
+                } else {
+                    self.delete_armed = Some(id);
+                }
+                None
+            }
+            LibraryAction::RemoveSaved { id, kind } => {
+                if self.delete_armed.as_deref() == Some(id.as_str()) {
+                    self.close_picker();
+                    backend.playlist(PlaylistEdit::RemoveSavedCollection { id, kind });
                 } else {
                     self.delete_armed = Some(id);
                 }
@@ -286,17 +342,22 @@ impl LibraryPage {
                 page = page.child(stats_card(covers, snap, width).margin(18.0, 0.0, 0.0, 0.0));
                 page = page.child(category_cards(ui, snap, &mut action).margin(12.0, 0.0, 0.0, 0.0));
                 let pinned: Vec<(usize, &PlaylistSummary)> = snap.playlists.iter().enumerate().filter(|(_, p)| p.is_pinned).collect();
-                if !pinned.is_empty() {
+                let pinned_saved: Vec<(usize, &SavedCollection)> = snap.saved_collections.iter().enumerate().filter(|(_, c)| c.is_pinned).collect();
+                if !pinned.is_empty() || !pinned_saved.is_empty() {
                     let mut tiles = row().wrap().align_start().gap(TILE_GAP);
                     for (i, p) in pinned.into_iter().take(12) {
                         tiles = tiles.child(this.tile(ui, covers, p, i, &mut action));
                     }
+                    for (i, saved) in pinned_saved.into_iter().take(12) {
+                        tiles = tiles.child(this.saved_tile(ui, covers, saved, i, "lib-saved-pin", "lib-saved-pin-more", &mut action));
+                    }
                     page = page.child(heading("Pinned")).child(tiles);
                 }
-                if !snap.saved_collections.is_empty() {
+                let unpinned_saved: Vec<(usize, &SavedCollection)> = snap.saved_collections.iter().enumerate().filter(|(_, c)| !c.is_pinned).collect();
+                if !unpinned_saved.is_empty() {
                     let mut tiles = row().wrap().align_start().gap(TILE_GAP);
-                    for (i, saved) in snap.saved_collections.iter().enumerate() {
-                        tiles = tiles.child(saved_tile(ui, covers, saved, "lib-saved-all", i, &mut action));
+                    for (i, saved) in unpinned_saved {
+                        tiles = tiles.child(this.saved_tile(ui, covers, saved, i, "lib-saved-all", "lib-saved-all-more", &mut action));
                     }
                     page = page.child(heading("Saved")).child(tiles);
                 }
@@ -319,7 +380,7 @@ impl LibraryPage {
                 if !snap.saved_collections.is_empty() {
                     let mut saved_tiles = row().wrap().align_start().gap(TILE_GAP);
                     for (i, saved) in snap.saved_collections.iter().enumerate() {
-                        saved_tiles = saved_tiles.child(saved_tile(ui, covers, saved, "lib-saved", i, &mut action));
+                        saved_tiles = saved_tiles.child(this.saved_tile(ui, covers, saved, i, "lib-saved", "lib-saved-more", &mut action));
                     }
                     page = page.child(heading("Saved")).child(saved_tiles);
                 }
@@ -452,22 +513,76 @@ impl LibraryPage {
         let active = this.active_picker();
         let open = ui.flag(id("cover-picker-open"), active.is_some(), 0.2);
         let armed = this.delete_armed.as_deref();
-        let overlay = active.map(|(index, playlist, choice)| cover_picker(ui, covers, frame, index, playlist, choice, open.max(0.01), armed == Some(playlist.id.as_str()), &mut action));
+        let overlay = active.map(|(item, choice)| {
+            let is_armed = armed == Some(item.id);
+            cover_picker(ui, covers, frame, item, choice, open.max(0.01), is_armed, &mut action)
+        });
         (div().w_full().h_full().child(page).child_opt(overlay), action)
     }
 
     fn tile<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, i: usize, action: &mut LibraryAction) -> El<'a> {
         let choice = self.choices.get(i).and_then(Option::as_ref);
-        let open_here = self.picker.as_deref() == Some(playlist.id.as_str());
+        let open_here = matches!(&self.picker, Some(PickerTarget::Playlist { id }) if id == &playlist.id);
         playlist_tile(ui, covers, playlist, choice, i, open_here, action)
     }
 
-    fn active_picker(&self) -> Option<(usize, &PlaylistSummary, Option<&CoverChoice>)> {
-        let target = self.picker.as_deref()?;
+    #[allow(clippy::too_many_arguments)]
+    fn saved_tile<'a>(
+        &'a self,
+        ui: &mut Ui,
+        covers: &mut Covers<'_>,
+        saved: &'a SavedCollection,
+        i: usize,
+        id_prefix: &'static str,
+        more_prefix: &'static str,
+        action: &mut LibraryAction,
+    ) -> El<'a> {
+        let choice = self.saved_choices.get(i).and_then(Option::as_ref);
+        let open_here = matches!(
+            &self.picker,
+            Some(PickerTarget::Saved { id, kind, .. }) if id == &saved.id && kind == &saved.kind
+        );
+        saved_tile(ui, covers, saved, choice, id_prefix, more_prefix, i, open_here, action)
+    }
+
+    fn active_picker(&self) -> Option<(PickerItem<'_>, Option<&CoverChoice>)> {
         let snap = self.snapshot.as_ref()?;
-        let index = snap.playlists.iter().position(|p| p.id == target)?;
-        let choice = self.choices.get(index).and_then(Option::as_ref);
-        Some((index, &snap.playlists[index], choice))
+        match self.picker.as_ref()? {
+            PickerTarget::Playlist { id } => {
+                let index = snap.playlists.iter().position(|p| &p.id == id)?;
+                let playlist = &snap.playlists[index];
+                let choice = self.choices.get(index).and_then(Option::as_ref);
+                Some((
+                    PickerItem {
+                        id: &playlist.id,
+                        title: &playlist.name,
+                        top_art: playlist.covers.first().map(String::as_str),
+                        is_pinned: playlist.is_pinned,
+                        saved_kind: None,
+                        anchor_more: id_at("lib-more", index),
+                        anchor_tile: id_at("lib-playlist", index),
+                    },
+                    choice,
+                ))
+            }
+            PickerTarget::Saved { id, kind, tile_prefix, more_prefix, anchor_index } => {
+                let index = snap.saved_collections.iter().position(|c| c.kind == *kind && &c.id == id)?;
+                let saved = &snap.saved_collections[index];
+                let choice = self.saved_choices.get(index).and_then(Option::as_ref);
+                Some((
+                    PickerItem {
+                        id: &saved.id,
+                        title: &saved.title,
+                        top_art: saved.cover.as_deref(),
+                        is_pinned: saved.is_pinned,
+                        saved_kind: Some(saved.kind),
+                        anchor_more: id_at(more_prefix, *anchor_index),
+                        anchor_tile: id_at(tile_prefix, *anchor_index),
+                    },
+                    choice,
+                ))
+            }
+        }
     }
 }
 
@@ -720,37 +835,79 @@ pub(crate) fn saved_item(saved: &SavedCollection) -> YTItem {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn saved_tile<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     saved: &'a SavedCollection,
+    choice: Option<&'a CoverChoice>,
     id_prefix: &'static str,
+    more_prefix: &'static str,
     index: usize,
+    picker_here: bool,
     action: &mut LibraryAction,
 ) -> El<'a> {
     let me = id_at(id_prefix, index);
+    let more = id_at(more_prefix, index);
+    let over = ui.pointer_in(me) || picker_here;
+    let h = ui.anim(sub(me, 2), if over { 1.0 } else { 0.0 }, HOVER, Curve::Ease);
+    let press = bounce(ui, me, 1.0, 0.97);
+    let more_h = hover(ui, more);
+    let more_press = bounce(ui, more, 1.06, 0.9);
     if ui.context_clicked(me) {
         *action = LibraryAction::Menu(saved_item(saved));
     }
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.97);
-    if ui.clicked(me) {
+    if ui.clicked(more) {
+        *action = LibraryAction::OpenSavedPicker {
+            id: saved.id.clone(),
+            kind: saved.kind,
+            tile_prefix: id_prefix,
+            more_prefix,
+            anchor_index: index,
+        };
+    } else if ui.clicked(me) {
         let cid = match saved.kind {
             SavedCollectionKind::Playlist => CollectionId::Playlist(saved.id.clone()),
             SavedCollectionKind::Album => CollectionId::Album(saved.id.clone()),
         };
-        *action = LibraryAction::Open(Opened { id: cid, title: saved.title.clone(), cover: saved.cover.clone() });
+        let cover = match choice {
+            Some(CoverChoice::Picked(path)) => Some(path.clone()),
+            _ => saved.cover.clone(),
+        };
+        *action = LibraryAction::Open(Opened { id: cid, title: saved.title.clone(), cover });
     }
-    let art = match saved.cover.as_deref().and_then(|u| covers.get(u, ART_SIZE, ART_SIZE)) {
-        Some(img) => crate::ui::image(img).size(ART_SIZE, ART_SIZE).radius(ART_RADIUS),
-        None => row()
-            .size(ART_SIZE, ART_SIZE)
-            .radius(ART_RADIUS)
-            .center()
-            .bg(SURFACE)
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon(if saved.kind == SavedCollectionKind::Album { "album" } else { "music" }, 28.0, TEXT_SECONDARY)),
+    let more_btn = row()
+        .id(more)
+        .absolute(Some(8.0), Some(8.0), None, None)
+        .size(30.0, 30.0)
+        .radius(15.0)
+        .center()
+        .bg(Color::BLACK.with_alpha(0.56 + 0.24 * more_h))
+        .stroke(0.75, Color::WHITE.with_alpha(0.14))
+        .opacity(if picker_here { 1.0 } else { h })
+        .scale(more_press)
+        .child(icon("more", 15.0, TEXT));
+    let face = match choice {
+        Some(CoverChoice::Generated(style)) => artwork::artwork(
+            covers,
+            Art::Generated { style: *style, title: &saved.title, seed: &saved.id, artwork: saved.cover.as_deref() },
+            Shape::Rounded(ART_RADIUS),
+            ART_SIZE,
+            ART_SIZE,
+        ),
+        Some(CoverChoice::Picked(path)) => artwork::artwork(covers, Art::Custom(path), Shape::Rounded(ART_RADIUS), ART_SIZE, ART_SIZE),
+        None => match saved.cover.as_deref().and_then(|u| covers.get(u, ART_SIZE, ART_SIZE)) {
+            Some(img) => crate::ui::image(img).size(ART_SIZE, ART_SIZE).radius(ART_RADIUS),
+            None => row()
+                .size(ART_SIZE, ART_SIZE)
+                .radius(ART_RADIUS)
+                .center()
+                .bg(SURFACE)
+                .stroke(1.0, BORDER_SUBTLE)
+                .child(icon(if saved.kind == SavedCollectionKind::Album { "album" } else { "music" }, 28.0, TEXT_SECONDARY)),
+        },
     };
+    let art = div().size(ART_SIZE, ART_SIZE).no_shrink().child(face).child(more_btn);
     let label = saved
         .subtitle
         .as_deref()
@@ -759,6 +916,7 @@ fn saved_tile<'a>(
         .gap(5.0)
         .align_center()
         .margin(2.0, 0.0, 0.0, 0.0)
+        .child_if(saved.is_pinned, || icon("pin", 11.0, TEXT_SECONDARY))
         .child(icon("heartFilled", 10.0, TEXT_SECONDARY))
         .child(text(label.to_string(), font(11.5, TEXT_SECONDARY).lines(1)));
     col()
@@ -887,13 +1045,11 @@ fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistS
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn cover_picker<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     frame: &Frame,
-    index: usize,
-    playlist: &'a PlaylistSummary,
+    item: PickerItem<'a>,
     choice: Option<&'a CoverChoice>,
     open: f32,
     delete_armed: bool,
@@ -902,10 +1058,13 @@ fn cover_picker<'a>(
     let pin = id("cover-picker-pin");
     let delete = id("cover-picker-delete");
     if ui.clicked(pin) {
-        *action = LibraryAction::TogglePin(playlist.id.clone());
+        *action = LibraryAction::TogglePin(item.id.to_string());
     }
     if ui.clicked(delete) {
-        *action = LibraryAction::Delete(playlist.id.clone());
+        *action = match item.saved_kind {
+            Some(kind) => LibraryAction::RemoveSaved { id: item.id.to_string(), kind },
+            None => LibraryAction::Delete(item.id.to_string()),
+        };
     }
     let scrim = id("cover-picker-scrim");
     let close = id("cover-picker-close");
@@ -916,13 +1075,13 @@ fn cover_picker<'a>(
         *action = LibraryAction::ClosePicker;
     }
     if ui.clicked(pick_picture) {
-        *action = LibraryAction::PickPicture { playlist_id: playlist.id.clone() };
+        *action = LibraryAction::PickPicture { playlist_id: item.id.to_string() };
     }
     if ui.clicked(clear_cover) {
-        *action = LibraryAction::SetCover { playlist_id: playlist.id.clone(), cover: None };
+        *action = LibraryAction::SetCover { playlist_id: item.id.to_string(), cover: None };
     }
 
-    let anchor = ui.rect(id_at("lib-more", index)).or_else(|| ui.rect(id_at("lib-playlist", index)));
+    let anchor = ui.rect(item.anchor_more).or_else(|| ui.rect(item.anchor_tile));
     let bounds = ui.rect(id("library"));
     let view_w = bounds.map_or(frame.width, |r| r.w);
     let view_h = bounds.map_or(720.0, |r| r.h);
@@ -935,6 +1094,10 @@ fn cover_picker<'a>(
         None => (((view_w - PICKER_W) * 0.5).max(16.0), 120.0),
     };
 
+    let heading_label = match item.saved_kind {
+        Some(SavedCollectionKind::Album) => "Album cover",
+        _ => "Playlist cover",
+    };
     let close_h = hover(ui, close);
     let head = row()
         .justify_between()
@@ -943,8 +1106,8 @@ fn cover_picker<'a>(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text("Playlist cover", bold(15.0, TEXT).lines(1)))
-                .child(text_raw(playlist.name.as_str(), font(12.0, TEXT_SECONDARY).lines(1)).margin(1.0, 0.0, 0.0, 0.0)),
+                .child(text(heading_label, bold(15.0, TEXT).lines(1)))
+                .child(text_raw(item.title, font(12.0, TEXT_SECONDARY).lines(1)).margin(1.0, 0.0, 0.0, 0.0)),
         )
         .child(
             row()
@@ -956,7 +1119,6 @@ fn cover_picker<'a>(
                 .child(icon("close", 12.0, Color::WHITE.with_alpha(0.85))),
         );
 
-    let top_art = playlist.covers.first().map(String::as_str);
     let mut grid = row().wrap().gap(PREVIEW_GAP);
     for (s_idx, style) in CoverStyle::ALL.into_iter().enumerate() {
         let preview_id = id_at("cover-style", s_idx);
@@ -964,11 +1126,11 @@ fn cover_picker<'a>(
         let press = bounce(ui, preview_id, 1.02, 0.96);
         if ui.clicked(preview_id) {
             *action = LibraryAction::SetCover {
-                playlist_id: playlist.id.clone(),
+                playlist_id: item.id.to_string(),
                 cover: Some(style.key().to_string()),
             };
         }
-        let art = Art::Generated { style, title: &playlist.name, seed: &playlist.id, artwork: top_art };
+        let art = Art::Generated { style, title: item.title, seed: item.id, artwork: item.top_art };
         let preview = artwork::artwork(covers, art, Shape::Rounded(12.0), PREVIEW_SIZE, PREVIEW_SIZE)
             .stroke(if selected { 2.0 } else { 0.75 }, if selected { ACCENT } else { Color::WHITE.with_alpha(0.08) });
         grid = grid.child(
@@ -983,18 +1145,25 @@ fn cover_picker<'a>(
     }
 
     let using_picked = matches!(choice, Some(CoverChoice::Picked(_)));
-    let using_songs = choice.is_none();
+    let using_default = choice.is_none();
+    let default_label = if item.saved_kind.is_some() { "Use original cover" } else { "Use the songs' covers" };
+    let remove_label = match (item.saved_kind, delete_armed) {
+        (Some(_), true) => "Press again to remove",
+        (Some(_), false) => "Remove from library",
+        (None, true) => "Press again to delete",
+        (None, false) => "Delete playlist",
+    };
     let actions = col()
         .radius(14.0)
         .bg(PANEL_TILE)
         .clip()
         .child(picker_row(ui, pick_picture, "album", "Choose a picture…", using_picked))
         .child(div().h(1.0).w_full().bg(Color::WHITE.with_alpha(0.06)))
-        .child(picker_row(ui, clear_cover, "music", "Use the songs' covers", using_songs))
+        .child(picker_row(ui, clear_cover, "music", default_label, using_default))
         .child(div().h(1.0).w_full().bg(Color::WHITE.with_alpha(0.06)))
-        .child(picker_row(ui, pin, "pin", if playlist.is_pinned { "Unpin" } else { "Pin to the top" }, false))
+        .child(picker_row(ui, pin, "pin", if item.is_pinned { "Unpin" } else { "Pin to the top" }, false))
         .child(div().h(1.0).w_full().bg(Color::WHITE.with_alpha(0.06)))
-        .child(picker_row(ui, delete, "close", if delete_armed { "Press again to delete" } else { "Delete playlist" }, delete_armed));
+        .child(picker_row(ui, delete, "close", remove_label, delete_armed));
 
     let panel = col()
         .absolute(Some(top), None, None, Some(left))

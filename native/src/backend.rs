@@ -254,6 +254,10 @@ pub enum PlaylistEdit {
         subtitle: Option<String>,
         cover: Option<String>,
     },
+    RemoveSavedCollection {
+        id: String,
+        kind: SavedCollectionKind,
+    },
 }
 
 // a playlist cover chosen in its sheet, one of the drawn styles by its key, or a picture on disk still to be cropped
@@ -963,6 +967,10 @@ impl Backend {
                                             } else {
                                                 format!("Removed {noun} from your library.")
                                             })
+                                        }
+                                        PlaylistEdit::RemoveSavedCollection { id, kind } => {
+                                            let removed = library.remove_saved_collection(kind, &id).await;
+                                            removed.then(|| "Removed from your library.".to_string())
                                         }
                                     };
                                     if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
@@ -2948,7 +2956,8 @@ async fn load_collection(innertube: &InnerTube, library: &Library, id: &Collecti
                 (true, Some(y)) => y.to_string(),
                 (true, None) => "Album".into(),
             };
-            Ok(Collection { title: page.album.title, subtitle, cover: Some(page.album.thumbnail), songs: page.songs })
+            let picked = library.saved_custom_cover(SavedCollectionKind::Album, browse_id).await.filter(|c| local_image_path(c).is_some());
+            Ok(Collection { title: page.album.title, subtitle, cover: picked.or(Some(page.album.thumbnail)), songs: page.songs })
         }
         CollectionId::Playlist(playlist_id) => {
             if playlist_id == LOCAL_LIKED_ID {
@@ -2971,7 +2980,8 @@ async fn load_collection(innertube: &InnerTube, library: &Library, id: &Collecti
             }
             let page = innertube.playlist(playlist_id).await.map_err(sorry)?;
             let subtitle = page.playlist.author.clone().or(page.playlist.song_count_text.clone()).unwrap_or_else(|| "Playlist".into());
-            Ok(Collection { title: page.playlist.title, subtitle, cover: page.playlist.thumbnail, songs: page.songs })
+            let picked = library.saved_custom_cover(SavedCollectionKind::Playlist, playlist_id).await.filter(|c| local_image_path(c).is_some());
+            Ok(Collection { title: page.playlist.title, subtitle, cover: picked.or(page.playlist.thumbnail), songs: page.songs })
         }
     }
 }

@@ -1592,6 +1592,8 @@ mod tests {
                 title: "Rainy Jazz".into(),
                 subtitle: Some("YouTube Music".into()),
                 cover: None,
+                is_pinned: false,
+                custom_cover: None,
                 saved_at: 2,
             },
             SavedCollection {
@@ -1600,6 +1602,8 @@ mod tests {
                 title: "Midnight City".into(),
                 subtitle: Some("M83 · 2011".into()),
                 cover: None,
+                is_pinned: false,
+                custom_cover: None,
                 saved_at: 1,
             },
         ];
