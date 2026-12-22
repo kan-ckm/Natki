@@ -109,18 +109,24 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     };
     let lfm_user = pref_str(s, &["integrations", "lastfm", "user"], "").to_string();
     let lb_user = pref_str(s, &["integrations", "listenbrainz", "user"], "").to_string();
-    let signed = |user: &str| if user.is_empty() { "Not connected".to_string() } else { format!("Signed in as {user}") };
+    let signed = |user: &str| {
+        if user.is_empty() {
+            crate::i18n::tr_str("Not connected").to_string()
+        } else {
+            crate::i18n::tr(format!("Signed in as {user}").into()).into_owned()
+        }
+    };
     let mcp_on = pref_bool(s, &["integrations", "mcp", "enabled"], false);
     let (mcp_line, mcp_live) = if !mcp_on {
-        ("Off".to_string(), false)
+        (crate::i18n::tr_str("Off").to_string(), false)
     } else if !shell.mcp_status.failure.is_empty() {
-        ("Listener error".to_string(), false)
+        (crate::i18n::tr_str("Listener error").to_string(), false)
     } else if shell.mcp_status.listening {
         let n = shell.mcp_status.clients;
         let noun = if n == 1 { "client" } else { "clients" };
-        (format!("Listening \u{b7} {n} connected {noun}"), true)
+        (crate::i18n::tr(format!("Listening \u{b7} {n} connected {noun}").into()).into_owned(), true)
     } else {
-        ("Starting...".to_string(), false)
+        (crate::i18n::tr_str("Starting...").to_string(), false)
     };
 
     let scrobble = scrobbling_on(s);
@@ -143,16 +149,16 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let sp = &shell.spotify;
     let (spotify_line, spotify_live) = if let Some(ref prog) = shell.spotify_progress {
         let count = if prog.total > 0 { format!(" ({}/{})", prog.done, prog.total) } else { String::new() };
-        (format!("Syncing{count}..."), false)
+        (crate::i18n::tr(format!("Syncing{count}...").into()).into_owned(), false)
     } else if sp.needs_reconnect {
-        ("Needs reconnect".to_string(), false)
+        (crate::i18n::tr_str("Needs reconnect").to_string(), false)
     } else if sp.connected {
-        let who = sp.display_name.as_deref().unwrap_or("Spotify user");
-        (format!("Signed in as {who}"), true)
+        let who = sp.display_name.as_deref().unwrap_or(crate::i18n::tr_str("Spotify user"));
+        (crate::i18n::tr(format!("Signed in as {who}").into()).into_owned(), true)
     } else if sp.matched_count > 0 {
-        (format!("{} matched \u{b7} Connect or import", sp.matched_count), false)
+        (crate::i18n::tr(format!("{} matched \u{b7} Connect or import", sp.matched_count).into()).into_owned(), false)
     } else {
-        ("Import or connect".to_string(), false)
+        (crate::i18n::tr_str("Import or connect").to_string(), false)
     };
 
     col()
@@ -498,9 +504,9 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             format!("Could not listen for MCP clients: {}", st.failure)
         } else if st.listening {
             let noun = if st.clients == 1 { "client" } else { "clients" };
-            format!("Listening \u{b7} {} connected {}", st.clients, noun)
+            crate::i18n::tr(format!("Listening \u{b7} {} connected {}", st.clients, noun).into()).into_owned()
         } else {
-            "Starting local MCP listener...".to_string()
+            crate::i18n::tr_str("Starting local MCP listener...").to_string()
         };
         let mut status_card = card_group()
             .pad(14.0, 14.0, 14.0, 14.0)
@@ -584,13 +590,13 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
 
     // 1-click embedded sign-in card (child WebView exits right after capture so idle RAM stays 0 MB)
     let status_text = if snap.needs_reconnect {
-        "Session expired — sign in again".to_string()
+        crate::i18n::tr_str("Session expired — sign in again").to_string()
     } else if snap.connected {
-        format!("Signed in as {}", snap.display_name.as_deref().unwrap_or("Spotify user"))
+        crate::i18n::tr(format!("Signed in as {}", snap.display_name.as_deref().unwrap_or(crate::i18n::tr_str("Spotify user"))).into()).into_owned()
     } else {
-        "Not connected".to_string()
+        crate::i18n::tr_str("Not connected").to_string()
     };
-    let stats_text = format!("{} songs cached \u{b7} {} playlists synced", snap.matched_count, snap.playlist_count);
+    let stats_text = crate::i18n::tr(format!("{} songs cached \u{b7} {} playlists synced", snap.matched_count, snap.playlist_count).into()).into_owned();
     let mut account_card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
         row()
             .w_full()
@@ -661,9 +667,9 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     if let Some(ref prog) = shell.spotify_progress {
         let frac = if prog.total > 0 { (prog.done as f32 / prog.total as f32).clamp(0.0, 1.0) } else { 0.0 };
         let detail = if prog.total > 0 {
-            format!("{}/{} \u{b7} {} matched \u{b7} {} unmatched", prog.done, prog.total, prog.matched, prog.unmatched)
+            crate::i18n::tr(format!("{}/{} \u{b7} {} matched \u{b7} {} unmatched", prog.done, prog.total, prog.matched, prog.unmatched).into()).into_owned()
         } else {
-            "Working...".to_string()
+            crate::i18n::tr_str("Working...").to_string()
         };
         actions_card = actions_card
             .child(row().justify_between().align_center().child(text(prog.stage.clone(), bold(13.5, TEXT))).child(text(detail, font(12.0, TEXT_SECONDARY))))
@@ -738,7 +744,7 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             row()
                 .justify_between()
                 .align_center()
-                .child(text(format!("Unmatched ({})", snap.unmatched.len()), bold(13.5, TEXT)))
+                .child(text(crate::i18n::tr(format!("Unmatched ({})", snap.unmatched.len()).into()), bold(13.5, TEXT)))
                 .child(action_pill(ui, id("sp-clear-unmatched"), "Clear", false, false)),
         );
         for (i, tr) in shown.iter().enumerate() {
@@ -894,7 +900,7 @@ fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .align_center()
         .gap(8.0)
         .wrap()
-        .child(text(format!("{selected_count} selected"), bold(13.5, TEXT)))
+        .child(text(crate::i18n::tr(format!("{selected_count} selected").into()), bold(13.5, TEXT)))
         .child(
             row()
                 .gap(6.0)
@@ -915,9 +921,9 @@ fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .map(|ts| ts.iter().filter(|t| shell.spotify.config.is_track_excluded(&t.source_id)).count())
         .unwrap_or(0);
     let liked_sub = if liked_excl > 0 {
-        format!("Saved library \u{b7} {liked_excl} skipped")
+        crate::i18n::tr(format!("Saved library \u{b7} {liked_excl} skipped").into()).into_owned()
     } else {
-        "Saved library".to_string()
+        crate::i18n::tr_str("Saved library").to_string()
     };
     let liked_art = row()
         .size(38.0, 38.0)
@@ -979,9 +985,9 @@ fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .map(|ts| ts.iter().filter(|t| shell.spotify.config.is_track_excluded(&t.source_id)).count())
                 .unwrap_or(0);
             let meta = if excl > 0 {
-                format!("{} songs \u{b7} {excl} skipped", pl.tracks_total)
+                crate::i18n::tr(format!("{} songs \u{b7} {excl} skipped", pl.tracks_total).into()).into_owned()
             } else {
-                format!("{} songs", pl.tracks_total)
+                crate::i18n::tr(format!("{} songs", pl.tracks_total).into()).into_owned()
             };
             let cover = pl.cover_url.as_deref().and_then(|url| shell.images.get(&shell.backend, url, 38.0, 38.0, 2.0));
             let art = match cover {
@@ -1110,7 +1116,7 @@ fn spotify_track_drawer<'a>(shell: &mut Shell, ui: &mut Ui, collection_id: &str)
     }
     if filtered.len() > limit {
         drawer = drawer.child(text(
-            format!("Showing {limit} of {} songs — search above to filter.", filtered.len()),
+            crate::i18n::tr(format!("Showing {limit} of {} songs — search above to filter.", filtered.len()).into()),
             font(11.0, TEXT_TERTIARY),
         ));
     }

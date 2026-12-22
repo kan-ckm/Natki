@@ -22,4 +22,6 @@ pub struct TraySnapshot {
     pub can_control: bool,
     // the tray icon hides itself while the gnome top bar buttons already show mochy in the panel
     pub hide_icon: bool,
+    // forces tray menus to rebuild when the app language changes
+    pub lang: u8,
 }

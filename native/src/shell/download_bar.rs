@@ -260,27 +260,31 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             .child(icon("check", 11.0, Color::BLACK))
     };
 
-    let heading = if is_active {
-        if batch_total <= 1 {
-            "Downloading".to_string()
+    let heading = crate::i18n::tr(
+        if is_active {
+            if batch_total <= 1 {
+                "Downloading".to_string()
+            } else if failed > 0 {
+                format!("Downloading {completed}/{batch_total} · {failed} failed")
+            } else {
+                format!("Downloading {completed}/{batch_total}")
+            }
+        } else if batch_total <= 1 {
+            if failed > 0 {
+                "Download failed".to_string()
+            } else {
+                "Downloaded".to_string()
+            }
+        } else if completed == 0 && failed > 0 {
+            "Download paused".to_string()
         } else if failed > 0 {
-            format!("Downloading {completed}/{batch_total} · {failed} failed")
+            format!("Downloaded {completed}/{batch_total} · {failed} failed")
         } else {
-            format!("Downloading {completed}/{batch_total}")
+            format!("Downloaded {completed}/{batch_total}")
         }
-    } else if batch_total <= 1 {
-        if failed > 0 {
-            "Download failed".to_string()
-        } else {
-            "Downloaded".to_string()
-        }
-    } else if completed == 0 && failed > 0 {
-        "Download paused".to_string()
-    } else if failed > 0 {
-        format!("Downloaded {completed}/{batch_total} · {failed} failed")
-    } else {
-        format!("Downloaded {completed}/{batch_total}")
-    };
+        .into(),
+    )
+    .into_owned();
 
     let mut header = row()
         .w_full()
@@ -336,7 +340,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                     format!("{pct}%")
                 }
             } else {
-                "Queued".to_string()
+                crate::i18n::tr_str("Queued").to_string()
             };
             let mut top = row()
                 .w_full()
@@ -364,7 +368,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             card = card.child(item_col);
         }
         if remaining > 0 {
-            card = card.child(text(format!("+{remaining} more in queue"), font(11.0, TEXT_TERTIARY).lines(1)));
+            card = card.child(text(crate::i18n::tr(format!("+{remaining} more in queue").into()), font(11.0, TEXT_TERTIARY).lines(1)));
         }
         if batch_total > 1 {
             let overall_fill = (inner_w * smooth_overall).clamp(0.0, inner_w);
@@ -379,11 +383,11 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         }
     } else {
         let subtitle = if failed > 0 && completed == 0 {
-            format!("{failed} failed — try again later")
+            crate::i18n::tr(format!("{failed} failed — try again later").into()).into_owned()
         } else if batch_total <= 1 {
-            last_title.unwrap_or_else(|| "Ready for offline playback".to_string())
+            last_title.unwrap_or_else(|| crate::i18n::tr_str("Ready for offline playback").to_string())
         } else {
-            "Ready for offline playback".to_string()
+            crate::i18n::tr_str("Ready for offline playback").to_string()
         };
         card = card.child(text_raw(subtitle, font(12.0, TEXT_SECONDARY).lines(1)));
     }

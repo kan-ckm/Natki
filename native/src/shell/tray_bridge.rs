@@ -159,6 +159,7 @@ impl Shell {
             hide_icon: self.tray.panel_extension_active,
             #[cfg(windows)]
             hide_icon: false,
+            lang: crate::i18n::active(),
         }
     }
 }

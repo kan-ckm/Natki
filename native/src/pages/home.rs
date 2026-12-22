@@ -484,15 +484,19 @@ fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, local: usiz
     let retry_lit = hover(ui, retry_id);
     let retry_press = bounce(ui, retry_id, 1.03, 0.95);
 
-    let summary = match (downloaded, local) {
-        (d, 0) => format!("{d} downloaded {} ready to play", if d == 1 { "song" } else { "songs" }),
-        (0, l) => format!("{l} local {} ready to play", if l == 1 { "file" } else { "files" }),
-        (d, l) => format!(
-            "{d} downloaded {} · {l} local {} ready to play",
-            if d == 1 { "song" } else { "songs" },
-            if l == 1 { "file" } else { "files" }
-        ),
-    };
+    let summary = crate::i18n::tr(
+        match (downloaded, local) {
+            (d, 0) => format!("{d} downloaded {} ready to play", if d == 1 { "song" } else { "songs" }),
+            (0, l) => format!("{l} local {} ready to play", if l == 1 { "file" } else { "files" }),
+            (d, l) => format!(
+                "{d} downloaded {} · {l} local {} ready to play",
+                if d == 1 { "song" } else { "songs" },
+                if l == 1 { "file" } else { "files" }
+            ),
+        }
+        .into(),
+    )
+    .into_owned();
 
     let play_btn = row()
         .id(play_id)

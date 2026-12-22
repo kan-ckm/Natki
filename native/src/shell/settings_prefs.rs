@@ -129,7 +129,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Distance blur", keywords: "lyrics blur", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality bloom", keywords: "glow bloom lyrics", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
-    SearchEntry { title: "Language", keywords: "language korean english 한국어 언어", cat: Category::Behavior, sub: None },
+    SearchEntry { title: "Language", keywords: "language korean english vietnamese tiếng việt ngon ngu ngôn ngữ 한국어 언어", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Background restriction", keywords: "background ram memory battery sleep light low power", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Hide explicit songs", keywords: "explicit filter home", cat: Category::Behavior, sub: None },
     #[cfg(target_os = "linux")]
@@ -298,7 +298,7 @@ pub(crate) fn hangul_readings(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "hangulReadings"], crate::i18n::korean())
 }
 
-// "system", "en" or "ko"
+// "system", "en", "ko" or "vi"
 pub(crate) fn language(s: &AppSettings) -> &str {
     pref_str(s, &["behavior", "language"], "system")
 }
@@ -462,7 +462,14 @@ pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
         .iter()
         .filter(|e| {
             let ko = |s: &str| crate::i18n::ko(s).is_some_and(|k| k.contains(&q));
-            e.title.to_lowercase().contains(&q) || e.keywords.to_lowercase().contains(&q) || e.cat.label().to_lowercase().contains(&q) || ko(e.title) || ko(e.cat.label())
+            let vi = |s: &str| crate::i18n::vi(s).is_some_and(|v| v.to_lowercase().contains(&q));
+            e.title.to_lowercase().contains(&q)
+                || e.keywords.to_lowercase().contains(&q)
+                || e.cat.label().to_lowercase().contains(&q)
+                || ko(e.title)
+                || ko(e.cat.label())
+                || vi(e.title)
+                || vi(e.cat.label())
         })
         .collect()
 }
@@ -479,6 +486,8 @@ mod tests {
         assert!(search_matches("onboarding").iter().any(|e| e.cat == Category::Experimental));
         assert!(search_matches("descriptions").is_empty());
         assert!(search_matches("한글").iter().any(|e| e.cat == Category::NowPlaying));
+        assert!(search_matches("tiếng việt").iter().any(|e| e.title == "Language"));
+        assert!(search_matches("bộ chỉnh âm").iter().any(|e| e.cat == Category::AudioLab));
     }
 
     #[test]

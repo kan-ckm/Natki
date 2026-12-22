@@ -1650,11 +1650,11 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         .child(card_group().child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
 }
 
-// the app's language: the computer's own, or english or korean whatever the computer uses
+// the app's language: the computer's own, or english, korean or vietnamese whatever the computer uses
 fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let opts = [("system", "System"), ("en", "English"), ("ko", "한국어")];
+    let opts = [("system", "System"), ("en", "English"), ("ko", "한국어"), ("vi", "Tiếng Việt")];
     let current = super::settings_prefs::language(&shell.settings).to_string();
-    let mut pills = row().gap(6.0);
+    let mut pills = row().gap(6.0).wrap().justify_end();
     for (idx, (value, label)) in opts.into_iter().enumerate() {
         let me = id_at("bh-lang", idx);
         if ui.clicked(me) && value != current {
@@ -1669,7 +1669,7 @@ fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         }
         pills = pills.child(action_pill(ui, me, label, false, value == current));
     }
-    let copy = col().grow(1.0).min_w(0.0).child(text("Language", bold(14.0, TEXT)));
+    let copy = col().grow(1.0).min_w(80.0).child(text("Language", bold(14.0, TEXT)));
     row().w_full().min_h(52.0).px(14.0).py(10.0).gap(13.0).child(light_badge("info")).child(copy).child(pills)
 }
 

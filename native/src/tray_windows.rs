@@ -105,15 +105,15 @@ fn build_menu(s: &TraySnapshot) -> Menu {
         let _ = menu.append(&MenuItem::new(label, false, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
     }
-    let toggle = if s.window_visible { "Hide Mochy" } else { "Show Mochy" };
+    let toggle = crate::i18n::tr_str(if s.window_visible { "Hide Mochy" } else { "Show Mochy" });
     let _ = menu.append(&MenuItem::with_id(ID_TOGGLE, toggle, true, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
-    let play = if s.playing { "Pause" } else { "Play" };
+    let play = crate::i18n::tr_str(if s.playing { "Pause" } else { "Play" });
     let _ = menu.append(&MenuItem::with_id(ID_PLAY, play, s.can_control && s.has_track, None));
-    let _ = menu.append(&MenuItem::with_id(ID_NEXT, "Next", s.can_control && s.can_next, None));
-    let _ = menu.append(&MenuItem::with_id(ID_PREV, "Previous", s.can_control && s.can_prev, None));
+    let _ = menu.append(&MenuItem::with_id(ID_NEXT, crate::i18n::tr_str("Next"), s.can_control && s.can_next, None));
+    let _ = menu.append(&MenuItem::with_id(ID_PREV, crate::i18n::tr_str("Previous"), s.can_control && s.can_prev, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&MenuItem::with_id(ID_QUIT, "Quit", true, None));
+    let _ = menu.append(&MenuItem::with_id(ID_QUIT, crate::i18n::tr_str("Quit"), true, None));
     menu
 }
 

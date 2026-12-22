@@ -261,11 +261,11 @@ impl CollectionPage {
         let dl_lit = hover(ui, dl_id);
         let dl_press = bounce(ui, dl_id, 1.0, 0.94);
         let (dl_icon, dl_label) = if active_count > 0 {
-            ("close", format!("Downloading ({done_count}/{downloadable_count})"))
+            ("close", crate::i18n::tr(format!("Downloading ({done_count}/{downloadable_count})").into()).into_owned())
         } else if all_downloaded {
-            ("check", "Downloaded".to_string())
+            ("check", crate::i18n::tr_str("Downloaded").to_string())
         } else {
-            ("download", "Download".to_string())
+            ("download", crate::i18n::tr_str("Download").to_string())
         };
         let dl_btn = row()
             .id(dl_id)
