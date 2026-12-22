@@ -2071,15 +2071,24 @@ impl Shell {
                 self.follow(picks, ui, clicked_rect);
             }
             Tab::Library => {
+                let animations = settings_prefs::animations_enabled(&self.settings);
+                let glass = settings_prefs::blur_enabled(&self.settings);
+                let (liked_drag, liked_moved) = self.library.reorder_liked(ui, animations);
+                if let Some((song_id, onto)) = liked_moved {
+                    self.backend.playlist(PlaylistEdit::Move {
+                        playlist_id: crate::backend::LOCAL_LIKED_ID.to_string(),
+                        song_id,
+                        onto,
+                    });
+                }
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let (view, action) = self.library.view(ui, &mut covers, &frame, &self.offline_ids, &self.offline_active);
+                let (view, action) = self.library.view(ui, &mut covers, &frame, main, &liked_drag, &self.offline_ids, &self.offline_active, animations, glass);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
                 match action {
                     LibraryAction::Play(songs, i) => self.play_list(songs, i),
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
-                    LibraryAction::OpenSpotifySync => self.open_settings(Some("integrations"), Some("spotify")),
                     LibraryAction::DownloadAllLibrary => {
                         self.backend.download_all_library(settings_prefs::high_quality_stream(&self.settings));
                     }
@@ -2188,9 +2197,11 @@ impl Shell {
         let sounding = self.playing();
         let frame = self.page_frame(main, content_x, m);
         scene.fill(main, 0.0, if m.phone { Color::BLACK } else { PANEL });
-        // your own playlist's songs can be dragged into a new order, and a drop is saved by song id
-        page.editable = matches!(&page.opened.id, CollectionId::Playlist(pid) if sheet::is_yours(self, pid));
-        let (drag, moved) = page.reorder(ui);
+        // your own playlist's songs and Liked Songs can be dragged into a new order, and a drop is saved by song id
+        let animations = settings_prefs::animations_enabled(&self.settings);
+        let glass = settings_prefs::blur_enabled(&self.settings);
+        page.editable = matches!(&page.opened.id, CollectionId::Playlist(pid) if pid == crate::backend::LOCAL_LIKED_ID || sheet::is_yours(self, pid));
+        let (drag, moved) = page.reorder(ui, animations);
         if let (Some((song_id, onto)), CollectionId::Playlist(pid)) = (moved, &page.opened.id) {
             self.backend.playlist(PlaylistEdit::Move { playlist_id: pid.clone(), song_id, onto });
         }
@@ -2207,7 +2218,22 @@ impl Shell {
         let action = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
             page.backdrop(scene, &mut covers, main, theme);
-            let (view, action) = page.view(ui, &mut covers, &frame, main, playing_id.as_deref(), sounding, &drag, &self.offline_ids, &self.offline_broken, &self.offline_active, save_state);
+            let (view, action) = page.view(
+                ui,
+                &mut covers,
+                &frame,
+                main,
+                playing_id.as_deref(),
+                sounding,
+                &drag,
+                &self.liked_ids,
+                &self.offline_ids,
+                &self.offline_broken,
+                &self.offline_active,
+                save_state,
+                animations,
+                glass,
+            );
             ui.render(scene, text, view, main);
             action
         };
@@ -2228,6 +2254,7 @@ impl Shell {
                 self.backend.collection(reload);
             }
             Action::Play(i) => self.play_list(songs, i),
+            Action::PlayList(filtered_songs, i) => self.play_list(filtered_songs, i),
             Action::Shuffle => {
                 self.play_list(songs, 0);
                 self.set_shuffle(true);

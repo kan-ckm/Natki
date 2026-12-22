@@ -11,7 +11,7 @@ mod layout;
 
 #[allow(unused_imports)]
 pub use anim::{damped_step, Curve, Spring};
-pub use drag::Reorder;
+pub use drag::{HoldReorderOpts, Reorder};
 pub use icons::Icons;
 pub use input::{Input, TextOp};
 #[allow(unused_imports)]

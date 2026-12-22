@@ -999,7 +999,11 @@ impl Backend {
                                             Some("Taken out of the playlist.".to_string())
                                         }
                                         PlaylistEdit::Move { playlist_id, song_id, onto } => {
-                                            library.move_in_playlist(&playlist_id, &song_id, &onto).await;
+                                            if playlist_id == LOCAL_LIKED_ID {
+                                                library.move_in_liked(&song_id, &onto).await;
+                                            } else {
+                                                library.move_in_playlist(&playlist_id, &song_id, &onto).await;
+                                            }
                                             None
                                         }
                                         PlaylistEdit::Edit { id, name, description, cover } => {

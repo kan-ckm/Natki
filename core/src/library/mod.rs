@@ -363,6 +363,9 @@ struct StoreData {
     // bookmarked external playlists and albums from YouTube Music
     #[serde(default)]
     saved_collections: Vec<SavedCollection>,
+    // custom drag-and-drop ordering of liked songs; empty falls back to newest liked_at first
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    liked_order: Vec<String>,
     // keeps top-level fields from other builds intact when saving the shared file
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
@@ -590,9 +593,14 @@ impl Library {
         let entry = Self::upsert_song(&mut store, &song);
         let is_liked = if entry.liked_at.is_some() {
             entry.liked_at = None;
+            store.liked_order.retain(|id| id != &song.id);
             false
         } else {
             entry.liked_at = Some(now);
+            if !store.liked_order.is_empty() {
+                store.liked_order.retain(|id| id != &song.id);
+                store.liked_order.insert(0, song.id.clone());
+            }
             true
         };
         if Self::journaled(&song) {
@@ -619,6 +627,13 @@ impl Library {
                 }
                 newly_liked.push(song.id);
             }
+        }
+        if !newly_liked.is_empty() && !store.liked_order.is_empty() {
+            let new_set: HashSet<&str> = newly_liked.iter().map(String::as_str).collect();
+            store.liked_order.retain(|id| !new_set.contains(id.as_str()));
+            let mut updated = newly_liked.clone();
+            updated.extend(std::mem::take(&mut store.liked_order));
+            store.liked_order = updated;
         }
         self.save(&store).await;
         newly_liked
@@ -1100,6 +1115,19 @@ impl Library {
         self.save(&store).await;
     }
 
+    pub async fn move_in_liked(&self, song_id: &str, onto: &str) {
+        let mut store = self.data.write().await;
+        let mut order = ordered_liked_ids(&store);
+        let (Some(from), Some(to)) = (order.iter().position(|s| s == song_id), order.iter().position(|s| s == onto)) else { return };
+        if from == to {
+            return;
+        }
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        store.liked_order = order;
+        self.save(&store).await;
+    }
+
     pub async fn toggle_pin(&self, id: &str) {
         let mut store = self.data.write().await;
         if let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) {
@@ -1186,6 +1214,11 @@ impl Library {
                     p.song_ids.retain(|sid| !remove_set.contains(sid.as_str()));
                     reverted += before.saturating_sub(p.song_ids.len());
                 }
+            }
+            if !store.liked_order.is_empty() {
+                let mut order = std::mem::take(&mut store.liked_order);
+                order.retain(|id| store.songs.get(id).is_some_and(|s| s.liked_at.is_some()));
+                store.liked_order = order;
             }
             self.save(&store).await;
             (reverted, old_covers)
@@ -1302,17 +1335,12 @@ impl Library {
         let store = self.data.read().await;
         let now = Self::now_ms();
 
-        // liked songs, newest first
-        let mut liked_entries: Vec<&LibrarySong> = store
-            .songs
-            .values()
-            .filter(|s| s.liked_at.is_some())
-            .collect();
-        liked_entries.sort_by(|a, b| b.liked_at.cmp(&a.liked_at));
-        let liked_songs: Vec<SongItem> = liked_entries
+        // liked songs, custom drag order when set, otherwise newest first
+        let ordered_ids = ordered_liked_ids(&store);
+        let liked_songs: Vec<SongItem> = ordered_ids
             .into_iter()
             .take(2000)
-            .map(|s| s.item.clone())
+            .filter_map(|id| store.songs.get(&id).map(|s| s.item.clone()))
             .collect();
         let liked_ids: Vec<String> = liked_songs.iter().map(|s| s.id.clone()).collect();
 
@@ -2068,5 +2096,75 @@ mod tests {
         let legacy = r#"{"songs":{},"playlists":[],"events":[]}"#;
         let parsed: StoreData = serde_json::from_str(legacy).unwrap();
         assert!(parsed.saved_collections.is_empty());
+        assert!(parsed.liked_order.is_empty());
     }
+
+    #[tokio::test]
+    async fn move_in_liked_persists_custom_order_and_puts_new_likes_on_top() {
+        let dir = std::env::temp_dir().join(format!("mochy-liked-order-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("Library.json");
+        let lib = Library::open(path.clone());
+
+        let mk = |id: &str| SongItem {
+            id: id.into(),
+            title: format!("Song {id}"),
+            artists: vec![],
+            album: None,
+            duration: Some(120),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+
+        // explicit timestamps via toggle_like in sequence
+        lib.toggle_like(mk("a")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        lib.toggle_like(mk("b")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        lib.toggle_like(mk("c")).await;
+        assert_eq!(lib.snapshot().await.liked_ids, vec!["c", "b", "a"]);
+
+        // drag "a" onto "c" (top)
+        lib.move_in_liked("a", "c").await;
+        assert_eq!(lib.snapshot().await.liked_ids, vec!["a", "c", "b"]);
+
+        // persists across reopen
+        let reopened = Library::open(path);
+        assert_eq!(reopened.snapshot().await.liked_ids, vec!["a", "c", "b"]);
+
+        // newly liked song lands on top of custom order
+        reopened.toggle_like(mk("d")).await;
+        assert_eq!(reopened.snapshot().await.liked_ids, vec!["d", "a", "c", "b"]);
+
+        // unliking drops it from custom order cleanly
+        reopened.toggle_like(mk("c")).await;
+        assert_eq!(reopened.snapshot().await.liked_ids, vec!["d", "a", "b"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+fn ordered_liked_ids(store: &StoreData) -> Vec<String> {
+    let mut liked: Vec<&LibrarySong> = store.songs.values().filter(|s| s.liked_at.is_some()).collect();
+    if store.liked_order.is_empty() {
+        liked.sort_by(|a, b| b.liked_at.cmp(&a.liked_at));
+        return liked.into_iter().map(|s| s.item.id.clone()).collect();
+    }
+    let known: HashSet<&str> = store.liked_order.iter().map(String::as_str).collect();
+    let mut fresh: Vec<&LibrarySong> = liked.iter().copied().filter(|s| !known.contains(s.item.id.as_str())).collect();
+    fresh.sort_by(|a, b| b.liked_at.cmp(&a.liked_at));
+    let mut out: Vec<String> = Vec::with_capacity(liked.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(liked.len());
+    for s in fresh {
+        if seen.insert(s.item.id.as_str()) {
+            out.push(s.item.id.clone());
+        }
+    }
+    for id in &store.liked_order {
+        if store.songs.get(id).is_some_and(|s| s.liked_at.is_some()) && seen.insert(id.as_str()) {
+            out.push(id.clone());
+        }
+    }
+    out
 }
