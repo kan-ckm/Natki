@@ -8,7 +8,10 @@ fn main() {
         res.set_icon("assets/app-icons/icon.ico");
         res.set("ProductName", "Mochy");
         res.set("FileDescription", "Mochy");
-        let _ = res.compile();
+        if let Err(err) = res.compile_for("mochy-native") {
+            println!("cargo:warning=winresource compile_for failed ({err}); falling back to embedded icon.res");
+            embed_icon_res("mochy-native");
+        }
     }
     #[cfg(not(windows))]
     cross_icon();
@@ -22,16 +25,22 @@ fn cross_icon() {
     if !for_windows || !msvc {
         return;
     }
-    let Some(res) = std::fs::read("assets/app-icons/icon.ico").ok().and_then(|ico| icon_res(&ico)) else { return };
+    embed_icon_res("mochy-native");
+}
+
+fn embed_icon_res(bin: &str) {
+    let Some(res) = std::fs::read("assets/app-icons/icon.ico").ok().and_then(|ico| icon_res(&ico)) else {
+        println!("cargo:warning=could not build icon.res from assets/app-icons/icon.ico");
+        return;
+    };
     let Ok(out) = std::env::var("OUT_DIR") else { return };
     let path = std::path::Path::new(&out).join("icon.res");
     if std::fs::write(&path, res).is_ok() {
-        println!("cargo:rustc-link-arg-bins={}", path.display());
+        println!("cargo:rustc-link-arg-bin={bin}={}", path.display());
     }
 }
 
 // a .res file, an empty first entry, one icon entry per picture in the .ico, then the icon group that lists them
-#[cfg(not(windows))]
 fn icon_res(ico: &[u8]) -> Option<Vec<u8>> {
     let word = |i: usize| Some(u16::from_le_bytes(ico.get(i..i + 2)?.try_into().ok()?));
     let dword = |i: usize| Some(u32::from_le_bytes(ico.get(i..i + 4)?.try_into().ok()?) as usize);
@@ -54,7 +63,6 @@ fn icon_res(ico: &[u8]) -> Option<Vec<u8>> {
 }
 
 // one entry, data size, a 32 byte header naming its type and id by number, memory flags and language, then the data padded to four bytes
-#[cfg(not(windows))]
 fn push_resource(res: &mut Vec<u8>, kind: u16, id: u16, flags: u16, data: &[u8]) {
     let language: u16 = if kind == 0 { 0 } else { 0x0409 };
     res.extend_from_slice(&(data.len() as u32).to_le_bytes());
