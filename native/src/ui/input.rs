@@ -1,5 +1,12 @@
 // what the pointer did since the last frame, fed in from the window's events
 
+// an ordered keyboard edit event inside a text field, keeping interleaved backspaces and inserts intact for Vietnamese IMEs
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextOp {
+    Insert(String),
+    Backspace,
+}
+
 #[derive(Default, Debug)]
 pub struct Input {
     // where the pointer is in scene units, none while it's outside the window
@@ -23,8 +30,9 @@ pub struct Input {
     // the mouse's own back button since the last frame
     pub back: bool,
     // keyboard input since the last frame, used when a text field has focus
-    pub typed: String,
-    pub backspace: bool,
+    pub text_ops: Vec<TextOp>,
+    // active IME composition text (persists across frames until Commit, Disabled, empty Preedit, or blur)
+    pub preedit: String,
     pub enter: bool,
     pub escape: bool,
     pub paste: bool,
@@ -72,6 +80,25 @@ impl Input {
         self.scroll_x_direct + self.wheel_x
     }
 
+    pub fn push_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(TextOp::Insert(buf)) = self.text_ops.last_mut() {
+            buf.push_str(text);
+        } else {
+            self.text_ops.push(TextOp::Insert(text.to_string()));
+        }
+    }
+
+    pub fn push_backspace(&mut self) {
+        self.text_ops.push(TextOp::Backspace);
+    }
+
+    pub fn has_preedit(&self) -> bool {
+        !self.preedit.is_empty()
+    }
+
     pub fn raw_scroll_y(&self) -> f32 {
         self.scroll_direct + self.wheel
     }
@@ -87,8 +114,7 @@ impl Input {
         self.scroll_direct = 0.0;
         self.swipe_x = 0.0;
         self.swipe_y = 0.0;
-        self.typed.clear();
-        self.backspace = false;
+        self.text_ops.clear();
         self.enter = false;
         self.escape = false;
         self.paste = false;

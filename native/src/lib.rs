@@ -35,10 +35,10 @@ mod widgets;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowAttributes, WindowId};
 
 // the window's size and smallest size
@@ -86,6 +86,59 @@ const FLING_HOLD: Duration = Duration::from_millis(70);
 
 // the strip along the top that drags the window anywhere no button sits
 const DRAG_STRIP: f32 = 44.0;
+
+// allows regular text, AltGr (Ctrl+Alt) on Windows/Linux, and Option on macOS while keeping Ctrl/Cmd shortcuts blocked
+fn allow_text_input(ctrl: bool, alt: bool, super_key: bool, is_macos: bool) -> bool {
+    if is_macos {
+        !super_key && !ctrl
+    } else {
+        (!ctrl && !super_key && !alt) || (ctrl && alt && !super_key)
+    }
+}
+
+// maps physical key positions to ASCII letters so shortcuts stay usable on non-Latin keyboard layouts
+fn physical_ascii_letter(key: &PhysicalKey) -> Option<&'static str> {
+    let PhysicalKey::Code(code) = key else { return None };
+    Some(match code {
+        KeyCode::KeyA => "a",
+        KeyCode::KeyB => "b",
+        KeyCode::KeyC => "c",
+        KeyCode::KeyD => "d",
+        KeyCode::KeyE => "e",
+        KeyCode::KeyF => "f",
+        KeyCode::KeyG => "g",
+        KeyCode::KeyH => "h",
+        KeyCode::KeyI => "i",
+        KeyCode::KeyJ => "j",
+        KeyCode::KeyK => "k",
+        KeyCode::KeyL => "l",
+        KeyCode::KeyM => "m",
+        KeyCode::KeyN => "n",
+        KeyCode::KeyO => "o",
+        KeyCode::KeyP => "p",
+        KeyCode::KeyQ => "q",
+        KeyCode::KeyR => "r",
+        KeyCode::KeyS => "s",
+        KeyCode::KeyT => "t",
+        KeyCode::KeyU => "u",
+        KeyCode::KeyV => "v",
+        KeyCode::KeyW => "w",
+        KeyCode::KeyX => "x",
+        KeyCode::KeyY => "y",
+        KeyCode::KeyZ => "z",
+        KeyCode::Comma => ",",
+        KeyCode::Slash => "/",
+        _ => return None,
+    })
+}
+
+fn logical_or_physical_shortcut(logical_key: &Key, physical_key: &PhysicalKey) -> Option<String> {
+    match logical_key {
+        Key::Character(c) if c.is_ascii() => Some(c.to_lowercase()),
+        Key::Character(_) => physical_ascii_letter(physical_key).map(str::to_string),
+        _ => None,
+    }
+}
 
 // the keyboard's play, pause, stop and skip keys, as the shell's shortcut names
 fn media_shortcut(key: &Key) -> Option<&'static str> {
@@ -282,6 +335,7 @@ struct Running {
     lift_pointer: bool,
     // whether a phone's on screen keyboard is up for a text field, and a press of its return key that should put it away after this frame
     keyboard_up: bool,
+    ime_area: Option<(i32, i32, i32, i32)>,
     blur_after_frame: bool,
     // tells macos the app is busy while music plays, so a hidden window isn't put to sleep
     #[cfg(target_os = "macos")]
@@ -400,6 +454,10 @@ impl ApplicationHandler for App {
                     r.dirty = true;
                 } else {
                     r.unfocused_since = Some(Instant::now());
+                    if r.ui.input.has_preedit() {
+                        r.ui.clear_preedit();
+                        r.dirty = true;
+                    }
                 }
                 r.sync_background_state();
             }
@@ -481,12 +539,30 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Touch(touch) => r.touch(touch, scale),
             WindowEvent::ModifiersChanged(m) => r.modifiers = m.state(),
-            WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
-                if r.ui.has_focus() && !text.is_empty() {
-                    r.ui.input.typed.push_str(&text);
-                    r.dirty = true;
+            WindowEvent::Ime(ime) => match ime {
+                Ime::Preedit(text, _) => {
+                    if r.ui.has_focus() && r.ui.input.preedit != text {
+                        r.ui.input.preedit = text;
+                        r.dirty = true;
+                    }
                 }
-            }
+                Ime::Commit(text) => {
+                    if r.ui.has_focus() {
+                        r.ui.clear_preedit();
+                        if !text.is_empty() {
+                            r.ui.input.push_text(&text);
+                        }
+                        r.dirty = true;
+                    }
+                }
+                Ime::Disabled => {
+                    if r.ui.input.has_preedit() {
+                        r.ui.clear_preedit();
+                        r.dirty = true;
+                    }
+                }
+                Ime::Enabled => {}
+            },
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // f11 on desktop and ctrl+cmd+f on mac toggle real os fullscreen even while typing in a field
                 if !event.repeat && !system::MOBILE {
@@ -509,66 +585,83 @@ impl ApplicationHandler for App {
                     return;
                 }
                 // the mac's command key, ctrl everywhere else
-                let cmd = if cfg!(target_os = "macos") { r.modifiers.super_key() } else { r.modifiers.control_key() };
+                let (ctrl, alt, super_key) = (r.modifiers.control_key(), r.modifiers.alt_key(), r.modifiers.super_key());
+                let cmd = if cfg!(target_os = "macos") { super_key } else { ctrl };
                 if r.ui.has_focus() {
-                    match &event.logical_key {
-                        Key::Named(NamedKey::Backspace) => {
-                            r.ui.input.backspace = true;
-                            r.dirty = true;
-                            return;
+                    let composing = r.ui.input.has_preedit();
+                    if composing {
+                        match &event.logical_key {
+                            Key::Named(NamedKey::Backspace | NamedKey::Enter | NamedKey::Escape) => return,
+                            Key::Character(c) if c == "\n" || c == "\r" => return,
+                            _ => {}
                         }
-                        Key::Named(NamedKey::Enter) => {
-                            r.ui.input.enter = true;
-                            r.dirty = true;
-                            return;
-                        }
-                        // the iphone's keyboard types its return key as a new line, and it puts the keyboard away once the field has it
-                        Key::Character(c) if c == "\n" || c == "\r" => {
-                            r.ui.input.enter = true;
-                            r.blur_after_frame = system::MOBILE;
-                            r.dirty = true;
-                            return;
-                        }
-                        Key::Named(NamedKey::Escape) => {
-                            r.ui.input.escape = true;
-                            r.dirty = true;
-                            return;
-                        }
-                        Key::Character(c) if cmd && c.eq_ignore_ascii_case("v") => {
-                            r.ui.input.paste = true;
-                            r.dirty = true;
-                            return;
-                        }
-                        Key::Character(c) if cmd && c.eq_ignore_ascii_case("a") => {
-                            r.ui.input.select_all = true;
-                            r.dirty = true;
-                            return;
-                        }
-                        #[cfg(not(target_os = "android"))]
-                        Key::Character(c) if cmd && c.eq_ignore_ascii_case("c") => {
-                            r.ui.input.copy = true;
-                            r.dirty = true;
-                            return;
-                        }
-                        #[cfg(not(target_os = "android"))]
-                        Key::Character(c) if cmd && c.eq_ignore_ascii_case("x") => {
-                            r.ui.input.cut = true;
-                            r.dirty = true;
-                            return;
-                        }
-                        Key::Character(c) if cmd && c == "," && !event.repeat => {
-                            r.ui.blur();
-                            if r.shell.shortcut(",", true, r.modifiers.alt_key()) {
+                    } else {
+                        match &event.logical_key {
+                            Key::Named(NamedKey::Backspace) => {
+                                r.ui.input.push_backspace();
                                 r.dirty = true;
+                                return;
                             }
-                            return;
+                            Key::Named(NamedKey::Enter) => {
+                                r.ui.input.enter = true;
+                                r.dirty = true;
+                                return;
+                            }
+                            // the iphone's keyboard types its return key as a new line, and it puts the keyboard away once the field has it
+                            Key::Character(c) if c == "\n" || c == "\r" => {
+                                r.ui.input.enter = true;
+                                r.blur_after_frame = system::MOBILE;
+                                r.dirty = true;
+                                return;
+                            }
+                            Key::Named(NamedKey::Escape) => {
+                                r.ui.input.escape = true;
+                                r.dirty = true;
+                                return;
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
-                    if !cmd && !r.modifiers.alt_key() {
+                    if cmd {
+                        if let Some(sc) = logical_or_physical_shortcut(&event.logical_key, &event.physical_key) {
+                            match sc.as_str() {
+                                "v" => {
+                                    r.ui.input.paste = true;
+                                    r.dirty = true;
+                                    return;
+                                }
+                                "a" => {
+                                    r.ui.input.select_all = true;
+                                    r.dirty = true;
+                                    return;
+                                }
+                                #[cfg(not(target_os = "android"))]
+                                "c" => {
+                                    r.ui.input.copy = true;
+                                    r.dirty = true;
+                                    return;
+                                }
+                                #[cfg(not(target_os = "android"))]
+                                "x" => {
+                                    r.ui.input.cut = true;
+                                    r.dirty = true;
+                                    return;
+                                }
+                                "," if !event.repeat => {
+                                    r.ui.blur();
+                                    if r.shell.shortcut(",", true, alt) {
+                                        r.dirty = true;
+                                    }
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if !composing && allow_text_input(ctrl, alt, super_key, cfg!(target_os = "macos")) {
                         if let Some(txt) = event.text.as_deref() {
                             if !txt.is_empty() && !txt.chars().all(char::is_control) {
-                                r.ui.input.typed.push_str(txt);
+                                r.ui.input.push_text(txt);
                                 r.dirty = true;
                             }
                         }
@@ -579,14 +672,17 @@ impl ApplicationHandler for App {
                     return;
                 }
                 let key = match &event.logical_key {
-                    Key::Character(c) => c.to_lowercase(),
+                    Key::Character(_) => match logical_or_physical_shortcut(&event.logical_key, &event.physical_key) {
+                        Some(k) => k,
+                        None => return,
+                    },
                     Key::Named(NamedKey::Space) => " ".to_string(),
                     Key::Named(NamedKey::ArrowRight) => "right".to_string(),
                     Key::Named(NamedKey::ArrowLeft) => "left".to_string(),
                     Key::Named(NamedKey::Escape) => "escape".to_string(),
                     _ => return,
                 };
-                if r.shell.shortcut(&key, cmd, r.modifiers.alt_key()) {
+                if r.shell.shortcut(&key, cmd, alt) {
                     r.dirty = true;
                 }
             }
@@ -819,6 +915,7 @@ impl Running {
             fling: None,
             lift_pointer: false,
             keyboard_up: false,
+            ime_area: None,
             blur_after_frame: false,
             #[cfg(target_os = "macos")]
             awake: mac_activity::Awake::default(),
@@ -993,12 +1090,31 @@ impl Running {
         }
     }
 
-    // keeps the operating system's input method enabled while a text field has focus
+    // keeps the operating system's input method enabled and anchored to the focused text field
     fn sync_ime(&mut self, window: &Window) {
         let wanted = self.ui.has_focus();
         if wanted != self.keyboard_up {
             self.keyboard_up = wanted;
             window.set_ime_allowed(wanted);
+            if !wanted {
+                self.ime_area = None;
+                self.ui.clear_preedit();
+            }
+        }
+        if wanted {
+            if let Some(rect) = self.ui.focused_rect() {
+                let scale = window.scale_factor();
+                let area = (
+                    (rect.x as f64 * scale).round() as i32,
+                    (rect.y as f64 * scale).round() as i32,
+                    (rect.w as f64 * scale).round().max(1.0) as i32,
+                    (rect.h as f64 * scale).round().max(1.0) as i32,
+                );
+                if self.ime_area != Some(area) {
+                    self.ime_area = Some(area);
+                    window.set_ime_cursor_area(PhysicalPosition::new(area.0, area.1), PhysicalSize::new(area.2, area.3));
+                }
+            }
         }
     }
 
@@ -2082,5 +2198,37 @@ mod scroll_tests {
         let delta = MouseScrollDelta::LineDelta(0.0, -1.0);
         assert_eq!(map_scroll_delta(delta, 1.5, true), (-0.0, 48.0, false, None));
         assert_eq!(map_scroll_delta(delta, 1.5, false), (-0.0, 48.0, false, None));
+    }
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::*;
+
+    #[test]
+    fn allow_text_input_respects_altgr_option_and_shortcuts() {
+        assert!(allow_text_input(false, false, false, false));
+        assert!(allow_text_input(true, true, false, false)); // AltGr on Windows/Linux
+        assert!(!allow_text_input(true, false, false, false)); // Ctrl shortcut
+        assert!(!allow_text_input(false, true, false, false)); // Alt shortcut
+        assert!(!allow_text_input(false, false, true, false)); // Super shortcut
+        assert!(allow_text_input(false, true, false, true)); // Option diacritic on macOS
+        assert!(!allow_text_input(false, false, true, true)); // Cmd shortcut on macOS
+        assert!(!allow_text_input(true, false, false, true)); // Ctrl on macOS
+    }
+
+    #[test]
+    fn physical_ascii_letter_maps_non_latin_layouts_and_preserves_ascii() {
+        assert_eq!(physical_ascii_letter(&PhysicalKey::Code(KeyCode::KeyA)), Some("a"));
+        assert_eq!(physical_ascii_letter(&PhysicalKey::Code(KeyCode::Comma)), Some(","));
+        assert_eq!(physical_ascii_letter(&PhysicalKey::Code(KeyCode::Enter)), None);
+        assert_eq!(
+            logical_or_physical_shortcut(&Key::Character("f".into()), &PhysicalKey::Code(KeyCode::KeyY)),
+            Some("f".into())
+        );
+        assert_eq!(
+            logical_or_physical_shortcut(&Key::Character("а".into()), &PhysicalKey::Code(KeyCode::KeyF)),
+            Some("f".into())
+        );
     }
 }

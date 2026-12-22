@@ -13,7 +13,7 @@ mod layout;
 pub use anim::{damped_step, Curve, Spring};
 pub use drag::Reorder;
 pub use icons::Icons;
-pub use input::Input;
+pub use input::{Input, TextOp};
 #[allow(unused_imports)]
 pub use layout::{col, div, icon, image, paint, row, text, text_paint, text_raw, El, IntoText, Painter};
 
@@ -21,6 +21,7 @@ use crate::gfx::{Rect, Scene, TextSystem};
 use std::any::Any;
 use std::collections::HashMap;
 use std::ops::Range;
+use unicode_normalization::char::is_combining_mark;
 
 pub type Id = u64;
 
@@ -214,6 +215,7 @@ impl Ui {
             if self.focused.is_some() && self.hot != self.focused {
                 self.focused = None;
                 self.selected_text = None;
+                self.input.preedit.clear();
             }
         }
         if self.input.released {
@@ -349,6 +351,9 @@ impl Ui {
     }
 
     pub fn focus(&mut self, id: Id) {
+        if self.focused != Some(id) {
+            self.input.preedit.clear();
+        }
         self.focused = Some(id);
         self.selected_text = None;
     }
@@ -356,6 +361,7 @@ impl Ui {
     pub fn blur(&mut self) {
         self.focused = None;
         self.selected_text = None;
+        self.input.preedit.clear();
     }
 
     pub fn is_focused(&self, id: Id) -> bool {
@@ -366,6 +372,18 @@ impl Ui {
         self.focused.is_some()
     }
 
+    pub fn focused_rect(&self) -> Option<Rect> {
+        self.focused.and_then(|id| self.rect(id))
+    }
+
+    pub fn ime_preedit(&self) -> &str {
+        &self.input.preedit
+    }
+
+    pub fn clear_preedit(&mut self) {
+        self.input.preedit.clear();
+    }
+
     pub(crate) fn text_is_selected(&self, id: Id) -> bool {
         self.selected_text == Some(id)
     }
@@ -373,6 +391,9 @@ impl Ui {
     // focus, selection edits and enter for a one line text field, giving back whether it changed and whether it was submitted
     pub fn edit_text(&mut self, id: Id, value: &mut String, max_len: usize, digits_only: bool) -> (bool, bool) {
         if self.active == Some(id) && self.input.pressed {
+            if self.focused != Some(id) {
+                self.input.preedit.clear();
+            }
             self.focused = Some(id);
             self.selected_text = None;
         }
@@ -410,22 +431,13 @@ impl Ui {
             }
         }
 
-        if self.input.backspace {
-            let edited = backspaced_text(value, selected.clone());
-            if edited != *value {
-                *value = edited;
+        let ops = std::mem::take(&mut self.input.text_ops);
+        if !ops.is_empty() {
+            let had_selection = selected.is_some();
+            if apply_text_ops(value, &mut selected, &ops, max_len, digits_only) {
                 changed = true;
-                selected = None;
-                self.selected_text = None;
             }
-        }
-        if !self.input.typed.is_empty() {
-            let typed = std::mem::take(&mut self.input.typed);
-            let edited = apply_text_edit(value, selected.clone(), &typed, max_len, digits_only);
-            changed |= edited != *value;
-            *value = edited;
-            if selected.is_some() {
-                selected = None;
+            if had_selection || selected.is_none() {
                 self.selected_text = None;
             }
         }
@@ -652,12 +664,40 @@ fn apply_text_edit(
     format!("{prefix}{insertion}{suffix}")
 }
 
+fn apply_text_ops(
+    value: &mut String,
+    selected: &mut Option<Range<usize>>,
+    ops: &[TextOp],
+    max_len: usize,
+    digits_only: bool,
+) -> bool {
+    let mut changed = false;
+    for op in ops {
+        let edited = match op {
+            TextOp::Backspace => backspaced_text(value, selected.take()),
+            TextOp::Insert(text) => apply_text_edit(value, selected.take(), text, max_len, digits_only),
+        };
+        if edited != *value {
+            *value = edited;
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn backspaced_text(value: &str, selected: Option<Range<usize>>) -> String {
     let selected = selected.or_else(|| {
-        value
-            .char_indices()
-            .next_back()
-            .map(|(start, ch)| start..start + ch.len_utf8())
+        let mut iter = value.char_indices().rev();
+        let (mut start, ch) = iter.next()?;
+        if is_combining_mark(ch) {
+            for (i, c) in iter {
+                start = i;
+                if !is_combining_mark(c) {
+                    break;
+                }
+            }
+        }
+        Some(start..value.len())
     });
     apply_text_edit(value, selected, "", usize::MAX, false)
 }
@@ -741,5 +781,38 @@ mod tests {
         assert!(ui.moving);
         ui.nudge_scroll(me, -999.0);
         assert_eq!(ui.scrolls[&me].target, 0.0);
+    }
+
+    #[test]
+    fn interleaved_text_ops_preserve_vietnamese_ime_order() {
+        let mut value = String::new();
+        let mut selected = None;
+        let ops = vec![
+            TextOp::Insert("vie".into()),
+            TextOp::Backspace,
+            TextOp::Insert("êt".into()),
+            TextOp::Backspace,
+            TextOp::Backspace,
+            TextOp::Insert("ệt".into()),
+        ];
+        assert!(apply_text_ops(&mut value, &mut selected, &ops, 80, false));
+        assert_eq!(value, "việt");
+    }
+
+    #[test]
+    fn backspaced_text_removes_nfd_combining_marks_together() {
+        let nfd = "vi\u{0065}\u{0302}\u{0323}";
+        assert_eq!(backspaced_text(nfd, None), "vi");
+        assert_eq!(backspaced_text("tiếng", None), "tiến");
+    }
+
+    #[test]
+    fn selection_insert_then_backspace_in_same_frame() {
+        let mut value = "hello".to_string();
+        let mut selected = Some(0..5);
+        let ops = vec![TextOp::Insert("ab".into()), TextOp::Backspace];
+        assert!(apply_text_ops(&mut value, &mut selected, &ops, 80, false));
+        assert_eq!(value, "a");
+        assert!(selected.is_none());
     }
 }

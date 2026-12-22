@@ -8,7 +8,7 @@ use super::Shell;
 use crate::backend::{ProfileEdit, ProfileNews};
 use crate::gfx::{Color, Fill, Gpu, ImageId, Rect, Renderer, Scene, TextSystem};
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::ui::{col, div, icon, id, id_at, image, paint, row, sub, text, Curve, El, Id, Painter, Ui};
+use crate::ui::{col, div, icon, id, id_at, image, paint, row, sub, text, Curve, El, Id, Painter, TextOp, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use mochy_core::profiles::{Check, Profile, Registry, PASSCODE_LENGTH};
 use serde_json::json;
@@ -740,11 +740,21 @@ pub(super) fn draw_gate(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_
 fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked: &str) -> El<'a> {
     // the keyboard types into the pad while it shows, digits, backspace and escape
     ui.focus(id("pin-input"));
-    let typed = std::mem::take(&mut ui.input.typed);
-    for c in typed.chars().filter(char::is_ascii_digit) {
-        shell.pin_digit(c);
+    for op in std::mem::take(&mut ui.input.text_ops) {
+        match op {
+            TextOp::Insert(typed) => {
+                for c in typed.chars().filter(char::is_ascii_digit) {
+                    shell.pin_digit(c);
+                }
+            }
+            TextOp::Backspace => {
+                if !shell.profiles.checking {
+                    shell.profiles.pin.pop();
+                }
+            }
+        }
     }
-    if (ui.input.backspace || ui.clicked(id("pin-del"))) && !shell.profiles.checking {
+    if ui.clicked(id("pin-del")) && !shell.profiles.checking {
         shell.profiles.pin.pop();
     }
     for d in 0..10 {

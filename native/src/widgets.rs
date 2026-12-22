@@ -2,7 +2,7 @@
 
 use crate::gfx::Color;
 use crate::theme::{bold, font, BORDER_SUBTLE, HOVER, PILL_ACTIVE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
-use crate::ui::{div, icon, id_at, row, sub, text, Curve, El, Id, Ui};
+use crate::ui::{col, div, icon, id_at, row, sub, text, Curve, El, Id, Ui};
 
 // buttons grow a little under the pointer and shrink a little while held
 pub fn bounce(ui: &mut Ui, me: Id, hover: f32, press: f32) -> f32 {
@@ -148,11 +148,13 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
     let mut cleared = false;
     if opts.clearable && ui.clicked(clear_id) {
         value.clear();
+        ui.clear_preedit();
         ui.focus(me);
         cleared = true;
     }
     let (edited, submitted) = ui.edit_text(me, value, opts.max_len, opts.digits_only);
     let focused = ui.is_focused(me);
+    let preedit = if focused { ui.ime_preedit().to_string() } else { String::new() };
     let focus_t = ui.flag(sub(me, 11), focused, 0.18);
     let selected = ui.text_is_selected(me);
     let h = hover(ui, me);
@@ -165,8 +167,18 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         ),
         None => Color::WHITE.with_alpha(0.10 + 0.03 * h * (1.0 - focus_t) + 0.05 * focus_t),
     };
-    let caret_on = focused && ((ui.time() * 2.0) as i32 % 2 == 0);
-    let content = if value.is_empty() {
+    let caret_on = focused && preedit.is_empty() && ((ui.time() * 2.0) as i32 % 2 == 0);
+    let content = if !preedit.is_empty() {
+        let composing = col()
+            .no_shrink()
+            .child(text(preedit.clone(), font(opts.font_size, TEXT.with_alpha(0.9)).tracking(opts.tracking).lines(1)))
+            .child(div().w_full().h(1.5).bg(TEXT.with_alpha(0.65)));
+        let mut line = row().align_center().min_w(0.0);
+        if !value.is_empty() && !selected {
+            line = line.child(text(value.clone(), font(opts.font_size, TEXT).tracking(opts.tracking).lines(1)));
+        }
+        line.child(composing)
+    } else if value.is_empty() {
         let placeholder = crate::i18n::tr(opts.placeholder.into());
         let label = if caret_on { format!("|{placeholder}") } else { placeholder.into_owned() };
         text(label, font(opts.font_size, Color::WHITE.with_alpha(0.42 + 0.08 * focus_t)).tracking(0.0).lines(1))
@@ -202,7 +214,7 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         field = field.child(icon(ic, opts.icon_size, Color::WHITE.with_alpha(0.52 + 0.22 * focus_t)));
     }
     field = field.child(div().grow(1.0).min_w(0.0).child(content));
-    if opts.clearable && !value.is_empty() {
+    if opts.clearable && (!value.is_empty() || !preedit.is_empty()) {
         field = field.child(icon_button(ui, clear_id, "close", (11.0, 11.0), 22.0, 0.7));
     }
     (field, edited || cleared, submitted)
