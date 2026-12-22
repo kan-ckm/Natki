@@ -9,6 +9,8 @@ use crate::theme::{
 };
 use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Id, Ui};
 use crate::widgets::{bounce, hover};
+use mochy_core::library::SavedCollectionKind;
+use mochy_core::youtube::models::YTItem;
 
 pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, expand_t: f32) {
     let expanded = expand_t >= 0.35;
@@ -65,25 +67,22 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .pad(2.0, 0.0, 2.0, 0.0)
         .child(liked_button(ui, expanded, label_alpha));
 
-    let showing = shell.route.as_ref().and_then(|r| match &r.opened.id {
-        CollectionId::Playlist(id) => Some(id.clone()),
-        _ => None,
-    });
+    let showing = shell.route.as_ref().map(|r| &r.opened.id).cloned();
     let mut to_open = None;
     for (i, entry) in rail_playlists(shell).into_iter().enumerate() {
         let me = id_at("rail-playlist", i);
         if ui.clicked(me) {
             to_open = Some(Opened {
-                id: CollectionId::Playlist(entry.id.clone()),
+                id: entry.collection_id.clone(),
                 title: entry.name.clone(),
                 cover: entry.art.clone(),
             });
         }
         if ui.context_clicked(me) {
-            super::sheet::open_item(shell, crate::pages::library::playlist_item(&entry.id, &entry.name), me, None);
+            super::sheet::open_item(shell, entry.menu_item.clone(), me, None);
         }
         let art = entry.art.as_deref().and_then(|u| shell.covers(scene.scale()).get(u, 34.0, 34.0));
-        playlists = playlists.child(playlist_button(ui, me, &entry, art, showing.as_deref() == Some(entry.id.as_str()), expanded, label_alpha));
+        playlists = playlists.child(playlist_button(ui, me, &entry, art, showing.as_ref() == Some(&entry.collection_id), expanded, label_alpha));
     }
     let playlists = playlists.child(new_button(ui, expanded, label_alpha));
     if let Some(opened) = to_open {
@@ -213,28 +212,41 @@ fn divider<'a>() -> El<'a> {
     div().w_full().h(1.0).no_shrink().margin(10.0, 0.0, 10.0, 0.0).bg(BORDER_SUBTLE)
 }
 
-// one playlist in the rail, its cover or a picked picture, else its first letter
+// one playlist or saved collection in the rail, its cover or a picked picture, else its first letter
 struct RailPlaylist {
-    id: String,
+    collection_id: CollectionId,
     name: String,
     art: Option<String>,
+    menu_item: YTItem,
 }
 
 fn rail_playlists(shell: &Shell) -> Vec<RailPlaylist> {
     let Some(snap) = shell.library.snapshot() else { return Vec::new() };
     let mine = snap.playlists.iter();
     let kept = snap.device_playlists.iter().filter(|p| p.in_my_playlists);
-    mine.chain(kept)
+    let mut list: Vec<RailPlaylist> = mine
+        .chain(kept)
         .map(|p| {
             // a picked picture is a path on disk; a drawn style key has no picture, so the songs' covers stand in
             let picked = p.cover.as_deref().filter(|c| std::path::Path::new(c).is_absolute()).map(str::to_string);
             RailPlaylist {
-                id: p.id.clone(),
+                collection_id: CollectionId::Playlist(p.id.clone()),
                 name: p.name.clone(),
                 art: picked.or_else(|| p.covers.first().cloned()),
+                menu_item: crate::pages::library::playlist_item(&p.id, &p.name),
             }
         })
-        .collect()
+        .collect();
+    list.extend(snap.saved_collections.iter().map(|c| RailPlaylist {
+        collection_id: match c.kind {
+            SavedCollectionKind::Playlist => CollectionId::Playlist(c.id.clone()),
+            SavedCollectionKind::Album => CollectionId::Album(c.id.clone()),
+        },
+        name: c.title.clone(),
+        art: c.cover.clone(),
+        menu_item: crate::pages::library::saved_item(c),
+    }));
+    list
 }
 
 fn playlist_button<'a>(ui: &mut Ui, me: Id, p: &RailPlaylist, art: Option<crate::gfx::ImageId>, open: bool, expanded: bool, label_alpha: f32) -> El<'a> {

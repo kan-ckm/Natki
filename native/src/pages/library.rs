@@ -8,8 +8,8 @@ use crate::gfx::Color;
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, HOVER, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, row, sub, text, text_raw, Curve, El, Ui};
 use crate::widgets::{bounce, filter_capsule, hover};
-use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
-use mochy_core::youtube::models::{PlaylistItem, SongItem, YTItem};
+use mochy_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
+use mochy_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
 use std::collections::{HashMap, HashSet};
 
 // compact bento tile measurements
@@ -293,6 +293,13 @@ impl LibraryPage {
                     }
                     page = page.child(heading("Pinned")).child(tiles);
                 }
+                if !snap.saved_collections.is_empty() {
+                    let mut tiles = row().wrap().align_start().gap(TILE_GAP);
+                    for (i, saved) in snap.saved_collections.iter().enumerate() {
+                        tiles = tiles.child(saved_tile(ui, covers, saved, "lib-saved-all", i, &mut action));
+                    }
+                    page = page.child(heading("Saved")).child(tiles);
+                }
                 if !snap.recent_songs.is_empty() {
                     page = page.child(heading("Played lately")).child(song_list(ui, covers, &snap.recent_songs, 8, width, "lib-recent", "lib-recent-more", &mut action));
                 }
@@ -309,6 +316,13 @@ impl LibraryPage {
                     tiles = tiles.child(device_tile(ui, covers, p, choice, i, &mut action));
                 }
                 page = page.child(tiles);
+                if !snap.saved_collections.is_empty() {
+                    let mut saved_tiles = row().wrap().align_start().gap(TILE_GAP);
+                    for (i, saved) in snap.saved_collections.iter().enumerate() {
+                        saved_tiles = saved_tiles.child(saved_tile(ui, covers, saved, "lib-saved", i, &mut action));
+                    }
+                    page = page.child(heading("Saved")).child(saved_tiles);
+                }
             }
             2 => {
                 if ui.clicked(id("lib-liked-play")) && !snap.liked_songs.is_empty() {
@@ -494,7 +508,12 @@ fn stats_card<'a>(covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, width: f32
 fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut LibraryAction) -> El<'a> {
     let cards: [(&'static str, &'static str, String, usize); 4] = [
         ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), 2),
-        ("libraryFilled", "Playlists", format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()), 1),
+        (
+            "libraryFilled",
+            "Playlists",
+            format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() + snap.saved_collections.len()),
+            1,
+        ),
         ("clock", "Played lately", song_count(snap.recent_songs.len()), 4),
         ("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), 5),
     ];
@@ -673,6 +692,85 @@ fn liked_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, snap: &'a LibrarySnapsho
 // a playlist of yours as an item, which is all its sheet needs to know
 pub(crate) fn playlist_item(id: &str, name: &str) -> YTItem {
     YTItem::Playlist(PlaylistItem { id: id.to_string(), title: name.to_string(), author: None, song_count_text: None, thumbnail: None })
+}
+
+// a saved external playlist or album as an item, for its context menu sheet in Library and Sidebar
+pub(crate) fn saved_item(saved: &SavedCollection) -> YTItem {
+    match saved.kind {
+        SavedCollectionKind::Playlist => YTItem::Playlist(PlaylistItem {
+            id: saved.id.clone(),
+            title: saved.title.clone(),
+            author: saved.subtitle.clone(),
+            song_count_text: None,
+            thumbnail: saved.cover.clone(),
+        }),
+        SavedCollectionKind::Album => YTItem::Album(AlbumItem {
+            browse_id: saved.id.clone(),
+            playlist_id: None,
+            title: saved.title.clone(),
+            artists: saved
+                .subtitle
+                .as_deref()
+                .map(|s| vec![mochy_core::youtube::models::ArtistRef { name: s.to_string(), id: None }])
+                .unwrap_or_default(),
+            year: None,
+            thumbnail: saved.cover.clone().unwrap_or_default(),
+            explicit: false,
+        }),
+    }
+}
+
+fn saved_tile<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    saved: &'a SavedCollection,
+    id_prefix: &'static str,
+    index: usize,
+    action: &mut LibraryAction,
+) -> El<'a> {
+    let me = id_at(id_prefix, index);
+    if ui.context_clicked(me) {
+        *action = LibraryAction::Menu(saved_item(saved));
+    }
+    let h = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.97);
+    if ui.clicked(me) {
+        let cid = match saved.kind {
+            SavedCollectionKind::Playlist => CollectionId::Playlist(saved.id.clone()),
+            SavedCollectionKind::Album => CollectionId::Album(saved.id.clone()),
+        };
+        *action = LibraryAction::Open(Opened { id: cid, title: saved.title.clone(), cover: saved.cover.clone() });
+    }
+    let art = match saved.cover.as_deref().and_then(|u| covers.get(u, ART_SIZE, ART_SIZE)) {
+        Some(img) => crate::ui::image(img).size(ART_SIZE, ART_SIZE).radius(ART_RADIUS),
+        None => row()
+            .size(ART_SIZE, ART_SIZE)
+            .radius(ART_RADIUS)
+            .center()
+            .bg(SURFACE)
+            .stroke(1.0, BORDER_SUBTLE)
+            .child(icon(if saved.kind == SavedCollectionKind::Album { "album" } else { "music" }, 28.0, TEXT_SECONDARY)),
+    };
+    let label = saved
+        .subtitle
+        .as_deref()
+        .unwrap_or(if saved.kind == SavedCollectionKind::Album { "Album" } else { "Playlist" });
+    let sub_row = row()
+        .gap(5.0)
+        .align_center()
+        .margin(2.0, 0.0, 0.0, 0.0)
+        .child(icon("heartFilled", 10.0, TEXT_SECONDARY))
+        .child(text(label.to_string(), font(11.5, TEXT_SECONDARY).lines(1)));
+    col()
+        .id(me)
+        .w(TILE_W)
+        .no_shrink()
+        .p(TILE_PAD)
+        .radius(12.0)
+        .bg(SURFACE_HOVER.with_alpha(h))
+        .scale(press)
+        .child(art)
+        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(saved.title.as_str(), font(13.0, TEXT).lines(1))).child(sub_row))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -968,7 +1066,7 @@ fn song_count(count: usize) -> String {
 }
 
 fn library_summary(snap: &LibrarySnapshot) -> String {
-    let playlists = match snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() {
+    let playlists = match snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() + snap.saved_collections.len() {
         0 => None,
         1 => Some("1 playlist".to_string()),
         n => Some(format!("{n} playlists")),

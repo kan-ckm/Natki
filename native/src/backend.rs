@@ -4,7 +4,7 @@ use crate::audio::stream::StreamBuffer;
 use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
 use mochy_core::integrations::spotify::{self, SpotifyConfig, SpotifyLinkKind, SpotifyPlaylistMeta, SpotifySnapshot, SpotifyStore, SpotifyTrack, SyncedPlaylist, UndoBatch, UnmatchedTrack};
-use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession};
+use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession, SavedCollectionKind};
 use mochy_core::modules::{self, Module};
 use mochy_core::offline::{self, LookupResult, OfflineEntry, OfflineSnapshot, OfflineStatus, OfflineStore};
 use mochy_core::profiles::{self, Check, Registry};
@@ -246,6 +246,14 @@ pub enum PlaylistEdit {
     TogglePin(String),
     // a device's playlist shown among your own playlists and in the sidebar, or taken back out
     ToggleInMine(String),
+    // bookmark or unbookmark an external YouTube Music playlist or album
+    ToggleSavedCollection {
+        id: String,
+        kind: SavedCollectionKind,
+        title: String,
+        subtitle: Option<String>,
+        cover: Option<String>,
+    },
 }
 
 // a playlist cover chosen in its sheet, one of the drawn styles by its key, or a picture on disk still to be cropped
@@ -944,6 +952,18 @@ impl Backend {
                                         } else {
                                             "Removed from your playlists. It stays in From devices.".to_string()
                                         }),
+                                        PlaylistEdit::ToggleSavedCollection { id, kind, title, subtitle, cover } => {
+                                            let saved = library.toggle_saved_collection(id, kind, title, subtitle, cover).await;
+                                            let noun = match kind {
+                                                SavedCollectionKind::Album => "album",
+                                                SavedCollectionKind::Playlist => "playlist",
+                                            };
+                                            Some(if saved {
+                                                format!("Saved {noun} to your library.")
+                                            } else {
+                                                format!("Removed {noun} from your library.")
+                                            })
+                                        }
                                     };
                                     if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
                                         wake();

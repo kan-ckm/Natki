@@ -53,6 +53,7 @@ use crate::audio::Player;
 use crate::backend::{Backend, CollectionId, LibraryReply, LinkReply, Pixels, PlaylistEdit, Reply, StorageStats, Wake};
 use alert::Alert;
 use integrations::Integrations;
+use mochy_core::library::SavedCollectionKind;
 use mochy_core::lyrics::models::LyricsProvider;
 use playback::PlayQueue;
 use crate::gfx::{Color, Gpu, Rect, Renderer, RuntimeShader, Scene, TextSystem};
@@ -930,7 +931,7 @@ impl Shell {
                         }
                     }
                     self.home.set_library(snapshot.clone());
-                    self.library_empty = Some(snapshot.liked_songs.is_empty() && snapshot.playlists.is_empty() && snapshot.recent_songs.is_empty());
+                    self.library_empty = Some(snapshot.liked_songs.is_empty() && snapshot.playlists.is_empty() && snapshot.recent_songs.is_empty() && snapshot.saved_collections.is_empty());
                     self.library.accept(snapshot);
                     self.maybe_auto_launch_onboarding();
                 }
@@ -2154,6 +2155,9 @@ impl Shell {
                                 self.backend.update_settings(self.settings.clone());
                             }
                         }
+                        SearchAction::ToggleSaveCollection { id, kind, title, subtitle, cover } => {
+                            self.backend.playlist(PlaylistEdit::ToggleSavedCollection { id, kind, title, subtitle, cover });
+                        }
                     }
                 }
                 if picks.any() && self.search.category.is_none() {
@@ -2182,10 +2186,20 @@ impl Shell {
         if let (Some((song_id, onto)), CollectionId::Playlist(pid)) = (moved, &page.opened.id) {
             self.backend.playlist(PlaylistEdit::Move { playlist_id: pid.clone(), song_id, onto });
         }
+        let save_state = match &page.opened.id {
+            CollectionId::Album(bid) => Some(self.library.snapshot().is_some_and(|s| s.is_collection_saved(SavedCollectionKind::Album, bid))),
+            CollectionId::Playlist(pid) if sheet::is_local_or_device(self, pid) => None,
+            CollectionId::Playlist(pid) => Some(self.library.snapshot().is_some_and(|s| s.is_collection_saved(SavedCollectionKind::Playlist, pid))),
+        };
+        let save_meta = (
+            page.collection().map(|c| c.title.clone()).unwrap_or_else(|| page.opened.title.clone()),
+            page.collection().map(|c| c.subtitle.clone()).filter(|s| !s.trim().is_empty()),
+            page.cover().map(str::to_string),
+        );
         let action = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
             page.backdrop(scene, &mut covers, main, theme);
-            let (view, action) = page.view(ui, &mut covers, &frame, main, playing_id.as_deref(), sounding, &drag, &self.offline_ids, &self.offline_broken, &self.offline_active);
+            let (view, action) = page.view(ui, &mut covers, &frame, main, playing_id.as_deref(), sounding, &drag, &self.offline_ids, &self.offline_broken, &self.offline_active, save_state);
             ui.render(scene, text, view, main);
             action
         };
@@ -2209,6 +2223,14 @@ impl Shell {
             Action::Shuffle => {
                 self.play_list(songs, 0);
                 self.set_shuffle(true);
+            }
+            Action::ToggleSave => {
+                let (title, subtitle, cover) = save_meta;
+                let (id, kind) = match reload {
+                    CollectionId::Album(bid) => (bid, SavedCollectionKind::Album),
+                    CollectionId::Playlist(pid) => (pid, SavedCollectionKind::Playlist),
+                };
+                self.backend.playlist(PlaylistEdit::ToggleSavedCollection { id, kind, title, subtitle, cover });
             }
             Action::DownloadAll => {
                 let hq = settings_prefs::high_quality_stream(&self.settings);

@@ -360,9 +360,32 @@ struct StoreData {
     // per-song lyrics timing offsets in milliseconds, positive advances lyrics earlier
     #[serde(default)]
     lyrics_offsets: HashMap<String, i32>,
+    // bookmarked external playlists and albums from YouTube Music
+    #[serde(default)]
+    saved_collections: Vec<SavedCollection>,
     // keeps top-level fields from other builds intact when saving the shared file
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SavedCollectionKind {
+    Playlist,
+    Album,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedCollection {
+    pub id: String,
+    pub kind: SavedCollectionKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    pub saved_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -403,6 +426,14 @@ pub struct LibrarySnapshot {
     pub device_playlists: Vec<PlaylistSummary>,
     #[serde(default)]
     pub lyrics_offsets: HashMap<String, i32>,
+    #[serde(default)]
+    pub saved_collections: Vec<SavedCollection>,
+}
+
+impl LibrarySnapshot {
+    pub fn is_collection_saved(&self, kind: SavedCollectionKind, id: &str) -> bool {
+        self.saved_collections.iter().any(|c| c.kind == kind && c.id == id)
+    }
 }
 
 pub struct Library {
@@ -1445,6 +1476,9 @@ impl Library {
             top_artists,
         };
 
+        let mut saved_collections = store.saved_collections.clone();
+        saved_collections.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+
         LibrarySnapshot {
             liked_ids,
             liked_songs,
@@ -1456,7 +1490,38 @@ impl Library {
             recap,
             device_playlists,
             lyrics_offsets: store.lyrics_offsets.clone(),
+            saved_collections,
         }
+    }
+
+    // bookmarks or unbookmarks an external playlist or album; returns true when saved
+    pub async fn toggle_saved_collection(
+        &self,
+        id: String,
+        kind: SavedCollectionKind,
+        title: String,
+        subtitle: Option<String>,
+        cover: Option<String>,
+    ) -> bool {
+        let mut store = self.data.write().await;
+        if let Some(pos) = store.saved_collections.iter().position(|c| c.kind == kind && c.id == id) {
+            store.saved_collections.remove(pos);
+            self.save(&store).await;
+            return false;
+        }
+        if kind == SavedCollectionKind::Playlist && store.playlists.iter().any(|p| p.id == id) {
+            return false;
+        }
+        store.saved_collections.push(SavedCollection {
+            id,
+            kind,
+            title,
+            subtitle: subtitle.filter(|s| !s.trim().is_empty()),
+            cover: cover.filter(|s| !s.trim().is_empty()),
+            saved_at: Self::now_ms(),
+        });
+        self.save(&store).await;
+        true
     }
 
     // saves or clears a per-song lyrics timing offset in milliseconds
@@ -1874,5 +1939,66 @@ mod tests {
         assert_eq!(snap.playlists[0].id, "user-pl");
         assert_eq!(snap.playlists[0].song_ids, vec!["existing"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn saved_collections_toggle_order_and_persist() {
+        let dir = temp_dir("saved-collections");
+        let path = dir.join("Library.json");
+        let lib = Library::open(path.clone());
+
+        assert!(lib
+            .toggle_saved_collection(
+                "PL1".into(),
+                SavedCollectionKind::Playlist,
+                "Late Night".into(),
+                Some("YouTube Music".into()),
+                Some("https://cover/pl1".into()),
+            )
+            .await);
+        // ensure strictly later saved_at so ordering assertion is deterministic
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        assert!(lib
+            .toggle_saved_collection(
+                "MPREb_1".into(),
+                SavedCollectionKind::Album,
+                "After Hours".into(),
+                Some("The Weeknd · 2020".into()),
+                Some("  ".into()),
+            )
+            .await);
+
+        let reopened = Library::open(path);
+        let snap = reopened.snapshot().await;
+        assert_eq!(snap.saved_collections.len(), 2);
+        assert_eq!(snap.saved_collections[0].id, "MPREb_1");
+        assert_eq!(snap.saved_collections[0].cover, None);
+        assert_eq!(snap.saved_collections[1].id, "PL1");
+        assert!(snap.is_collection_saved(SavedCollectionKind::Playlist, "PL1"));
+        assert!(snap.is_collection_saved(SavedCollectionKind::Album, "MPREb_1"));
+        assert!(!snap.is_collection_saved(SavedCollectionKind::Playlist, "MPREb_1"));
+
+        // local playlists are never duplicated as saved external collections
+        reopened.create_playlist("local-pl".into(), "Mine".into(), None, None).await;
+        assert!(!reopened
+            .toggle_saved_collection("local-pl".into(), SavedCollectionKind::Playlist, "Mine".into(), None, None)
+            .await);
+
+        // toggling again removes it cleanly
+        assert!(!reopened
+            .toggle_saved_collection("PL1".into(), SavedCollectionKind::Playlist, "Late Night".into(), None, None)
+            .await);
+        let snap = reopened.snapshot().await;
+        assert_eq!(snap.saved_collections.len(), 1);
+        assert_eq!(snap.saved_collections[0].id, "MPREb_1");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_library_json_without_saved_collections_deserializes() {
+        let legacy = r#"{"songs":{},"playlists":[],"events":[]}"#;
+        let parsed: StoreData = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.saved_collections.is_empty());
     }
 }

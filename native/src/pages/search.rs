@@ -4,14 +4,14 @@ use super::artwork::{self, CoverChoice};
 use super::library::parse_cover_choice;
 use super::shelves::Frame;
 use super::Covers;
-use crate::backend::SearchOutcome;
+use crate::backend::{SearchOutcome, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Fill, Rect};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, paint, row, sub, text, text_raw, Curve, El, Painter, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
-use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
+use mochy_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
 use mochy_core::local::LocalTrack;
-use mochy_core::youtube::models::{MoodSection, PlaylistItem, SearchSuggestions, SongItem, YTItem};
+use mochy_core::youtube::models::{AlbumItem, MoodSection, PlaylistItem, SearchSuggestions, SongItem, YTItem};
 use mochy_core::youtube::search::{fold_phrase, parse_youtube_url, search_words};
 use std::collections::{HashMap, HashSet};
 
@@ -46,7 +46,7 @@ struct LibraryCacheKey {
     query: String,
     filter: usize,
     hide_explicit: bool,
-    counts: (usize, usize, usize, usize, usize),
+    counts: (usize, usize, usize, usize, usize, usize),
 }
 
 #[derive(Default)]
@@ -91,6 +91,13 @@ pub enum SearchAction {
     OpenCategory { browse_id: String, params: Option<String>, title: String, color: Color },
     CloseCategory,
     Forget(usize),
+    ToggleSaveCollection {
+        id: String,
+        kind: SavedCollectionKind,
+        title: String,
+        subtitle: Option<String>,
+        cover: Option<String>,
+    },
 }
 
 impl SearchPage {
@@ -316,7 +323,7 @@ impl SearchPage {
             }
             body = body
                 .child(filter_capsule(ui, "search-chip", &FILTER_LABELS, this.filter).opacity(mode_fade))
-                .child(this.results_view(ui, covers, usable, &query, mode_fade));
+                .child(this.results_view(ui, covers, usable, &query, mode_fade, library, &mut actions));
         }
         let page = col().scroll_y(id("search")).w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x).child(body);
         (page, actions)
@@ -386,8 +393,15 @@ impl SearchPage {
 
     fn refresh_library_hits(&mut self, query: &str, library: Option<&LibrarySnapshot>, local_tracks: &[LocalTrack], hide_explicit: bool) {
         let counts = match library {
-            Some(snap) => (snap.liked_ids.len(), snap.recent_songs.len(), snap.playlists.len(), snap.device_playlists.len(), local_tracks.len()),
-            None if !local_tracks.is_empty() => (0, 0, 0, 0, local_tracks.len()),
+            Some(snap) => (
+                snap.liked_ids.len(),
+                snap.recent_songs.len(),
+                snap.playlists.len(),
+                snap.device_playlists.len(),
+                snap.saved_collections.len(),
+                local_tracks.len(),
+            ),
+            None if !local_tracks.is_empty() => (0, 0, 0, 0, 0, local_tracks.len()),
             None => {
                 self.library_hits.clear();
                 self.library_key = None;
@@ -407,7 +421,17 @@ impl SearchPage {
         self.library_key = Some(key);
     }
 
-    fn results_view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, width: f32, query: &str, mode_fade: f32) -> El<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn results_view<'a>(
+        &'a self,
+        ui: &mut Ui,
+        covers: &mut Covers<'_>,
+        width: f32,
+        query: &str,
+        mode_fade: f32,
+        library: Option<&LibrarySnapshot>,
+        actions: &mut Vec<SearchAction>,
+    ) -> El<'a> {
         let mut list = col().w(width).gap(4.0);
         let loading_dim = ui.flag(id("search-loading-dim"), self.loading, 0.22);
         let arrive = fade_progress(ui, self.results_at, 0.24);
@@ -421,13 +445,13 @@ impl SearchPage {
         match &self.results {
             None => {
                 if !self.library_hits.is_empty() {
-                    list = list.child(self.library_block(ui, covers, None));
+                    list = list.child(self.library_block(ui, covers, None, library, actions));
                 }
                 if let Some((_, sug)) = &self.suggestions {
                     if !sug.items.is_empty() {
                         list = list.child(text("Instant matches", bold(16.0, TEXT_SECONDARY)).margin(8.0, 0.0, 4.0, 2.0));
                         for (i, item) in sug.items.iter().take(5).enumerate() {
-                            list = list.child(result_row(ui, covers, item, id_at("search-instant", i), id_at("search-instant-more", i)));
+                            list = list.child(result_row(ui, covers, item, id_at("search-instant", i), id_at("search-instant-more", i), library, actions));
                         }
                     }
                 }
@@ -440,7 +464,7 @@ impl SearchPage {
             }
             Some(Err(message)) => {
                 if !self.library_hits.is_empty() {
-                    list = list.child(self.library_block(ui, covers, None));
+                    list = list.child(self.library_block(ui, covers, None, library, actions));
                 }
                 let alpha = mode_fade * arrive;
                 return list
@@ -466,7 +490,7 @@ impl SearchPage {
                         .min_w(250.0)
                         .gap(8.0)
                         .child(text("Top result", bold(16.0, TEXT_SECONDARY)))
-                        .child(top_card(ui, covers, top));
+                        .child(top_card(ui, covers, top, library, actions));
                     let mut right = col()
                         .grow(62.0)
                         .w(0.0)
@@ -474,15 +498,15 @@ impl SearchPage {
                         .gap(2.0)
                         .child(section_header(ui, &songs_sec.title, songs_sec.items.len() > 4));
                     for item in songs_sec.items.iter().take(4) {
-                        right = right.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index)));
+                        right = right.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions));
                         index += 1;
                     }
                     list = list.child(row().w_full().gap(16.0).align_start().margin(0.0, 0.0, 10.0, 0.0).child(left).child(right));
                 } else if let Some(top) = &found.top {
-                    list = list.child(top_card(ui, covers, top).margin(0.0, 0.0, 10.0, 0.0));
+                    list = list.child(top_card(ui, covers, top, library, actions).margin(0.0, 0.0, 10.0, 0.0));
                 }
                 if !self.library_hits.is_empty() {
-                    let lib_block = self.library_block(ui, covers, top_id.as_deref());
+                    let lib_block = self.library_block(ui, covers, top_id.as_deref(), library, actions);
                     list = list.child(lib_block);
                 }
                 for (si, section) in found.sections.iter().enumerate() {
@@ -491,12 +515,12 @@ impl SearchPage {
                     }
                     list = list.child(section_header(ui, &section.title, section.items.len() > SECTION_PREVIEW_LIMIT));
                     for item in section.items.iter().take(SECTION_PREVIEW_LIMIT) {
-                        list = list.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index)));
+                        list = list.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions));
                         index += 1;
                     }
                 }
                 for item in &found.items {
-                    list = list.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index)));
+                    list = list.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions));
                     index += 1;
                 }
                 if self.filter > 0 && found.continuation.is_some() {
@@ -511,7 +535,14 @@ impl SearchPage {
         list.opacity(appear * (1.0 - 0.42 * loading_dim)).offset(0.0, 6.0 * (1.0 - appear))
     }
 
-    fn library_block<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, skip_id: Option<&str>) -> El<'a> {
+    fn library_block<'a>(
+        &'a self,
+        ui: &mut Ui,
+        covers: &mut Covers<'_>,
+        skip_id: Option<&str>,
+        library: Option<&LibrarySnapshot>,
+        actions: &mut Vec<SearchAction>,
+    ) -> El<'a> {
         let mut items = self
             .library_hits
             .iter()
@@ -529,7 +560,7 @@ impl SearchPage {
                 .child(text("From your library", bold(16.0, TEXT_SECONDARY))),
         );
         for (i, item) in items.enumerate() {
-            block = block.child(result_row(ui, covers, item, id_at("search-lib", i), id_at("search-lib-more", i)));
+            block = block.child(result_row(ui, covers, item, id_at("search-lib", i), id_at("search-lib-more", i), library, actions));
         }
         block.margin(0.0, 0.0, 8.0, 0.0)
     }
@@ -885,17 +916,86 @@ fn desaturate_dark(c: Color) -> Color {
     Color::rgba(hue(h + 1.0 / 3.0), hue(h), hue(h - 1.0 / 3.0), 1.0)
 }
 
+// returns save metadata and current bookmark state for external YouTube Music playlists and albums
+fn save_target(item: &YTItem, library: Option<&LibrarySnapshot>) -> Option<(SavedCollectionKind, String, String, Option<String>, Option<String>, bool)> {
+    match item {
+        YTItem::Playlist(p) => {
+            if p.id == LOCAL_LIKED_ID {
+                return None;
+            }
+            if let Some(snap) = library {
+                if snap.playlists.iter().chain(&snap.device_playlists).any(|l| l.id == p.id) {
+                    return None;
+                }
+            }
+            let saved = library.is_some_and(|s| s.is_collection_saved(SavedCollectionKind::Playlist, &p.id));
+            Some((
+                SavedCollectionKind::Playlist,
+                p.id.clone(),
+                p.title.clone(),
+                p.author.clone().or_else(|| p.song_count_text.clone()),
+                p.thumbnail.clone(),
+                saved,
+            ))
+        }
+        YTItem::Album(a) => {
+            let saved = library.is_some_and(|s| s.is_collection_saved(SavedCollectionKind::Album, &a.browse_id));
+            let artists = a.artists.iter().map(|ar| ar.name.as_str()).collect::<Vec<_>>().join(", ");
+            let subtitle = match (artists.is_empty(), a.year) {
+                (false, Some(y)) => Some(format!("{artists} · {y}")),
+                (false, None) => Some(artists),
+                (true, Some(y)) => Some(y.to_string()),
+                (true, None) => None,
+            };
+            Some((
+                SavedCollectionKind::Album,
+                a.browse_id.clone(),
+                a.title.clone(),
+                subtitle,
+                (!a.thumbnail.is_empty()).then(|| a.thumbnail.clone()),
+                saved,
+            ))
+        }
+        _ => None,
+    }
+}
+
 // compact card for the best answer with kind badge, explicit pill and accent play button
-fn top_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem) -> El<'a> {
+fn top_card<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    item: &'a YTItem,
+    library: Option<&LibrarySnapshot>,
+    actions: &mut Vec<SearchAction>,
+) -> El<'a> {
     let me = id("search-top");
     let play = sub(me, 4);
-    let lit = hover(ui, me);
+    let save_id = sub(me, 5);
+    let save_info = save_target(item, library);
+    let lit = hover(ui, me).max(hover(ui, play)).max(if save_info.is_some() { hover(ui, save_id) } else { 0.0 });
     if ui.clicked(me) || ui.clicked(play) {
         covers.activate(item);
     }
     if ui.context_clicked(me) {
         covers.menu = Some(item.clone());
     }
+    let save_btn = save_info.map(|(kind, cid, title, subtitle, cover, saved)| {
+        let s_lit = hover(ui, save_id);
+        let s_press = bounce(ui, save_id, 1.0, 0.9);
+        if ui.clicked(save_id) {
+            actions.push(SearchAction::ToggleSaveCollection { id: cid, kind, title, subtitle, cover });
+        }
+        row()
+            .id(save_id)
+            .size(34.0, 34.0)
+            .radius(17.0)
+            .center()
+            .no_shrink()
+            .bg(if saved { Color::WHITE.with_alpha(0.14 + 0.06 * s_lit) } else { SURFACE_HOVER.with_alpha(s_lit) })
+            .stroke(1.0, BORDER_SUBTLE)
+            .scale(s_press)
+            .child(icon(if saved { "heartFilled" } else { "heart" }, 15.0, if saved { ACCENT } else { TEXT_SECONDARY.lerp(TEXT, s_lit) }))
+    });
     let round = matches!(item, YTItem::Artist(_));
     let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, 12.0), 88.0, 88.0);
     let kind = item_kind(item);
@@ -919,13 +1019,14 @@ fn top_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem) -> El<'a
         .id(me)
         .w_full()
         .p(16.0)
-        .gap(16.0)
+        .gap(12.0)
         .radius(16.0)
         .align_center()
         .bg(SURFACE.lerp(SURFACE_HOVER, lit))
         .stroke(1.0, BORDER_SUBTLE)
         .child(art)
         .child(words)
+        .child_opt(save_btn)
         .child_if(plays, || {
             row()
                 .id(play)
@@ -938,8 +1039,19 @@ fn top_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem) -> El<'a
         })
 }
 
-fn result_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, me: crate::ui::Id, more: crate::ui::Id) -> El<'a> {
-    let lit = hover(ui, me).max(hover(ui, more));
+fn result_row<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    item: &'a YTItem,
+    me: crate::ui::Id,
+    more: crate::ui::Id,
+    library: Option<&LibrarySnapshot>,
+    actions: &mut Vec<SearchAction>,
+) -> El<'a> {
+    let save_id = sub(me, 9);
+    let save_info = save_target(item, library);
+    let save_lit = if save_info.is_some() { hover(ui, save_id) } else { 0.0 };
+    let lit = hover(ui, me).max(hover(ui, more)).max(save_lit);
     let m_lit = hover(ui, more);
     if ui.clicked(me) {
         covers.activate(item);
@@ -947,6 +1059,28 @@ fn result_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, me: cr
     if ui.context_clicked(me) || ui.clicked(more) {
         covers.menu = Some(item.clone());
     }
+    let save_btn = save_info.and_then(|(kind, cid, title, subtitle, cover, saved)| {
+        let s_press = bounce(ui, save_id, 1.0, 0.88);
+        if ui.clicked(save_id) {
+            actions.push(SearchAction::ToggleSaveCollection { id: cid, kind, title, subtitle, cover });
+        }
+        (saved || lit > 0.01).then(|| {
+            row()
+                .id(save_id)
+                .size(28.0, 28.0)
+                .radius(8.0)
+                .center()
+                .no_shrink()
+                .opacity(if saved { 1.0 } else { lit })
+                .bg(SURFACE_HOVER.with_alpha(save_lit))
+                .scale(s_press)
+                .child(icon(
+                    if saved { "heartFilled" } else { "heart" },
+                    14.0,
+                    if saved { ACCENT } else { TEXT_SECONDARY.lerp(TEXT, save_lit) },
+                ))
+        })
+    });
     let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, 8.0), 40.0, 40.0);
     let explicit = item_explicit(item);
     let duration = item_duration(item);
@@ -967,6 +1101,7 @@ fn result_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, me: cr
         .child(art)
         .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(item_title(item), font(13.5, TEXT).lines(1))).child(sub_row))
         .child_opt(duration.map(|d| text(d, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink()))
+        .child_opt(save_btn)
         .child_if(lit > 0.01, || {
             row()
                 .id(more)
@@ -997,6 +1132,9 @@ fn grid_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, index: 
     let press = bounce(ui, me, 1.0, 0.97);
     if ui.clicked(me) {
         covers.activate(item);
+    }
+    if ui.context_clicked(me) {
+        covers.menu = Some(item.clone());
     }
     let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, 10.0), w - 12.0, w - 12.0);
     col()
@@ -1192,6 +1330,20 @@ fn match_library(snap: Option<&LibrarySnapshot>, local_tracks: &[LocalTrack], qu
         }
     }
 
+    if let Some(snap) = snap {
+        for saved in &snap.saved_collections {
+            let matches_filter = match saved.kind {
+                SavedCollectionKind::Playlist => matches!(filter, 0 | 5),
+                SavedCollectionKind::Album => matches!(filter, 0 | 3),
+            };
+            if matches_filter {
+                if let Some(score) = score_saved_collection(saved, &q_phrase, &q_words) {
+                    scored.push((score, saved_collection_to_item(saved)));
+                }
+            }
+        }
+    }
+
     scored.sort_by(|a, b| b.0.cmp(&a.0));
     scored.into_iter().take(4).map(|(_, item)| item).collect()
 }
@@ -1249,6 +1401,52 @@ fn score_library_playlist(pl: &PlaylistSummary, q_phrase: &str, q_words: &[Strin
         score += 25;
     }
     Some(score)
+}
+
+fn score_saved_collection(saved: &SavedCollection, q_phrase: &str, q_words: &[String]) -> Option<i32> {
+    let title_p = fold_phrase(&saved.title);
+    let sub_p = saved.subtitle.as_deref().map(fold_phrase).unwrap_or_default();
+    let haystack = format!("{title_p} {sub_p}");
+    if !words_match(&haystack, q_words) {
+        return None;
+    }
+    let mut score = 25;
+    if title_p == q_phrase {
+        score += 200;
+    } else if title_p.starts_with(q_phrase) {
+        score += 120;
+    } else if title_p.contains(q_phrase) {
+        score += 80;
+    }
+    if !sub_p.is_empty() && sub_p.contains(q_phrase) {
+        score += 35;
+    }
+    Some(score)
+}
+
+fn saved_collection_to_item(saved: &SavedCollection) -> YTItem {
+    match saved.kind {
+        SavedCollectionKind::Playlist => YTItem::Playlist(PlaylistItem {
+            id: saved.id.clone(),
+            title: saved.title.clone(),
+            author: saved.subtitle.clone().or_else(|| Some("Saved playlist".into())),
+            song_count_text: None,
+            thumbnail: saved.cover.clone(),
+        }),
+        SavedCollectionKind::Album => YTItem::Album(AlbumItem {
+            browse_id: saved.id.clone(),
+            playlist_id: None,
+            title: saved.title.clone(),
+            artists: saved
+                .subtitle
+                .as_deref()
+                .map(|s| vec![mochy_core::youtube::models::ArtistRef { name: s.to_string(), id: None }])
+                .unwrap_or_default(),
+            year: None,
+            thumbnail: saved.cover.clone().unwrap_or_default(),
+            explicit: false,
+        }),
+    }
 }
 
 fn playlist_summary_to_item(pl: &PlaylistSummary) -> YTItem {
@@ -1314,6 +1512,7 @@ mod tests {
             recap: MonthRecap { month_label: String::new(), plays: 0, minutes: 0, top_songs: vec![], top_artists: vec![] },
             device_playlists: vec![],
             lyrics_offsets: std::collections::HashMap::new(),
+            saved_collections: vec![],
         }
     }
 
@@ -1381,6 +1580,37 @@ mod tests {
         let outcome = page.results.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(outcome.items.len(), 2);
         assert_eq!(outcome.continuation.as_deref(), Some("tok2"));
+    }
+
+    #[test]
+    fn match_library_finds_saved_playlists_and_albums() {
+        let mut snap = sample_snapshot();
+        snap.saved_collections = vec![
+            SavedCollection {
+                id: "PLsaved1".into(),
+                kind: SavedCollectionKind::Playlist,
+                title: "Rainy Jazz".into(),
+                subtitle: Some("YouTube Music".into()),
+                cover: None,
+                saved_at: 2,
+            },
+            SavedCollection {
+                id: "MPREb_saved".into(),
+                kind: SavedCollectionKind::Album,
+                title: "Midnight City".into(),
+                subtitle: Some("M83 · 2011".into()),
+                cover: None,
+                saved_at: 1,
+            },
+        ];
+        assert_eq!(match_library(Some(&snap), &[], "rainy", 0, false).len(), 1);
+        assert_eq!(match_library(Some(&snap), &[], "rainy", 5, false).len(), 1);
+        assert!(match_library(Some(&snap), &[], "rainy", 3, false).is_empty());
+
+        let albums = match_library(Some(&snap), &[], "midnight", 3, false);
+        assert_eq!(albums.len(), 1);
+        assert!(matches!(albums[0], YTItem::Album(_)));
+        assert!(match_library(Some(&snap), &[], "midnight", 5, false).is_empty());
     }
 
     #[test]

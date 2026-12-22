@@ -8,6 +8,7 @@ use crate::pages::Opened;
 use crate::theme::{bold, font, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL as THEME_PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
+use mochy_core::library::SavedCollectionKind;
 use mochy_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
 use serde_json::json;
 
@@ -60,6 +61,7 @@ enum Act {
     SleepTimer,
     Output,
     InMyPlaylists,
+    ToggleSave,
 }
 
 // one card or row, what it does, its icon and its words
@@ -224,6 +226,14 @@ fn own_playlist(shell: &Shell, playlist_id: &str) -> Option<bool> {
     Some(found.device_id.is_none())
 }
 
+pub(super) fn is_local_or_device(shell: &Shell, playlist_id: &str) -> bool {
+    own_playlist(shell, playlist_id).is_some()
+}
+
+fn is_saved_collection(shell: &Shell, kind: SavedCollectionKind, id: &str) -> bool {
+    shell.library.snapshot().is_some_and(|s| s.is_collection_saved(kind, id))
+}
+
 // the cards and groups of rows each kind of sheet shows, in the phone's order
 fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
     let play = [Item(Act::Play, "play", "Play"), Item(Act::Shuffle, "shuffle", "Shuffle")];
@@ -266,13 +276,30 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             ([Item(Act::Download, dl_icon, download), Item(Act::PlayNext, "playlistPlay", "Play next")], groups)
         }
         Target::Album(album) => {
-            let mut more = vec![Item(Act::Share, "share", "Share")];
+            let saved = is_saved_collection(shell, SavedCollectionKind::Album, &album.browse_id);
+            let mut more = vec![
+                Item(Act::ToggleSave, if saved { "heartFilled" } else { "heart" }, if saved { "Remove from library" } else { "Save to library" }),
+                Item(Act::Share, "share", "Share"),
+            ];
             if album.artists.iter().any(|a| a.id.is_some()) {
                 more.push(Item(Act::ViewArtist, "artist", "View artist"));
             }
             (play, vec![lists.to_vec(), more])
         }
-        Target::Playlist(_) => (play, vec![lists.to_vec(), vec![Item(Act::StartRadio, "radio", "Start radio"), Item(Act::Share, "share", "Share")]]),
+        Target::Playlist(p) => {
+            let saved = is_saved_collection(shell, SavedCollectionKind::Playlist, &p.id);
+            (
+                play,
+                vec![
+                    lists.to_vec(),
+                    vec![
+                        Item(Act::ToggleSave, if saved { "heartFilled" } else { "heart" }, if saved { "Remove from library" } else { "Save to library" }),
+                        Item(Act::StartRadio, "radio", "Start radio"),
+                        Item(Act::Share, "share", "Share"),
+                    ],
+                ],
+            )
+        }
         Target::Own { id, editable, .. } => {
             let mut groups = vec![lists.to_vec()];
             if *editable {
@@ -472,6 +499,29 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         }
         (Act::Pin, Target::Own { id, .. }) => shell.backend.playlist(PlaylistEdit::TogglePin(id.clone())),
         (Act::InMyPlaylists, Target::Own { id, .. }) => shell.backend.playlist(PlaylistEdit::ToggleInMine(id.clone())),
+        (Act::ToggleSave, Target::Playlist(p)) => shell.backend.playlist(PlaylistEdit::ToggleSavedCollection {
+            id: p.id.clone(),
+            kind: SavedCollectionKind::Playlist,
+            title: p.title.clone(),
+            subtitle: p.author.clone().or_else(|| p.song_count_text.clone()),
+            cover: p.thumbnail.clone(),
+        }),
+        (Act::ToggleSave, Target::Album(album)) => {
+            let artists = album.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+            let subtitle = match (artists.is_empty(), album.year) {
+                (false, Some(y)) => Some(format!("{artists} · {y}")),
+                (false, None) => Some(artists),
+                (true, Some(y)) => Some(y.to_string()),
+                (true, None) => None,
+            };
+            shell.backend.playlist(PlaylistEdit::ToggleSavedCollection {
+                id: album.browse_id.clone(),
+                kind: SavedCollectionKind::Album,
+                title: album.title.clone(),
+                subtitle,
+                cover: (!album.thumbnail.is_empty()).then(|| album.thumbnail.clone()),
+            });
+        }
         (Act::Edit, Target::Own { id, .. }) => super::playlist_form::open_edit(shell, id),
         (Act::Play, _) => with_songs(shell, &target, Then::Play),
         (Act::Shuffle, _) => with_songs(shell, &target, Then::Shuffle),

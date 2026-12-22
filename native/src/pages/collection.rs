@@ -39,6 +39,7 @@ pub enum Action {
     None,
     Play(usize),
     Shuffle,
+    ToggleSave,
     DownloadAll,
     CancelDownloads,
     Back,
@@ -67,7 +68,7 @@ impl CollectionPage {
         (drag, Some(moved))
     }
 
-    fn collection(&self) -> Option<&Collection> {
+    pub fn collection(&self) -> Option<&Collection> {
         self.loaded.as_ref().and_then(|r| r.as_ref().ok())
     }
 
@@ -111,6 +112,7 @@ impl CollectionPage {
         offline_ids: &HashSet<String>,
         offline_broken: &HashSet<String>,
         offline_active: &HashMap<String, f32>,
+        save_state: Option<bool>,
     ) -> (El<'a>, Action) {
         let mut action = Action::None;
         if ui.clicked(id("collection-back")) {
@@ -121,6 +123,9 @@ impl CollectionPage {
         }
         if ui.clicked(id("collection-shuffle")) {
             action = Action::Shuffle;
+        }
+        if save_state.is_some() && ui.clicked(id("collection-save")) {
+            action = Action::ToggleSave;
         }
         if ui.clicked(id("collection-retry")) {
             action = Action::Retry;
@@ -234,6 +239,24 @@ impl CollectionPage {
             .child(icon("shuffle", 14.0, TEXT))
             .child(text("Shuffle", bold(13.0, TEXT)));
 
+        let save_btn = save_state.map(|saved| {
+            let save_id = id("collection-save");
+            let save_lit = hover(ui, save_id);
+            let save_press = bounce(ui, save_id, 1.0, 0.94);
+            row()
+                .id(save_id)
+                .h(PILL_H)
+                .px(14.0)
+                .gap(6.0)
+                .radius(PILL_H * 0.5)
+                .align_center()
+                .bg(if saved { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, save_lit) })
+                .stroke(1.0, BORDER_SUBTLE)
+                .scale(save_press)
+                .child(icon(if saved { "heartFilled" } else { "heart" }, 13.0, if saved { ACCENT } else { TEXT }))
+                .child(text(if saved { "Saved" } else { "Save" }, bold(13.0, TEXT)))
+        });
+
         let dl_id = id("collection-download");
         let dl_lit = hover(ui, dl_id);
         let dl_press = bounce(ui, dl_id, 1.0, 0.94);
@@ -285,6 +308,7 @@ impl CollectionPage {
                     .margin(6.0, 0.0, 0.0, 0.0)
                     .child(play)
                     .child(shuffle)
+                    .child_opt(save_btn)
                     .child_if(downloadable_count > 0, || dl_btn)
                     .child_opt(search_box),
             );
