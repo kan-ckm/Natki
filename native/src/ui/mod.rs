@@ -544,10 +544,19 @@ impl Ui {
         self.scrolls.get(&id).map_or(0.0, |s| s.offset)
     }
 
+    // how far a scroll view can scroll past zero
+    pub fn scroll_max(&self, id: Id) -> f32 {
+        self.scrolls.get(&id).map_or(0.0, |s| s.max)
+    }
+
     // moves a scroll view's target by delta and lets it glide there, like the wheel does
     pub fn nudge_scroll(&mut self, id: Id, delta: f32) {
         if let Some(s) = self.scrolls.get_mut(&id) {
-            s.target = (s.target + delta).clamp(0.0, s.max);
+            let next = (s.target + delta).clamp(0.0, s.max);
+            if (next - s.offset).abs() > 0.05 {
+                self.moving = true;
+            }
+            s.target = next;
         }
     }
 
@@ -718,5 +727,19 @@ mod tests {
         ui.begin(0.2, 0.016);
         assert!(ui.went_back());
         ui.end();
+    }
+
+    #[test]
+    fn nudge_scroll_clamps_and_marks_moving() {
+        let mut ui = Ui::new();
+        let me = id("test-shelf");
+        ui.scrolls.insert(me, Scroll { offset: 0.0, target: 0.0, max: 300.0, ..Scroll::default() });
+        assert_eq!(ui.scroll_max(me), 300.0);
+        ui.moving = false;
+        ui.nudge_scroll(me, 500.0);
+        assert_eq!(ui.scrolls[&me].target, 300.0);
+        assert!(ui.moving);
+        ui.nudge_scroll(me, -999.0);
+        assert_eq!(ui.scrolls[&me].target, 0.0);
     }
 }

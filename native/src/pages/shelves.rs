@@ -118,6 +118,29 @@ fn visible_window(scroll: f32, viewport: f32, lead: f32, item: f32, gap: f32, co
     (start, end, left, right)
 }
 
+// total span of `count` fixed-width cards separated by `gap`
+fn content_width(count: usize, item_w: f32, gap: f32) -> f32 {
+    if count == 0 {
+        0.0
+    } else {
+        count as f32 * item_w + (count - 1) as f32 * gap
+    }
+}
+
+fn track_grid_metrics(frame: &Frame) -> (f32, f32) {
+    let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
+    let vis_cols = if usable >= 840.0 {
+        3.0
+    } else if usable >= 560.0 {
+        2.0
+    } else {
+        1.0
+    };
+    let col_gap = 20.0;
+    let column_w = ((usable - col_gap * (vis_cols - 1.0)) / vis_cols).max(220.0);
+    (column_w, col_gap)
+}
+
 pub fn shelf<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
@@ -127,39 +150,63 @@ pub fn shelf<'a>(
     frame: &Frame,
     library: Option<&'a LibrarySnapshot>,
 ) -> El<'a> {
-    let scroll_x = ui.scroll_offset(id_at("shelf", index));
-    let body = match resolve_kind(section, look) {
+    let shelf_id = id_at("shelf", index);
+    let scroll_x = ui.scroll_offset(shelf_id);
+    let usable = (frame.width - frame.content_x - frame.gutter).max(1.0);
+    let (body, est_w) = match resolve_kind(section, look) {
         Kind::Videos(songs) => {
             let (start, end, left, right) = visible_window(scroll_x, frame.width, frame.content_x, VIDEO_W, 16.0, songs.len());
             let cards = songs[start..end].iter().enumerate().map(|(k, s)| video_card(ui, covers, s, index, start + k));
-            shelf_row(index, frame)
+            let el = shelf_row(index, frame)
                 .gap(16.0)
                 .child_if(left > 0.0, || div().w(left).h(1.0).no_shrink())
                 .children(cards)
-                .child_if(right > 0.0, || div().w(right).h(1.0).no_shrink())
+                .child_if(right > 0.0, || div().w(right).h(1.0).no_shrink());
+            (el, content_width(songs.len(), VIDEO_W, 16.0))
         }
-        Kind::Tracks(songs) => track_grid(ui, covers, songs, index, frame, false, scroll_x),
-        Kind::Ranked(songs) => track_grid(ui, covers, songs, index, frame, true, scroll_x),
+        Kind::Tracks(songs) => {
+            let (column_w, col_gap) = track_grid_metrics(frame);
+            let cols = songs.len().div_ceil(GRID_ROWS);
+            (track_grid(ui, covers, songs, index, frame, false, scroll_x), content_width(cols, column_w, col_gap))
+        }
+        Kind::Ranked(songs) => {
+            let (column_w, col_gap) = track_grid_metrics(frame);
+            let cols = songs.len().div_ceil(GRID_ROWS);
+            (track_grid(ui, covers, songs, index, frame, true, scroll_x), content_width(cols, column_w, col_gap))
+        }
         Kind::Collections => {
             let (start, end, left, right) = visible_window(scroll_x, frame.width, frame.content_x, COLLECTION_W, 16.0, section.items.len());
             let cards = section.items[start..end].iter().enumerate().map(|(k, item)| collection_card(ui, covers, item, index, start + k));
-            shelf_row(index, frame)
+            let el = shelf_row(index, frame)
                 .gap(16.0)
                 .child_if(left > 0.0, || div().w(left).h(1.0).no_shrink())
                 .children(cards)
-                .child_if(right > 0.0, || div().w(right).h(1.0).no_shrink())
+                .child_if(right > 0.0, || div().w(right).h(1.0).no_shrink());
+            (el, content_width(section.items.len(), COLLECTION_W, 16.0))
         }
         Kind::Covers => {
             let (start, end, left, right) = visible_window(scroll_x, frame.width, frame.content_x, COVER_CARD, 16.0, section.items.len());
             let cards = section.items[start..end].iter().enumerate().map(|(k, item)| cover_card(ui, covers, item, index, start + k, library));
-            shelf_row(index, frame)
+            let el = shelf_row(index, frame)
                 .gap(16.0)
                 .child_if(left > 0.0, || div().w(left).h(1.0).no_shrink())
                 .children(cards)
-                .child_if(right > 0.0, || div().w(right).h(1.0).no_shrink())
+                .child_if(right > 0.0, || div().w(right).h(1.0).no_shrink());
+            (el, content_width(section.items.len(), COVER_CARD, 16.0))
         }
     };
-    col().pad(12.0, 0.0, 16.0, 0.0).child(header(ui, covers, section, index, frame)).child(body)
+    let measured_max = ui.scroll_max(shelf_id);
+    let max_scroll = if measured_max > 0.0 { measured_max } else { (est_w - usable).max(0.0) };
+    if !crate::system::MOBILE && max_scroll > 1.0 {
+        let step = (usable * 0.78).max(260.0);
+        if ui.clicked(id_at("shelf-prev", index)) && scroll_x > 1.0 {
+            ui.nudge_scroll(shelf_id, -step);
+        }
+        if ui.clicked(id_at("shelf-next", index)) && scroll_x < max_scroll - 1.0 {
+            ui.nudge_scroll(shelf_id, step);
+        }
+    }
+    col().pad(12.0, 0.0, 16.0, 0.0).child(header(ui, covers, section, index, frame, scroll_x, max_scroll)).child(body)
 }
 
 // a row that scrolls sideways, starting at the page's left edge and running off the window's right
@@ -167,8 +214,8 @@ fn shelf_row<'a>(index: usize, frame: &Frame) -> El<'a> {
     row().align_start().scroll_x(id_at("shelf", index)).pad(2.0, frame.gutter, 6.0, frame.content_x)
 }
 
-// the label and title with a chevron as one pill shaped line that lights up under the pointer when it opens more, and the seed's cover beside them when there is one
-fn header<'a>(ui: &mut Ui, covers: &mut Covers<'_>, section: &'a FeedSection, index: usize, frame: &Frame) -> El<'a> {
+// the label and title with a chevron as one pill shaped line that lights up under the pointer when it opens more, and optional desktop arrows on the right
+fn header<'a>(ui: &mut Ui, covers: &mut Covers<'_>, section: &'a FeedSection, index: usize, frame: &Frame, scroll_x: f32, max_scroll: f32) -> El<'a> {
     let me = id_at("shelf head", index);
     let more = section.more_browse_id.is_some();
     let h = if more { hover(ui, me) } else { 0.0 };
@@ -182,27 +229,61 @@ fn header<'a>(ui: &mut Ui, covers: &mut Covers<'_>, section: &'a FeedSection, in
             covers.category = Some((browse_id.clone(), section.more_params.clone(), section.title.clone()));
         }
     }
+    let show_nav = !crate::system::MOBILE && max_scroll > 1.0;
     let seed = section.thumbnail.as_deref().and_then(|url| covers.get(url, HEADER_COVER, HEADER_COVER));
     let mut titles = col().min_w(0.0);
     if let Some(label) = section.label.as_deref().filter(|l| !l.is_empty()) {
         titles = titles.child(text_raw(sentence_case(label), font(11.0, TEXT_TERTIARY).lines(1)));
     }
     titles = titles.child(text_raw(crate::i18n::tr(section.title.as_str().into()), bold(19.0, TEXT_SECONDARY.lerp(TEXT, 0.65 + 0.35 * h)).line_height(1.2).lines(1)));
+    let nav_reserve = if show_nav { 78.0 } else { 0.0 };
     let mut head = row()
-        .self_start()
         .align_center()
         .gap(8.0)
         .pad(4.0, 10.0, 4.0, 10.0)
         .radius(10.0)
-        .margin(0.0, 0.0, 8.0, frame.content_x - 10.0)
-        .max_w((frame.width - frame.content_x - frame.gutter + 10.0).max(120.0))
+        .min_w(0.0)
+        .max_w((frame.width - frame.content_x - frame.gutter + 10.0 - nav_reserve).max(120.0))
         .bg(SURFACE_HOVER.with_alpha(h))
         .child_opt(seed.map(|p| image(p).size(HEADER_COVER, HEADER_COVER).radius(if round { HEADER_COVER / 2.0 } else { 6.0 })))
         .child(titles);
     if more {
         head = head.id(me).child(icon("chevron", 15.0, TEXT_SECONDARY.lerp(TEXT, h)).margin(0.0, 0.0, 0.0, -2.0));
     }
-    head
+    let nav = show_nav.then(|| {
+        let can_prev = scroll_x > 1.0;
+        let can_next = scroll_x < max_scroll - 1.0;
+        row()
+            .gap(6.0)
+            .align_center()
+            .no_shrink()
+            .child(shelf_nav_btn(ui, id_at("shelf-prev", index), "arrowLeft", can_prev))
+            .child(shelf_nav_btn(ui, id_at("shelf-next", index), "arrowRight", can_next))
+    });
+    row()
+        .w_full()
+        .justify_between()
+        .align_center()
+        .gap(12.0)
+        .pad(0.0, frame.gutter, 8.0, frame.content_x - 10.0)
+        .child(head)
+        .child_opt(nav)
+}
+
+fn shelf_nav_btn<'a>(ui: &mut Ui, me: crate::ui::Id, glyph: &'static str, enabled: bool) -> El<'a> {
+    let h = if enabled { hover(ui, me) } else { 0.0 };
+    let press = if enabled { bounce(ui, me, 1.0, 0.92) } else { 1.0 };
+    row()
+        .id(me)
+        .size(30.0, 30.0)
+        .radius(15.0)
+        .center()
+        .no_shrink()
+        .bg(SURFACE.lerp(SURFACE_HOVER, h))
+        .stroke(1.0, BORDER_SUBTLE)
+        .scale(press)
+        .opacity(if enabled { 1.0 } else { 0.32 })
+        .child(icon(glyph, 13.0, if enabled { TEXT_SECONDARY.lerp(TEXT, h) } else { TEXT_TERTIARY }))
 }
 
 // resolves local playlists and liked songs to their real artwork so home cards match the library tab
@@ -373,16 +454,7 @@ fn collection_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, s
 
 // the paged song list, responsive 1/2/3 visible columns of three compact 48px rows
 fn track_grid<'a>(ui: &mut Ui, covers: &mut Covers<'_>, songs: Vec<&'a SongItem>, shelf: usize, frame: &Frame, ranked: bool, scroll_x: f32) -> El<'a> {
-    let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
-    let vis_cols = if usable >= 840.0 {
-        3.0
-    } else if usable >= 560.0 {
-        2.0
-    } else {
-        1.0
-    };
-    let col_gap = 20.0;
-    let column_w = ((usable - col_gap * (vis_cols - 1.0)) / vis_cols).max(220.0);
+    let (column_w, col_gap) = track_grid_metrics(frame);
     let cols = songs.len().div_ceil(GRID_ROWS);
     let (start, end, left, right) = visible_window(scroll_x, frame.width, frame.content_x, column_w, col_gap, cols);
     let mut grid = row()
@@ -480,7 +552,7 @@ fn subtitle(item: &YTItem) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::video_title;
+    use super::{content_width, video_title};
 
     #[test]
     fn video_tags_come_off_titles() {
@@ -488,5 +560,12 @@ mod tests {
         assert_eq!(video_title("Song [Lyric Video] (4K)"), "Song");
         assert_eq!(video_title("Song (feat. Hudson) (Official Video)"), "Song (feat. Hudson)");
         assert_eq!(video_title("夜に駆ける (Official Music Video)"), "夜に駆ける");
+    }
+
+    #[test]
+    fn content_width_handles_zero_one_and_many_items() {
+        assert_eq!(content_width(0, 138.0, 16.0), 0.0);
+        assert_eq!(content_width(1, 138.0, 16.0), 138.0);
+        assert_eq!(content_width(3, 138.0, 16.0), 446.0);
     }
 }
