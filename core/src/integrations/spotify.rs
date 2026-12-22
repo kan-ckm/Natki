@@ -276,6 +276,8 @@ struct SpotifyStoreData {
     last_undo: Option<UndoBatch>,
     #[serde(default)]
     unmatched: Vec<UnmatchedTrack>,
+    #[serde(default)]
+    cached_playlists: Vec<SpotifyPlaylistMeta>,
 }
 
 // token-free snapshot safe to send to the UI
@@ -290,6 +292,7 @@ pub struct SpotifySnapshot {
     pub last_synced_at: Option<i64>,
     pub has_undo: bool,
     pub unmatched: Vec<UnmatchedTrack>,
+    pub cached_playlists: Vec<SpotifyPlaylistMeta>,
 }
 
 #[derive(Clone, Debug)]
@@ -299,13 +302,15 @@ pub struct TokenResponse {
     pub expires_in: i64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotifyPlaylistMeta {
     pub id: String,
     pub name: String,
     pub snapshot_id: String,
     pub tracks_total: usize,
+    #[serde(default)]
+    pub cover_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -382,7 +387,14 @@ impl SpotifyStore {
             last_synced_at: data.last_synced_at,
             has_undo: data.last_undo.as_ref().is_some_and(|u| !u.is_empty()),
             unmatched: data.unmatched.clone(),
+            cached_playlists: data.cached_playlists.clone(),
         }
+    }
+
+    pub fn set_cached_playlists(&self, playlists: Vec<SpotifyPlaylistMeta>) {
+        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        data.cached_playlists = playlists;
+        self.save_locked(&data);
     }
 
     pub fn config(&self) -> SpotifyConfig {
@@ -523,6 +535,7 @@ impl SpotifyStore {
         data.user_id = None;
         data.display_name = None;
         data.needs_reconnect = false;
+        data.cached_playlists.clear();
         self.save_locked(&data);
     }
 
@@ -985,7 +998,8 @@ pub async fn fetch_playlists(http: &reqwest::Client, token: &str) -> Result<Vec<
                 .or_else(|| item.pointer("/items/total"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as usize;
-            out.push(SpotifyPlaylistMeta { id: id.to_string(), name, snapshot_id, tracks_total });
+            let cover_url = item.get("images").and_then(pick_image_url);
+            out.push(SpotifyPlaylistMeta { id: id.to_string(), name, snapshot_id, tracks_total, cover_url });
         }
         next_url = page.get("next").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     }
@@ -1446,6 +1460,44 @@ fn playlist_queries(queries: &HashMap<String, SavedPathfinderQuery>) -> Vec<Save
     list
 }
 
+fn pick_image_url(val: &Value) -> Option<String> {
+    let arr = val.as_array()?;
+    // prefer the smallest image that still looks sharp at ~38pt @ 2x (76px), falling back to the first URL
+    let mut best: Option<(u64, &str)> = None;
+    let mut fallback: Option<&str> = None;
+    for entry in arr {
+        let Some(url) = entry
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        else {
+            continue;
+        };
+        if fallback.is_none() {
+            fallback = Some(url);
+        }
+        let w = entry.get("width").and_then(Value::as_u64).unwrap_or(0);
+        if w >= 128 && best.is_none_or(|(bw, _)| w < bw) {
+            best = Some((w, url));
+        }
+    }
+    best.map(|(_, u)| u).or(fallback).map(str::to_string)
+}
+
+fn extract_playlist_cover(map: &serde_json::Map<String, Value>) -> Option<String> {
+    if let Some(items) = map.get("images").and_then(|v| v.get("items")).and_then(Value::as_array) {
+        for item in items {
+            if let Some(url) = item.get("sources").and_then(pick_image_url) {
+                return Some(url);
+            }
+        }
+    }
+    map.get("images")
+        .and_then(pick_image_url)
+        .or_else(|| map.get("coverArt").and_then(|v| v.get("sources")).and_then(pick_image_url))
+}
+
 pub fn collect_pathfinder_playlists(val: &Value, parent_uri: Option<&str>, out: &mut HashMap<String, SpotifyPlaylistMeta>) {
     static PL_RE: OnceLock<Regex> = OnceLock::new();
     let re = PL_RE.get_or_init(|| Regex::new(r"^spotify:(?:user:[^:]+:)?playlist:([A-Za-z0-9]+)$").unwrap());
@@ -1466,11 +1518,13 @@ pub fn collect_pathfinder_playlists(val: &Value, parent_uri: Option<&str>, out: 
                         .and_then(|c| c.get("totalCount"))
                         .and_then(Value::as_u64)
                         .unwrap_or(0) as usize;
+                    let cover_url = extract_playlist_cover(map);
                     out.entry(pid.to_string()).or_insert_with(|| SpotifyPlaylistMeta {
                         id: pid.to_string(),
                         name: n.to_string(),
                         snapshot_id: String::new(),
                         tracks_total,
+                        cover_url,
                     });
                     return;
                 }
@@ -1738,7 +1792,9 @@ pub async fn fetch_playlists_session(http: &reqwest::Client, store: &SpotifyStor
             offset += count;
         }
         if ok_first {
-            return Ok(out.into_values().collect());
+            let mut list: Vec<SpotifyPlaylistMeta> = out.into_values().collect();
+            list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+            return Ok(list);
         }
     }
 
@@ -2642,7 +2698,25 @@ spotify:track:2222222222222222222222,Đom Đóm,Jack,Single,245000,\r\n";
                 "me": {
                     "libraryV3": {
                         "items": [
-                            { "item": { "_uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "data": { "__typename": "Playlist", "name": "Today Hits", "content": { "totalCount": 50 } } } },
+                            {
+                                "item": {
+                                    "_uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+                                    "data": {
+                                        "__typename": "Playlist",
+                                        "name": "Today Hits",
+                                        "content": { "totalCount": 50 },
+                                        "images": {
+                                            "items": [{
+                                                "sources": [
+                                                    { "url": "https://i.scdn.co/image/large", "width": 640 },
+                                                    { "url": "https://i.scdn.co/image/small", "width": 300 },
+                                                    { "url": "https://i.scdn.co/image/tiny", "width": 64 }
+                                                ]
+                                            }]
+                                        }
+                                    }
+                                }
+                            },
                             { "item": { "_uri": "spotify:user:alice:playlist:4aawyAB9vmqN3uQ7FjRGTy", "data": { "__typename": "Playlist", "name": "Chill Mix" } } }
                         ]
                     }
@@ -2654,7 +2728,9 @@ spotify:track:2222222222222222222222,Đom Đóm,Jack,Single,245000,\r\n";
         assert_eq!(pls.len(), 2);
         assert_eq!(pls["37i9dQZF1DXcBWIGoYBM5M"].name, "Today Hits");
         assert_eq!(pls["37i9dQZF1DXcBWIGoYBM5M"].tracks_total, 50);
+        assert_eq!(pls["37i9dQZF1DXcBWIGoYBM5M"].cover_url.as_deref(), Some("https://i.scdn.co/image/small"));
         assert_eq!(pls["4aawyAB9vmqN3uQ7FjRGTy"].name, "Chill Mix");
+        assert_eq!(pls["4aawyAB9vmqN3uQ7FjRGTy"].cover_url, None);
 
         let tracks_json = serde_json::json!({
             "items": [
@@ -2761,5 +2837,33 @@ spotify:track:2222222222222222222222,Đom Đóm,Jack,Single,245000,\r\n";
         assert!(!custom.is_playlist_selected("pl_b"));
         assert!(custom.is_track_excluded("t_skip"));
         assert!(!custom.is_track_excluded("t_keep"));
+    }
+
+    #[test]
+    fn cached_playlists_persist_and_clear_on_disconnect() {
+        let dir = temp_dir("cached-playlists");
+        let store = SpotifyStore::open(&dir);
+        let list = vec![SpotifyPlaylistMeta {
+            id: "pl_1".into(),
+            name: "Late Night".into(),
+            snapshot_id: "snap1".into(),
+            tracks_total: 42,
+            cover_url: Some("https://i.scdn.co/image/cover".into()),
+        }];
+        store.set_cached_playlists(list.clone());
+
+        let reloaded = SpotifyStore::open(&dir);
+        assert_eq!(reloaded.snapshot().cached_playlists, list);
+
+        // backward-compat: legacy entry without coverUrl still deserializes
+        let legacy: SpotifyPlaylistMeta =
+            serde_json::from_str(r#"{"id":"pl_old","name":"Old","snapshotId":"","tracksTotal":3}"#).unwrap();
+        assert_eq!(legacy.cover_url, None);
+
+        reloaded.disconnect();
+        let after = SpotifyStore::open(&dir);
+        assert!(after.snapshot().cached_playlists.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

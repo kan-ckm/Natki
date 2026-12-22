@@ -10,7 +10,7 @@ use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use mochy_core::integrations::discord::DiscordStatus;
-use mochy_core::integrations::spotify::{SpotifyPlaylistMeta, SpotifyTrack, LIKED_COLLECTION_ID};
+use mochy_core::integrations::spotify::{SpotifyTrack, LIKED_COLLECTION_ID};
 use mochy_core::youtube::models::{AlbumRef, ArtistRef, SongItem};
 use mochy_core::youtube::search::fold_phrase;
 use serde_json::json;
@@ -43,9 +43,7 @@ pub(crate) struct IntegrationsUi {
     spotify_candidates_for: Option<String>,
     spotify_candidates: Vec<SongItem>,
     spotify_candidates_loading: bool,
-    spotify_remote_playlists: Vec<SpotifyPlaylistMeta>,
     spotify_playlists_loading: bool,
-    spotify_playlists_loaded: bool,
     spotify_expanded: Option<String>,
     spotify_remote_tracks: HashMap<String, Vec<SpotifyTrack>>,
     spotify_tracks_loading: Option<String>,
@@ -632,7 +630,7 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let cfg = snap.config.clone();
     let (r_liked, f_liked) = toggle_row(ui, id("sp-sync-liked"), Some("heart"), "Sync liked songs", cfg.sync_liked);
     let (r_pl, f_pl) = toggle_row(ui, id("sp-sync-pl"), Some("music"), "Sync playlists", cfg.sync_playlists);
-    let (r_auto, f_auto) = toggle_row(ui, id("sp-auto-sync"), Some("refresh"), "Auto-sync on startup", cfg.auto_sync_on_start);
+    let (r_auto, f_auto) = toggle_row(ui, id("sp-auto-sync"), Some("update"), "Auto-sync on startup", cfg.auto_sync_on_start);
     let (r_dl, f_dl) = toggle_row(ui, id("sp-auto-dl"), Some("download"), "Auto-download synced songs", cfg.auto_download_synced);
     if f_liked || f_pl || f_auto || f_dl {
         if f_liked {
@@ -852,11 +850,7 @@ fn toggle_spotify_playlist_selected(shell: &mut Shell, pl_id: &str, all_ids: &[S
 }
 
 fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    if !shell.settings_ui.integrations.spotify_playlists_loaded && !shell.settings_ui.integrations.spotify_playlists_loading {
-        shell.settings_ui.integrations.spotify_playlists_loading = true;
-        shell.backend.spotify_fetch_remote_playlists();
-    }
-
+    // never auto-fetch on page/app open — load from cache and only hit Spotify on explicit Refresh
     if ui.clicked(id("sp-pl-refresh")) && !shell.settings_ui.integrations.spotify_playlists_loading {
         shell.settings_ui.integrations.spotify_playlists_loading = true;
         shell.backend.spotify_fetch_remote_playlists();
@@ -889,7 +883,7 @@ fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         }
     }
 
-    let pls = shell.settings_ui.integrations.spotify_remote_playlists.clone();
+    let pls = shell.spotify.cached_playlists.clone();
     let all_ids: Vec<String> = pls.iter().map(|p| p.id.clone()).collect();
     let selected_count = (if shell.spotify.config.sync_liked { 1 } else { 0 })
         + pls.iter().filter(|p| shell.spotify.config.is_playlist_selected(&p.id)).count();
@@ -925,12 +919,20 @@ fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     } else {
         "Saved library".to_string()
     };
+    let liked_art = row()
+        .size(38.0, 38.0)
+        .no_shrink()
+        .radius(8.0)
+        .center()
+        .bg(GREEN.with_alpha(0.18))
+        .child(icon("heart", 16.0, GREEN));
     card = card.child(row_divider()).child(
         row()
             .w_full()
             .gap(10.0)
             .align_center()
             .child(check_box(ui, id("sp-sel-liked"), shell.spotify.config.sync_liked))
+            .child(liked_art)
             .child(
                 col()
                     .grow(1.0)
@@ -948,7 +950,7 @@ fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     if shell.settings_ui.integrations.spotify_playlists_loading && pls.is_empty() {
         card = card.child(text("Loading Spotify playlists...", font(12.0, TEXT_TERTIARY)));
     } else if pls.is_empty() {
-        card = card.child(text("No playlists loaded yet. Click Refresh to fetch your Spotify library.", font(12.0, TEXT_TERTIARY)));
+        card = card.child(text("No playlists cached yet. Click Refresh to load your Spotify library.", font(12.0, TEXT_TERTIARY)));
     } else {
         for (i, pl) in pls.iter().enumerate() {
             if ui.clicked(id_at("sp-sel-pl", i)) {
@@ -981,12 +983,24 @@ fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             } else {
                 format!("{} songs", pl.tracks_total)
             };
+            let cover = pl.cover_url.as_deref().and_then(|url| shell.images.get(&shell.backend, url, 38.0, 38.0, 2.0));
+            let art = match cover {
+                Some(img) => image(img).size(38.0, 38.0).no_shrink().radius(8.0).clip(),
+                None => row()
+                    .size(38.0, 38.0)
+                    .no_shrink()
+                    .radius(8.0)
+                    .center()
+                    .bg(Color::WHITE.with_alpha(0.08))
+                    .child(icon("music", 16.0, TEXT_TERTIARY)),
+            };
             card = card.child(row_divider()).child(
                 row()
                     .w_full()
                     .gap(10.0)
                     .align_center()
                     .child(check_box(ui, id_at("sp-sel-pl", i), selected))
+                    .child(art)
                     .child(
                         col()
                             .grow(1.0)
@@ -1108,8 +1122,6 @@ pub(super) fn accept_spotify(shell: &mut Shell, news: SpotifyNews) {
         SpotifyNews::Snapshot(snap) => {
             if !snap.connected {
                 let ui = &mut shell.settings_ui.integrations;
-                ui.spotify_remote_playlists.clear();
-                ui.spotify_playlists_loaded = false;
                 ui.spotify_playlists_loading = false;
                 ui.spotify_expanded = None;
                 ui.spotify_remote_tracks.clear();
@@ -1139,9 +1151,8 @@ pub(super) fn accept_spotify(shell: &mut Shell, news: SpotifyNews) {
         }
         SpotifyNews::RemotePlaylists(res) => {
             shell.settings_ui.integrations.spotify_playlists_loading = false;
-            shell.settings_ui.integrations.spotify_playlists_loaded = true;
             match res {
-                Ok(list) => shell.settings_ui.integrations.spotify_remote_playlists = list,
+                Ok(list) => shell.spotify.cached_playlists = list,
                 Err(msg) => shell.toast(msg),
             }
         }

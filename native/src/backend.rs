@@ -1888,6 +1888,10 @@ impl Backend {
                                 }
                                 Request::SpotifyFetchRemotePlaylists => {
                                     let res = spotify::fetch_playlists_session(&innertube.http, &spotify).await;
+                                    if let Ok(ref list) = res {
+                                        spotify.set_cached_playlists(list.clone());
+                                        let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
+                                    }
                                     Some(Reply::Spotify(SpotifyNews::RemotePlaylists(res)))
                                 }
                                 Request::SpotifyFetchRemoteTracks { collection_id } => {
@@ -2448,9 +2452,13 @@ async fn spotify_webview_connect(
     wake();
 
     let name = spotify::verify_web_session(http, store).await?;
-    // warm missing Pathfinder hashes and populate the playlist picker right after sign-in
+    // warm missing Pathfinder hashes and cache playlists once right after sign-in
     let _ = spotify::discover_pathfinder_queries_from_web(http, store).await;
     let playlists = spotify::fetch_playlists_session(http, store).await;
+    if let Ok(ref list) = playlists {
+        store.set_cached_playlists(list.clone());
+        let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
+    }
     let _ = outgoing.send(Reply::Spotify(SpotifyNews::RemotePlaylists(playlists)));
     wake();
     Ok(name)
@@ -2794,6 +2802,9 @@ async fn run_spotify_account_sync(
     if cfg.sync_playlists && !halted {
         match spotify::fetch_playlists_session(&innertube.http, store).await {
             Ok(playlists) => {
+                store.set_cached_playlists(playlists.clone());
+                let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
+                wake();
                 let lib_snap = library.snapshot().await;
                 for pl in playlists {
                     if halted {
