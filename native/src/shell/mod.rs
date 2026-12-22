@@ -143,6 +143,8 @@ pub struct Shell {
     pub(crate) mcp_advanced: bool,
     pub(crate) spotify: mochy_core::integrations::spotify::SpotifySnapshot,
     pub(crate) spotify_progress: Option<SpotifyProgress>,
+    pub(crate) apple_music: mochy_core::integrations::apple_music::AppleMusicSnapshot,
+    pub(crate) apple_music_progress: Option<SpotifyProgress>,
     // the lyrics source people picked for this song (none is automatic), and which sources have lyrics for it
     pub(crate) lyrics_source: Option<LyricsProvider>,
     pub(crate) lyrics_found: Option<(String, Vec<(LyricsProvider, i32)>)>,
@@ -357,6 +359,8 @@ impl Shell {
             mcp_advanced: false,
             spotify: mochy_core::integrations::spotify::SpotifySnapshot::default(),
             spotify_progress: None,
+            apple_music: mochy_core::integrations::apple_music::AppleMusicSnapshot::default(),
+            apple_music_progress: None,
             profiles: {
                 let mut p = profiles::ProfilesUi::default();
                 p.load();
@@ -457,6 +461,7 @@ impl Shell {
                     self.backend.link_open_pairing();
                 }
                 (settings_prefs::Category::Integrations, "spotify") => self.settings_ui.integrations.sub = Some("spotify"),
+                (settings_prefs::Category::Integrations, "apple_music") => self.settings_ui.integrations.sub = Some("apple_music"),
                 (settings_prefs::Category::Integrations, "discord") => self.settings_ui.integrations.sub = Some("discord"),
                 (settings_prefs::Category::Integrations, "lastfm") => self.settings_ui.integrations.sub = Some("lastfm"),
                 (settings_prefs::Category::Integrations, "listenbrainz") => self.settings_ui.integrations.sub = Some("listenbrainz"),
@@ -864,6 +869,7 @@ impl Shell {
             }
             Reply::Integration(news) => settings_integrations::accept(self, news),
             Reply::Spotify(news) => settings_integrations::accept_spotify(self, news),
+            Reply::AppleMusic(news) => settings_integrations::accept_apple_music(self, news),
             Reply::Update(news) => self.accept_update(news),
             Reply::Profiles(news) => self.accept_profiles(news),
             Reply::Modules(list) => {
@@ -1490,6 +1496,7 @@ impl Shell {
             }
         }
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
+        update::draw_sheet(self, ui, scene, text, m.width, m.height);
         alert::draw(self, ui, scene, text, m.width, m.height);
         // on a phone the toast floats over the mini player, on desktop just above the bottom player bar
         let toast_at = match (m.phone, self.full_open) {
@@ -1581,6 +1588,7 @@ impl Shell {
                     _ => self.onboarding.open = false,
                 }
             }
+        } else if self.update.step_back() {
         } else if self.settings_ui.open && self.phone && self.settings_ui.phone_page {
             self.settings_ui.phone_page = false;
         } else if self.settings_ui.open {

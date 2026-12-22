@@ -15,8 +15,6 @@ pub(crate) enum AlertAction {
     Retry,
     Skip,
     Dismiss,
-    InstallUpdate,
-    UpdateLater,
 }
 
 impl AlertAction {
@@ -25,43 +23,29 @@ impl AlertAction {
             Self::Retry => "Try again",
             Self::Skip => "Next song",
             Self::Dismiss => "OK",
-            Self::InstallUpdate => "Update now",
-            Self::UpdateLater => "Later",
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Tone {
-    Problem,
-    News,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Alert {
     pub title: String,
     pub message: String,
-    pub tone: Tone,
     // the last one is the main button, drawn white
     pub actions: Vec<AlertAction>,
 }
 
 impl Alert {
     pub fn problem(title: impl Into<String>, message: impl Into<String>, actions: Vec<AlertAction>) -> Self {
-        Self { title: title.into(), message: message.into(), tone: Tone::Problem, actions }
-    }
-
-    pub fn news(title: impl Into<String>, message: impl Into<String>, actions: Vec<AlertAction>) -> Self {
-        Self { title: title.into(), message: message.into(), tone: Tone::News, actions }
+        Self { title: title.into(), message: message.into(), actions }
     }
 }
 
-// which button was pressed this frame if any, and a click on the dim around the card counts as the first, gentle one
+// which button was pressed this frame if any, and a click on the dim around the card counts as dismiss
 pub(super) fn clicked(shell: &Shell, ui: &Ui) -> Option<AlertAction> {
     let alert = shell.alert.as_ref()?;
     if ui.clicked(id("alert-scrim")) {
-        let gentle = alert.actions.first().copied().filter(|a| *a == AlertAction::UpdateLater);
-        return Some(gentle.unwrap_or(AlertAction::Dismiss));
+        return Some(AlertAction::Dismiss);
     }
     alert.actions.iter().enumerate().find(|(i, _)| ui.clicked(id_at("alert-btn", *i))).map(|(_, a)| *a)
 }
@@ -80,16 +64,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     scene.fill(full, 0.0, Color::BLACK.with_alpha(0.5 * open));
     ui.render(scene, text_system, div().id(id("alert-scrim")).w_full().h_full(), full);
 
-    let badge_bg = if alert.tone == Tone::Problem { RED } else { Color::WHITE };
-    let badge_ink = if alert.tone == Tone::Problem { Color::WHITE } else { Color::BLACK };
-    let glyph = if alert.tone == Tone::Problem { "close" } else { "download" };
     let badge = row()
         .size(44.0, 44.0)
         .radius(22.0)
         .center()
-        .bg(badge_bg)
+        .bg(RED)
         .scale(0.7 + 0.3 * open)
-        .child(icon(glyph, 18.0, badge_ink));
+        .child(icon("close", 18.0, Color::WHITE));
 
     let count = alert.actions.len();
     let mut buttons = row().w_full().gap(8.0).margin(18.0, 0.0, 0.0, 0.0);

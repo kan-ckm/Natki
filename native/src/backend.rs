@@ -1,6 +1,7 @@
 // the core crate on a tokio thread of its own, the ui asks for things and picks up the answers between frames without ever waiting on the network
 
 use crate::audio::stream::StreamBuffer;
+use mochy_core::integrations::apple_music::{self, AppleMusicConfig, AppleMusicLinkKind, AppleMusicPlaylistMeta, AppleMusicSnapshot, AppleMusicStore, AppleMusicTrack, SyncedApplePlaylist};
 use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
 use mochy_core::integrations::spotify::{self, SpotifyConfig, SpotifyLinkKind, SpotifyPlaylistMeta, SpotifySnapshot, SpotifyStore, SpotifyTrack, SyncedPlaylist, UndoBatch, UnmatchedTrack};
@@ -140,6 +141,7 @@ pub enum Reply {
     Outputs(Vec<crate::audio::OutputChoice>),
     Integration(IntegrationNews),
     Spotify(SpotifyNews),
+    AppleMusic(AppleMusicNews),
     Update(UpdateNews),
     Search { query: String, filter: Option<String>, result: Result<SearchOutcome, String> },
     SearchMore { query: String, filter: String, result: Result<(Vec<YTItem>, Option<String>), String> },
@@ -229,6 +231,17 @@ pub enum SpotifyNews {
     Candidates { source_id: String, candidates: Vec<SongItem> },
     RemotePlaylists(Result<Vec<SpotifyPlaylistMeta>, String>),
     RemoteTracks { collection_id: String, result: Result<Vec<SpotifyTrack>, String> },
+}
+
+// updates from the Apple Music sync worker and WebView sign-in flow
+pub enum AppleMusicNews {
+    Snapshot(AppleMusicSnapshot),
+    Connecting(bool),
+    Progress { stage: String, done: usize, total: usize, matched: usize, unmatched: usize },
+    Finished { ok: bool, message: String },
+    Candidates { source_id: String, candidates: Vec<SongItem> },
+    RemotePlaylists(Result<Vec<AppleMusicPlaylistMeta>, String>),
+    RemoteTracks { collection_id: String, result: Result<Vec<AppleMusicTrack>, String> },
 }
 
 // changes to the playlists made on this computer
@@ -399,6 +412,20 @@ enum Request {
     SpotifyPinMatch { track: UnmatchedTrack, song: SongItem },
     SpotifyFetchRemotePlaylists,
     SpotifyFetchRemoteTracks { collection_id: String },
+    AppleMusicSaveConfig(AppleMusicConfig),
+    AppleMusicConnect,
+    AppleMusicConnectToken(String),
+    AppleMusicDisconnect,
+    AppleMusicSync { full: bool },
+    AppleMusicCancel,
+    AppleMusicImportFile,
+    AppleMusicImportLink(String),
+    AppleMusicUndo,
+    AppleMusicClearUnmatched,
+    AppleMusicCandidates(UnmatchedTrack),
+    AppleMusicPinMatch { track: UnmatchedTrack, song: SongItem },
+    AppleMusicFetchRemotePlaylists,
+    AppleMusicFetchRemoteTracks { collection_id: String },
 }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -543,6 +570,9 @@ impl Backend {
                     let spotify = SpotifyStore::open(&library.data_dir());
                     let spotify_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let spotify_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
+                    let apple = AppleMusicStore::open(&library.data_dir());
+                    let apple_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
+                    let apple_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
                     let mcp_host = Arc::new(tokio::sync::Mutex::new(crate::mcp::McpHost::new(
                         innertube.clone(),
                         library.clone(),
@@ -556,6 +586,7 @@ impl Backend {
                     let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
                     let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
                     let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
+                    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
                     let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
                     let _ = link_outgoing.send(LinkReply::State(link.state().await));
                     wake();
@@ -585,6 +616,49 @@ impl Backend {
                                     false,
                                     true,
                                     &sp_bg,
+                                    &it_bg,
+                                    &lib_bg,
+                                    &loc_bg,
+                                    &off_bg,
+                                    &dl_sem_bg,
+                                    &dl_act_bg,
+                                    &dl_fail_bg,
+                                    &out_bg,
+                                    &lib_out_bg,
+                                    &wk_bg,
+                                )
+                                .await;
+                                *act_bg_clear.lock().await = None;
+                            });
+                            *act_bg.lock().await = Some(handle.abort_handle());
+                        });
+                    }
+
+                    // optional Apple Music auto-sync on startup (5s delay, >= 5-minute cooldown, never blocks startup)
+                    if apple.should_auto_sync(AppleMusicStore::now_unix()) {
+                        let am_bg = apple.clone();
+                        let lock_bg = apple_sync_lock.clone();
+                        let act_bg = apple_active.clone();
+                        let act_bg_clear = act_bg.clone();
+                        let it_bg = innertube.clone();
+                        let lib_bg = library.clone();
+                        let loc_bg = local.clone();
+                        let off_bg = offline.clone();
+                        let dl_sem_bg = download_sem.clone();
+                        let dl_act_bg = active_downloads.clone();
+                        let dl_fail_bg = consecutive_dl_failures.clone();
+                        let out_bg = outgoing.clone();
+                        let lib_out_bg = lib_outgoing.clone();
+                        let wk_bg = wake.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            let Ok(guard) = lock_bg.try_lock_owned() else { return };
+                            let handle = tokio::spawn(async move {
+                                let _guard = guard;
+                                run_apple_account_sync(
+                                    false,
+                                    true,
+                                    &am_bg,
                                     &it_bg,
                                     &lib_bg,
                                     &loc_bg,
@@ -652,6 +726,9 @@ impl Backend {
                         let spotify = spotify.clone();
                         let spotify_sync_lock = spotify_sync_lock.clone();
                         let spotify_active = spotify_active.clone();
+                        let apple = apple.clone();
+                        let apple_sync_lock = apple_sync_lock.clone();
+                        let apple_active = apple_active.clone();
                         let (innertube, lyrics, library, local, link, outgoing, lib_outgoing, link_outgoing, wake) = (
                             innertube.clone(),
                             lyrics.clone(),
@@ -1965,6 +2042,339 @@ impl Backend {
                                     let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
                                     Some(Reply::Toast("Pinned chosen version.".into()))
                                 }
+                                Request::AppleMusicSaveConfig(cfg) => {
+                                    apple.save_config(cfg);
+                                    Some(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())))
+                                }
+                                Request::AppleMusicDisconnect => {
+                                    if let Some(h) = apple_active.lock().await.take() {
+                                        h.abort();
+                                    }
+                                    apple.disconnect();
+                                    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Connecting(false)));
+                                    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
+                                    Some(Reply::Toast("Disconnected Apple Music.".into()))
+                                }
+                                Request::AppleMusicCancel => {
+                                    if let Some(h) = apple_active.lock().await.take() {
+                                        h.abort();
+                                    }
+                                    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Connecting(false)));
+                                    Some(Reply::AppleMusic(AppleMusicNews::Finished {
+                                        ok: false,
+                                        message: "Apple Music sync cancelled.".into(),
+                                    }))
+                                }
+                                Request::AppleMusicConnect => {
+                                    if let Some(old) = apple_active.lock().await.take() {
+                                        old.abort();
+                                    }
+                                    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Connecting(true)));
+                                    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
+                                    wake();
+
+                                    let am_c = apple.clone();
+                                    let it_c = innertube.clone();
+                                    let out_c = outgoing.clone();
+                                    let wk_c = wake.clone();
+                                    let act_c = apple_active.clone();
+                                    let handle = tokio::spawn(async move {
+                                        let res = apple_webview_connect(&it_c.http, &am_c, &out_c, &wk_c).await;
+                                        *act_c.lock().await = None;
+                                        let _ = out_c.send(Reply::AppleMusic(AppleMusicNews::Connecting(false)));
+                                        let _ = out_c.send(Reply::AppleMusic(AppleMusicNews::Snapshot(am_c.snapshot())));
+                                        match res {
+                                            Ok(name) => {
+                                                let _ = out_c.send(Reply::Toast(format!("Apple Music connected as {name}.")));
+                                            }
+                                            Err(msg) => {
+                                                let _ = out_c.send(Reply::Toast(msg));
+                                            }
+                                        }
+                                        wk_c();
+                                    });
+                                    *apple_active.lock().await = Some(handle.abort_handle());
+                                    None
+                                }
+                                Request::AppleMusicConnectToken(raw_token) => {
+                                    if let Err(msg) = apple.set_manual_token(raw_token) {
+                                        Some(Reply::Toast(msg))
+                                    } else {
+                                        let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Connecting(true)));
+                                        let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
+                                        wake();
+                                        let am_c = apple.clone();
+                                        let it_c = innertube.clone();
+                                        let out_c = outgoing.clone();
+                                        let wk_c = wake.clone();
+                                        let act_c = apple_active.clone();
+                                        let handle = tokio::spawn(async move {
+                                            let res = apple_music::verify_session(&it_c.http, &am_c).await;
+                                            if res.is_ok() {
+                                                let playlists = apple_music::fetch_playlists_session(&it_c.http, &am_c).await;
+                                                if let Ok(ref list) = playlists {
+                                                    am_c.set_cached_playlists(list.clone());
+                                                }
+                                                let _ = out_c.send(Reply::AppleMusic(AppleMusicNews::RemotePlaylists(playlists)));
+                                            }
+                                            *act_c.lock().await = None;
+                                            let _ = out_c.send(Reply::AppleMusic(AppleMusicNews::Connecting(false)));
+                                            let _ = out_c.send(Reply::AppleMusic(AppleMusicNews::Snapshot(am_c.snapshot())));
+                                            match res {
+                                                Ok(name) => {
+                                                    let _ = out_c.send(Reply::Toast(format!("Apple Music connected as {name}.")));
+                                                }
+                                                Err(msg) => {
+                                                    let _ = out_c.send(Reply::Toast(msg));
+                                                }
+                                            }
+                                            wk_c();
+                                        });
+                                        *apple_active.lock().await = Some(handle.abort_handle());
+                                        None
+                                    }
+                                }
+                                Request::AppleMusicSync { full } => {
+                                    let Ok(guard) = apple_sync_lock.clone().try_lock_owned() else {
+                                        return;
+                                    };
+                                    let act_c = apple_active.clone();
+                                    let am_c = apple.clone();
+                                    let it_c = innertube.clone();
+                                    let lib_c = library.clone();
+                                    let loc_c = local.clone();
+                                    let off_c = offline.clone();
+                                    let dl_sem_c = download_sem.clone();
+                                    let dl_act_c = active_downloads.clone();
+                                    let dl_fail_c = consecutive_dl_failures.clone();
+                                    let out_c = outgoing.clone();
+                                    let lib_out_c = lib_outgoing.clone();
+                                    let wk_c = wake.clone();
+                                    let act_clear = act_c.clone();
+                                    let handle = tokio::spawn(async move {
+                                        let _guard = guard;
+                                        run_apple_account_sync(
+                                            full,
+                                            false,
+                                            &am_c,
+                                            &it_c,
+                                            &lib_c,
+                                            &loc_c,
+                                            &off_c,
+                                            &dl_sem_c,
+                                            &dl_act_c,
+                                            &dl_fail_c,
+                                            &out_c,
+                                            &lib_out_c,
+                                            &wk_c,
+                                        )
+                                        .await;
+                                        *act_clear.lock().await = None;
+                                    });
+                                    *act_c.lock().await = Some(handle.abort_handle());
+                                    None
+                                }
+                                Request::AppleMusicImportFile => {
+                                    let picked = crate::system::pick_file("Import Apple Music XML, CSV, or JSON", "Apple Music export", &["xml", "csv", "json"]).await;
+                                    let Some(path) = picked else {
+                                        return;
+                                    };
+                                    let raw = match tokio::fs::read_to_string(&path).await {
+                                        Ok(s) => s,
+                                        Err(e) => {
+                                            let _ = outgoing.send(Reply::Toast(format!("Couldn't read file ({e}).")));
+                                            wake();
+                                            return;
+                                        }
+                                    };
+                                    let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or("library.xml");
+                                    let (name, tracks, as_liked) = match apple_music::parse_import_file(&raw, filename) {
+                                        Ok(parsed) => parsed,
+                                        Err(msg) => {
+                                            let _ = outgoing.send(Reply::Toast(msg));
+                                            wake();
+                                            return;
+                                        }
+                                    };
+                                    let Ok(guard) = apple_sync_lock.clone().try_lock_owned() else {
+                                        let _ = outgoing.send(Reply::Toast("An Apple Music sync is already running.".into()));
+                                        wake();
+                                        return;
+                                    };
+                                    let act_c = apple_active.clone();
+                                    let act_clear = act_c.clone();
+                                    let am_c = apple.clone();
+                                    let it_c = innertube.clone();
+                                    let lib_c = library.clone();
+                                    let loc_c = local.clone();
+                                    let off_c = offline.clone();
+                                    let dl_sem_c = download_sem.clone();
+                                    let dl_act_c = active_downloads.clone();
+                                    let dl_fail_c = consecutive_dl_failures.clone();
+                                    let out_c = outgoing.clone();
+                                    let lib_out_c = lib_outgoing.clone();
+                                    let wk_c = wake.clone();
+                                    let handle = tokio::spawn(async move {
+                                        let _guard = guard;
+                                        let source_key = format!("file:am:{name}");
+                                        run_apple_list_import(
+                                            source_key,
+                                            name,
+                                            tracks,
+                                            as_liked,
+                                            &am_c,
+                                            &it_c,
+                                            &lib_c,
+                                            &loc_c,
+                                            &off_c,
+                                            &dl_sem_c,
+                                            &dl_act_c,
+                                            &dl_fail_c,
+                                            &out_c,
+                                            &lib_out_c,
+                                            &wk_c,
+                                        )
+                                        .await;
+                                        *act_clear.lock().await = None;
+                                    });
+                                    *act_c.lock().await = Some(handle.abort_handle());
+                                    None
+                                }
+                                Request::AppleMusicImportLink(url) => {
+                                    let trimmed = url.trim().to_string();
+                                    if trimmed.is_empty() {
+                                        Some(Reply::Toast("Paste an Apple Music playlist, album, or song link first.".into()))
+                                    } else {
+                                        let Ok(guard) = apple_sync_lock.clone().try_lock_owned() else {
+                                            let _ = outgoing.send(Reply::Toast("An Apple Music sync is already running.".into()));
+                                            wake();
+                                            return;
+                                        };
+                                        let act_c = apple_active.clone();
+                                        let act_clear = act_c.clone();
+                                        let am_c = apple.clone();
+                                        let it_c = innertube.clone();
+                                        let lib_c = library.clone();
+                                        let loc_c = local.clone();
+                                        let off_c = offline.clone();
+                                        let dl_sem_c = download_sem.clone();
+                                        let dl_act_c = active_downloads.clone();
+                                        let dl_fail_c = consecutive_dl_failures.clone();
+                                        let out_c = outgoing.clone();
+                                        let lib_out_c = lib_outgoing.clone();
+                                        let wk_c = wake.clone();
+                                        let handle = tokio::spawn(async move {
+                                            let _guard = guard;
+                                            let _ = out_c.send(Reply::AppleMusic(AppleMusicNews::Progress {
+                                                stage: "Fetching Apple Music link...".into(),
+                                                done: 0,
+                                                total: 0,
+                                                matched: 0,
+                                                unmatched: 0,
+                                            }));
+                                            wk_c();
+                                            match apple_music::fetch_public_link(&it_c.http, &am_c, &trimmed).await {
+                                                Ok((kind, title, tracks)) => {
+                                                    let as_liked = kind == AppleMusicLinkKind::Song;
+                                                    let source_key = format!("link:am:{trimmed}");
+                                                    run_apple_list_import(
+                                                        source_key,
+                                                        title,
+                                                        tracks,
+                                                        as_liked,
+                                                        &am_c,
+                                                        &it_c,
+                                                        &lib_c,
+                                                        &loc_c,
+                                                        &off_c,
+                                                        &dl_sem_c,
+                                                        &dl_act_c,
+                                                        &dl_fail_c,
+                                                        &out_c,
+                                                        &lib_out_c,
+                                                        &wk_c,
+                                                    )
+                                                    .await;
+                                                }
+                                                Err(msg) => {
+                                                    let _ = out_c.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: false, message: msg }));
+                                                    wk_c();
+                                                }
+                                            }
+                                            *act_clear.lock().await = None;
+                                        });
+                                        *act_c.lock().await = Some(handle.abort_handle());
+                                        None
+                                    }
+                                }
+                                Request::AppleMusicUndo => {
+                                    if let Some(batch) = apple.take_undo() {
+                                        let reverted = library
+                                            .undo_spotify_sync(&batch.liked_ids, &batch.created_playlist_ids, &batch.added_to_playlists)
+                                            .await;
+                                        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                                        let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
+                                        Some(Reply::Toast(format!("Undid last Apple Music sync ({reverted} items reverted).")))
+                                    } else {
+                                        Some(Reply::Toast("Nothing to undo.".into()))
+                                    }
+                                }
+                                Request::AppleMusicClearUnmatched => {
+                                    apple.clear_unmatched();
+                                    Some(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())))
+                                }
+                                Request::AppleMusicFetchRemotePlaylists => {
+                                    let res = apple_music::fetch_playlists_session(&innertube.http, &apple).await;
+                                    if let Ok(ref list) = res {
+                                        apple.set_cached_playlists(list.clone());
+                                    }
+                                    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
+                                    Some(Reply::AppleMusic(AppleMusicNews::RemotePlaylists(res)))
+                                }
+                                Request::AppleMusicFetchRemoteTracks { collection_id } => {
+                                    let result = if collection_id == apple_music::LIBRARY_SONGS_COLLECTION_ID {
+                                        let empty = std::collections::HashSet::new();
+                                        apple_music::fetch_library_songs_session(&innertube.http, &apple, &empty, false).await
+                                    } else {
+                                        apple_music::fetch_playlist_tracks_session(&innertube.http, &apple, &collection_id).await
+                                    };
+                                    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
+                                    Some(Reply::AppleMusic(AppleMusicNews::RemoteTracks { collection_id, result }))
+                                }
+                                Request::AppleMusicCandidates(track) => {
+                                    let source_id = track.source_id.clone();
+                                    let candidates = apple_music::find_candidates(&innertube, &track).await;
+                                    Some(Reply::AppleMusic(AppleMusicNews::Candidates { source_id, candidates }))
+                                }
+                                Request::AppleMusicPinMatch { track, song } => {
+                                    apple.pin_match(track.source_id, song.clone());
+                                    if let Some(pid) = track.target_playlist_id {
+                                        library.add_all_to_playlist(vec![song.clone()], &pid).await;
+                                    } else {
+                                        library.like_songs_batch(vec![song.clone()]).await;
+                                    }
+                                    if apple.config().auto_download_synced {
+                                        let hq = library.get_settings().await.high_quality_audio;
+                                        let _ = enqueue_offline_download(
+                                            song,
+                                            hq,
+                                            false,
+                                            &innertube,
+                                            &offline,
+                                            &library,
+                                            &local,
+                                            &download_sem,
+                                            &active_downloads,
+                                            &consecutive_dl_failures,
+                                            &outgoing,
+                                            &wake,
+                                        )
+                                        .await;
+                                    }
+                                    let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                                    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
+                                    Some(Reply::Toast("Pinned chosen version.".into()))
+                                }
                             };
                             if let Some(reply) = reply {
                                 if outgoing.send(reply).is_ok() {
@@ -2426,6 +2836,62 @@ impl Backend {
 
     pub fn spotify_fetch_remote_tracks(&self, collection_id: String) {
         let _ = self.requests.send(Request::SpotifyFetchRemoteTracks { collection_id });
+    }
+
+    pub fn apple_music_save_config(&self, config: AppleMusicConfig) {
+        let _ = self.requests.send(Request::AppleMusicSaveConfig(config));
+    }
+
+    pub fn apple_music_connect(&self) {
+        let _ = self.requests.send(Request::AppleMusicConnect);
+    }
+
+    pub fn apple_music_connect_token(&self, token: String) {
+        let _ = self.requests.send(Request::AppleMusicConnectToken(token));
+    }
+
+    pub fn apple_music_disconnect(&self) {
+        let _ = self.requests.send(Request::AppleMusicDisconnect);
+    }
+
+    pub fn apple_music_sync(&self, full: bool) {
+        let _ = self.requests.send(Request::AppleMusicSync { full });
+    }
+
+    pub fn apple_music_cancel(&self) {
+        let _ = self.requests.send(Request::AppleMusicCancel);
+    }
+
+    pub fn apple_music_import_file(&self) {
+        let _ = self.requests.send(Request::AppleMusicImportFile);
+    }
+
+    pub fn apple_music_import_link(&self, url: String) {
+        let _ = self.requests.send(Request::AppleMusicImportLink(url));
+    }
+
+    pub fn apple_music_undo(&self) {
+        let _ = self.requests.send(Request::AppleMusicUndo);
+    }
+
+    pub fn apple_music_clear_unmatched(&self) {
+        let _ = self.requests.send(Request::AppleMusicClearUnmatched);
+    }
+
+    pub fn apple_music_candidates(&self, track: UnmatchedTrack) {
+        let _ = self.requests.send(Request::AppleMusicCandidates(track));
+    }
+
+    pub fn apple_music_pin_match(&self, track: UnmatchedTrack, song: SongItem) {
+        let _ = self.requests.send(Request::AppleMusicPinMatch { track, song });
+    }
+
+    pub fn apple_music_fetch_remote_playlists(&self) {
+        let _ = self.requests.send(Request::AppleMusicFetchRemotePlaylists);
+    }
+
+    pub fn apple_music_fetch_remote_tracks(&self, collection_id: String) {
+        let _ = self.requests.send(Request::AppleMusicFetchRemoteTracks { collection_id });
     }
 }
 
@@ -2920,6 +3386,484 @@ async fn run_spotify_account_sync(
         format!("Synced Spotify: {added_total} new songs, {playlists_updated} playlists updated, {unmatched_n} unmatched.")
     };
     let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: !halted, message: msg }));
+    wake();
+}
+
+async fn apple_webview_connect(
+    http: &reqwest::Client,
+    store: &AppleMusicStore,
+    outgoing: &mpsc::Sender<Reply>,
+    wake: &Wake,
+) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Mochy executable ({e})."))?;
+    let handoff = std::env::temp_dir().join(format!("mochy-am-login-{}.json", apple_music::new_playlist_id()));
+    let _ = tokio::fs::remove_file(&handoff).await;
+
+    let mut child = tokio::process::Command::new(exe)
+        .arg(crate::apple_music_webview::LOGIN_FLAG)
+        .arg(&handoff)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Couldn't open Apple Music sign-in window ({e})."))?;
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("Apple Music sign-in window failed ({e})."))?;
+
+    let raw = tokio::fs::read_to_string(&handoff).await.ok();
+    let _ = tokio::fs::remove_file(&handoff).await;
+
+    let Some(json) = raw.filter(|s| !s.trim().is_empty()) else {
+        return Err(if status.success() {
+            "Apple Music sign-in closed before finishing.".into()
+        } else {
+            "Apple Music sign-in window exited unexpectedly.".into()
+        });
+    };
+
+    let capture: apple_music::AppleSessionCapture =
+        serde_json::from_str(&json).map_err(|_| "Couldn't read captured Apple Music session.".to_string())?;
+    if capture.music_user_token.as_deref().is_none_or(|t| t.trim().len() < 16) {
+        return Err("No Apple Music session was captured. Please try signing in again.".into());
+    }
+    store.set_web_session(capture, None);
+    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Connecting(false)));
+    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
+    wake();
+
+    let name = apple_music::verify_session(http, store).await?;
+    let playlists = apple_music::fetch_playlists_session(http, store).await;
+    if let Ok(ref list) = playlists {
+        store.set_cached_playlists(list.clone());
+        let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
+    }
+    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::RemotePlaylists(playlists)));
+    wake();
+    Ok(name)
+}
+
+async fn match_apple_tracks(
+    stage: &str,
+    tracks: Vec<AppleMusicTrack>,
+    target_playlist_id: Option<String>,
+    innertube: &Arc<InnerTube>,
+    store: &AppleMusicStore,
+    outgoing: &mpsc::Sender<Reply>,
+    wake: &Wake,
+) -> (Vec<SongItem>, Vec<UnmatchedTrack>, bool) {
+    let total = tracks.len();
+    if total == 0 {
+        return (Vec::new(), Vec::new(), false);
+    }
+    let sem = Arc::new(Semaphore::new(SPOTIFY_MATCH_CONCURRENCY));
+    let done = Arc::new(AtomicUsize::new(0));
+    let matched_count = Arc::new(AtomicUsize::new(0));
+    let unmatched_count = Arc::new(AtomicUsize::new(0));
+    let error_streak = Arc::new(AtomicUsize::new(0));
+    let halted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let last_emit = Arc::new(tokio::sync::Mutex::new(Instant::now() - SPOTIFY_PROGRESS_INTERVAL));
+
+    let mut handles = Vec::with_capacity(total);
+    for track in tracks {
+        let sem = sem.clone();
+        let it = innertube.clone();
+        let st = store.clone();
+        let out = outgoing.clone();
+        let wk = wake.clone();
+        let done = done.clone();
+        let matched_count = matched_count.clone();
+        let unmatched_count = unmatched_count.clone();
+        let error_streak = error_streak.clone();
+        let halted = halted.clone();
+        let last_emit = last_emit.clone();
+        let stage_name = stage.to_string();
+        let target_pl = target_playlist_id.clone();
+
+        handles.push(tokio::spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return (None, None);
+            };
+            if halted.load(Ordering::Acquire) {
+                return (None, None);
+            }
+            let outcome = apple_music::match_track(&it, &st, &track).await;
+            let result = match outcome {
+                Ok(Some((m, cache_hit))) => {
+                    error_streak.store(0, Ordering::Release);
+                    matched_count.fetch_add(1, Ordering::AcqRel);
+                    if !cache_hit {
+                        tokio::time::sleep(SPOTIFY_MATCH_PACING).await;
+                    }
+                    (Some(m.song), None)
+                }
+                Ok(None) => {
+                    error_streak.store(0, Ordering::Release);
+                    unmatched_count.fetch_add(1, Ordering::AcqRel);
+                    tokio::time::sleep(SPOTIFY_MATCH_PACING).await;
+                    (
+                        None,
+                        Some(UnmatchedTrack {
+                            source_id: track.source_id,
+                            title: track.title,
+                            artist: track.artist,
+                            album: track.album,
+                            duration_ms: track.duration_ms,
+                            reason: "No close match found on YouTube Music".into(),
+                            target_playlist_id: target_pl,
+                        }),
+                    )
+                }
+                Err(err) => {
+                    unmatched_count.fetch_add(1, Ordering::AcqRel);
+                    crate::diag::log(&format!("apple music match failed for '{}': {err}", track.title));
+                    let streak = error_streak.fetch_add(1, Ordering::AcqRel) + 1;
+                    if streak >= SPOTIFY_ERROR_LIMIT {
+                        halted.store(true, Ordering::Release);
+                    }
+                    (
+                        None,
+                        Some(UnmatchedTrack {
+                            source_id: track.source_id,
+                            title: track.title,
+                            artist: track.artist,
+                            album: track.album,
+                            duration_ms: track.duration_ms,
+                            reason: "YouTube search error — try again later".into(),
+                            target_playlist_id: target_pl,
+                        }),
+                    )
+                }
+            };
+            let d = done.fetch_add(1, Ordering::AcqRel) + 1;
+            let should_emit = if d == total {
+                true
+            } else if let Ok(mut guard) = last_emit.try_lock() {
+                if guard.elapsed() >= SPOTIFY_PROGRESS_INTERVAL {
+                    *guard = Instant::now();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if should_emit {
+                let _ = out.send(Reply::AppleMusic(AppleMusicNews::Progress {
+                    stage: stage_name,
+                    done: d,
+                    total,
+                    matched: matched_count.load(Ordering::Acquire),
+                    unmatched: unmatched_count.load(Ordering::Acquire),
+                }));
+                wk();
+            }
+            result
+        }));
+    }
+
+    let mut matched = Vec::new();
+    let mut unmatched = Vec::new();
+    for h in handles {
+        if let Ok((m, u)) = h.await {
+            if let Some(s) = m {
+                matched.push(s);
+            }
+            if let Some(miss) = u {
+                unmatched.push(miss);
+            }
+        }
+    }
+    (matched, unmatched, halted.load(Ordering::Acquire))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn maybe_auto_download_apple(
+    songs: Vec<SongItem>,
+    store: &AppleMusicStore,
+    innertube: &Arc<InnerTube>,
+    offline: &Arc<OfflineStore>,
+    library: &Arc<Library>,
+    local: &Arc<LocalMusic>,
+    download_sem: &Arc<Semaphore>,
+    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
+    fail_streak: &Arc<AtomicUsize>,
+    outgoing: &mpsc::Sender<Reply>,
+    wake: &Wake,
+) {
+    if !store.config().auto_download_synced || songs.is_empty() {
+        return;
+    }
+    let hq = library.get_settings().await.high_quality_audio;
+    let is_batch = songs.len() > 1;
+    for song in songs {
+        let _ = enqueue_offline_download(
+            song,
+            hq,
+            is_batch,
+            innertube,
+            offline,
+            library,
+            local,
+            download_sem,
+            active_downloads,
+            fail_streak,
+            outgoing,
+            wake,
+        )
+        .await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_apple_list_import(
+    source_key: String,
+    title: String,
+    tracks: Vec<AppleMusicTrack>,
+    as_liked: bool,
+    store: &AppleMusicStore,
+    innertube: &Arc<InnerTube>,
+    library: &Arc<Library>,
+    local: &Arc<LocalMusic>,
+    offline: &Arc<OfflineStore>,
+    download_sem: &Arc<Semaphore>,
+    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
+    fail_streak: &Arc<AtomicUsize>,
+    outgoing: &mpsc::Sender<Reply>,
+    lib_outgoing: &mpsc::Sender<LibraryReply>,
+    wake: &Wake,
+) {
+    let total = tracks.len();
+    let stage = if as_liked { "Matching library songs...".to_string() } else { format!("Matching {title}...") };
+    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Progress { stage: stage.clone(), done: 0, total, matched: 0, unmatched: 0 }));
+    wake();
+
+    let existing_pl = if as_liked {
+        None
+    } else {
+        let snap = library.snapshot().await;
+        store
+            .playlist_entry(&source_key)
+            .filter(|e| snap.playlists.iter().any(|p| p.id == e.local_playlist_id))
+            .map(|e| e.local_playlist_id)
+    };
+    let target_pl = if as_liked {
+        None
+    } else {
+        Some(existing_pl.clone().unwrap_or_else(apple_music::new_playlist_id))
+    };
+
+    let (matched_songs, unmatched, halted) = match_apple_tracks(&stage, tracks, target_pl.clone(), innertube, store, outgoing, wake).await;
+
+    let mut undo = UndoBatch::default();
+    let mut newly_added_songs: Vec<SongItem> = Vec::new();
+    if !matched_songs.is_empty() {
+        if as_liked {
+            let new_ids = library.like_songs_batch(matched_songs.clone()).await;
+            let new_set: std::collections::HashSet<&str> = new_ids.iter().map(String::as_str).collect();
+            newly_added_songs.extend(matched_songs.iter().filter(|s| new_set.contains(s.id.as_str())).cloned());
+            undo.liked_ids = new_ids;
+        } else if let Some(pid) = target_pl {
+            let created = existing_pl.is_none();
+            if created {
+                library.create_playlist(pid.clone(), title.clone(), Some("Imported from Apple Music".into()), None).await;
+                undo.created_playlist_ids.push(pid.clone());
+            }
+            let added_ids = library.add_all_to_playlist_returning_new(matched_songs.clone(), &pid).await;
+            let new_set: std::collections::HashSet<&str> = added_ids.iter().map(String::as_str).collect();
+            newly_added_songs.extend(matched_songs.iter().filter(|s| new_set.contains(s.id.as_str())).cloned());
+            if !created && !added_ids.is_empty() {
+                undo.added_to_playlists.push((pid.clone(), added_ids));
+            }
+            store.put_playlist(SyncedApplePlaylist {
+                apple_id: source_key,
+                local_playlist_id: pid,
+                name: title.clone(),
+                snapshot_id: String::new(),
+                last_synced_at: AppleMusicStore::now_unix(),
+            });
+        }
+        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+    }
+
+    let matched_n = matched_songs.len();
+    let unmatched_n = unmatched.len();
+    store.record_sync_result(unmatched, Some(undo), AppleMusicStore::now_unix());
+    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
+
+    maybe_auto_download_apple(newly_added_songs, store, innertube, offline, library, local, download_sem, active_downloads, fail_streak, outgoing, wake).await;
+
+    let msg = if halted {
+        format!("Stopped early after {SPOTIFY_ERROR_LIMIT} YouTube errors. Matched {matched_n}, {unmatched_n} unmatched.")
+    } else if unmatched_n == 0 {
+        format!("Imported {matched_n} songs from \u{201c}{title}\u{201d}.")
+    } else {
+        format!("Imported {matched_n} of {total} songs from \u{201c}{title}\u{201d} ({unmatched_n} unmatched).")
+    };
+    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: !halted, message: msg }));
+    wake();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_apple_account_sync(
+    full: bool,
+    silent_if_empty: bool,
+    store: &AppleMusicStore,
+    innertube: &Arc<InnerTube>,
+    library: &Arc<Library>,
+    local: &Arc<LocalMusic>,
+    offline: &Arc<OfflineStore>,
+    download_sem: &Arc<Semaphore>,
+    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
+    fail_streak: &Arc<AtomicUsize>,
+    outgoing: &mpsc::Sender<Reply>,
+    lib_outgoing: &mpsc::Sender<LibraryReply>,
+    wake: &Wake,
+) {
+    let cfg = store.config();
+    if !silent_if_empty {
+        let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Progress {
+            stage: "Fetching Apple Music library...".into(),
+            done: 0,
+            total: 0,
+            matched: 0,
+            unmatched: 0,
+        }));
+        wake();
+    }
+
+    let mut undo = UndoBatch::default();
+    let mut all_unmatched = Vec::new();
+    let mut newly_added_songs: Vec<SongItem> = Vec::new();
+    let mut total_matched = 0usize;
+    let mut playlists_updated = 0usize;
+    let mut halted = false;
+
+    if cfg.sync_library_songs {
+        let known = store.known_source_ids();
+        match apple_music::fetch_library_songs_session(&innertube.http, store, &known, !full).await {
+            Ok(tracks) => {
+                let tracks: Vec<AppleMusicTrack> = tracks.into_iter().filter(|t| !cfg.is_track_excluded(&t.source_id)).collect();
+                if !tracks.is_empty() {
+                    let (matched, miss, stop) = match_apple_tracks("Matching library songs...", tracks, None, innertube, store, outgoing, wake).await;
+                    halted |= stop;
+                    total_matched += matched.len();
+                    all_unmatched.extend(miss);
+                    if !matched.is_empty() {
+                        let new_ids = library.like_songs_batch(matched.clone()).await;
+                        let new_set: std::collections::HashSet<&str> = new_ids.iter().map(String::as_str).collect();
+                        newly_added_songs.extend(matched.into_iter().filter(|s| new_set.contains(s.id.as_str())));
+                        let has_new = !new_ids.is_empty();
+                        undo.liked_ids = new_ids;
+                        if has_new {
+                            let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                            wake();
+                        }
+                    }
+                }
+            }
+            Err(msg) => {
+                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
+                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: false, message: msg }));
+                wake();
+                return;
+            }
+        }
+    }
+
+    if cfg.sync_playlists && !halted {
+        match apple_music::fetch_playlists_session(&innertube.http, store).await {
+            Ok(playlists) => {
+                store.set_cached_playlists(playlists.clone());
+                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
+                wake();
+                let lib_snap = library.snapshot().await;
+                for pl in playlists {
+                    if halted {
+                        break;
+                    }
+                    if !cfg.is_playlist_selected(&pl.id) {
+                        continue;
+                    }
+                    let existing = store.playlist_entry(&pl.id);
+                    let existing_local_alive = existing
+                        .as_ref()
+                        .is_some_and(|e| lib_snap.playlists.iter().any(|lp| lp.id == e.local_playlist_id));
+                    if !full && existing_local_alive && existing.as_ref().is_some_and(|e| !pl.snapshot_id.is_empty() && e.snapshot_id == pl.snapshot_id) {
+                        continue;
+                    }
+                    let Ok(tracks) = apple_music::fetch_playlist_tracks_session(&innertube.http, store, &pl.id).await else {
+                        continue;
+                    };
+                    let tracks: Vec<AppleMusicTrack> = tracks.into_iter().filter(|t| !cfg.is_track_excluded(&t.source_id)).collect();
+                    if tracks.is_empty() {
+                        continue;
+                    }
+                    let local_id = if existing_local_alive {
+                        existing.as_ref().unwrap().local_playlist_id.clone()
+                    } else {
+                        apple_music::new_playlist_id()
+                    };
+                    let stage = format!("Matching {}...", pl.name);
+                    let (matched, miss, stop) = match_apple_tracks(&stage, tracks, Some(local_id.clone()), innertube, store, outgoing, wake).await;
+                    halted |= stop;
+                    total_matched += matched.len();
+                    all_unmatched.extend(miss);
+                    if !matched.is_empty() {
+                        if !existing_local_alive {
+                            library.create_playlist(local_id.clone(), pl.name.clone(), Some("Synced from Apple Music".into()), None).await;
+                            undo.created_playlist_ids.push(local_id.clone());
+                        }
+                        let added_ids = library.add_all_to_playlist_returning_new(matched.clone(), &local_id).await;
+                        let new_set: std::collections::HashSet<&str> = added_ids.iter().map(String::as_str).collect();
+                        newly_added_songs.extend(matched.into_iter().filter(|s| new_set.contains(s.id.as_str())));
+                        if existing_local_alive && !added_ids.is_empty() {
+                            undo.added_to_playlists.push((local_id.clone(), added_ids));
+                        }
+                        store.put_playlist(SyncedApplePlaylist {
+                            apple_id: pl.id,
+                            local_playlist_id: local_id,
+                            name: pl.name,
+                            snapshot_id: pl.snapshot_id,
+                            last_synced_at: AppleMusicStore::now_unix(),
+                        });
+                        playlists_updated += 1;
+                        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                        let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
+                        wake();
+                    }
+                }
+            }
+            Err(msg) => {
+                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
+                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: false, message: msg }));
+                wake();
+                return;
+            }
+        }
+    }
+
+    let added_total = newly_added_songs.len();
+    let unmatched_n = all_unmatched.len();
+    if added_total > 0 || !undo.created_playlist_ids.is_empty() {
+        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+    }
+    store.record_sync_result(all_unmatched, Some(undo), AppleMusicStore::now_unix());
+    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
+
+    maybe_auto_download_apple(newly_added_songs, store, innertube, offline, library, local, download_sem, active_downloads, fail_streak, outgoing, wake).await;
+
+    if silent_if_empty && added_total == 0 && unmatched_n == 0 {
+        return;
+    }
+    let msg = if halted {
+        format!("Apple Music sync paused after {SPOTIFY_ERROR_LIMIT} YouTube errors. Matched {total_matched}, {unmatched_n} unmatched.")
+    } else if added_total == 0 && playlists_updated == 0 {
+        format!("Apple Music is up to date ({total_matched} checked, {unmatched_n} unmatched).")
+    } else {
+        format!("Synced Apple Music: {added_total} new songs, {playlists_updated} playlists updated, {unmatched_n} unmatched.")
+    };
+    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: !halted, message: msg }));
     wake();
 }
 

@@ -12,6 +12,12 @@ fn main() {
                 return;
             }
         }
+        if arg == mochy_native::apple_music_webview::LOGIN_FLAG {
+            if let Some(out_path) = args.next() {
+                mochy_native::apple_music_webview::run_cli(&out_path);
+                return;
+            }
+        }
     }
     mochy_native::run();
 }

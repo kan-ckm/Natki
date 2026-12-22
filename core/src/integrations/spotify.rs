@@ -2150,7 +2150,7 @@ fn parse_csv_import(text: &str) -> Result<Vec<SpotifyTrack>, String> {
     Ok(out)
 }
 
-fn parse_csv_rows(text: &str) -> Vec<Vec<String>> {
+pub(crate) fn parse_csv_rows(text: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();
@@ -2367,17 +2367,8 @@ fn make_matched(song: SongItem, confidence: f32) -> MatchedTrack {
     }
 }
 
-// returns Ok(Some((matched, cache_hit))) | Ok(None) | Err(youtube_error)
-pub async fn match_track(
-    innertube: &InnerTube,
-    store: &SpotifyStore,
-    track: &SpotifyTrack,
-) -> Result<Option<(MatchedTrack, bool)>, String> {
-    // Tier 1: O(1) trackMap cache (pinned matches are always respected)
-    if let Some(hit) = store.get_match(&track.source_id) {
-        return Ok(Some((hit, true)));
-    }
-
+// runs Tiers 2–5 of track matching without reading or writing any integration store
+pub async fn match_track_uncached(innertube: &InnerTube, track: &SpotifyTrack) -> Result<Option<MatchedTrack>, String> {
     let artist = primary_artist(&track.artist);
     let clean_title = normalize_title(&track.title);
     let primary_query = format!("{clean_title} {artist}").trim().to_string();
@@ -2387,9 +2378,7 @@ pub async fn match_track(
     let primary_res = innertube.search(&primary_query, "songs").await?;
     if let Some((song, score)) = best_scored(track, &primary_res.items) {
         if score >= ACCEPT_SONGS_PRIMARY {
-            let m = make_matched(song, score);
-            store.put_match(track.source_id.clone(), m.clone());
-            return Ok(Some((m, false)));
+            return Ok(Some(make_matched(song, score)));
         }
         best_overall = Some((song, score));
     }
@@ -2399,9 +2388,7 @@ pub async fn match_track(
         if let Ok(isrc_res) = innertube.search(isrc, "songs").await {
             if let Some((song, score)) = best_scored(track, &isrc_res.items) {
                 if score >= ACCEPT_ISRC {
-                    let m = make_matched(song, score);
-                    store.put_match(track.source_id.clone(), m.clone());
-                    return Ok(Some((m, false)));
+                    return Ok(Some(make_matched(song, score)));
                 }
                 if best_overall.as_ref().is_none_or(|(_, prev)| score > *prev) {
                     best_overall = Some((song, score));
@@ -2421,9 +2408,7 @@ pub async fn match_track(
                     })
                     .collect();
                 if atv_matches.len() == 1 {
-                    let m = make_matched(atv_matches[0].clone(), 0.85);
-                    store.put_match(track.source_id.clone(), m.clone());
-                    return Ok(Some((m, false)));
+                    return Ok(Some(make_matched(atv_matches[0].clone(), 0.85)));
                 }
             }
         }
@@ -2441,9 +2426,7 @@ pub async fn match_track(
         if let Ok(fb_res) = innertube.search(&raw_query, "songs").await {
             if let Some((song, score)) = best_scored(track, &fb_res.items) {
                 if score >= ACCEPT_SONGS_PRIMARY {
-                    let m = make_matched(song, score);
-                    store.put_match(track.source_id.clone(), m.clone());
-                    return Ok(Some((m, false)));
+                    return Ok(Some(make_matched(song, score)));
                 }
                 if best_overall.as_ref().is_none_or(|(_, prev)| score > *prev) {
                     best_overall = Some((song, score));
@@ -2456,22 +2439,37 @@ pub async fn match_track(
     if let Ok(vid_res) = innertube.search(&primary_query, "videos").await {
         if let Some((song, score)) = best_scored(track, &vid_res.items) {
             if score >= ACCEPT_VIDEOS {
-                let m = make_matched(song, score);
-                store.put_match(track.source_id.clone(), m.clone());
-                return Ok(Some((m, false)));
+                return Ok(Some(make_matched(song, score)));
             }
         }
     }
 
     if let Some((song, score)) = best_overall {
         if score >= ACCEPT_FALLBACK_BEST {
-            let m = make_matched(song, score);
-            store.put_match(track.source_id.clone(), m.clone());
-            return Ok(Some((m, false)));
+            return Ok(Some(make_matched(song, score)));
         }
     }
 
     Ok(None)
+}
+
+// returns Ok(Some((matched, cache_hit))) | Ok(None) | Err(youtube_error)
+pub async fn match_track(
+    innertube: &InnerTube,
+    store: &SpotifyStore,
+    track: &SpotifyTrack,
+) -> Result<Option<(MatchedTrack, bool)>, String> {
+    // Tier 1: O(1) trackMap cache (pinned matches are always respected)
+    if let Some(hit) = store.get_match(&track.source_id) {
+        return Ok(Some((hit, true)));
+    }
+    match match_track_uncached(innertube, track).await? {
+        Some(m) => {
+            store.put_match(track.source_id.clone(), m.clone());
+            Ok(Some((m, false)))
+        }
+        None => Ok(None),
+    }
 }
 
 pub async fn find_candidates(innertube: &InnerTube, track: &UnmatchedTrack) -> Vec<SongItem> {

@@ -999,7 +999,9 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         return;
     }
     if ui.clicked(id_at("ob-imp-svc", 1)) {
-        shell.toast("Apple Music import isn't built in yet — export a CSV/JSON and import it in Spotify Sync.".into());
+        finish_onboarding(shell);
+        shell.open_settings(Some("integrations"), Some("apple_music"));
+        return;
     }
     if ui.clicked(id_at("ob-imp-svc", 2)) {
         finish_onboarding(shell);

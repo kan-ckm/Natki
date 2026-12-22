@@ -18,6 +18,7 @@ mod pages;
 mod shell;
 #[cfg(target_os = "windows")]
 mod smtc;
+pub mod apple_music_webview;
 pub mod spotify_webview;
 mod system;
 mod theme;

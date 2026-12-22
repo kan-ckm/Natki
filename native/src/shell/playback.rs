@@ -943,8 +943,7 @@ impl Shell {
                 }
             }
             AlertAction::Skip => self.next(),
-            AlertAction::InstallUpdate => self.install_update(),
-            AlertAction::Dismiss | AlertAction::UpdateLater => {}
+            AlertAction::Dismiss => {}
         }
     }
 }

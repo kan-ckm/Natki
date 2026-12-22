@@ -1,5 +1,6 @@
 // things outside mochy that follow what's playing, discord's status and the scrobble sites
 
+pub mod apple_music;
 pub mod discord;
 pub mod scrobble;
 pub mod spotify;
