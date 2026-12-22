@@ -52,7 +52,7 @@
 
 | Your computer | Download |
 |---|---|
-| **Windows 10 or 11 (x64)** | `Mochy-<version>-win64.exe`, or `Mochy-<version>-windows-x64.zip` (used by in-app updater) |
+| **Windows 10 or 11 (x64)** | `Mochy-<version>-win64-setup.exe` *(recommended installer — adds Start Menu & Windows Search shortcut)*, `Mochy-<version>-win64.exe` *(portable)*, or `Mochy-<version>-windows-x64.zip` *(used by in-app updater)* |
 | **Debian, Ubuntu, Mint, Pop!_OS** | `mochy_<version>_amd64.deb` |
 | **Fedora, Nobara** | `mochy-<version>-1.x86_64.rpm` |
 | **Arch, EndeavourOS, Manjaro, CachyOS** | `mochy-<version>-1-x86_64.pkg.tar.zst` |

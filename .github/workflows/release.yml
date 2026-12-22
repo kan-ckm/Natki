@@ -80,7 +80,7 @@ jobs:
           DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
         run: cargo build --release --target ${{ matrix.target }}
 
-      # the zip is what the in-app updater looks for (windows-x64), and the bare exe is for people downloading by hand
+      # the zip is what the in-app updater looks for (windows-x64), and the bare exe is for people running it portable
       - name: Package Windows zip and exe
         shell: pwsh
         run: |
@@ -90,6 +90,65 @@ jobs:
           Compress-Archive -Path dist/Mochy.exe -DestinationPath "dist/Mochy-$($env:VERSION)-windows-${{ matrix.word }}.zip" -Force
           Copy-Item -Path $exe -Destination "dist/Mochy-$($env:VERSION)-${{ matrix.short }}.exe" -Force
 
+      # per-user Inno Setup installer (Mochy-<ver>-win64-setup.exe) so Start Menu / Windows Search finds Mochy
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = $null
+          $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($cmd) {
+            $iscc = $cmd.Source
+          } elseif (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          } elseif (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe") {
+            $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe"
+          } else {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup (exit code $LASTEXITCODE)" }
+            if (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            } elseif (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe") {
+              $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe"
+            } else {
+              $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+          }
+          if (-not $iscc) { throw "ISCC.exe (Inno Setup 6) not found" }
+
+          $srcExe = (Resolve-Path "dist/Mochy.exe").Path
+          $outDir = (Resolve-Path "dist").Path
+          & $iscc "/DMyAppVersion=$($env:VERSION)" "/DMySourceExe=$srcExe" "/DMyOutputDir=$outDir" "scripts/mochy-setup.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+          $setup = "dist/Mochy-$($env:VERSION)-${{ matrix.short }}-setup.exe"
+          if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not produced: $setup" }
+
+      - name: Verify Windows installer
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path "dist/Mochy-$($env:VERSION)-${{ matrix.short }}-setup.exe").Path
+          $proc = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
+
+          $appDir = Join-Path $env:LOCALAPPDATA "Programs\Mochy"
+          $exePath = Join-Path $appDir "Mochy.exe"
+          $startShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Mochy.lnk"
+          $uninstaller = Join-Path $appDir "unins000.exe"
+          foreach ($p in @($exePath, $startShortcut, $uninstaller)) {
+            if (-not (Test-Path -LiteralPath $p)) { throw "Expected installed file missing: $p" }
+          }
+
+          $uproc = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($uproc.ExitCode)" }
+
+          $deadline = (Get-Date).AddSeconds(20)
+          while (((Test-Path -LiteralPath $exePath) -or (Test-Path -LiteralPath $startShortcut)) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 250
+          }
+          if (Test-Path -LiteralPath $exePath) { throw "Uninstaller did not remove $exePath" }
+          if (Test-Path -LiteralPath $startShortcut) { throw "Uninstaller did not remove $startShortcut" }
+
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -97,6 +156,7 @@ jobs:
           path: |
             dist/Mochy-*-windows-${{ matrix.word }}.zip
             dist/Mochy-*-${{ matrix.short }}.exe
+            dist/Mochy-*-${{ matrix.short }}-setup.exe
           if-no-files-found: error
 
   linux-x64:
