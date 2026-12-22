@@ -272,7 +272,7 @@ impl Home {
     pub fn backdrop(&self, _scene: &mut Scene, _area: Rect, _tint: Option<Color>) {}
 
     #[allow(clippy::too_many_arguments)]
-    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32) -> El<'a> {
+    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32, show_guide: bool) -> El<'a> {
         let scroll_y = ui.scroll_offset(id("home"));
         let page = col().scroll_y(id("home")).w_full().h_full().pad(0.0, 0.0, frame.bottom, 0.0);
         match &self.feed {
@@ -300,6 +300,11 @@ impl Home {
                 let vis_top = scroll_y - 360.0;
                 let vis_bot = scroll_y + viewport_h + 360.0;
                 let mut y = hero_h;
+                let guide_el = show_guide.then(|| {
+                    const QUICK_START_EST_H: f32 = 210.0;
+                    y += QUICK_START_EST_H;
+                    quick_start_card(ui, frame, current.is_some())
+                });
                 let mut body = col();
                 if self.rows_built {
                     for (i, row) in self.rows.iter().enumerate() {
@@ -322,10 +327,124 @@ impl Home {
                         y += h;
                     }
                 }
-                page.child(hero).child(body)
+                page.child(hero).child_opt(guide_el).child(body)
             }
         }
     }
+}
+
+// compact 4-card quick start guide shown for new users or when toggled from the sidebar
+fn quick_start_card<'a>(ui: &mut Ui, frame: &Frame, has_song: bool) -> El<'a> {
+    let dismiss_id = id("home-guide-dismiss");
+    let dismiss_lit = hover(ui, dismiss_id);
+    let dismiss_press = bounce(ui, dismiss_id, 1.0, 0.90);
+    let header = row()
+        .w_full()
+        .justify_between()
+        .align_center()
+        .gap(12.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text("Quick start", bold(16.5, TEXT)))
+                .child(text("Four essentials to get the most out of Mochy", font(12.5, TEXT_SECONDARY))),
+        )
+        .child(
+            row()
+                .id(dismiss_id)
+                .size(28.0, 28.0)
+                .radius(8.0)
+                .center()
+                .no_shrink()
+                .bg(SURFACE_HOVER.with_alpha(dismiss_lit))
+                .scale(dismiss_press)
+                .child(icon("close", 13.0, TEXT_SECONDARY.lerp(TEXT, dismiss_lit))),
+        );
+
+    let tiles = row()
+        .w_full()
+        .wrap()
+        .gap(10.0)
+        .child(guide_tile(
+            ui,
+            "home-guide-search",
+            "search",
+            "Play anything",
+            "YouTube Music is built in — no account needed. Search any song to play.",
+            "Open Search",
+        ))
+        .child(guide_tile(
+            ui,
+            "home-guide-lyrics",
+            "lyrics",
+            "Lyrics & full screen",
+            "Click Lyrics on the bottom bar for synced lyrics, or click the cover for full screen.",
+            if has_song { "Open Lyrics" } else { "Search a song" },
+        ))
+        .child(guide_tile(
+            ui,
+            "home-guide-spotify",
+            "update",
+            "Sync from Spotify",
+            "Import Liked Songs & playlists via 1-click sign-in, public link, or CSV.",
+            "Open Spotify Sync",
+        ))
+        .child(guide_tile(
+            ui,
+            "home-guide-offline",
+            "download",
+            "Download offline",
+            "Click the download icon next to the heart on the player bar, or Download all in Library.",
+            "Open Downloads",
+        ));
+
+    div().w_full().pad(16.0, frame.gutter, 6.0, frame.content_x).child(
+        col()
+            .w_full()
+            .p(16.0)
+            .gap(14.0)
+            .radius(16.0)
+            .bg(SURFACE)
+            .stroke(1.0, BORDER_SUBTLE)
+            .child(header)
+            .child(tiles),
+    )
+}
+
+fn guide_tile<'a>(ui: &mut Ui, key: &'static str, glyph: &'static str, title: &'static str, desc: &'static str, cta: &'static str) -> El<'a> {
+    let me = id(key);
+    let h = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.98);
+    col()
+        .id(me)
+        .w(0.0)
+        .grow(1.0)
+        .min_w(205.0)
+        .p(14.0)
+        .gap(6.0)
+        .radius(12.0)
+        .bg(PANEL.lerp(SURFACE_HOVER, h))
+        .stroke(1.0, BORDER_SUBTLE)
+        .scale(press)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .align_center()
+                .child(row().size(28.0, 28.0).radius(8.0).center().no_shrink().bg(SURFACE_HOVER).child(icon(glyph, 14.0, TEXT)))
+                .child(text(title, bold(13.5, TEXT).lines(1)).min_w(0.0)),
+        )
+        .child(text(desc, font(12.0, TEXT_SECONDARY).line_height(1.4)))
+        .child(
+            row()
+                .gap(4.0)
+                .align_center()
+                .margin(4.0, 0.0, 0.0, 0.0)
+                .child(text(cta, bold(12.0, ACCENT)))
+                .child(icon("chevron", 11.0, ACCENT)),
+        )
 }
 
 // a shelf's shape in plain blocks while the real one is on its way

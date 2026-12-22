@@ -508,6 +508,15 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             shell.backend.link_open_pairing();
             shell.onboarding.open_modal(PhoneModal::Connect, time);
         }
+        if ui.clicked(id("ob-spotify")) {
+            finish_onboarding(shell);
+            shell.open_settings(Some("integrations"), Some("spotify"));
+            return;
+        }
+        if ui.clicked(id("ob-first-skip")) {
+            finish_onboarding(shell);
+            return;
+        }
         if ui.clicked(id("ob-no")) {
             shell.onboarding.go(Step::Importer, time);
         }
@@ -517,11 +526,29 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let (h1_a, h1_y) = stagger(age, 0.10, 0.58, 20.0, anim);
     let (h2_a, h2_y) = stagger(age, 0.18, 0.58, 18.0, anim);
     let (c1_a, c1_y) = stagger(age, 0.28, 0.62, 26.0, anim);
-    let (c2_a, c2_y) = stagger(age, 0.36, 0.62, 26.0, anim);
+    let (c2_a, c2_y) = stagger(age, 0.34, 0.62, 26.0, anim);
+    let (c3_a, c3_y) = stagger(age, 0.40, 0.62, 26.0, anim);
 
     let left_x = (full.w * 0.08).clamp(56.0, 112.0);
-    let yes_card = choice_card(ui, id("ob-yes"), "phone", "Yes", "let's sync it").opacity(c1_a).offset(0.0, c1_y);
-    let no_card = choice_card(ui, id("ob-no"), "sparkles", "No", "start from scratch").opacity(c2_a).offset(0.0, c2_y);
+    let no_card = choice_card(ui, id("ob-no"), "sparkles", "Start fresh", "YouTube Music built in, no login").opacity(c1_a).offset(0.0, c1_y);
+    let sp_card = choice_card(ui, id("ob-spotify"), "update", "Sync Spotify", "Import liked songs & playlists").opacity(c2_a).offset(0.0, c2_y);
+    let yes_card = choice_card(ui, id("ob-yes"), "phone", "Sync Android phone", "Already use Mochy on Android").opacity(c3_a).offset(0.0, c3_y);
+
+    let skip_id = id("ob-first-skip");
+    let sh = hover(ui, skip_id);
+    let ss = bounce(ui, skip_id, 1.03, 0.96);
+    let skip_btn = row()
+        .id(skip_id)
+        .h(54.0)
+        .px(26.0)
+        .gap(10.0)
+        .radius(27.0)
+        .center()
+        .bg(Color::rgba(PILL_BG.r + 0.06 * sh, PILL_BG.g + 0.06 * sh, PILL_BG.b + 0.06 * sh, 1.0))
+        .scale(ss)
+        .child(text("SKIP", bold(16.0, TEXT).tracking(0.03)))
+        .child(icon("chevron", 16.0, TEXT))
+        .absolute(None, Some(52.0), Some(48.0), None);
 
     let body = col()
         .w_full()
@@ -531,12 +558,13 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("mochy", 76.0, Color::WHITE)))
         .child(text("Looks like it's the first time you are here!", bold(38.0, TEXT).tracking(-0.03)).opacity(h1_a).offset(0.0, h1_y))
         .child(
-            text("have you ever used mochy on android phone?", font(21.0, Color::WHITE.with_alpha(0.76)))
+            text("How would you like to get started?", font(21.0, Color::WHITE.with_alpha(0.76)))
                 .margin(12.0, 0.0, 44.0, 0.0)
                 .opacity(h2_a)
                 .offset(0.0, h2_y),
         )
-        .child(row().gap(26.0).wrap().child(yes_card).child(no_card));
+        .child(row().gap(22.0).wrap().child(no_card).child(sp_card).child(yes_card))
+        .child(skip_btn);
 
     ui.render(scene, text_system, body, full);
 }
@@ -965,14 +993,20 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         shell.backend.link_open_pairing();
         shell.onboarding.open_modal(PhoneModal::Connect, time);
     }
-    for (idx, label) in [(0, "Spotify"), (1, "Apple Music"), (2, "YouTube Music")] {
-        if ui.clicked(id_at("ob-imp-svc", idx)) {
-            if idx == 2 {
-                shell.toast("YouTube Music is already built into Mochy.".into());
-            } else {
-                shell.toast(format!("{label} importer coming soon — you can also import a backup JSON."));
-            }
-        }
+    if ui.clicked(id_at("ob-imp-svc", 0)) {
+        finish_onboarding(shell);
+        shell.open_settings(Some("integrations"), Some("spotify"));
+        return;
+    }
+    if ui.clicked(id_at("ob-imp-svc", 1)) {
+        shell.toast("Apple Music import isn't built in yet — export a CSV/JSON and import it in Spotify Sync.".into());
+    }
+    if ui.clicked(id_at("ob-imp-svc", 2)) {
+        finish_onboarding(shell);
+        shell.tab = super::Tab::Search;
+        shell.focus_search = true;
+        shell.toast("YouTube Music is built in — search any song to play.".into());
+        return;
     }
 
     let (h_a, h_y) = stagger(age, 0.04, 0.55, 18.0, anim);

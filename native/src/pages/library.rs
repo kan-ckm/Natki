@@ -57,6 +57,7 @@ pub enum LibraryAction {
     Menu(YTItem),
     // the new playlist tile, which opens the playlist sheet
     NewPlaylist,
+    OpenSpotifySync,
     DownloadAllLibrary,
     DownloadSongs(Vec<SongItem>),
     CancelDownloads,
@@ -163,6 +164,7 @@ impl LibraryPage {
             LibraryAction::Play(..)
             | LibraryAction::Menu(_)
             | LibraryAction::NewPlaylist
+            | LibraryAction::OpenSpotifySync
             | LibraryAction::DownloadAllLibrary
             | LibraryAction::DownloadSongs(_)
             | LibraryAction::CancelDownloads => None,
@@ -186,6 +188,9 @@ impl LibraryPage {
         // the new playlist field is the one thing here that types, so it goes before the page borrows the rest
         if ui.clicked(id("lib-new")) || ui.clicked(id("lib-new-header")) {
             action = LibraryAction::NewPlaylist;
+        }
+        if ui.clicked(id("lib-sync-spotify")) {
+            action = LibraryAction::OpenSpotifySync;
         }
         let downloading_count = offline_active.len();
         if ui.clicked(id("lib-download-all")) {
@@ -245,7 +250,23 @@ impl LibraryPage {
             .scale(new_h_press)
             .child(icon("plus", 13.0, TEXT))
             .child(text("New playlist", bold(13.0, TEXT)));
-        let actions_row = row().gap(8.0).align_center().no_shrink().child(dl_all_btn).child(new_btn);
+        let sp_id = id("lib-sync-spotify");
+        let sp_lit = hover(ui, sp_id);
+        let sp_press = bounce(ui, sp_id, 1.0, 0.96);
+        let sp_btn = row()
+            .id(sp_id)
+            .h(38.0)
+            .px(16.0)
+            .gap(6.0)
+            .radius(19.0)
+            .align_center()
+            .no_shrink()
+            .bg(SURFACE.lerp(SURFACE_HOVER, sp_lit))
+            .stroke(1.0, BORDER_SUBTLE)
+            .scale(sp_press)
+            .child(icon("update", 13.0, TEXT))
+            .child(text("Sync Spotify", bold(13.0, TEXT)));
+        let actions_row = row().wrap().gap(8.0).align_center().no_shrink().child(sp_btn).child(dl_all_btn).child(new_btn);
         let toolbar = row()
             .w_full()
             .wrap()
@@ -345,7 +366,7 @@ impl LibraryPage {
                     .child_if(downloadable > 0, || dl_liked);
                 page = page.child_if(!snap.liked_songs.is_empty(), || controls).child(song_list(ui, covers, &snap.liked_songs, 500, width, "lib-liked-row", "lib-liked-more", &mut action));
                 if snap.liked_songs.is_empty() {
-                    page = page.child(text("Songs you like show up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
+                    page = page.child(text("Songs you like show up here — or use Sync Spotify above to import your library.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
             3 => {
@@ -392,7 +413,7 @@ impl LibraryPage {
                     .child_if(has_controls, || controls)
                     .child(song_list(ui, covers, &this.offline_songs, 1000, width, "lib-offline-row", "lib-offline-more", &mut action));
                 if this.offline_songs.is_empty() && downloading_count == 0 {
-                    page = page.child(text("Downloaded songs show up here for offline playback.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
+                    page = page.child(text("Downloaded songs show up here for offline playback. Click the download button on the player bar or any song menu.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
             4 => {

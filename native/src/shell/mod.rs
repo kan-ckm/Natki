@@ -218,6 +218,7 @@ pub struct Shell {
     pub(crate) onboarding: onboarding::OnboardingUi,
     settings_loaded: bool,
     library_empty: Option<bool>,
+    quick_guide_forced: bool,
     liked_ids: HashSet<String>,
     pub(crate) offline_ids: HashSet<String>,
     pub(crate) offline_broken: HashSet<String>,
@@ -410,6 +411,7 @@ impl Shell {
             onboarding: onboarding::OnboardingUi::default(),
             settings_loaded: false,
             library_empty: None,
+            quick_guide_forced: false,
             liked_ids: HashSet::new(),
             offline_ids: HashSet::new(),
             offline_broken: HashSet::new(),
@@ -453,6 +455,11 @@ impl Shell {
                     self.settings_ui.devices.sub = devices::DevicesSub::Add;
                     self.backend.link_open_pairing();
                 }
+                (settings_prefs::Category::Integrations, "spotify") => self.settings_ui.integrations.sub = Some("spotify"),
+                (settings_prefs::Category::Integrations, "discord") => self.settings_ui.integrations.sub = Some("discord"),
+                (settings_prefs::Category::Integrations, "lastfm") => self.settings_ui.integrations.sub = Some("lastfm"),
+                (settings_prefs::Category::Integrations, "listenbrainz") => self.settings_ui.integrations.sub = Some("listenbrainz"),
+                (settings_prefs::Category::Integrations, "mcp") => self.settings_ui.integrations.sub = Some("mcp"),
                 _ => {}
             }
         }
@@ -477,6 +484,13 @@ impl Shell {
         if empty && !settings_prefs::onboarding_completed(&self.settings) {
             self.onboarding.launch(&self.settings);
         }
+    }
+
+    pub(crate) fn show_quick_guide(&self) -> bool {
+        self.quick_guide_forced
+            || (!settings_prefs::quick_guide_dismissed(&self.settings)
+                && self.library_empty == Some(true)
+                && self.offline_ids.is_empty())
     }
 
     pub(crate) fn apply_settings(&mut self) {
@@ -780,6 +794,8 @@ impl Shell {
                 self.onboarding.sync_profile_from_settings(&s);
                 self.apply_settings();
                 self.refresh_greeting();
+                self.settings_loaded = true;
+                self.maybe_auto_launch_onboarding();
                 // if a controlling phone toggled video or cover quality remotely, start or refresh the stream right away
                 let now_yt = settings_prefs::yt_video_enabled(&self.settings);
                 let now_canvas = settings_prefs::animated_covers_enabled(&self.settings);
@@ -914,7 +930,9 @@ impl Shell {
                         }
                     }
                     self.home.set_library(snapshot.clone());
+                    self.library_empty = Some(snapshot.liked_songs.is_empty() && snapshot.playlists.is_empty() && snapshot.recent_songs.is_empty());
                     self.library.accept(snapshot);
+                    self.maybe_auto_launch_onboarding();
                 }
                 LibraryReply::CoverError(message) => self.toast(message),
             }
@@ -1690,6 +1708,18 @@ impl Shell {
         if ui.clicked(id("corner-toggle")) {
             self.sidebar_open = !self.sidebar_open;
         }
+        if ui.clicked(id("rail-guide")) {
+            let showing_here = self.tab == Tab::Home && self.route.is_none() && self.artist.is_none() && !self.settings_ui.open && self.quick_guide_forced;
+            if showing_here {
+                self.quick_guide_forced = false;
+            } else {
+                self.settings_ui.close(&self.backend);
+                self.tab = Tab::Home;
+                self.close_route();
+                self.close_artist();
+                self.quick_guide_forced = true;
+            }
+        }
         if ui.clicked(id("rail-settings")) {
             self.open_settings(None, None);
         }
@@ -1698,6 +1728,27 @@ impl Shell {
         }
         if ui.clicked(id("pill-like")) {
             self.toggle_like();
+        }
+        if ui.clicked(id("pill-download")) && self.steer.is_none() {
+            if let Some(song) = self.current.clone() {
+                match song.source.as_deref() {
+                    Some("local") => self.toast("This song is already on this computer.".into()),
+                    Some(s) if s.starts_with("link:") => {
+                        self.backend.save_from_device(song);
+                        self.toast("Copying from the phone...".into());
+                    }
+                    _ if self.offline_active.contains_key(&song.id) => {
+                        self.backend.cancel_download(song.id);
+                    }
+                    _ if self.offline_ids.contains(&song.id) && !self.offline_broken.contains(&song.id) => {
+                        self.toast("Already downloaded for offline playback.".into());
+                    }
+                    _ => {
+                        let hq = settings_prefs::high_quality_stream(&self.settings);
+                        self.backend.download_song(song, hq);
+                    }
+                }
+            }
         }
         if ui.clicked(id("pill-expand")) && self.current.is_some() {
             self.full_open = true;
@@ -1759,6 +1810,37 @@ impl Shell {
                 self.play_list(songs, 0);
                 self.set_shuffle(true);
             }
+        }
+        if ui.clicked(id("home-guide-dismiss")) {
+            self.quick_guide_forced = false;
+            settings_prefs::set_pref(&mut self.settings, &["guide", "dismissed"], serde_json::json!(true));
+            self.backend.update_settings(self.settings.clone());
+        }
+        if ui.clicked(id("home-guide-search")) {
+            self.tab = Tab::Search;
+            self.focus_search = true;
+            self.close_route();
+            self.close_artist();
+        }
+        if ui.clicked(id("home-guide-lyrics")) {
+            if self.current.is_some() {
+                self.pane = Some(PaneTab::Lyrics);
+            } else {
+                self.tab = Tab::Search;
+                self.focus_search = true;
+                self.close_route();
+                self.close_artist();
+                self.toast("Play any song first, then click Lyrics on the bottom bar.".into());
+            }
+        }
+        if ui.clicked(id("home-guide-spotify")) {
+            self.open_settings(Some("integrations"), Some("spotify"));
+        }
+        if ui.clicked(id("home-guide-offline")) {
+            self.tab = Tab::Library;
+            self.close_route();
+            self.close_artist();
+            let _ = self.library.handle(LibraryAction::Filter(3), &self.backend);
         }
     }
 
@@ -1972,8 +2054,9 @@ impl Shell {
                 let cover = self.current.as_ref().map(|s| s.thumbnail.as_str()).or_else(|| self.home.first_cover());
                 self.home.backdrop(scene, main, cover.and_then(|url| self.images.theme(url)));
                 let playing = self.playing();
+                let show_guide = self.show_quick_guide();
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let view = self.home.view(ui, &mut covers, &frame, main.h, self.current.as_ref(), playing, time);
+                let view = self.home.view(ui, &mut covers, &frame, main.h, self.current.as_ref(), playing, time, show_guide);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
                 self.follow(picks, ui, clicked_rect);
@@ -1987,6 +2070,7 @@ impl Shell {
                     LibraryAction::Play(songs, i) => self.play_list(songs, i),
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
+                    LibraryAction::OpenSpotifySync => self.open_settings(Some("integrations"), Some("spotify")),
                     LibraryAction::DownloadAllLibrary => {
                         self.backend.download_all_library(settings_prefs::high_quality_stream(&self.settings));
                     }

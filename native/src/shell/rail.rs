@@ -90,6 +90,21 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         shell.open(opened, None);
     }
 
+    let guide = id("rail-guide");
+    let guide_lit = hover(ui, guide);
+    let guide_press = bounce(ui, guide, 1.0, 0.95);
+    let guide_on = shell.tab == Tab::Home && shell.route.is_none() && shell.artist.is_none() && !shell.settings_ui.open && shell.show_quick_guide();
+    let guide_btn = footer_row(
+        guide,
+        expanded,
+        label_alpha,
+        if guide_on { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(guide_lit) },
+        guide_press,
+        icon("info", 16.0, if guide_on { TEXT } else { TEXT_SECONDARY.lerp(TEXT, guide_lit) }),
+        "Guide",
+        if guide_on { TEXT } else { TEXT_SECONDARY.lerp(TEXT, guide_lit) },
+    );
+
     let gear = id("rail-settings");
     let gear_lit = hover(ui, gear);
     let gear_press = bounce(ui, gear, 1.0, 0.95);
@@ -135,7 +150,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .child(avatar)
         .child_if(expanded, || text_raw(profile_label, font(13.0, TEXT_SECONDARY.lerp(TEXT, profile_lit)).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha));
 
-    let footer = col().w_full().gap(4.0).child(gear_btn).child(profile_btn);
+    let footer = col().w_full().gap(4.0).child(guide_btn).child(gear_btn).child(profile_btn);
 
     let rail = col()
         .w_full()
