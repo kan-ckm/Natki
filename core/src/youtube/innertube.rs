@@ -1223,10 +1223,28 @@ impl InnerTube {
             return Ok(info);
         }
 
-        Err(reasons
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "Couldn't play this song.".to_string()))
+        Err(if reasons.is_empty() {
+            "Couldn't play this song.".to_string()
+        } else {
+            reasons.join(" | ")
+        })
+    }
+
+    // caches a working fallback stream under the original video id to skip repeated lookups this session
+    pub async fn cache_stream_alias(&self, video_id: &str, info: StreamInfo) {
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let mut cache = self.stream_cache.write().await;
+        cache.retain(|_, v| v.expires_at_unix > now_unix);
+        while cache.len() >= 48 {
+            let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.expires_at_unix).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            cache.remove(&oldest);
+        }
+        cache.insert(video_id.to_string(), info);
     }
 
     pub async fn cached_stream(&self, video_id: &str) -> Option<StreamInfo> {

@@ -846,7 +846,7 @@ impl Backend {
                                     }
                                     let result = match result {
                                         Some(r) => r,
-                                        None => start_stream(&innertube, &song_id, high_quality).await,
+                                        None => start_stream(&innertube, &song, high_quality).await,
                                     };
                                     Some(Reply::Stream { song_id, result })
                                 }
@@ -3233,17 +3233,9 @@ async fn download_song_to_disk(
         total_bytes: None,
     }));
     wake();
-    let asked = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&song_id, high_quality)).await;
-    let mut info = match asked {
-        Ok(Ok(info)) => info,
-        Ok(Err(reason)) => {
-            crate::diag::log(&format!("offline stream rejected for {song_id}: {reason}"));
-            return Err(classify_stream_error(&reason));
-        }
-        Err(_) => {
-            crate::diag::log(&format!("offline stream timeout for {song_id}"));
-            return Err("YouTube took too long to answer. Try again in a moment.".into());
-        }
+    let (effective_id, mut info) = match resolve_youtube_stream(&innertube, &song, high_quality, "offline stream rejected").await {
+        Ok(res) => res,
+        Err(msg) => return Err(msg),
     };
     if info.codec != "AAC" && info.codec != "Opus" {
         return Err("This song comes in a format that can't be downloaded yet.".into());
@@ -3304,8 +3296,11 @@ async fn download_song_to_disk(
         let Some(mut response) = fetched else {
             if refreshes < MAX_REFRESHES && info.expires_at_unix > 0 {
                 refreshes += 1;
-                innertube.invalidate_stream(&song_id).await;
-                if let Ok(Ok(fresh)) = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&song_id, high_quality)).await {
+                innertube.invalidate_stream(&effective_id).await;
+                if effective_id != song_id {
+                    innertube.invalidate_stream(&song_id).await;
+                }
+                if let Ok(Ok(fresh)) = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&effective_id, high_quality)).await {
                     if fresh.codec == info.codec {
                         info = fresh;
                         continue;
@@ -3702,25 +3697,201 @@ fn classify_stream_error(reason: &str) -> String {
     if lower.contains("network error") || lower.contains("dns") || lower.contains("timed out") {
         return "Couldn't reach YouTube. Check your connection and try again.".into();
     }
+    if lower.contains("not available") || lower.contains("unplayable") {
+        return "YouTube restricted direct playback for this video, and no matching audio track was found.".into();
+    }
     "YouTube wouldn't hand over this song. Try again in a moment.".into()
 }
 
-// asks youtube where the song lives and starts downloading it, answering as soon as the first bytes can
-async fn start_stream(innertube: &Arc<InnerTube>, song_id: &str, high_quality: bool) -> Result<Playable, String> {
-    // youtube's player answer sometimes never comes, and past this saying so beats a song that silently never starts
-    let asked = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(song_id, high_quality)).await;
-    let info = match asked {
-        Ok(Ok(info)) => info,
+fn is_unavailable_for_fallback(reason: &str) -> bool {
+    let lower = reason.to_lowercase();
+    if lower.contains("network error")
+        || lower.contains("dns")
+        || lower.contains("timed out")
+        || lower.contains("not a bot")
+        || lower.contains("login_required")
+        || lower.contains("sign in")
+        || lower.contains("age")
+    {
+        return false;
+    }
+    lower.contains("not available")
+        || lower.contains("unplayable")
+        || lower.contains("no playable stream")
+        || lower.contains("only serves the start")
+}
+
+fn strip_decorative_brackets(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut depth_paren = 0usize;
+    let mut depth_bracket = 0usize;
+    for ch in title.chars() {
+        match ch {
+            '(' => depth_paren += 1,
+            ')' => depth_paren = depth_paren.saturating_sub(1),
+            '[' => depth_bracket += 1,
+            ']' => depth_bracket = depth_bracket.saturating_sub(1),
+            _ if depth_paren == 0 && depth_bracket == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        title.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn pick_fallback_candidates(original: &SongItem, items: &[YTItem]) -> Vec<String> {
+    use mochy_core::youtube::search::fold_phrase;
+
+    const VARIANT_WORDS: &[&str] = &[
+        "remix",
+        "sped up",
+        "slowed",
+        "reverb",
+        "nightcore",
+        "karaoke",
+        "instrumental",
+        "8d",
+        "cover",
+        "live",
+    ];
+
+    let orig_title = fold_phrase(&strip_decorative_brackets(&original.title));
+    if orig_title.is_empty() {
+        return Vec::new();
+    }
+    let orig_title_full = fold_phrase(&original.title);
+    let orig_artists: Vec<String> = original
+        .artists
+        .iter()
+        .map(|a| fold_phrase(&a.name))
+        .filter(|a| !a.is_empty())
+        .collect();
+
+    let mut scored: Vec<(i32, String)> = Vec::new();
+    for item in items {
+        let YTItem::Song(cand) = item else { continue };
+        if cand.id.is_empty() || cand.id == original.id {
+            continue;
+        }
+        let cand_title_raw = fold_phrase(&cand.title);
+        let cand_title = fold_phrase(&strip_decorative_brackets(&cand.title));
+        if cand_title.is_empty() {
+            continue;
+        }
+        // reject altered versions unless the original title already asked for them
+        if VARIANT_WORDS.iter().any(|w| cand_title_raw.contains(w) && !orig_title_full.contains(w)) {
+            continue;
+        }
+
+        let mut score = if cand_title == orig_title {
+            120
+        } else if cand_title.contains(&orig_title) || orig_title.contains(&cand_title) {
+            let short = cand_title.len().min(orig_title.len());
+            let long = cand_title.len().max(orig_title.len()).max(1);
+            if short * 100 / long < 60 {
+                continue;
+            }
+            60
+        } else {
+            continue;
+        };
+
+        if !orig_artists.is_empty() {
+            let cand_artists: Vec<String> = cand
+                .artists
+                .iter()
+                .map(|a| fold_phrase(&a.name))
+                .filter(|a| !a.is_empty())
+                .collect();
+            let artist_match = orig_artists.iter().any(|oa| {
+                cand_artists.iter().any(|ca| ca == oa || ca.contains(oa.as_str()) || oa.contains(ca.as_str()))
+                    || cand_title_raw.contains(oa.as_str())
+            });
+            if !artist_match {
+                continue;
+            }
+            score += 90;
+        }
+
+        if let (Some(a), Some(b)) = (original.duration.filter(|&d| d > 0), cand.duration.filter(|&d| d > 0)) {
+            let diff = (a - b).abs();
+            if diff <= 5 {
+                score += 60;
+            } else if diff <= 15 {
+                score += 30;
+            } else if diff > 25 {
+                continue;
+            }
+        }
+
+        if !cand.is_video() {
+            score += 40;
+        }
+        scored.push((score, cand.id.clone()));
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = Vec::new();
+    for (_, id) in scored {
+        if !out.contains(&id) {
+            out.push(id);
+            if out.len() >= 2 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+async fn resolve_youtube_stream(
+    innertube: &Arc<InnerTube>,
+    song: &SongItem,
+    high_quality: bool,
+    log_prefix: &str,
+) -> Result<(String, StreamInfo), String> {
+    let asked = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&song.id, high_quality)).await;
+    let reason = match asked {
+        Ok(Ok(info)) => return Ok((song.id.clone(), info)),
         Ok(Err(reason)) => {
-            // youtube's own words go to the log, since the popup only says it in plain terms
-            crate::diag::log(&format!("no link for {song_id}: {reason}"));
-            return Err(classify_stream_error(&reason));
+            crate::diag::log(&format!("{log_prefix} for {}: {reason}", song.id));
+            reason
         }
         Err(_) => {
-            crate::diag::log(&format!("no link for {song_id}: youtube didn't answer within {} seconds", STREAM_TIMEOUT.as_secs()));
+            crate::diag::log(&format!("{log_prefix} for {}: youtube didn't answer within {} seconds", song.id, STREAM_TIMEOUT.as_secs()));
             return Err("YouTube took too long to answer. Check your connection and try again.".into());
         }
     };
+
+    if is_unavailable_for_fallback(&reason) && !song.title.trim().is_empty() {
+        let base_title = strip_decorative_brackets(&song.title);
+        let artist = song.artist_names();
+        let query = if artist.is_empty() {
+            base_title
+        } else {
+            format!("{base_title} {artist}")
+        };
+        if let Ok(Ok(found)) = tokio::time::timeout(Duration::from_secs(10), innertube.search(&query, "songs")).await {
+            for cand_id in pick_fallback_candidates(song, &found.items) {
+                if let Ok(Ok(info)) = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&cand_id, high_quality)).await {
+                    innertube.cache_stream_alias(&song.id, info.clone()).await;
+                    crate::diag::log(&format!("stream fallback for {} ({}) -> {}", song.id, song.title, cand_id));
+                    return Ok((cand_id, info));
+                }
+            }
+        }
+    }
+
+    Err(classify_stream_error(&reason))
+}
+
+// asks youtube where the song lives and starts downloading it, answering as soon as the first bytes can
+async fn start_stream(innertube: &Arc<InnerTube>, song: &SongItem, high_quality: bool) -> Result<Playable, String> {
+    // youtube's player answer sometimes never comes, and past this saying so beats a song that silently never starts
+    let (effective_id, info) = resolve_youtube_stream(innertube, song, high_quality, "no link").await?;
     if info.codec != "AAC" && info.codec != "Opus" {
         return Err("This song comes in a format the app can't play yet.".into());
     }
@@ -3734,10 +3905,10 @@ async fn start_stream(innertube: &Arc<InnerTube>, song_id: &str, high_quality: b
         bitrate: info.bitrate,
         loudness_db: info.loudness_db,
         file_size: info.content_length,
-        media_id: song_id.to_string(),
+        media_id: effective_id.clone(),
         device: None,
     };
-    tokio::spawn(download(innertube.clone(), song_id.to_string(), high_quality, info, buffer.clone()));
+    tokio::spawn(download(innertube.clone(), effective_id, high_quality, info, buffer.clone()));
     Ok(Playable { buffer, duration, loudness_db, meta })
 }
 
@@ -4100,6 +4271,47 @@ mod tests {
             classify_stream_error("VISIONOS: only serves the start of the song"),
             "YouTube wouldn't hand over this song. Try again in a moment."
         );
+        assert_eq!(
+            classify_stream_error("VISIONOS: This video is not available | IOS: only serves the start of the song"),
+            "YouTube restricted direct playback for this video, and no matching audio track was found."
+        );
+    }
+
+    #[test]
+    fn fallback_trigger_skips_network_and_auth_errors() {
+        assert!(is_unavailable_for_fallback("VISIONOS: This video is not available | IOS: only serves the start of the song"));
+        assert!(is_unavailable_for_fallback("VISIONOS: UNPLAYABLE"));
+        assert!(is_unavailable_for_fallback("VISIONOS: no playable stream found"));
+        assert!(!is_unavailable_for_fallback("VISIONOS: Network error: dns error"));
+        assert!(!is_unavailable_for_fallback("VISIONOS: timed out"));
+        assert!(!is_unavailable_for_fallback("VISIONOS: Sign in to confirm you're not a bot"));
+        assert!(!is_unavailable_for_fallback("VISIONOS: LOGIN_REQUIRED"));
+        assert!(!is_unavailable_for_fallback("IOS: This video may be inappropriate for some users (age)"));
+    }
+
+    #[test]
+    fn pick_fallback_candidates_matches_audio_companion_and_rejects_mismatches() {
+        use mochy_core::youtube::models::ArtistRef;
+        let song = |id: &str, title: &str, artist: &str, duration: i64, video_type: &str| SongItem {
+            id: id.into(),
+            title: title.into(),
+            artists: vec![ArtistRef { name: artist.into(), id: None }],
+            album: None,
+            duration: Some(duration),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: Some(video_type.into()),
+            source: None,
+        };
+        let original = song("vOreqez4v9Y", "Forget", "Pogo", 168, "MUSIC_VIDEO_TYPE_OMV");
+        let items = vec![
+            YTItem::Song(song("vOreqez4v9Y", "Forget", "Pogo", 168, "MUSIC_VIDEO_TYPE_OMV")),
+            YTItem::Song(song("CSnF5xMwXwU", "forget卡点舞", "Other", 102, "MUSIC_VIDEO_TYPE_UGC")),
+            YTItem::Song(song("fTlgFj5Oc-8", "Forget (Slowed + Reverb)", "Pogo", 166, "MUSIC_VIDEO_TYPE_UGC")),
+            YTItem::Song(song("long1", "Forget", "Pogo", 207, "MUSIC_VIDEO_TYPE_ATV")),
+            YTItem::Song(song("6Ye21MruxfI", "Forget", "Pogo", 165, "MUSIC_VIDEO_TYPE_ATV")),
+        ];
+        assert_eq!(pick_fallback_candidates(&original, &items), vec!["6Ye21MruxfI".to_string()]);
     }
 
     #[test]
