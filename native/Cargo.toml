@@ -1,6 +1,6 @@
 [package]
 name = "natki-native"
-version = "2.0.3"
+version = "2.0.4"
 description = "Natki Music, drawn natively on the gpu instead of in a webview"
 authors = ["Natki"]
 edition = "2021"
