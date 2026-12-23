@@ -1115,16 +1115,9 @@ pub async fn kugou_lyrics(http: &LyricsHTTP, query: &LyricsQuery) -> Option<Stri
         )
         .await
     {
-        for song in songs.get("data").get("info").array() {
-            let Some(hash) = song.get("hash").string() else {
-                continue;
-            };
-            if query.duration > 0
-                && (song.get("duration").int().unwrap_or(0) - query.duration).abs() > 8
-            {
-                continue;
-            }
-            if let Some((id, key)) = kugou_search_lyrics(http, &[("hash", Some(&hash))]).await {
+        let candidates = kugou_song_candidates(&songs);
+        if let Some(hash) = best_match(&candidates, &title, &query.artist, query.duration) {
+            if let Some((id, key)) = kugou_search_lyrics_by_hash(http, &hash).await {
                 if let Some(lrc) = kugou_download(http, &id, &key).await {
                     return Some(lrc);
                 }
@@ -1137,29 +1130,108 @@ pub async fn kugou_lyrics(http: &LyricsHTTP, query: &LyricsQuery) -> Option<Stri
     } else {
         None
     };
-    let (id, key) = kugou_search_lyrics(
-        http,
-        &[
-            ("keyword", Some(&keyword)),
-            ("duration", dur_ms.as_deref()),
-        ],
-    )
-    .await?;
+    let json = http
+        .get_json(
+            "https://lyrics.kugou.com/search",
+            &[
+                ("ver", Some("1")),
+                ("man", Some("yes")),
+                ("client", Some("pc")),
+                ("keyword", Some(&keyword)),
+                ("duration", dur_ms.as_deref()),
+            ],
+            &[],
+            10,
+        )
+        .await
+        .ok()?;
+    let candidates = kugou_lyric_candidates(&json);
+    let (id, key) = best_match(&candidates, &title, &query.artist, query.duration)?;
     kugou_download(http, &id, &key).await
 }
 
-async fn kugou_search_lyrics(
+fn split_kugou_artists(raw: &str) -> Vec<String> {
+    raw.split(['、', '/', ','])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn kugou_song_candidates(songs: &Json) -> Vec<TrackCandidate<String>> {
+    songs
+        .get("data")
+        .get("info")
+        .array()
+        .into_iter()
+        .filter_map(|song| {
+            let hash = song.get("hash").string()?;
+            let mut titles = Vec::new();
+            for k in ["songname", "songname_original"] {
+                if let Some(t) = song.get(k).string().filter(|s| !s.trim().is_empty()) {
+                    if !titles.contains(&t) {
+                        titles.push(t);
+                    }
+                }
+            }
+            let artists = song
+                .get("singername")
+                .string()
+                .map(|s| split_kugou_artists(&s))
+                .unwrap_or_default();
+            Some(TrackCandidate {
+                titles,
+                artists,
+                duration_sec: song.get("duration").int().unwrap_or(0),
+                r#ref: hash,
+            })
+        })
+        .collect()
+}
+
+fn kugou_lyric_candidates(json: &Json) -> Vec<TrackCandidate<(String, String)>> {
+    json.get("candidates")
+        .array()
+        .into_iter()
+        .filter_map(|cand| {
+            let id = cand
+                .get("id")
+                .string()
+                .or_else(|| cand.get("id").int().map(|v| v.to_string()))?;
+            let key = cand.get("accesskey").string()?;
+            let title = cand.get("song").string().unwrap_or_default();
+            let artists = cand
+                .get("singer")
+                .string()
+                .map(|s| split_kugou_artists(&s))
+                .unwrap_or_default();
+            let duration_sec = cand.get("duration").int().unwrap_or(0) / 1000;
+            Some(TrackCandidate {
+                titles: vec![title],
+                artists,
+                duration_sec,
+                r#ref: (id, key),
+            })
+        })
+        .collect()
+}
+
+async fn kugou_search_lyrics_by_hash(
     http: &LyricsHTTP,
-    extra: &[(&str, Option<&str>)],
+    hash: &str,
 ) -> Option<(String, String)> {
-    let mut params = vec![
-        ("ver", Some("1")),
-        ("man", Some("yes")),
-        ("client", Some("pc")),
-    ];
-    params.extend_from_slice(extra);
     let json = http
-        .get_json("https://lyrics.kugou.com/search", &params, &[], 10)
+        .get_json(
+            "https://lyrics.kugou.com/search",
+            &[
+                ("ver", Some("1")),
+                ("man", Some("yes")),
+                ("client", Some("pc")),
+                ("hash", Some(hash)),
+            ],
+            &[],
+            10,
+        )
         .await
         .ok()?;
     let cand = json.get("candidates").array().into_iter().next()?;
@@ -1198,5 +1270,39 @@ async fn kugou_download(http: &LyricsHTTP, id: &str, key: &str) -> Option<String
         Some(TimedLine::to_lrc(&lines))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kugou_song_match_picks_right_title_and_artist_over_first_duration_match() {
+        let songs = Json::from_str(&json!({
+            "data": {
+                "info": [
+                    { "hash": "wrong", "songname": "Completely Different", "singername": "Other", "duration": 210 },
+                    { "hash": "cover", "songname": "愛你", "singername": "Random Cover", "duration": 209 },
+                    { "hash": "right", "songname": "愛你", "singername": "陳芳語、Kimberley Chen", "duration": 209 }
+                ]
+            }
+        }).to_string()).unwrap();
+        let cands = kugou_song_candidates(&songs);
+        assert_eq!(best_match(&cands, "愛你", "Kimberley Chen", 209).as_deref(), Some("right"));
+        assert_eq!(best_match(&cands, "No Such Track", "Nobody", 209), None);
+    }
+
+    #[test]
+    fn kugou_lyric_fallback_uses_best_match_instead_of_first_candidate() {
+        let resp = Json::from_str(&json!({
+            "candidates": [
+                { "id": "1", "accesskey": "k1", "song": "Wrong Song", "singer": "Nobody", "duration": 209000 },
+                { "id": "2", "accesskey": "k2", "song": "愛你", "singer": "陳芳語", "duration": 209500 }
+            ]
+        }).to_string()).unwrap();
+        let cands = kugou_lyric_candidates(&resp);
+        assert_eq!(best_match(&cands, "愛你", "陳芳語", 209), Some(("2".into(), "k2".into())));
+        assert_eq!(best_match(&cands, "Unrelated", "Nobody", 209), None);
     }
 }
