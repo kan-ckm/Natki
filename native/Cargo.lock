@@ -2864,7 +2864,7 @@ dependencies = [
 
 [[package]]
 name = "natki-core"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "natki-native"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "arboard",
  "block2 0.6.2",
