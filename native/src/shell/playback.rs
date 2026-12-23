@@ -574,6 +574,30 @@ impl Shell {
         self.steered().map_or_else(|| self.player.position(), super::steer::position)
     }
 
+    // position shown by the seek bars and timestamps, following an active drag before committing
+    pub(crate) fn shown_position(&self) -> f64 {
+        self.seek_drag.as_ref().map_or_else(|| self.position(), |drag| drag.at)
+    }
+
+    // handles click and drag scrubbing on both seek bars, previewing locally and committing once on release
+    pub(crate) fn handle_seek_drag(&mut self, ui: &mut crate::ui::Ui) {
+        let song_id = self.current.as_ref().map(|s| s.id.as_str());
+        let duration = self.duration();
+        let seek_ids = [crate::ui::id("fp-seek"), crate::ui::id("pill-seek")];
+        let pos_at = |seek_id| -> Option<f64> {
+            let (r, (x, _)) = (ui.rect(seek_id)?, ui.input.pointer?);
+            Some(((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64 * duration)
+        };
+        let active = seek_ids.into_iter().find(|&sid| ui.dragging(sid)).map(|sid| (sid, pos_at(sid)));
+        let clicked = seek_ids.into_iter().find(|&sid| ui.clicked(sid)).and_then(pos_at);
+        let release_pos = self.seek_drag.as_ref().and_then(|d| pos_at(d.id));
+        let fallback_pos = self.position();
+        let commit = advance_seek_drag(&mut self.seek_drag, song_id, duration, fallback_pos, active, release_pos, clicked);
+        if let Some(target) = commit {
+            self.seek(target);
+        }
+    }
+
     pub(crate) fn duration(&self) -> f64 {
         if self.restored_at().is_some() {
             return self.current.as_ref().and_then(|s| s.duration).map_or(0.0, |d| d as f64);
@@ -994,6 +1018,41 @@ impl Shell {
     }
 }
 
+pub(super) struct SeekDrag {
+    pub(super) id: crate::ui::Id,
+    pub(super) at: f64,
+    song_id: Option<String>,
+}
+
+// pure state machine for seek-bar drag scrubbing: previews while held, commits once on release, cancels if the track changed
+fn advance_seek_drag(
+    state: &mut Option<SeekDrag>,
+    song_id: Option<&str>,
+    duration: f64,
+    fallback_pos: f64,
+    active: Option<(crate::ui::Id, Option<f64>)>,
+    release_pos: Option<f64>,
+    clicked_pos: Option<f64>,
+) -> Option<f64> {
+    if duration <= 0.0 {
+        *state = None;
+        return None;
+    }
+    if let Some((sid, maybe_at)) = active {
+        let prev = state.as_ref().filter(|d| d.id == sid && d.song_id.as_deref() == song_id).map(|d| d.at);
+        let at = maybe_at.or(prev).unwrap_or(fallback_pos).clamp(0.0, duration);
+        *state = Some(SeekDrag { id: sid, at, song_id: song_id.map(str::to_owned) });
+        return None;
+    }
+    if let Some(drag) = state.take() {
+        if drag.song_id.as_deref() == song_id {
+            return Some(release_pos.unwrap_or(drag.at).clamp(0.0, duration));
+        }
+        return None;
+    }
+    clicked_pos.map(|at| at.clamp(0.0, duration))
+}
+
 fn is_output_error(message: &str) -> bool {
     message.contains("sound output") || message.contains("Couldn't set up playback")
 }
@@ -1001,6 +1060,50 @@ fn is_output_error(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seek_drag_previews_and_commits_once_on_release() {
+        let sid = crate::ui::id("pill-seek");
+        let mut drag = None;
+
+        // press & drag across the bar previews without seeking yet
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-1"), 200.0, 10.0, Some((sid, Some(45.0))), None, None), None);
+        assert_eq!(drag.as_ref().map(|d| d.at), Some(45.0));
+
+        // dragging outside vertically keeps the bar active with the latest clamped X position
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-1"), 200.0, 10.0, Some((sid, Some(260.0))), None, None), None);
+        assert_eq!(drag.as_ref().map(|d| d.at), Some(200.0));
+
+        // pointer missing transiently keeps the previous preview rather than snapping back
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-1"), 200.0, 10.0, Some((sid, None)), None, None), None);
+        assert_eq!(drag.as_ref().map(|d| d.at), Some(200.0));
+
+        // release commits once at the latest position (even if pointer left the bar)
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-1"), 200.0, 10.0, None, Some(132.5), None), Some(132.5));
+        assert!(drag.is_none());
+
+        // a second tick after release must not commit again
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-1"), 200.0, 10.0, None, None, None), None);
+    }
+
+    #[test]
+    fn seek_drag_handles_single_frame_click_and_song_change() {
+        let sid = crate::ui::id("fp-seek");
+        let mut drag = None;
+
+        // single-frame tap (pressed + released before dragging tick) still seeks
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-1"), 120.0, 0.0, None, None, Some(60.0)), Some(60.0));
+
+        // changing songs mid-drag cancels the stale seek cleanly
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-1"), 120.0, 0.0, Some((sid, Some(90.0))), None, None), None);
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-2"), 180.0, 0.0, None, Some(90.0), None), None);
+        assert!(drag.is_none());
+
+        // zero duration clears any active drag without seeking
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-2"), 180.0, 0.0, Some((sid, Some(30.0))), None, None), None);
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-2"), 0.0, 0.0, None, Some(30.0), None), None);
+        assert!(drag.is_none());
+    }
 
     #[test]
     fn repeat_mode_cycles_icons_and_wire_mappings() {

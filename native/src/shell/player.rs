@@ -7,7 +7,7 @@ use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SURFACE_HOVER, TEXT};
 use crate::transport::{play_glyph, skip_glyph};
-use crate::ui::{col, div, icon, id, row, sub, text, Curve, El, Id, Ui};
+use crate::ui::{col, div, icon, id, paint, row, sub, text, Curve, El, Id, Painter, Ui};
 use crate::video::VideoEdgeColors;
 use crate::widgets::{bounce, hover};
 use std::f32::consts::PI;
@@ -535,7 +535,7 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
     };
     let pad_x = (cw * 0.11).clamp(36.0, 96.0);
     let title_size = (cw * 0.042).clamp(22.0, 34.0);
-    let (position, duration) = (shell.position(), shell.duration());
+    let (position, duration) = (shell.shown_position(), shell.duration());
     let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
 
     let line = seek_line(ui, progress);
@@ -579,19 +579,35 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
         .child(transport)
 }
 
-// the seek line, thicker under the pointer and clicked anywhere along it to jump there
+// shared seek bar track with hover/drag thickening and a circular thumb knob that is never clipped
+pub(super) fn seek_track<'a>(seek: Id, height: f32, base_thick: f32, bump_thick: f32, progress: f32, lit: f32, track_alpha: f32, fill_alpha: f32) -> El<'a> {
+    let frac = progress.clamp(0.0, 1.0);
+    let thick = base_thick + bump_thick * lit;
+    let bar = paint(move |p: &mut Painter<'_>, r: Rect| {
+        let y = r.y + (r.h - thick) * 0.5;
+        let rad = thick * 0.5;
+        p.scene.fill(Rect::new(r.x, y, r.w, thick), rad, Color::WHITE.with_alpha(track_alpha));
+        if frac > 0.001 {
+            let fw = (r.w * frac).max(thick).min(r.w);
+            p.scene.fill(Rect::new(r.x, y, fw, thick), rad, Color::WHITE.with_alpha(fill_alpha));
+        }
+        if lit > 0.02 {
+            let thumb_r = 5.5 * lit;
+            let cx = (r.x + r.w * frac).clamp(r.x + thumb_r, r.right() - thumb_r);
+            let cy = r.y + r.h * 0.5;
+            p.scene.fill(Rect::new(cx - thumb_r, cy - thumb_r, thumb_r * 2.0, thumb_r * 2.0), thumb_r, Color::WHITE);
+        }
+    })
+    .w_full()
+    .h_full();
+    div().id(seek).h(height).w_full().child(bar)
+}
+
+// the seek line, thicker under the pointer or while dragging, clicked or scrubbed anywhere along it
 pub(super) fn seek_line<'a>(ui: &mut Ui, progress: f32) -> El<'a> {
     let seek = id("fp-seek");
-    let thick = 4.0 + 2.0 * hover(ui, seek);
-    div().id(seek).h(16.0).w_full().child(
-        div()
-            .absolute(None, Some(0.0), Some(6.0), Some(0.0))
-            .h(thick)
-            .radius(thick * 0.5)
-            .bg(Color::WHITE.with_alpha(0.28))
-            .clip()
-            .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(progress.clamp(0.0, 1.0)).bg(Color::WHITE)),
-    )
+    let lit = hover(ui, seek).max(if ui.dragging(seek) { 1.0 } else { 0.0 });
+    seek_track(seek, 16.0, 4.0, 2.0, progress, lit, 0.28, 1.0)
 }
 
 // how far in the song is and how long it runs, at either end of the seek line

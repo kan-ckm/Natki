@@ -210,6 +210,8 @@ pub struct Shell {
     pub(crate) fp_controls_at: f32,
     // the full player's volume speaker and whether it's open into a slider
     volume: volume::VolumeUi,
+    // active seek bar drag, previewed locally and committed once on release
+    seek_drag: Option<playback::SeekDrag>,
     // decoded covers waiting to upload to the gpu, dripped a few per frame so bursts never hitch
     pending_images: VecDeque<(String, Option<Pixels>)>,
     // shared settings, storage stats and mochy link state
@@ -407,6 +409,7 @@ impl Shell {
             fp_last_pointer: None,
             fp_controls_at: 0.0,
             volume: volume::VolumeUi::default(),
+            seek_drag: None,
             pending_images: VecDeque::new(),
             settings: AppSettings::default(),
             storage: StorageStats::default(),
@@ -1717,12 +1720,7 @@ impl Shell {
         if ui.clicked(id("fp-repeat")) {
             self.toggle_repeat();
         }
-        if ui.clicked(id("fp-seek")) {
-            if let (Some(r), Some((x, _))) = (ui.rect(id("fp-seek")), ui.input.pointer) {
-                let at = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64;
-                self.seek(at * self.duration());
-            }
-        }
+        self.handle_seek_drag(ui);
         if ui.clicked(id("fp-queue")) {
             self.queue_open = !self.queue_open;
         }
@@ -1798,13 +1796,6 @@ impl Shell {
         }
         if ui.clicked(id("pill-next")) {
             self.next();
-        }
-        // the progress line along the pill's foot, a click there jumps to that point in the song
-        if ui.clicked(id("pill-seek")) {
-            if let (Some(r), Some((x, _))) = (ui.rect(id("pill-seek")), ui.input.pointer) {
-                let at = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64;
-                self.seek(at * self.duration());
-            }
         }
         if let Some(i) = (0..self.queue.len()).find(|i| ui.clicked(id_at("queue-row", *i))) {
             self.play_queued(i);

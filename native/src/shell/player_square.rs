@@ -85,7 +85,7 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
         }
         None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string()),
     };
-    let (position, duration) = (shell.position(), shell.duration());
+    let (position, duration) = (shell.shown_position(), shell.duration());
     let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     let info_id = id("fp-song-info");
     let lit = if shell.current.is_some() { hover(ui, info_id) } else { 0.0 };
