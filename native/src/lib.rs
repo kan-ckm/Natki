@@ -191,6 +191,19 @@ pub fn run() {
         }
         return;
     }
+    if args.iter().any(|a| a == "--migrate-legacy") {
+        match natki_core::profiles::migrate_legacy_default() {
+            Ok(Some((old, new))) => {
+                println!("Migrated legacy Mochy data from {} to {}", old.display(), new.display());
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("Legacy migration failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let gpu_prefs = gfx::GpuPrefs::from_args(&args);
     if args.iter().any(|a| a == "--audio-check") {
         if let Err(e) = audio_check(&gpu_prefs) {

@@ -220,7 +220,7 @@ remove_legacy_mochy() {
   fi
 
   echo "  Preserved user data (never deleted):"
-  [ -d "$HOME/.local/share/Mochy" ] && echo "    - $HOME/.local/share/Mochy (auto-migrated to Natki on first launch)"
+  [ -d "$HOME/.local/share/Mochy" ] && echo "    - $HOME/.local/share/Mochy (migrated into ~/.local/share/Natki during install)"
   [ -d "$HOME/Music/Mochy" ] && echo "    - $HOME/Music/Mochy (downloads remain readable by Natki)"
   true
 }
@@ -345,6 +345,18 @@ EOF
   esac
 }
 
+migrate_legacy_data() {
+  local bin="${PREFIX}/bin/natki"
+  if [ -d "$HOME/.local/share/Mochy" ]; then
+    echo "==> Migrating legacy Mochy data into ~/.local/share/Natki..."
+    if [ "$DRY_RUN" = true ]; then
+      echo "  [dry-run] $bin --migrate-legacy"
+    elif [ -x "$bin" ]; then
+      "$bin" --migrate-legacy || echo "  Warning: automatic migration skipped; Natki will retry on first launch."
+    fi
+  fi
+}
+
 SRC_BIN=""
 SRC_MCP=""
 SRC_ICON=""
@@ -357,3 +369,4 @@ fi
 
 prepare_source_files
 install_natki
+migrate_legacy_data

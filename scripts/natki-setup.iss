@@ -71,6 +71,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\Natki.e
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\Natki.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Flags: uninsdeletekey
 
 [Run]
+Filename: "{app}\Natki.exe"; Parameters: "--migrate-legacy"; Flags: runhidden waituntilterminated
 Filename: "{app}\Natki.exe"; Description: "{cm:LaunchProgram,Natki}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]

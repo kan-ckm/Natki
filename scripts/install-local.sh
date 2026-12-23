@@ -135,4 +135,8 @@ if [ -x /usr/bin/natki ]; then
   echo "      Ensure \$HOME/.local/bin precedes /usr/bin in PATH, or optionally remove it with: sudo pacman -R natki"
 fi
 
+if [ -x "$BIN_DIR/natki" ] && [ -d "$HOME/.local/share/Mochy" ]; then
+  "$BIN_DIR/natki" --migrate-legacy || true
+fi
+
 echo "Done! Launch with 'natki' or from your application menu."
