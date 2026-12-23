@@ -1,7 +1,7 @@
 // the phone's lyric motion maths (LyricsGlowLine.kt and LyricsInterludeDots.kt), springs, envelopes, held notes, backing vocals and interlude dots
 
 use crate::ui::{damped_step, Curve, Spring};
-use mochy_core::lyrics::models::{LyricLine, LyricWord, Ruby};
+use natki_core::lyrics::models::{LyricLine, LyricWord, Ruby};
 use std::rc::Rc;
 
 // resting scale and alpha per line state, matching restingScaleOf / restingAlphaOf
@@ -675,7 +675,7 @@ mod tests {
             0,
             0.0,
             "stay".into(),
-            vec![mochy_core::lyrics::models::LyricWord { text: "stay".into(), start: 0.0, end: 2.0, space_after: false }],
+            vec![natki_core::lyrics::models::LyricWord { text: "stay".into(), start: 0.0, end: 2.0, space_after: false }],
             None,
             None,
             Some(2.0),

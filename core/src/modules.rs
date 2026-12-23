@@ -97,7 +97,7 @@ fn is_http(s: &str) -> bool {
     s.starts_with("https://") || s.starts_with("http://")
 }
 
-// the song mochy wants, as a module is asked about it
+// the song natki wants, as a module is asked about it
 #[derive(Clone, Debug)]
 pub struct Track {
     pub title: String,
@@ -153,8 +153,10 @@ pub async fn fetch(http: &reqwest::Client, data_dir: &Path, link: &str) -> Resul
     if !is_http(link) {
         return Err("That isn't a link. Paste an https:// URL or import a .zip file.".into());
     }
-    let looks_zip = link.split('?').next().unwrap_or(link).to_ascii_lowercase().ends_with(".zip")
-        || link.split('?').next().unwrap_or(link).to_ascii_lowercase().ends_with(".mochy");
+    let lower_path = link.split('?').next().unwrap_or(link).to_ascii_lowercase();
+    let looks_zip = lower_path.ends_with(".zip")
+        || lower_path.ends_with(".natki")
+        || lower_path.ends_with(".mochy");
     if looks_zip {
         let response = http.get(link).timeout(Duration::from_secs(30)).send().await.map_err(|_| "Couldn't download that module archive.".to_string())?;
         if !response.status().is_success() {
@@ -179,12 +181,12 @@ pub async fn fetch(http: &reqwest::Client, data_dir: &Path, link: &str) -> Resul
     parse_manifest(&m, &base, None, None)
 }
 
-// installs a module from a local .zip/.mochy archive or standalone manifest.json
+// installs a module from a local .zip/.natki/.mochy archive or standalone manifest.json
 pub fn install_file(data_dir: &Path, path: &Path) -> Result<Module, String> {
     let bytes = std::fs::read(path).map_err(|_| "Couldn't read that file.".to_string())?;
     let label = path.file_name().and_then(|n| n.to_str());
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if bytes.starts_with(b"PK\x03\x04") || ext == "zip" || ext == "mochy" {
+    if bytes.starts_with(b"PK\x03\x04") || ext == "zip" || ext == "natki" || ext == "mochy" {
         return install_zip(data_dir, &bytes, label);
     }
     let m: Value = serde_json::from_slice(&bytes).map_err(|_| "That file isn't a valid module archive or manifest.json.".to_string())?;
@@ -365,7 +367,7 @@ fn parse_manifest(m: &Value, base: &str, extracted_dir: Option<&Path>, source_la
     // a website's own install manifest has a name too, but nothing a music app can use
     let pwa = ["start_url", "display", "short_name", "icons"].iter().any(|k| m.get(*k).is_some());
     if pwa && resources.is_empty() && !has_look {
-        return Err("That's a website, not a Mochy module.".into());
+        return Err("That's a website, not a Natki module.".into());
     }
     if resources.is_empty() && has_look && !has_zip_shader {
         return Err("This module only changes how the app looks, which the desktop app doesn't do.".into());
@@ -594,7 +596,7 @@ mod tests {
 
     #[test]
     fn installs_zip_module_with_nested_root_and_cleans_up() {
-        let dir = std::env::temp_dir().join(format!("mochy-mod-zip-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("natki-mod-zip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let manifest = serde_json::json!({
             "id": "demo-zip",

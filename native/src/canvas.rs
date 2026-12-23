@@ -3,7 +3,7 @@
 use crate::backend::Wake;
 use crate::gfx::{Gpu, ImageId, Renderer};
 use crate::video::{self, FrameSlot, PureH264Loop, YuvScaler};
-use mochy_core::youtube::models::SongItem;
+use natki_core::youtube::models::SongItem;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -16,9 +16,6 @@ pub const FRAME_SIZE_HQ: u32 = 768;
 pub const FRAME_SIZE_LQ: u32 = 512;
 pub const BANNER_HQ: (u32, u32) = (1280, 720);
 pub const BANNER_LQ: (u32, u32) = (854, 480);
-
-// the phone's bundled apple music web player token, only used while music.apple.com cannot be reached
-const FALLBACK_APPLE_TOKEN: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiIsImtpZCI6IldlYlBsYXlLaWQifQ.eyJpc3MiOiJBTVBXZWJQbGF5IiwiaWF0IjoxNzkwODk0NTM2LCJleHAiOjE3OTY5NDI1MzYsInJvb3RfaHR0cHNfb3JpZ2luIjpbImFwcGxlLmNvbSJdfQ.VPhwMsGxew0uPgpC1HvhCyQmaWNI5AmJsCxSRT3NFlbF79Gtfdg2O1r-QZv6Gbj7lzYtCSxsmcVDbWA9ujHsHA";
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36";
 
@@ -35,23 +32,11 @@ const KOIIVERSE_ARTIST_VIDEO: &str = "https://artwork-archivetune.koiiverse.clou
 // further than this from the song's length, a search result is another recording and skipped
 const DURATION_TOLERANCE_SECS: f64 = 4.0;
 
-// token refresh window and failure cooldown, matching the phone
-const TOKEN_MARGIN_SECS: u64 = 600;
-const TOKEN_GUESS_SECS: u64 = 6 * 3600;
-const TOKEN_RETRY_COOLDOWN_SECS: u64 = 10 * 60;
-
 // lookup cache lifetimes and size cap so long sessions never accumulate stale entries
 const HIT_TTL: Duration = Duration::from_secs(24 * 3600);
 const MISS_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_CACHE_ENTRIES: usize = 256;
 
-#[derive(Default)]
-struct TokenState {
-    cached: Option<(String, u64)>,
-    retry_after: u64,
-}
-
-static APPLE_TOKEN: OnceLock<tokio::sync::Mutex<TokenState>> = OnceLock::new();
 static URL_CACHE: OnceLock<Mutex<HashMap<String, (Option<String>, Instant)>>> = OnceLock::new();
 static ARTIST_CACHE: OnceLock<Mutex<HashMap<String, (Option<ArtistEditorial>, Instant)>>> = OnceLock::new();
 
@@ -324,138 +309,10 @@ async fn lookup_canvas_url(http: &reqwest::Client, title: &str, artist: &str, al
     found
 }
 
-async fn apple_token(http: &reqwest::Client) -> String {
-    let lock = APPLE_TOKEN.get_or_init(|| tokio::sync::Mutex::new(TokenState::default()));
-    let mut state = lock.lock().await;
-    let now = unix_secs();
-    if let Some((ref tok, expires)) = state.cached {
-        if now + TOKEN_MARGIN_SECS < expires {
-            return tok.clone();
-        }
-    }
-    if now < state.retry_after {
-        return state.cached.as_ref().map(|(t, _)| t.clone()).unwrap_or_else(|| FALLBACK_APPLE_TOKEN.to_string());
-    }
-    match fetch_apple_web_token(http).await {
-        Some((tok, expires)) => {
-            state.cached = Some((tok.clone(), expires));
-            state.retry_after = 0;
-            tok
-        }
-        None => {
-            state.retry_after = now + TOKEN_RETRY_COOLDOWN_SECS;
-            eprintln!("Couldn't get a fresh Apple Music token, using fallback token.");
-            state.cached.as_ref().map(|(t, _)| t.clone()).unwrap_or_else(|| FALLBACK_APPLE_TOKEN.to_string())
-        }
-    }
-}
-
-// a 401 or 403 means apple rotated the token early, so forget it and retry immediately
-async fn forget_apple_token() {
-    if let Some(lock) = APPLE_TOKEN.get() {
-        let mut state = lock.lock().await;
-        state.cached = None;
-        state.retry_after = 0;
-    }
-}
-
-// reads the web player's developer token out of music.apple.com's main script bundle
-async fn fetch_apple_web_token(http: &reqwest::Client) -> Option<(String, u64)> {
-    let html = http
-        .get("https://music.apple.com/us/browse")
-        .header("User-Agent", BROWSER_UA)
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-        .ok()?
-        .text()
-        .await
-        .ok()?;
-    let now = unix_secs();
-    let scripts = extract_apple_scripts(&html);
-    for path in scripts.into_iter().take(6) {
-        let Ok(resp) = http.get(&path).header("User-Agent", BROWSER_UA).timeout(Duration::from_secs(15)).send().await else {
-            continue;
-        };
-        let Ok(js) = resp.text().await else { continue };
-        let mut fallback_jwt: Option<(String, u64)> = None;
-        // scan by index rather than splitting since both the header and payload begin with the same prefix
-        for (pos, _) in js.match_indices("eyJ") {
-            let token: String = js[pos..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
-                .collect();
-            if token.matches('.').count() != 2 || token.len() < 80 {
-                continue;
-            }
-            let claims = token.split('.').nth(1).and_then(base64url).and_then(|p| serde_json::from_str::<Value>(&p).ok());
-            let Some(claims) = claims else { continue };
-            let expires = claims.get("exp").and_then(Value::as_u64).unwrap_or(now + TOKEN_GUESS_SECS);
-            if expires <= now + TOKEN_MARGIN_SECS {
-                continue;
-            }
-            if claims.get("iss").and_then(Value::as_str) == Some("AMPWebPlay") {
-                return Some((token, expires));
-            }
-            if fallback_jwt.is_none() && claims.get("root_https_origin").is_some() {
-                fallback_jwt = Some((token, expires));
-            }
-        }
-        if fallback_jwt.is_some() {
-            return fallback_jwt;
-        }
-    }
-    None
-}
-
-// collects index bundles first and then any other script tags in the browse page
-fn extract_apple_scripts(html: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push = |raw: &str| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || !trimmed.contains(".js") {
-            return;
-        }
-        let abs = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            trimmed.to_string()
-        } else if trimmed.starts_with('/') {
-            format!("https://music.apple.com{trimmed}")
-        } else {
-            format!("https://music.apple.com/{trimmed}")
-        };
-        if seen.insert(abs.clone()) {
-            out.push(abs);
-        }
-    };
-    for part in html.split("/assets/index").skip(1) {
-        if let Some(end) = part.find(".js") {
-            let suffix = &part[..end + 3];
-            if suffix.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '~' | '-' | '_' | '.')) {
-                push(&format!("/assets/index{suffix}"));
-            }
-        }
-    }
-    for part in html.split("<script").skip(1) {
-        let Some(tag_end) = part.find('>') else { continue };
-        let tag = &part[..tag_end];
-        for needle in ["src=\"", "src='"] {
-            if let Some(pos) = tag.find(needle) {
-                let quote = &needle[4..5];
-                let rest = &tag[pos + 5..];
-                if let Some(end) = rest.find(quote) {
-                    push(&rest[..end]);
-                }
-            }
-        }
-    }
-    out
-}
-
-// one call to apple music's catalog with the web player's token, retrying once after a 401 or 403
+// one call to apple music's catalog with the shared web player developer token, retrying once after a 401 or 403
 async fn apple_get(http: &reqwest::Client, url: &str, query: &[(&str, &str)]) -> Option<Value> {
     for attempt in 0..2 {
-        let token = apple_token(http).await;
+        let token = natki_core::integrations::apple_music::shared_developer_token(http).await?;
         let resp = http
             .get(url)
             .header("Authorization", format!("Bearer {token}"))
@@ -469,7 +326,7 @@ async fn apple_get(http: &reqwest::Client, url: &str, query: &[(&str, &str)]) ->
             .ok()?;
         let status = resp.status();
         if matches!(status.as_u16(), 401 | 403) {
-            forget_apple_token().await;
+            natki_core::integrations::apple_music::forget_shared_developer_token().await;
             if attempt == 0 {
                 continue;
             }
@@ -481,36 +338,6 @@ async fn apple_get(http: &reqwest::Client, url: &str, query: &[(&str, &str)]) ->
         return resp.json().await.ok();
     }
     None
-}
-
-fn unix_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-// the readable middle of a token, base64 with url safe letters and no padding
-fn base64url(text: &str) -> Option<String> {
-    let mut bits = 0u32;
-    let mut count = 0u32;
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    for c in text.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'-' | b'+' => 62,
-            b'_' | b'/' => 63,
-            b'=' => break,
-            _ => return None,
-        };
-        bits = (bits << 6) | v as u32;
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            out.push((bits >> count) as u8);
-            bits &= (1 << count) - 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 // searches apple music for a song and checks every matching album candidate until one carries motion artwork
@@ -927,13 +754,13 @@ pub async fn save_clip(http: &reqwest::Client, name: String, url: String, side: 
 }
 
 fn cache_dir() -> PathBuf {
-    if let Ok(data) = std::env::var("MOCHY_DATA_DIR") {
+    if let Ok(data) = std::env::var("NATKI_DATA_DIR").or_else(|_| std::env::var("MOCHY_DATA_DIR")) {
         let p = PathBuf::from(data);
         if !p.as_os_str().is_empty() {
             return p.join("cache").join("canvas");
         }
     }
-    std::env::temp_dir().join("mochy-canvas")
+    std::env::temp_dir().join("natki-canvas")
 }
 
 fn clip_path(name: &str) -> PathBuf {
@@ -1011,7 +838,7 @@ pub fn ffmpeg() -> Option<&'static PathBuf> {
 fn find_ffmpeg() -> Option<PathBuf> {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     let mut places: Vec<PathBuf> = Vec::new();
-    if let Some(own) = std::env::var_os("MOCHY_FFMPEG") {
+    if let Some(own) = std::env::var_os("NATKI_FFMPEG").or_else(|| std::env::var_os("MOCHY_FFMPEG")) {
         places.push(PathBuf::from(own));
     }
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
@@ -1114,7 +941,7 @@ impl CanvasPlayer {
             latest.clone(),
             latest_bg.clone(),
         );
-        let _ = std::thread::Builder::new().name("mochy-canvas".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("natki-canvas".into()).spawn(move || {
             if let Some(mut decoder) = PureH264Loop::open(&clip_path) {
                 run_pure_h264(&mut decoder, width, height, &stop_bg, &visible_bg, &hib_bg, &wants_bg, &frames, &bgs, &wake);
                 return;
@@ -1709,12 +1536,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_token_payload() {
-        assert_eq!(base64url("eyJpc3MiOiJBTVBXZWJQbGF5IiwiZXhwIjoxNzg0MDU2ODU1fQ").as_deref(), Some("{\"iss\":\"AMPWebPlay\",\"exp\":1784056855}"));
-        assert_eq!(base64url("not base64!"), None);
-    }
-
-    #[test]
     fn running_box_blur_keeps_a_flat_colour_flat() {
         let flat = vec![100.0f32; 16 * 16 * 3];
         assert!(box_blur(&flat, 16, 4).iter().all(|v| (v - 100.0).abs() < 0.01));
@@ -1727,11 +1548,11 @@ mod tests {
         let http = reqwest::Client::new();
         rt.block_on(async {
             let t0 = Instant::now();
-            let tok_res = fetch_apple_web_token(&http).await;
+            let tok_res = natki_core::integrations::apple_music::shared_developer_token(&http).await;
             println!("token fetched: {} in {:.2}s", tok_res.is_some(), t0.elapsed().as_secs_f32());
             let song_url = lookup_canvas_url(&http, "Blinding Lights", "The Weeknd", Some("After Hours"), Some(200)).await.expect("blinding lights cover url");
             println!("song_url = {song_url} in {:.2}s", t0.elapsed().as_secs_f32());
-            let dest = std::env::temp_dir().join("mochy_live_song_test.mp4");
+            let dest = std::env::temp_dir().join("natki_live_song_test.mp4");
             let _ = std::fs::remove_file(&dest);
             let playable = video::download_mp4(&http, &song_url, &dest, 512, 12.0).await.expect("download song mp4");
             assert!(playable, "song mp4 should parse for pure rust h.264");
@@ -1752,7 +1573,7 @@ mod tests {
             let editorial = lookup_artist_editorial(&http, "Billie Eilish").await.expect("billie eilish editorial");
             let art_url = editorial.preferred_video().expect("billie eilish motion video");
             assert!(editorial.preview_frame.is_some(), "should include preview frame");
-            let adest = std::env::temp_dir().join("mochy_live_artist_test.mp4");
+            let adest = std::env::temp_dir().join("natki_live_artist_test.mp4");
             let _ = std::fs::remove_file(&adest);
             let aplayable = video::download_mp4(&http, art_url, &adest, 540, 12.0).await.expect("download artist mp4");
             assert!(aplayable, "artist mp4 should parse for pure rust h.264");

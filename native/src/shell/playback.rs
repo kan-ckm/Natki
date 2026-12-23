@@ -4,9 +4,9 @@ use super::alert::{Alert, AlertAction};
 use super::settings_prefs::{animated_covers_enabled, autoplay_enabled, canvas_high_quality, crossfade_secs, high_quality_stream, pref_bool, pref_f32, yt_video_enabled};
 use super::{LyricsState, Shell};
 use crate::backend::Playable;
-use mochy_core::library::PlayerSession;
-use mochy_core::link::RemoteView;
-use mochy_core::youtube::models::{NextResult, SongItem, YTItem};
+use natki_core::library::PlayerSession;
+use natki_core::link::RemoteView;
+use natki_core::youtube::models::{NextResult, SongItem, YTItem};
 use std::collections::HashSet;
 
 // pressing previous this far into a song starts it over instead of going back a song

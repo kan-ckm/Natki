@@ -6,11 +6,11 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Mochy</string>
+	<string>Natki</string>
 	<key>CFBundleName</key>
-	<string>Mochy</string>
+	<string>Natki</string>
 	<key>CFBundleExecutable</key>
-	<string>Mochy</string>
+	<string>Natki</string>
 	<key>CFBundleIdentifier</key>
 	<string>__BUNDLE_ID__</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -67,7 +67,7 @@
 		<string>audio</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Mochy looks for your phone and other Mochy devices on your Wi-Fi so they can pair and play together.</string>
+	<string>Natki looks for your phone and other Mochy Link devices on your Wi-Fi so they can pair and play together.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_mochylink._tcp</string>

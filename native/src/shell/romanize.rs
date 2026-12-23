@@ -3,7 +3,7 @@
 use lindera::dictionary::load_dictionary;
 use lindera::mode::Mode;
 use lindera::segmenter::Segmenter;
-use mochy_core::lyrics::models::{Lyrics, Ruby};
+use natki_core::lyrics::models::{Lyrics, Ruby};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -132,6 +132,7 @@ fn fold_codas(ruby: Vec<Ruby>) -> Vec<Ruby> {
 }
 
 // one line's readings, japanese words from the ipadic dictionary and chinese characters as pinyin
+#[cfg(test)]
 pub fn ruby_for(text: &str, script: Script) -> Vec<Ruby> {
     ruby_with(text, script, false)
 }
@@ -492,7 +493,7 @@ mod tests {
 
     #[test]
     fn korean_lyrics_skip_romanisation_in_a_korean_app() {
-        use mochy_core::lyrics::models::{LyricLine, LyricsProvider, LyricsSync};
+        use natki_core::lyrics::models::{LyricLine, LyricsProvider, LyricsSync};
         let lyrics = || {
             let lines = ["사랑해 너를", "보고 싶어 오늘도", "너만 생각해"]
                 .iter()

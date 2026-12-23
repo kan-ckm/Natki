@@ -1,4 +1,4 @@
-// the windows tray icon and its menu, so mochy can keep playing with the window closed
+// the windows tray icon and its menu, so natki can keep playing with the window closed
 // the icon lives on the main thread, where winit's win32 message loop delivers its clicks
 
 use std::sync::mpsc::{self, Receiver};
@@ -9,11 +9,11 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 pub use crate::tray_types::{TrayCommand, TraySnapshot};
 
-const ID_TOGGLE: &str = "mochy-toggle";
-const ID_PLAY: &str = "mochy-play";
-const ID_NEXT: &str = "mochy-next";
-const ID_PREV: &str = "mochy-prev";
-const ID_QUIT: &str = "mochy-quit";
+const ID_TOGGLE: &str = "natki-toggle";
+const ID_PLAY: &str = "natki-play";
+const ID_NEXT: &str = "natki-next";
+const ID_PREV: &str = "natki-prev";
+const ID_QUIT: &str = "natki-quit";
 
 pub struct TrayService {
     // none when the icon couldn't be made, which keeps is_online false so closing still quits
@@ -105,7 +105,7 @@ fn build_menu(s: &TraySnapshot) -> Menu {
         let _ = menu.append(&MenuItem::new(label, false, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
     }
-    let toggle = crate::i18n::tr_str(if s.window_visible { "Hide Mochy" } else { "Show Mochy" });
+    let toggle = crate::i18n::tr_str(if s.window_visible { "Hide Natki" } else { "Show Natki" });
     let _ = menu.append(&MenuItem::with_id(ID_TOGGLE, toggle, true, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
     let play = crate::i18n::tr_str(if s.playing { "Pause" } else { "Play" });
@@ -137,7 +137,7 @@ fn format_tooltip(s: &TraySnapshot) -> String {
     if s.has_track && !s.track_label.is_empty() {
         truncate_label(&s.track_label, 120)
     } else {
-        "Mochy Music".into()
+        "Natki Music".into()
     }
 }
 
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn tooltip_falls_back_when_stopped() {
-        assert_eq!(format_tooltip(&TraySnapshot::default()), "Mochy Music");
+        assert_eq!(format_tooltip(&TraySnapshot::default()), "Natki Music");
         let playing = TraySnapshot { has_track: true, track_label: "Song — Artist".into(), ..Default::default() };
         assert_eq!(format_tooltip(&playing), "Song — Artist");
     }

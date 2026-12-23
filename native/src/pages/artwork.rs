@@ -7,8 +7,8 @@ use super::Covers;
 use crate::gfx::{Color, Fill, Rect};
 use crate::theme::{bold, SURFACE};
 use crate::ui::{col, div, icon, image, paint, text_raw, El, Painter};
-use mochy_core::library::PlaylistSummary;
-use mochy_core::youtube::models::{SongItem, YTItem};
+use natki_core::library::PlaylistSummary;
+use natki_core::youtube::models::{SongItem, YTItem};
 
 // a playlist's grid takes its first four songs, like the phone's preview of positions 0 to 3
 const QUARTERS: usize = 4;
@@ -458,7 +458,7 @@ fn from_hsl(h: f32, s: f32, l: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mochy_core::youtube::models::{ArtistItem, PlaylistItem};
+    use natki_core::youtube::models::{ArtistItem, PlaylistItem};
 
     fn covers(urls: &[&str]) -> Vec<String> {
         urls.iter().map(|u| u.to_string()).collect()

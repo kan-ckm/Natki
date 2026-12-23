@@ -170,7 +170,7 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         .child(art)
         .child(col().gap(2.0).min_w(0.0).grow(1.0).child(text(song.title.clone(), font(14.0, TEXT).lines(1))).child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))));
     let mut list = list.child(now);
-    let upcoming: Vec<(usize, mochy_core::youtube::models::SongItem)> = shell.queue.iter().cloned().enumerate().skip(shell.index + 1).take(60).collect();
+    let upcoming: Vec<(usize, natki_core::youtube::models::SongItem)> = shell.queue.iter().cloned().enumerate().skip(shell.index + 1).take(60).collect();
     if upcoming.is_empty() {
         // youtube's radio for the song fills this in a moment after it starts
         return list.child(text("Finding what plays next...", font(13.0, TEXT_SECONDARY)).margin(6.0, 2.0, 0.0, 2.0));

@@ -9,7 +9,7 @@ use crate::gfx::{Color, Fill, ImageId, Rect};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, image, paint, row, sub, text, text_raw, El, Painter, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::youtube::models::{ArtistPage, SongItem, YTItem};
+use natki_core::youtube::models::{ArtistPage, SongItem, YTItem};
 
 // artist shelves keep their scroll ids apart from home's
 const SHELF_BASE: usize = 700;

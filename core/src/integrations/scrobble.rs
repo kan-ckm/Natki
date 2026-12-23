@@ -137,7 +137,7 @@ pub async fn lastfm_session(http: &reqwest::Client, key: &str, secret: &str, tok
 }
 
 async fn listenbrainz_submit(http: &reqwest::Client, token: &str, kind: &str, listen: &Listen) -> Result<(), String> {
-    let mut info = json!({ "submission_client": "Mochy", "submission_client_version": env!("CARGO_PKG_VERSION") });
+    let mut info = json!({ "submission_client": "Natki", "submission_client_version": env!("CARGO_PKG_VERSION") });
     if let Some(d) = listen.duration_secs.filter(|d| *d > 0) {
         info["duration_ms"] = json!(d * 1000);
     }

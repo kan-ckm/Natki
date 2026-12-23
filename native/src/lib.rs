@@ -1,4 +1,4 @@
-// mochy drawn natively, it opens the window and feeds it input or renders frames headless with --snapshot and --bench, and main.rs on the desktop and the iphone and android_main on android all start here
+// natki drawn natively, it opens the window and feeds it input or renders frames headless with --snapshot and --bench, and main.rs on the desktop and the iphone and android_main on android all start here
 
 mod audio;
 mod backend;
@@ -211,7 +211,7 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let instance = {
         let wait_for_release = args.iter().any(|a| a == "--wait-instance");
-        match instance::acquire(&mochy_core::profiles::base_dir(), wait_for_release) {
+        match instance::acquire(&natki_core::profiles::base_dir(), wait_for_release) {
             instance::Outcome::Primary(guard) => Some(guard),
             instance::Outcome::Secondary => return,
         }
@@ -231,7 +231,7 @@ pub fn run() {
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
     if let Some(dir) = app.internal_data_path() {
-        std::env::set_var("MOCHY_DATA_DIR", &dir);
+        std::env::set_var("NATKI_DATA_DIR", &dir);
         std::env::set_var("TMPDIR", dir.join("cache"));
         let _ = std::fs::create_dir_all(dir.join("cache"));
     }
@@ -1080,7 +1080,7 @@ impl Running {
     }
 
     // after a tap or a scroll the finger is gone, so nothing should stay lit as if a mouse rested there, and the keyboard follows the text field
-    fn after_touch_frame(&mut self, window: &Window) {
+    fn after_touch_frame(&mut self) {
         if self.lift_pointer && self.finger.is_none() && self.fling.is_none() {
             self.lift_pointer = false;
             self.ui.input.left();
@@ -1237,7 +1237,7 @@ impl Running {
         self.shell.frame(&mut self.ui, &mut self.scene, &mut self.text, time);
         let ui_moving = self.ui.end() || self.fling.is_some();
         if system::MOBILE {
-            self.after_touch_frame(&window);
+            self.after_touch_frame();
         }
         self.sync_ime(&window);
 
@@ -1550,7 +1550,7 @@ fn is_wayland(window: &Window) -> bool {
 // the window's look on each system, the same for the first window and one rebuilt after the tray hid it
 fn window_attributes() -> WindowAttributes {
     let attrs = Window::default_attributes()
-        .with_title("Mochy")
+        .with_title("Natki")
         .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
         .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
     // the mac keeps its own traffic lights, sitting on top of our content
@@ -1562,11 +1562,11 @@ fn window_attributes() -> WindowAttributes {
     // windows and linux draw their own window buttons, so the system's title bar goes, and the taskbar gets the app's icon
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let attrs = attrs.with_decorations(false).with_window_icon(window_icon());
-    // wayland's app id and x11's window class both say mochy, so the desktop matches the window to mochy.desktop
+    // wayland's app id and x11's window class both say natki, so the desktop matches the window to natki.desktop
     #[cfg(target_os = "linux")]
     let attrs = {
         use winit::platform::wayland::WindowAttributesExtWayland;
-        attrs.with_name("mochy", "mochy")
+        attrs.with_name("natki", "natki")
     };
     #[cfg(target_os = "windows")]
     let attrs = {
@@ -1623,7 +1623,7 @@ mod ios {
         if let Some(home) = std::env::var_os("HOME") {
             let support = std::path::PathBuf::from(home).join("Library").join("Application Support");
             let _ = std::fs::create_dir_all(&support);
-            std::env::set_var("MOCHY_DATA_DIR", support);
+            std::env::set_var("NATKI_DATA_DIR", support);
         }
         start_audio_session();
     }
@@ -1698,7 +1698,7 @@ fn set_finder_toolbar(ns_window: &objc2_app_kit::NSWindow, on: bool) {
         return;
     }
     let Some(mtm) = objc2::MainThreadMarker::new() else { return };
-    let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), objc2_foundation::ns_string!("mochy-toolbar"));
+    let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), objc2_foundation::ns_string!("natki-toolbar"));
     ns_window.setToolbar(Some(&toolbar));
     ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
 }
@@ -1726,7 +1726,7 @@ fn window_icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(decoded.into_raw(), w, h).ok()
 }
 
-// writes startup gpu info and panics to mochy.log and shows a dialog on windows if the window cannot open
+// writes startup gpu info and panics to natki.log and shows a dialog on windows if the window cannot open
 mod diag {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
@@ -1737,17 +1737,17 @@ mod diag {
 
     fn path() -> &'static PathBuf {
         LOG_PATH.get_or_init(|| {
-            let dir = mochy_core::profiles::base_dir();
+            let dir = natki_core::profiles::base_dir();
             let _ = fs::create_dir_all(&dir);
-            dir.join("mochy.log")
+            dir.join("natki.log")
         })
     }
 
     pub fn init() {
         let p = path();
         // the last run's log stays beside the new one, since reopening the app is what people do right after something went wrong
-        let _ = fs::rename(p, p.with_file_name("mochy.prev.log"));
-        let header = format!("mochy {} ({}/{})\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+        let _ = fs::rename(p, p.with_file_name("natki.prev.log"));
+        let header = format!("natki {} ({}/{})\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
         let _ = fs::write(p, header);
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -1780,7 +1780,7 @@ mod diag {
         let body = format!("{msg}\n\nLog saved to:\n{}", path().display());
         let wide = |s: &str| OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
         let text = wide(&body);
-        let title = wide("Mochy failed to start");
+        let title = wide("Natki failed to start");
         unsafe {
             MessageBoxW(core::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x0000_0010);
         }

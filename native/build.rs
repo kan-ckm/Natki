@@ -6,11 +6,11 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/app-icons/icon.ico");
-        res.set("ProductName", "Mochy");
-        res.set("FileDescription", "Mochy");
-        if let Err(err) = res.compile_for("mochy-native") {
+        res.set("ProductName", "Natki");
+        res.set("FileDescription", "Natki");
+        if let Err(err) = res.compile_for("natki-native") {
             println!("cargo:warning=winresource compile_for failed ({err}); falling back to embedded icon.res");
-            embed_icon_res("mochy-native");
+            embed_icon_res("natki-native");
         }
     }
     #[cfg(not(windows))]
@@ -25,7 +25,7 @@ fn cross_icon() {
     if !for_windows || !msvc {
         return;
     }
-    embed_icon_res("mochy-native");
+    embed_icon_res("natki-native");
 }
 
 fn embed_icon_res(bin: &str) {

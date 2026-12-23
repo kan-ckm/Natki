@@ -61,7 +61,7 @@ async fn protocol_requires_initialize_and_supports_legacy_batch() {
         .unwrap();
     let init_v: Value = serde_json::from_slice(&init).unwrap();
     assert_eq!(init_v["result"]["protocolVersion"], PROTOCOL_VERSION);
-    assert_eq!(init_v["result"]["serverInfo"]["name"], "mochy");
+    assert_eq!(init_v["result"]["serverInfo"]["name"], "natki");
 
     let list = session
         .dispatch(br#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#, |_, _| async {
@@ -75,7 +75,7 @@ async fn protocol_requires_initialize_and_supports_legacy_batch() {
 
 #[tokio::test]
 async fn ipc_and_stdio_bridge_round_trip() {
-    let dir = std::env::temp_dir().join(format!("mochy-mcp-test-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("natki-mcp-test-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&dir);
     let ep = Endpoint::TcpFile(dir.join("endpoint.json"));
 
@@ -117,7 +117,7 @@ async fn ipc_and_stdio_bridge_round_trip() {
 
 #[test]
 fn config_json_formats_command() {
-    let cfg = mcp_config_json(Path::new("/usr/local/bin/mochy-native"));
+    let cfg = mcp_config_json(Path::new("/usr/local/bin/natki-native"));
     let parsed: Value = serde_json::from_str(&cfg).unwrap();
-    assert_eq!(parsed["mcpServers"]["mochy"]["args"], json!(["--mcp"]));
+    assert_eq!(parsed["mcpServers"]["natki"]["args"], json!(["--mcp"]));
 }

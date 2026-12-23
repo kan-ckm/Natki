@@ -56,7 +56,7 @@ fn fix_script(exe: &str) -> String {
     format!(
         "$p = {exe}; \
          Get-NetFirewallApplicationFilter -Program $p -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ \"$($_.Direction)\" -eq 'Inbound' }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue; \
-         New-NetFirewallRule -DisplayName 'Mochy' -Description 'Lets your paired phones reach Mochy on this network.' -Direction Inbound -Action Allow -Program $p -Profile Any -RemoteAddress LocalSubnet | Out-Null",
+         New-NetFirewallRule -DisplayName 'Natki' -Description 'Lets your paired phones reach Natki on this network.' -Direction Inbound -Action Allow -Program $p -Profile Any -RemoteAddress LocalSubnet | Out-Null",
         exe = ps_literal(exe)
     )
 }
@@ -139,7 +139,7 @@ mod imp {
 
     // which exes the person was already asked about, so launch only ever asks once for each
     fn asked_file() -> PathBuf {
-        mochy_core::profiles::base_dir().join("firewall-asked.txt")
+        natki_core::profiles::base_dir().join("firewall-asked.txt")
     }
 
     fn was_asked(exe: &str) -> bool {
@@ -190,9 +190,9 @@ pub(crate) fn ensure(_problem_seen: bool) -> Outcome {
 // what to tell the person, if anything
 pub(crate) fn message(outcome: Outcome, problem_seen: bool) -> Option<&'static str> {
     match outcome {
-        Outcome::Fixed => Some("Windows Firewall now lets your phone reach Mochy on this network."),
-        Outcome::Declined if problem_seen => Some("Your phone can't reach Mochy because Windows Firewall is blocking it. Allow Mochy when Windows asks, or add an inbound rule for it."),
-        Outcome::Failed if problem_seen => Some("Your phone can't reach Mochy. Check that Windows Firewall allows Mochy on this network."),
+        Outcome::Fixed => Some("Windows Firewall now lets your phone reach Natki on this network."),
+        Outcome::Declined if problem_seen => Some("Your phone can't reach Natki because Windows Firewall is blocking it. Allow Natki when Windows asks, or add an inbound rule for it."),
+        Outcome::Failed if problem_seen => Some("Your phone can't reach Natki. Check that Windows Firewall allows Natki on this network."),
         _ => None,
     }
 }
@@ -214,11 +214,11 @@ mod tests {
 
     #[test]
     fn exe_paths_are_quoted_for_powershell() {
-        assert_eq!(ps_literal(r"D:\Games\mochy-native.exe"), r"'D:\Games\mochy-native.exe'");
-        assert_eq!(ps_literal(r"C:\Users\O'Neil\Mochy.exe"), r"'C:\Users\O''Neil\Mochy.exe'");
-        let check = check_script(r"C:\Users\O'Neil\Mochy.exe");
-        assert!(check.starts_with(r"$p = 'C:\Users\O''Neil\Mochy.exe';"));
-        let fix = fix_script(r"D:\Games\mochy-native.exe");
+        assert_eq!(ps_literal(r"D:\Games\natki-native.exe"), r"'D:\Games\natki-native.exe'");
+        assert_eq!(ps_literal(r"C:\Users\O'Neil\Natki.exe"), r"'C:\Users\O''Neil\Natki.exe'");
+        let check = check_script(r"C:\Users\O'Neil\Natki.exe");
+        assert!(check.starts_with(r"$p = 'C:\Users\O''Neil\Natki.exe';"));
+        let fix = fix_script(r"D:\Games\natki-native.exe");
         assert!(fix.contains("-RemoteAddress LocalSubnet") && fix.contains("-Profile Any") && fix.contains("Remove-NetFirewallRule"));
     }
 

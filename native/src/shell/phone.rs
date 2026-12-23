@@ -16,13 +16,13 @@ const SIDE: f32 = 14.0;
 // how far pages keep their words from the screen's edges
 pub(super) const GUTTER: f32 = 20.0;
 
-// home, search, library and local, then the mochy tab, which opens settings the way the phone's own mochy tab does
+// home, search, library and local, then the natki tab, which opens settings the way the phone's own tab does
 const TABS: [(&str, &str); 5] = [
     ("home", "homeFilled"),
     ("search", "searchFilled"),
     ("library", "libraryFilled"),
     ("folder", "folderFilled"),
-    ("mochy", "mochy"),
+    ("natki", "natki"),
 ];
 
 // the parts of the screen the notch, the status bar and the home bar keep for themselves, in points

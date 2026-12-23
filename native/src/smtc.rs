@@ -32,8 +32,8 @@ pub struct SmtcService {
 impl SmtcService {
     pub fn start(hwnd: *mut c_void, wake: Wake) -> Option<Self> {
         let config = PlatformConfig {
-            dbus_name: "mochy",
-            display_name: "Mochy",
+            dbus_name: "natki",
+            display_name: "Natki",
             hwnd: Some(hwnd),
         };
         let mut controls = MediaControls::new(config).ok()?;

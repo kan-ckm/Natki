@@ -7,8 +7,8 @@ use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, OUTER_GAP};
 use crate::ui::{div, icon, id, row, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::link::PlayerMirror;
-use mochy_core::youtube::models::SongItem;
+use natki_core::link::PlayerMirror;
+use natki_core::youtube::models::SongItem;
 
 const LIVE_DOT: Color = Color::hex(0x4ade80);
 const AWAY_DOT: Color = Color::hex(0xff5c5c);

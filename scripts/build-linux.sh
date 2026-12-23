@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# builds mochy for linux, with optional dependency install and local desktop setup
+# builds natki for linux, with optional dependency install and local desktop setup
 
 set -euo pipefail
 
@@ -69,7 +69,7 @@ install_deps() {
 }
 
 install_app() {
-  local bin_src="native/target/release/mochy-native"
+  local bin_src="native/target/release/natki-native"
   local icon_src="native/assets/app-icons/icon.png"
   local bin_dir="$HOME/.local/bin"
   local apps_dir="$HOME/.local/share/applications"
@@ -81,19 +81,19 @@ install_app() {
   fi
 
   mkdir -p "$bin_dir" "$apps_dir" "$icons_dir"
-  install -m 755 "$bin_src" "$bin_dir/mochy"
-  cp "$icon_src" "$icons_dir/mochy.png"
+  install -m 755 "$bin_src" "$bin_dir/natki"
+  cp "$icon_src" "$icons_dir/natki.png"
 
-  cat > "$apps_dir/mochy.desktop" <<EOF
+  cat > "$apps_dir/natki.desktop" <<EOF
 [Desktop Entry]
-Name=Mochy
+Name=Natki
 Comment=Native desktop music player
-Exec=${bin_dir}/mochy
-Icon=mochy
+Exec=${bin_dir}/natki
+Icon=natki
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Music;Player;
-StartupWMClass=mochy
+StartupWMClass=natki
 EOF
 
   # refresh launcher caches when the desktop tools are available
@@ -104,11 +104,11 @@ EOF
     gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
   fi
 
-  echo "Installed Mochy to $bin_dir/mochy"
+  echo "Installed Natki to $bin_dir/natki"
   case ":$PATH:" in
     *":$bin_dir:"*) ;;
     *)
-      echo "Add $bin_dir to your PATH to launch Mochy from a terminal."
+      echo "Add $bin_dir to your PATH to launch Natki from a terminal."
       ;;
   esac
 }
@@ -123,11 +123,11 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 ARCH="$(uname -m)"
-echo "Building Mochy release binary for $ARCH..."
+echo "Building Natki release binary for $ARCH..."
 cargo build --release --manifest-path native/Cargo.toml
 
 if [ "$INSTALL_APP" = true ]; then
   install_app
 else
-  echo "Built native/target/release/mochy-native"
+  echo "Built native/target/release/natki-native"
 fi

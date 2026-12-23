@@ -1,12 +1,12 @@
 // Short-lived embedded WebView subprocess for 1-click Apple Music sign-in (0 MB permanent RAM).
-// Invoked as `mochy --apple-music-login <handoff_json_path>`. Exits immediately after capturing
+// Invoked as `natki --apple-music-login <handoff_json_path>`. Exits immediately after capturing
 // `media-user-token`, developer token, and storefront so the main app never loads GTK/WebKitGTK.
 
 pub const LOGIN_FLAG: &str = "--apple-music-login";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
-    use mochy_core::integrations::apple_music::AppleSessionCapture;
+    use natki_core::integrations::apple_music::AppleSessionCapture;
     use serde_json::Value;
     use std::fs;
     use std::path::Path;
@@ -29,8 +29,8 @@ mod desktop {
     const HOOK_JS: &str = r#"
 (function() {
   if (location.hostname !== 'music.apple.com') return;
-  if (window.__mochyAppleHooked) return;
-  window.__mochyAppleHooked = true;
+  if (window.__natkiAppleHooked) return;
+  window.__natkiAppleHooked = true;
   var seen = {};
 
   function send(payload) {
@@ -223,7 +223,7 @@ mod desktop {
         let proxy = event_loop.create_proxy();
 
         let window = match WindowBuilder::new()
-            .with_title("Sign in to Apple Music — Mochy")
+            .with_title("Sign in to Apple Music — Natki")
             .with_inner_size(LogicalSize::new(520.0, 760.0))
             .build(&event_loop)
         {
@@ -234,7 +234,7 @@ mod desktop {
             }
         };
 
-        let web_data_dir = std::env::temp_dir().join(format!("mochy-am-wv-{}", std::process::id()));
+        let web_data_dir = std::env::temp_dir().join(format!("natki-am-wv-{}", std::process::id()));
         let _ = fs::remove_dir_all(&web_data_dir);
         let _ = fs::create_dir_all(&web_data_dir);
         let mut web_context = WebContext::new(Some(web_data_dir.clone()));

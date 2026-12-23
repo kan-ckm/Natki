@@ -8,8 +8,8 @@ use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, 
 use crate::transport::play_glyph;
 use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
-use mochy_core::youtube::models::SongItem;
-use mochy_core::youtube::search::fold_phrase;
+use natki_core::youtube::models::SongItem;
+use natki_core::youtube::search::fold_phrase;
 use std::collections::{HashMap, HashSet};
 
 // unified 48px track table row (40px thumb + 4px vertical padding each side) with 2px gap => stride 50
@@ -995,7 +995,7 @@ fn visible_song_indices(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mochy_core::youtube::models::{AlbumRef, ArtistRef};
+    use natki_core::youtube::models::{AlbumRef, ArtistRef};
 
     fn make_song(id: &str, title: &str, artist: &str, duration: Option<i64>, local: bool) -> SongItem {
         SongItem {

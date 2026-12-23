@@ -8,7 +8,7 @@ use crate::gfx::Color;
 use crate::theme::{bold, font, TEXT};
 use crate::ui::{col, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::hover;
-use mochy_core::link::DeviceView;
+use natki_core::link::DeviceView;
 
 const MUTED: Color = Color::WHITE.with_alpha(0.56);
 const ROW_H: f32 = 50.0;

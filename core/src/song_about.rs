@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-const UA: &str = "Mochy (https://github.com/realidkroo/Mochy-Music)";
+const UA: &str = "Natki (+https://github.com/kan-ckm/Natki)";
 const GENIUS_API: &str = "https://genius.com/api";
 const WIKIDATA_API: &str = "https://www.wikidata.org/w/api.php";
 const MUSIXMATCH_API: &str = "https://apic.musixmatch.com/ws/1.1/";

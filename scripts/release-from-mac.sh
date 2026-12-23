@@ -14,7 +14,12 @@ OUT="$REPO_ROOT/dist"
 KEEP_TARGETS="${KEEP_TARGETS:-0}"
 
 # the last.fm and discord keys get built in the way the github workflow does it, and they're never printed
-if [ -f "$HOME/.mochy-keys.env" ]; then
+if [ -f "$HOME/.natki-keys.env" ]; then
+  set -a
+  . "$HOME/.natki-keys.env"
+  set +a
+  echo "Using the build keys from ~/.natki-keys.env"
+elif [ -f "$HOME/.mochy-keys.env" ]; then
   set -a
   # shellcheck disable=SC1091
   . "$HOME/.mochy-keys.env"
@@ -36,21 +41,21 @@ drop_target() {
 
 # the dmg with the install banner, named without "macos-" so the in-app updater keeps picking the zip
 make_dmg() {
-  ./scripts/make-dmg.sh "$OUT/Mochy-$VERSION-macos-$1.zip" "$OUT/Mochy-$VERSION-$1.dmg"
+  ./scripts/make-dmg.sh "$OUT/Natki-$VERSION-macos-$1.zip" "$OUT/Natki-$VERSION-$1.dmg"
 }
 
 # the intel build is this mac's own, so it reuses native/target/release and needs no cross compiler
 build_mac_intel() {
   echo "== macOS Intel (x86_64)"
   (cd native && cargo build --release) || return 1
-  ./scripts/package-macos.sh native/target/release/mochy-native "$VERSION" "$OUT" x86_64 || return 1
+  ./scripts/package-macos.sh native/target/release/natki-native "$VERSION" "$OUT" x86_64 || return 1
   make_dmg x86_64
 }
 
 build_mac_arm() {
   echo "== macOS Apple Silicon (arm64)"
   (cd native && cargo build --release --target aarch64-apple-darwin) || return 1
-  ./scripts/package-macos.sh native/target/aarch64-apple-darwin/release/mochy-native "$VERSION" "$OUT" arm64 || return 1
+  ./scripts/package-macos.sh native/target/aarch64-apple-darwin/release/natki-native "$VERSION" "$OUT" arm64 || return 1
   make_dmg arm64
   drop_target aarch64-apple-darwin
 }
@@ -60,12 +65,12 @@ build_windows() {
   local triple="$1" xwin_arch="$2" word="$3" short="$4" exe stage
   echo "== Windows $short ($word)"
   (cd native && cargo xwin build --release --target "$triple" --xwin-arch "$xwin_arch") || return 1
-  exe="native/target/$triple/release/mochy-native.exe"
+  exe="native/target/$triple/release/natki-native.exe"
   stage="$(mktemp -d)"
-  cp "$exe" "$stage/Mochy.exe"
-  rm -f "$OUT/Mochy-$VERSION-windows-$word.zip"
-  (cd "$stage" && zip -q -9 "$OUT/Mochy-$VERSION-windows-$word.zip" Mochy.exe) || return 1
-  cp "$exe" "$OUT/Mochy-$VERSION-$short.exe"
+  cp "$exe" "$stage/Natki.exe"
+  rm -f "$OUT/Natki-$VERSION-windows-$word.zip"
+  (cd "$stage" && zip -q -9 "$OUT/Natki-$VERSION-windows-$word.zip" Natki.exe) || return 1
+  cp "$exe" "$OUT/Natki-$VERSION-$short.exe"
   rm -rf "$stage"
   drop_target "$triple"
 }
@@ -93,5 +98,5 @@ fi
 echo
 echo "Built: ${DONE[*]:-nothing}"
 [ "${#FAILED[@]}" -gt 0 ] && echo "Failed: ${FAILED[*]}"
-ls -lh "$OUT"/Mochy-"$VERSION"-* 2>/dev/null
+ls -lh "$OUT"/Natki-"$VERSION"-* 2>/dev/null
 [ "${#FAILED[@]}" -eq 0 ]

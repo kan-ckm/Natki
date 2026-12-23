@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn reads_local_file_straight_from_disk() {
-        let path = std::env::temp_dir().join(format!("mochy-stream-test-{}.bin", std::process::id()));
+        let path = std::env::temp_dir().join(format!("natki-stream-test-{}.bin", std::process::id()));
         std::fs::write(&path, b"abcdef").unwrap();
         let buffer = StreamBuffer::from_file(path.clone()).expect("open file buffer");
         assert!(buffer.has_enough(1024));

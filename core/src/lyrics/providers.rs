@@ -5,11 +5,11 @@ use base64::Engine;
 use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
-pub const USER_AGENT: &str = "Mochy (+https://github.com/realidkroo/Mochy-Music)";
+pub const USER_AGENT: &str = "Natki (+https://github.com/kan-ckm/Natki)";
 
 pub struct LyricsHTTP {
     pub client: Client,
@@ -161,26 +161,41 @@ impl LyricsHTTP {
 
 pub struct LyricsMatch;
 
+static CLEAN_TITLE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let patterns = [
+        r"(?i)\s*\([^)]*(?:official|video|audio|lyrics|lyric|visualizer|hd|hq|4k|remaster|remix|live|acoustic|version|edit|extended|radio|clean|explicit|vietsub|engsub|karaoke|slowed|reverb|sped\s*up|nightcore|8d|music\s*video|audio\s*only|\bm/v\b|\bmv\b|\bpv\b)[^)]*\)",
+        r"(?i)\s*\[[^\]]*(?:official|video|audio|lyrics|lyric|visualizer|hd|hq|4k|remaster|remix|live|acoustic|version|edit|extended|radio|clean|explicit|vietsub|engsub|karaoke|slowed|reverb|sped\s*up|nightcore|8d|music\s*video|audio\s*only|\bm/v\b|\bmv\b|\bpv\b)[^\]]*\]",
+        r"\s*【.*?】",
+        r"\s*\|.*$",
+        r"(?i)\s*-\s*(?:official|video|audio|lyrics|lyric|visualizer|vietsub|engsub|slowed|reverb|karaoke|music\s*video|\bmv\b).*$",
+        r"(?i)\s*\(feat\..*?\)",
+        r"(?i)\s*\(ft\..*?\)",
+        r"(?i)\s*feat\..*$",
+        r"(?i)\s*ft\..*$",
+    ];
+    patterns.iter().filter_map(|p| Regex::new(p).ok()).collect()
+});
+
+static CLEAN_TITLE_WS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s{2,}").unwrap());
+static NORMALIZE_BRACKETS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s*[(（\[【「『《].*?[)）\]】」』》]").unwrap());
+static CREDIT_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[^:：]{1,32}[:：].+$").unwrap());
+static LRC_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$").unwrap());
+static YRC_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[(\d+),\d+\](.*)$").unwrap());
+static YRC_WORD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\((\d+),(\d+),-?\d+\)([^\(]*)").unwrap());
+
 impl LyricsMatch {
     pub fn clean_title(title: &str) -> String {
-        let patterns = [
-            r"(?i)\s*\(.*?(official|video|audio|lyrics|lyric|visualizer|hd|hq|4k|remaster|remix|live|acoustic|version|edit|extended|radio|clean|explicit).*?\)",
-            r"(?i)\s*\[.*?(official|video|audio|lyrics|lyric|visualizer|hd|hq|4k|remaster|remix|live|acoustic|version|edit|extended|radio|clean|explicit).*?\]",
-            r"\s*【.*?】",
-            r"\s*\|.*$",
-            r"(?i)\s*-\s*(official|video|audio|lyrics|lyric|visualizer).*$",
-            r"(?i)\s*\(feat\..*?\)",
-            r"(?i)\s*\(ft\..*?\)",
-            r"(?i)\s*feat\..*$",
-            r"(?i)\s*ft\..*$",
-        ];
         let mut cleaned = title.trim().to_string();
-        for pat in patterns {
-            if let Ok(re) = Regex::new(pat) {
-                cleaned = re.replace_all(&cleaned, "").to_string();
-            }
+        for re in CLEAN_TITLE_PATTERNS.iter() {
+            cleaned = re.replace_all(&cleaned, "").to_string();
         }
-        cleaned.trim().to_string()
+        cleaned = cleaned.replace(['♬', '♫', '♪', '🎵', '🎶'], " ");
+        CLEAN_TITLE_WS_RE.replace_all(&cleaned, " ").trim().to_string()
     }
 
     pub fn clean_artist(artist: &str) -> String {
@@ -207,8 +222,7 @@ impl LyricsMatch {
     }
 
     pub fn normalize(text: &str) -> String {
-        let re = Regex::new(r"\s*[(（\[【「『《].*?[)）\]】」』》]").unwrap();
-        let stripped = re.replace_all(text, "");
+        let stripped = NORMALIZE_BRACKETS_RE.replace_all(text, "");
         stripped
             .to_lowercase()
             .chars()
@@ -369,9 +383,8 @@ impl TimedLine {
     }
 
     pub fn without_credits(lines: &[TimedLine]) -> Vec<TimedLine> {
-        let re = Regex::new(r"^[^:：]{1,32}[:：].+$").unwrap();
         let is_credit = |line: &TimedLine| -> bool {
-            if !re.is_match(&line.text) {
+            if !CREDIT_LINE_RE.is_match(&line.text) {
                 return false;
             }
             let label = line
@@ -402,11 +415,10 @@ impl TimedLine {
 }
 
 pub fn parse_lrc_lines(lrc: &str) -> Vec<TimedLine> {
-    let re = Regex::new(r"^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$").unwrap();
     lrc.lines()
         .filter_map(|raw| {
             let row = raw.trim();
-            let caps = re.captures(row)?;
+            let caps = LRC_LINE_RE.captures(row)?;
             let minutes = caps.get(1)?.as_str().parse::<i64>().unwrap_or(0);
             let seconds = caps.get(2)?.as_str().parse::<i64>().unwrap_or(0);
             let frac = caps.get(3).map(|m| m.as_str()).unwrap_or("0");
@@ -979,15 +991,13 @@ pub async fn netease_lyrics(http: &LyricsHTTP, query: &LyricsQuery) -> Option<St
 }
 
 fn parse_yrc(yrc: &str) -> Vec<TimedLine> {
-    let line_re = Regex::new(r"^\[(\d+),\d+\](.*)$").unwrap();
-    let word_re = Regex::new(r"\((\d+),(\d+),-?\d+\)([^\(]*)").unwrap();
     yrc.lines()
         .filter_map(|raw| {
             let row = raw.trim();
-            let caps = line_re.captures(row)?;
+            let caps = YRC_LINE_RE.captures(row)?;
             let start = caps.get(1)?.as_str().parse::<i64>().unwrap_or(0);
             let body = caps.get(2)?.as_str();
-            let words: Vec<(String, i64, i64)> = word_re
+            let words: Vec<(String, i64, i64)> = YRC_WORD_RE
                 .captures_iter(body)
                 .filter_map(|wc| {
                     let ws = wc.get(1)?.as_str().parse::<i64>().unwrap_or(0);
@@ -1216,6 +1226,28 @@ fn kugou_lyric_candidates(json: &Json) -> Vec<TrackCandidate<(String, String)>> 
         .collect()
 }
 
+fn pick_best_kugou_hash_candidate(json: &Json) -> Option<(String, String)> {
+    let mut best: Option<(i64, String, String)> = None;
+    for cand in json.get("candidates").array() {
+        let Some(id) = cand
+            .get("id")
+            .string()
+            .or_else(|| cand.get("id").int().map(|v| v.to_string()))
+        else {
+            continue;
+        };
+        let Some(key) = cand.get("accesskey").string() else {
+            continue;
+        };
+        let score = cand.get("score").int().unwrap_or(0);
+        // strict '>' preserves KuGou's original ordering when scores tie
+        if best.as_ref().is_none_or(|(best_score, _, _)| score > *best_score) {
+            best = Some((score, id, key));
+        }
+    }
+    best.map(|(_, id, key)| (id, key))
+}
+
 async fn kugou_search_lyrics_by_hash(
     http: &LyricsHTTP,
     hash: &str,
@@ -1234,13 +1266,7 @@ async fn kugou_search_lyrics_by_hash(
         )
         .await
         .ok()?;
-    let cand = json.get("candidates").array().into_iter().next()?;
-    let id = cand
-        .get("id")
-        .string()
-        .or_else(|| cand.get("id").int().map(|v| v.to_string()))?;
-    let key = cand.get("accesskey").string()?;
-    Some((id, key))
+    pick_best_kugou_hash_candidate(&json)
 }
 
 async fn kugou_download(http: &LyricsHTTP, id: &str, key: &str) -> Option<String> {
@@ -1304,5 +1330,37 @@ mod tests {
         let cands = kugou_lyric_candidates(&resp);
         assert_eq!(best_match(&cands, "愛你", "陳芳語", 209), Some(("2".into(), "k2".into())));
         assert_eq!(best_match(&cands, "Unrelated", "Nobody", 209), None);
+    }
+
+    #[test]
+    fn clean_title_strips_youtube_sub_speed_and_note_symbols() {
+        assert_eq!(
+            LyricsMatch::clean_title("Spring Day (Official Music Video Lyrics + Vietsub)"),
+            "Spring Day"
+        );
+        assert_eq!(
+            LyricsMatch::clean_title("Blue [Engsub] (Slowed + Reverb) ♬"),
+            "Blue"
+        );
+        assert_eq!(
+            LyricsMatch::clean_title("♫ Night Drive - Vietsub 🎶"),
+            "Night Drive"
+        );
+        assert_eq!(LyricsMatch::clean_title("Submarine"), "Submarine");
+    }
+
+    #[test]
+    fn kugou_hash_candidate_prefers_highest_score() {
+        let resp = Json::from_str(&json!({
+            "candidates": [
+                { "id": "1", "accesskey": "k1", "score": 30 },
+                { "id": "2", "accesskey": "k2", "score": 60 },
+                { "id": "3", "accesskey": "k3", "score": 60 }
+            ]
+        }).to_string()).unwrap();
+        assert_eq!(pick_best_kugou_hash_candidate(&resp), Some(("2".into(), "k2".into())));
+
+        let empty = Json::from_str(&json!({ "candidates": [] }).to_string()).unwrap();
+        assert_eq!(pick_best_kugou_hash_candidate(&empty), None);
     }
 }

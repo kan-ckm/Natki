@@ -8,9 +8,9 @@ use crate::gfx::{Color, Rect};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, HOVER, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, row, sub, text, text_raw, Curve, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
-use mochy_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
-use mochy_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
-use mochy_core::youtube::search::fold_phrase;
+use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
+use natki_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
+use natki_core::youtube::search::fold_phrase;
 use std::collections::{HashMap, HashSet};
 
 // compact bento tile measurements
@@ -1390,7 +1390,7 @@ pub(crate) fn saved_item(saved: &SavedCollection) -> YTItem {
             artists: saved
                 .subtitle
                 .as_deref()
-                .map(|s| vec![mochy_core::youtube::models::ArtistRef { name: s.to_string(), id: None }])
+                .map(|s| vec![natki_core::youtube::models::ArtistRef { name: s.to_string(), id: None }])
                 .unwrap_or_default(),
             year: None,
             thumbnail: saved.cover.clone().unwrap_or_default(),

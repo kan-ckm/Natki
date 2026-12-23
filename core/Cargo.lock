@@ -815,8 +815,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "mochy-core"
-version = "0.1.0"
+name = "moxcms"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
+dependencies = [
+ "num-traits",
+ "pxfm",
+]
+
+[[package]]
+name = "natki-core"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -838,16 +848,6 @@ dependencies = [
  "url",
  "uuid",
  "whoami",
-]
-
-[[package]]
-name = "moxcms"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
-dependencies = [
- "num-traits",
- "pxfm",
 ]
 
 [[package]]

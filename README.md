@@ -1,27 +1,27 @@
 <div align="center">
 
-  <img src="native/assets/app-icons/icon.png" width="128" height="128" alt="Mochy icon"/>
+  <img src="native/assets/app-icons/icon.png" width="128" height="128" alt="Natki icon"/>
 
-  <h1>Mochy Desktop</h1>
+  <h1>Natki</h1>
 
-  <sub>GPU-native music player — actively maintained fork of <a href="https://github.com/ryukeicii/Mochy-Desktop">ryukeicii/Mochy-Desktop</a></sub>
+  <sub>GPU-native music player — forked from <a href="https://github.com/ryukeicii/Mochy-Desktop">ryukeicii/Mochy-Desktop</a></sub>
   <br/><br/>
 
 <p align="center">
-  <a href="https://github.com/kan-ckm/Mochy-Desktop/releases">
-    <img src="https://shieldcn.dev/github/downloads/kan-ckm/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=fab387" alt="Downloads">
+  <a href="https://github.com/kan-ckm/Natki/releases">
+    <img src="https://shieldcn.dev/github/downloads/kan-ckm/Natki.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=fab387" alt="Downloads">
   </a>
-  <a href="https://github.com/kan-ckm/Mochy-Desktop/stargazers">
-    <img src="https://shieldcn.dev/github/stars/kan-ckm/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=f9e2af" alt="Stars">
+  <a href="https://github.com/kan-ckm/Natki/stargazers">
+    <img src="https://shieldcn.dev/github/stars/kan-ckm/Natki.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=f9e2af" alt="Stars">
   </a>
-  <a href="https://github.com/kan-ckm/Mochy-Desktop/releases/latest">
-    <img src="https://shieldcn.dev/github/release/kan-ckm/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=cba6f7" alt="Release">
+  <a href="https://github.com/kan-ckm/Natki/releases/latest">
+    <img src="https://shieldcn.dev/github/release/kan-ckm/Natki.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=cba6f7" alt="Release">
   </a>
   <a href="#install">
     <img src="https://shieldcn.dev/badge/Desktop-Windows%20%C2%B7%20Linux-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=94e2d5" alt="Windows and Linux">
   </a>
   <a href="https://github.com/realidkroo/mochy-music">
-    <img src="https://shieldcn.dev/badge/Android-Get%20the%20app-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logo=android&logoColor=a6e3a1" alt="Mochy for Android">
+    <img src="https://shieldcn.dev/badge/Android-Mochy%20Link%20companion-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logo=android&logoColor=a6e3a1" alt="Mochy for Android">
   </a>
   <a href="https://discord.gg/4DAafDMxZb">
     <img src="https://shieldcn.dev/badge/Discord-Join%20Server-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logo=discord&logoColor=b4befe" alt="Mochy's Bar">
@@ -30,49 +30,65 @@
 </div>
 
 > [!NOTE]
-> This is an actively maintained fork of **[ryukeicii/Mochy-Desktop](https://github.com/ryukeicii/Mochy-Desktop)** (`kan-ckm/Mochy-Desktop`), released under **GPL-3.0**. In-app updates and release packages come directly from this repository.
+> **Natki** is an independent desktop music player forked from **[ryukeicii/Mochy-Desktop](https://github.com/ryukeicii/Mochy-Desktop)** (`kan-ckm/Natki`), released under **GPL-3.0**. In-app updates and release packages come directly from this repository. Existing Mochy Desktop data (`~/.local/share/Mochy`, `~/Music/Mochy/Downloads`, `mochy:id=` tags, `.mochy` modules) is migrated/supported automatically during the transition period.
 
 ---
 
-## Highlights in this fork
+## Highlights
 
-- **Offline downloads with self-healing:** Download individual songs, playlists/albums, or your entire library (**Download all** in Library or Settings → Storage) straight into a user-managed folder. Mochy maps `video_id → file` internally, embeds `lofty` metadata safely (verified with Symphonia before commit, skipped for `.webm`), and auto-recovers renamed or moved files using 3 layers: Unix `(dev, inode)`, embedded `mochy:id` tag, and a lightweight 64 KiB head/tail SHA-256 fingerprint. Deleting a file removes its index entry instead of silently re-downloading.
-- **Floating download progress bar & rate-limit safety:** Compact glass progress card showing active tracks, bytes downloaded, `%`, overall batch progress, expandable queue with per-track cancel, polite `1.6s` inter-track batch pacing, and a 3-consecutive-error circuit breaker (with raw YouTube error logging to `mochy.log`).
+- **Offline downloads with self-healing:** Download individual songs, playlists/albums, or your entire library (**Download all** in Library or Settings → Storage) straight into a user-managed folder. Natki maps `video_id → file` internally, embeds `lofty` metadata safely (verified with Symphonia before commit, skipped for `.webm`), and auto-recovers renamed or moved files using 3 layers: Unix `(dev, inode)`, embedded `natki:id` (plus legacy `mochy:id`) tag, and a lightweight 64 KiB head/tail SHA-256 fingerprint. Deleting a file removes its index entry instead of silently re-downloading.
+- **Floating download progress bar & rate-limit safety:** Compact glass progress card showing active tracks, bytes downloaded, `%`, overall batch progress, expandable queue with per-track cancel, polite `1.6s` inter-track batch pacing, and a 3-consecutive-error circuit breaker (with raw YouTube error logging to `natki.log`).
 - **Offline artwork & Offline Mode Home:** Cached covers (`offline/covers/`, preferred `544px`) and embedded pictures load instantaneously across URL size variants with zero network calls. When offline, the Home tab switches to **Offline mode** with **Play offline**, **Shuffle**, and shelves for *Ready offline*, *Downloaded*, *Local music*, and *Your playlists*.
 - **3-state Repeat Mode (`Off → All → One`):** Instant in-RAM replay and post-EOF seeking without re-fetching from the network, reused FFT resampler buffers, and proper vector `repeatOne` icon.
-- **UI & transition polish:** Opaque desktop backdrop during playlist/album transitions and aligned card-morph transforms when `main` is inset by the sidebar.
+- **Spotify & Apple Music Sync:** Embedded sign-in WebView (0 MB RAM when idle), playlist/track picker with cover art & search, cached lists, public link & XML/CSV/JSON import, 5-tier YouTube Music matcher, undo, and live cross-view UI updates.
+- **UI & transition polish:** Opaque desktop backdrop during playlist/album transitions, aligned card-morph transforms, drag-and-drop reordering, playlist filter/sort menus, and full Vietnamese / Korean / English UI.
 - **Streamlined Releases:** GitHub Actions publishes packages for **Windows x64** and **popular Linux distros** (`.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`) with clean container checks on Debian, Ubuntu, Fedora, and Arch.
 
 ---
 
 ## Install
 
-1. Open the [latest release](https://github.com/kan-ckm/Mochy-Desktop/releases/latest).
+1. Open the [latest release](https://github.com/kan-ckm/Natki/releases/latest).
 2. Download the package for your system:
 
 | Your computer | Download |
 |---|---|
-| **Windows 10 or 11 (x64)** | `Mochy-<version>-win64-setup.exe` *(recommended installer — adds Start Menu & Windows Search shortcut)*, `Mochy-<version>-win64.exe` *(portable)*, or `Mochy-<version>-windows-x64.zip` *(used by in-app updater)* |
-| **Debian, Ubuntu, Mint, Pop!_OS** | `mochy_<version>_amd64.deb` |
-| **Fedora, Nobara** | `mochy-<version>-1.x86_64.rpm` |
-| **Arch, EndeavourOS, Manjaro, CachyOS** | `mochy-<version>-1-x86_64.pkg.tar.zst` |
-| **Any other Linux (x64)** | `Mochy-<version>-linux-x64.tar.gz` (used by in-app updater) |
+| **Windows 10 or 11 (x64)** | `Natki-<version>-win64-setup.exe` *(recommended installer — adds Start Menu & Windows Search shortcut)*, `Natki-<version>-win64.exe` *(portable)*, or `Natki-<version>-windows-x64.zip` *(used by in-app updater)* |
+| **Debian, Ubuntu, Mint, Pop!_OS** | `natki_<version>_amd64.deb` |
+| **Fedora, Nobara** | `natki-<version>-1.x86_64.rpm` |
+| **Arch, EndeavourOS, Manjaro, CachyOS** | `natki-<version>-1-x86_64.pkg.tar.zst` |
+| **Any other Linux (x64)** | `Natki-<version>-linux-x64.tar.gz` (used by in-app updater) |
 | **macOS / Linux on ARM** | Build it yourself — see [How to build it yourself](#how-to-build-it-yourself) |
 
 On Linux, install `.deb`, `.rpm`, or `.pkg.tar.zst` with your package manager (or unpack `.tar.gz` into `~/.local/bin`). Distro packages are updated through your package manager; standalone builds (`windows-x64.zip` / `linux-x64.tar.gz`) can check and update via **Settings → Advanced → Updates**.
 
 > [!TIP]
-> Only download builds from the [releases page of this repository](https://github.com/kan-ckm/Mochy-Desktop/releases).
+> Only download builds from the [releases page of this repository](https://github.com/kan-ckm/Natki/releases).
+
+### Upgrading from Mochy Desktop
+
+- **Windows:** Run `Natki-<version>-win64-setup.exe`. It automatically locates your previous Mochy Desktop installation (even in a custom folder) and offers to uninstall it while keeping `%APPDATA%\Mochy` and downloaded songs intact. On first launch, Natki copies your library, playlists, settings, and sync caches into `%APPDATA%\Natki`.
+- **Linux:** Run `install-natki.sh` (included on the Releases page or in `scripts/install-natki.sh`). It detects and removes legacy `mochy` installs (distro packages, `~/.local/bin`, `/usr/local/bin`, or custom `--old-dir <dir>`), removes old launcher entries & GNOME extension `mochy-controls@mochy.app`, preserves `~/.local/share/Mochy` and `~/Music/Mochy`, and installs Natki into `--prefix <dir>` (default `~/.local`):
+  ```bash
+  # Preview what will happen without making changes
+  ./install-natki.sh --dry-run
+
+  # Upgrade from legacy Mochy and install the latest Natki release
+  ./install-natki.sh
+
+  # Offline from a downloaded tarball into a custom directory
+  ./install-natki.sh --tarball Natki-<version>-linux-x64.tar.gz --old-dir /opt/mochy --prefix ~/.local
+  ```
 
 ### Where files & data are stored
 
 | What | Linux | Windows |
 |---|---|---|
-| **Offline downloads** *(configurable in Settings → Storage)* | `~/Music/Mochy/Downloads` | `C:\Users\<You>\Music\Mochy\Downloads` |
-| **Songs copied from phone (Mochy Link)** | `~/Music/Mochy` | `C:\Users\<You>\Music\Mochy` |
-| **App data, `OfflineIndex.json`, cached covers & `mochy.log`** | `~/.local/share/Mochy` | `%APPDATA%\Mochy` |
+| **Offline downloads** *(configurable in Settings → Storage)* | `~/Music/Natki/Downloads` | `C:\Users\<You>\Music\Natki\Downloads` |
+| **Songs copied from phone (Mochy Link)** | `~/Music/Natki` | `C:\Users\<You>\Music\Natki` |
+| **App data, `OfflineIndex.json`, cached covers & `natki.log`** | `~/.local/share/Natki` | `%APPDATA%\Natki` |
 
-*(On Windows, `dirs::audio_dir()` resolves to your Music folder and `dirs::data_dir()` resolves to `%APPDATA%`.)*
+*(On Windows, `dirs::audio_dir()` resolves to your Music folder and `dirs::data_dir()` resolves to `%APPDATA%`. If upgrading from Mochy Desktop, existing data is copied non-destructively into the new Natki folder on first launch.)*
 
 ### Animated covers need ffmpeg
 
@@ -90,7 +106,7 @@ Animated album covers are decoded with `ffmpeg`. Without it, covers stay static 
 
 **Q: Do I need the phone app?**
 
-A: No — Mochy Desktop works standalone. If you use Mochy on Android, pair them in **Settings → Device integration** to sync and stream between devices.
+A: No — Natki works standalone. If you currently use Mochy on Android, pair them in **Settings → Device integration** via Mochy Link (compatibility kept during the transition period) to sync and stream between devices.
 
 **Q: Windows says it protected my PC**
 
@@ -98,15 +114,15 @@ A: The builds aren't signed with a paid certificate. Click **More info**, then *
 
 **Q: The window doesn't open on Linux**
 
-A: Mochy renders with Vulkan, so make sure your Vulkan driver is installed (`mesa-vulkan-drivers` / `vulkan-radeon` / `vulkan-intel`, or the proprietary NVIDIA driver). If Wayland misbehaves on your compositor, try `WAYLAND_DISPLAY= mochy` to test under XWayland.
+A: Natki renders with Vulkan, so make sure your Vulkan driver is installed (`mesa-vulkan-drivers` / `vulkan-radeon` / `vulkan-intel`, or the proprietary NVIDIA driver). If Wayland misbehaves on your compositor, try `WAYLAND_DISPLAY= natki` to test under XWayland.
 
 **Q: Why did a large offline download batch pause automatically?**
 
-A: YouTube may temporarily rate-limit rapid requests with a bot check (`LOGIN_REQUIRED`). Mochy paces batch downloads (`1.6s` per track) and automatically pauses after 3 consecutive errors; wait a while and try again. Check `mochy.log` for the raw reason.
+A: YouTube may temporarily rate-limit rapid requests with a bot check (`LOGIN_REQUIRED`). Natki paces batch downloads (`1.6s` per track) and automatically pauses after 3 consecutive errors; wait a while and try again. Check `natki.log` for the raw reason.
 
 **Q: Where's my data?**
 
-A: Stored locally in `~/.local/share/Mochy` (Linux) or `%APPDATA%\Mochy` (Windows). There is no central Mochy server or telemetry.
+A: Stored locally in `~/.local/share/Natki` (Linux) or `%APPDATA%\Natki` (Windows). There is no central Natki server or telemetry.
 
 ---
 
@@ -122,12 +138,12 @@ A: Stored locally in `~/.local/share/Mochy` (Linux) or `%APPDATA%\Mochy` (Window
 ### Clone & run
 
 ```bash
-git clone https://github.com/kan-ckm/Mochy-Desktop.git
-cd Mochy-Desktop/native
+git clone https://github.com/kan-ckm/Natki.git
+cd Natki/native
 cargo run --release
 ```
 
-Release binaries land in `native/target/release/mochy-native` (`mochy-native.exe` on Windows) and `native/target/release/mochy-mcp`.
+Release binaries land in `native/target/release/natki-native` (`natki-native.exe` on Windows) and `native/target/release/natki-mcp`.
 
 ### Building on Linux
 
@@ -177,7 +193,7 @@ Build and install into `~/.local/bin` (with desktop entry, no `sudo` required):
 
 ### Optional keys
 
-Mochy builds and runs without these; users can enter their own under **Settings → Integrations**. To bake them in at build time (or configure them as GitHub Actions secrets):
+Natki builds and runs without these; users can enter their own under **Settings → Integrations**. To bake them in at build time (or configure them as GitHub Actions secrets):
 
 ```bash
 export LASTFM_API_KEY=...
@@ -201,16 +217,16 @@ See [docs/README.md](./docs/README.md) and [docs/DEVELOPMENT.md](./docs/DEVELOPM
 
 ## Contributing & Issues
 
-- Found a bug or idea in this fork? Open an issue at [kan-ckm/Mochy-Desktop/issues](https://github.com/kan-ckm/Mochy-Desktop/issues) with your version, OS/distro, steps to reproduce, and relevant lines from `mochy.log`.
+- Found a bug or idea? Open an issue at [kan-ckm/Natki/issues](https://github.com/kan-ckm/Natki/issues) with your version, OS/distro, steps to reproduce, and relevant lines from `natki.log`.
 - Contributions are welcome — keep PRs focused, follow existing conventions, and run `cargo check` / `cargo test` before submitting.
 
 ---
 
 ## Disclaimer
 
-Mochy is an independent, unofficial project made for personal and educational use. It is provided as is, without warranty of any kind.
+Natki is an independent, unofficial project made for personal and educational use. It is provided as is, without warranty of any kind.
 
-- Mochy is fully open source (GPL-3.0) and is not monetized.
+- Natki is fully open source (GPL-3.0) and is not monetized.
 - Please respect artists, musicians, and content creators — consider supporting them via YouTube Premium or Apple Music.
 - It is **not affiliated with, endorsed by, or sponsored by** YouTube, YouTube Music, Google, Apple, Last.fm, ListenBrainz, Discord, or any third-party service it connects to.
 - You are responsible for how you use the app, including third-party terms of service and copyright laws where you live.

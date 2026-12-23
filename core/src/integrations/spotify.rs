@@ -709,13 +709,13 @@ pub async fn await_oauth_callback(listener: TcpListener, expected_state: &str, t
     } else if params.get("state").map(String::as_str) != Some(expected_state) {
         (false, "Spotify sign-in failed state verification. Please try again.".to_string())
     } else if params.get("code").is_some_and(|c| !c.is_empty()) {
-        (true, "Signed in! You can close this tab and return to Mochy Desktop.".to_string())
+        (true, "Signed in! You can close this tab and return to Natki.".to_string())
     } else {
         (false, "Spotify callback did not include an authorization code.".to_string())
     };
 
     let body = format!(
-        "<!doctype html><html><head><meta charset='utf-8'><title>Mochy Desktop</title>\
+        "<!doctype html><html><head><meta charset='utf-8'><title>Natki</title>\
          <style>body{{background:#111;color:#eee;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}}\
          div{{background:#1d1d1f;padding:28px 34px;border-radius:18px;max-width:420px;text-align:center}}</style></head>\
          <body><div><h2>{}</h2><p>{message}</p></div></body></html>",
@@ -2520,7 +2520,7 @@ mod tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mochy-spotify-test-{name}-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("natki-spotify-test-{name}-{}", uuid::Uuid::new_v4()));
         let _ = fs::create_dir_all(&dir);
         dir
     }

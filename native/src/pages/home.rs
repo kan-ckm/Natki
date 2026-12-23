@@ -10,10 +10,10 @@ use crate::gfx::{Color, Rect, Scene};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, BORDER_SUBTLE, PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, row, text, El, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
-use mochy_core::local::LocalTrack;
-use mochy_core::recommend::RowKind;
-use mochy_core::youtube::models::{FeedSection, HomePage, PlaylistItem, SongItem, YTItem};
+use natki_core::library::{LibrarySnapshot, PlaylistSummary};
+use natki_core::local::LocalTrack;
+use natki_core::recommend::RowKind;
+use natki_core::youtube::models::{FeedSection, HomePage, PlaylistItem, SongItem, YTItem};
 use std::collections::{HashMap, HashSet};
 
 pub enum Feed {
@@ -349,7 +349,7 @@ fn quick_start_card<'a>(ui: &mut Ui, frame: &Frame, has_song: bool) -> El<'a> {
                 .min_w(0.0)
                 .gap(2.0)
                 .child(text("Quick start", bold(16.5, TEXT)))
-                .child(text("Four essentials to get the most out of Mochy", font(12.5, TEXT_SECONDARY))),
+                .child(text("Four essentials to get the most out of Natki", font(12.5, TEXT_SECONDARY))),
         )
         .child(
             row()
@@ -612,7 +612,7 @@ fn song_count(count: usize) -> String {
 mod tests {
     use super::*;
     use crate::pages::sections::Kind;
-    use mochy_core::library::{MonthRecap, TopSongEntry};
+    use natki_core::library::{MonthRecap, TopSongEntry};
 
     fn song(id: &str) -> SongItem {
         SongItem { id: id.into(), title: id.into(), artists: vec![], album: None, duration: None, thumbnail: format!("https://covers/{id}"), explicit: false, music_video_type: None, source: None }

@@ -1,12 +1,12 @@
 // Short-lived embedded WebView subprocess for 1-click Spotify sign-in (no API key, 0 MB permanent RAM).
-// Invoked as `mochy --spotify-login <handoff_json_path>`. Exits immediately after capturing `sp_dc`,
+// Invoked as `natki --spotify-login <handoff_json_path>`. Exits immediately after capturing `sp_dc`,
 // bearer `accessToken`, `client-token`, and Pathfinder query hashes so the main app never loads GTK/WebKitGTK.
 
 pub const LOGIN_FLAG: &str = "--spotify-login";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
-    use mochy_core::integrations::spotify::{SavedPathfinderQuery, WebSessionCapture};
+    use natki_core::integrations::spotify::{SavedPathfinderQuery, WebSessionCapture};
     use serde_json::Value;
     use std::collections::HashSet;
     use std::fs;
@@ -32,8 +32,8 @@ mod desktop {
 (function() {
   // leave accounts.spotify.com and challenge.spotify.com completely untouched so anti-bot checks and sign-in work natively
   if (location.hostname !== 'open.spotify.com') return;
-  if (window.__mochyHooked) return;
-  window.__mochyHooked = true;
+  if (window.__natkiHooked) return;
+  window.__natkiHooked = true;
   var wanted = { 'authorization': 1, 'client-token': 1, 'app-platform': 1, 'spotify-app-version': 1 };
   var seen = {};
   var seenCount = 0;
@@ -155,9 +155,9 @@ mod desktop {
   // scans spotify's web player js chunks for library, liked songs, playlist and profile persisted query hashes
   function scanBundles() {
     try {
-      if (window.__mochyQueriesDone || window.__mochyScanning) return;
-      var scanned = window.__mochyScanned = window.__mochyScanned || {};
-      var known = window.__mochyFoundQueries = window.__mochyFoundQueries || {};
+      if (window.__natkiQueriesDone || window.__natkiScanning) return;
+      var scanned = window.__natkiScanned = window.__natkiScanned || {};
+      var known = window.__natkiFoundQueries = window.__natkiFoundQueries || {};
       var sources = [];
       [].forEach.call(document.scripts, function(s) { if (s.src) sources.push(s.src); });
       (performance.getEntriesByType('resource') || []).forEach(function(e) { sources.push(e.name); });
@@ -165,7 +165,7 @@ mod desktop {
         return /spotifycdn\.com\/.*\.js(?:[?#]|$)/.test(src) && !scanned[src] && sources.indexOf(src) === i;
       });
       if (!sources.length) return;
-      window.__mochyScanning = true;
+      window.__natkiScanning = true;
       var names = 'libraryV\\d+|fetchLibraryTracks|fetchPlaylistContents|fetchPlaylist|fetchPlaylistWithGatedEntityRelations|profileAttributes';
       var tuple = new RegExp('["\'](' + names + ')["\']\\s*,\\s*["\']query["\']\\s*,\\s*["\']([0-9a-f]{64})["\']', 'g');
       var obj = new RegExp('(?:operationName|name)\\s*:\\s*["\'](' + names + ')["\'][^}]{0,220}?(?:sha256Hash|hash)\\s*:\\s*["\']([0-9a-f]{64})["\']', 'g');
@@ -188,11 +188,11 @@ mod desktop {
         var hasLib = Object.keys(known).some(function(k) { return /^libraryV\d+$/.test(k); });
         var hasLiked = !!known.fetchLibraryTracks;
         var hasPl = !!(known.fetchPlaylistContents || known.fetchPlaylist || known.fetchPlaylistWithGatedEntityRelations);
-        if (hasLib && hasLiked && hasPl) window.__mochyQueriesDone = true;
-        window.__mochyScanning = false;
+        if (hasLib && hasLiked && hasPl) window.__natkiQueriesDone = true;
+        window.__natkiScanning = false;
       });
     } catch (e) {
-      window.__mochyScanning = false;
+      window.__natkiScanning = false;
     }
   }
 
@@ -238,20 +238,20 @@ mod desktop {
     var origSet = XMLHttpRequest.prototype.setRequestHeader;
     var origSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.open = function(m, u) {
-      try { this.__mochyUrl = u; } catch (e) {}
+      try { this.__natkiUrl = u; } catch (e) {}
       return origOpen.apply(this, arguments);
     };
     XMLHttpRequest.prototype.setRequestHeader = function(n, v) {
-      reportHeader(n, v, this.__mochyUrl);
+      reportHeader(n, v, this.__natkiUrl);
       return origSet.apply(this, arguments);
     };
     XMLHttpRequest.prototype.send = function(body) {
       var xhr = this;
-      reportQuery(xhr.__mochyUrl, body);
-      if (isInteresting(xhr.__mochyUrl)) {
+      reportQuery(xhr.__natkiUrl, body);
+      if (isInteresting(xhr.__natkiUrl)) {
         try {
           xhr.addEventListener('load', function() {
-            try { reportTokenResponse(xhr.__mochyUrl, xhr.responseText); } catch (e) {}
+            try { reportTokenResponse(xhr.__natkiUrl, xhr.responseText); } catch (e) {}
           });
         } catch (e) {}
       }
@@ -424,7 +424,7 @@ mod desktop {
         let proxy = event_loop.create_proxy();
 
         let window = match WindowBuilder::new()
-            .with_title("Sign in to Spotify — Mochy")
+            .with_title("Sign in to Spotify — Natki")
             .with_inner_size(LogicalSize::new(520.0, 760.0))
             .build(&event_loop)
         {
@@ -435,7 +435,7 @@ mod desktop {
             }
         };
 
-        let web_data_dir = std::env::temp_dir().join(format!("mochy-sp-wv-{}", std::process::id()));
+        let web_data_dir = std::env::temp_dir().join(format!("natki-sp-wv-{}", std::process::id()));
         let _ = fs::remove_dir_all(&web_data_dir);
         let _ = fs::create_dir_all(&web_data_dir);
         let mut web_context = WebContext::new(Some(web_data_dir.clone()));

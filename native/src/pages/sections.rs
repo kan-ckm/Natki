@@ -3,7 +3,7 @@
 // the home page picks these up as its rows get ported, so some sit unused for now
 #![allow(dead_code)]
 
-use mochy_core::youtube::models::{AlbumItem, FeedSection, PlaylistItem, SongItem, YTItem};
+use natki_core::youtube::models::{AlbumItem, FeedSection, PlaylistItem, SongItem, YTItem};
 use std::collections::HashSet;
 
 // how much of each the phone's rows take (HomeViewModel.kt)

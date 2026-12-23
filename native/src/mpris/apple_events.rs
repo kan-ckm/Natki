@@ -78,7 +78,7 @@ impl MprisService {
         let next = handler.ivars().snapshot.borrow();
         if prev.playback != next.playback || prev.track != next.track || prev.seek_seq != next.seek_seq {
             let center = NSDistributedNotificationCenter::defaultCenter();
-            let name = ns_string!("com.mochy.desktop.PlaybackStateChanged");
+            let name = ns_string!("com.natki.desktop.PlaybackStateChanged");
             unsafe { center.postNotificationName_object_userInfo_deliverImmediately(name, None, None, true) };
         }
     }

@@ -493,7 +493,7 @@ impl Player {
         let producer = producer.ok_or("Couldn't set up playback.")?;
         let (rate, channels) = (output.rate, output.channels);
         std::thread::Builder::new()
-            .name("mochy-decoder".into())
+            .name("natki-decoder".into())
             .spawn(move || decode::run(receive, producer, shared, rate, channels))
             .map_err(|_| "Couldn't start playback. Try restarting the app.".to_string())?;
         self.commands = Some(send);

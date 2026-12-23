@@ -10,7 +10,7 @@ use crate::gfx::{Color, Fill, Gpu, ImageId, Rect, Renderer, Scene, TextSystem};
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, sub, text, Curve, El, Id, Painter, TextOp, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
-use mochy_core::profiles::{Check, Profile, Registry, PASSCODE_LENGTH};
+use natki_core::profiles::{Check, Profile, Registry, PASSCODE_LENGTH};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
@@ -53,7 +53,7 @@ pub(crate) struct ProfilesUi {
     picked_avatar: Option<String>,
     // cached rotated vertical marquee texture for ProfileIdCard (name, silver, tile_h, image)
     marquee_tex: Option<(String, bool, f32, ImageId)>,
-    // android-matched showcase header textures (seamless dot tile & giant MOCHY column)
+    // android-matched showcase header textures (seamless dot tile & giant NATKI column)
     dots_tex: Option<ImageId>,
     giant_tex: Option<(f32, f32, ImageId)>,
     // inline edit draft opened from the card name pencil icon
@@ -63,7 +63,7 @@ pub(crate) struct ProfilesUi {
 impl ProfilesUi {
     // reads the list at start, and more than one person or a passcode on the open profile puts the gate up
     pub fn load(&mut self) {
-        self.registry = mochy_core::profiles::load();
+        self.registry = natki_core::profiles::load();
         let active_locked = self.active().is_some_and(Profile::locked);
         self.gate = self.registry.profiles.len() > 1 || active_locked;
     }
@@ -76,7 +76,7 @@ impl ProfilesUi {
         &mut self,
         gpu: &Gpu,
         renderer: &mut Renderer,
-        settings: &mochy_core::library::AppSettings,
+        settings: &natki_core::library::AppSettings,
         marquee_wanted: Option<(String, bool)>,
     ) {
         if let Some(rx) = &self.avatar_rx {
@@ -331,7 +331,7 @@ fn upload_dots_tile(gpu: &Gpu, renderer: &mut Renderer) -> ImageId {
 
 fn upload_giant_tile(gpu: &Gpu, renderer: &mut Renderer) -> (f32, f32, ImageId) {
     let strip_w = 108.0f32;
-    let (pw, ph, tile_h, rgba) = rasterize_rotated_text_rgba("MOCHY   ", strip_w, 108.0, 128.0, Color::hex(0x272727), 1.0);
+    let (pw, ph, tile_h, rgba) = rasterize_rotated_text_rgba("NATKI   ", strip_w, 108.0, 128.0, Color::hex(0x272727), 1.0);
     (pw as f32, tile_h, renderer.upload_image_premul(gpu, pw, ph, &rgba))
 }
 
@@ -651,13 +651,13 @@ impl Shell {
 
     // the next start opens this profile, so the app closes and opens itself again into it
     fn restart_as(&mut self, id: &str) {
-        if let Err(message) = mochy_core::profiles::set_active(id) {
+        if let Err(message) = natki_core::profiles::set_active(id) {
             self.toast(message);
             return;
         }
         match std::env::current_exe().map(|exe| std::process::Command::new(exe).arg("--wait-instance").spawn()) {
             Ok(Ok(_)) => self.window_request = Some(super::WindowRequest::Quit),
-            _ => self.toast("Close and open Mochy again to switch profiles.".into()),
+            _ => self.toast("Close and open Natki again to switch profiles.".into()),
         }
     }
 
@@ -916,7 +916,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .child(action_pill(ui, id("pf-sync-phone"), format!("Sync from {dev_name}"), false, false))
     });
 
-    // Android ProfileScreen-style dotted showcase header with giant drifting MOCHY backdrop
+    // Android ProfileScreen-style dotted showcase header with giant drifting NATKI backdrop
     let header_bg = paint(move |p: &mut Painter<'_>, r: Rect| {
         let radius = 24.0;
         p.scene.fill(r, radius, Color::hex(0x1c1c1c));
@@ -967,7 +967,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .w_full()
                 .align_center()
                 .gap(10.0)
-                .child(icon("mochy", 22.0, Color::WHITE))
+                .child(icon("natki", 22.0, Color::WHITE))
                 .child(text(format!("Hey, {greeting_name}!"), bold(22.0, TEXT).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
         )
         .child(row().w_full().justify_center().child(card_el))
@@ -1010,7 +1010,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(p.name.clone(), bold(14.5, TEXT).lines(1))).child_if(!status.is_empty(), || text(status, font(12.5, TEXT_SECONDARY))));
         if !here {
             r = r.child(action_pill(ui, switch, "Switch", false, false));
-            if p.id != mochy_core::profiles::PRIMARY {
+            if p.id != natki_core::profiles::PRIMARY {
                 r = r.child(action_pill(ui, delete, if armed { "Press again to delete" } else { "Delete" }, true, false));
             }
         }
@@ -1055,7 +1055,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                         Setup::First => shell.profiles.setup = Some(Setup::Again(code)),
                         Setup::Again(first) if first == code => {
                             shell.backend.profile(ProfileEdit::Passcode { id: p.id.clone(), code: Some(code) });
-                            shell.toast("Passcode set. It's asked for whenever Mochy opens as you.".into());
+                            shell.toast("Passcode set. It's asked for whenever Natki opens as you.".into());
                         }
                         Setup::Again(_) => {
                             shell.profiles.setup = Some(Setup::First);

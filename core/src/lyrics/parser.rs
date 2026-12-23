@@ -3,6 +3,9 @@ use crate::lyrics::models::{
 };
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
+static COLLAPSE_WS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\t\u{00A0} ]+").unwrap());
 
 #[derive(Clone, Debug)]
 struct Piece {
@@ -622,8 +625,7 @@ impl LyricsParser {
     }
 
     fn collapse(text: &str) -> String {
-        let re = Regex::new(r"[\t\u{00A0} ]+").unwrap();
-        re.replace_all(text, " ").trim().to_string()
+        COLLAPSE_WS_RE.replace_all(text, " ").trim().to_string()
     }
 
     fn cleaned(raw: &str) -> String {

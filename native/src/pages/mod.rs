@@ -14,7 +14,7 @@ pub mod shelves;
 use crate::backend::{Backend, CollectionId};
 use crate::gfx::ImageId;
 use crate::images::Images;
-use mochy_core::youtube::models::{SongItem, YTItem};
+use natki_core::youtube::models::{SongItem, YTItem};
 
 // handed to a page while it builds, covers on demand and the song someone clicked, if any
 pub struct Covers<'c> {

@@ -6,12 +6,13 @@ use crate::gfx::Color;
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, id_pair, row, text, El, Ui};
 use crate::widgets::{hover, text_field, toggle_switch, TextFieldOpts};
-use mochy_core::modules::Module;
+use natki_core::modules::Module;
 
 #[derive(Default)]
 pub(crate) struct ModulesUi {
     pub list: Vec<Module>,
     pub asked: bool,
+    pub loaded: bool,
     link: String,
     pub adding: bool,
     // the module whose page is open in the list, and the text fields' values while they're typed
@@ -75,10 +76,22 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
     let lit = hover(ui, me);
     let letter: String = m.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
     let badge = row().size(40.0, 40.0).radius(12.0).center().no_shrink().bg(Color::WHITE).child(text(letter, bold(17.0, Color::BLACK)));
-    let mut chips = row().gap(6.0);
-    for (on, label) in [(m.plays_songs(), "Songs"), (m.has_lyrics(), "Lyrics"), (m.resources.iter().any(|r| r == "metadata"), "Song info"), (m.has_shader(), "Shader")] {
+    let mut chips = row().gap(6.0).wrap();
+    for (on, label, active) in [
+        (m.plays_songs(), "Songs", true),
+        (m.has_lyrics(), "Lyrics", true),
+        (m.resources.iter().any(|r| r == "metadata"), "Song info (not active on desktop)", false),
+        (m.has_shader(), "Shader (not active on desktop)", false),
+    ] {
         if on {
-            chips = chips.child(row().px(8.0).py(2.0).radius(999.0).bg(Color::WHITE.with_alpha(0.1)).child(text(label, bold(11.0, TEXT_SECONDARY))));
+            chips = chips.child(
+                row()
+                    .px(8.0)
+                    .py(2.0)
+                    .radius(999.0)
+                    .bg(Color::WHITE.with_alpha(if active { 0.1 } else { 0.05 }))
+                    .child(text(label, bold(11.0, if active { TEXT_SECONDARY } else { TEXT_TERTIARY }))),
+            );
         }
     }
     let head = row()
@@ -116,7 +129,7 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
 }
 
 // one of a module's options, a row of choices, a switch or a line to type in
-fn setting_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, s: &mochy_core::modules::Setting, i: usize, k: usize) -> El<'a> {
+fn setting_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, s: &natki_core::modules::Setting, i: usize, k: usize) -> El<'a> {
     let value = m.values.get(&s.key).cloned().unwrap_or_else(|| s.default.clone());
     let save = |shell: &mut Shell, v: String| {
         let mut next = m.clone();

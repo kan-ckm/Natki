@@ -1,30 +1,30 @@
-// installs and switches the optional gnome top bar extension, which shows mochy's buttons in the panel, only when someone turns it on
+// installs and switches the optional gnome top bar extension, which shows natki's buttons in the panel, only when someone turns it on
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{mpsc, Arc};
 
-pub const EXTENSION_UUID: &str = "mochy-controls@mochy.app";
+pub const EXTENSION_UUID: &str = "natki-controls@natki.app";
 
-const METADATA_JSON: &str = include_str!("../assets/gnome-shell/mochy-controls@mochy.app/metadata.json");
-const EXTENSION_JS: &str = include_str!("../assets/gnome-shell/mochy-controls@mochy.app/extension.js");
-const STYLESHEET_CSS: &str = include_str!("../assets/gnome-shell/mochy-controls@mochy.app/stylesheet.css");
-const MOCHY_SYMBOLIC_SVG: &str =
-    include_str!("../assets/gnome-shell/mochy-controls@mochy.app/icons/mochy-symbolic.svg");
+const METADATA_JSON: &str = include_str!("../assets/gnome-shell/natki-controls@natki.app/metadata.json");
+const EXTENSION_JS: &str = include_str!("../assets/gnome-shell/natki-controls@natki.app/extension.js");
+const STYLESHEET_CSS: &str = include_str!("../assets/gnome-shell/natki-controls@natki.app/stylesheet.css");
+const NATKI_SYMBOLIC_SVG: &str =
+    include_str!("../assets/gnome-shell/natki-controls@natki.app/icons/natki-symbolic.svg");
 const PREV_SYMBOLIC_SVG: &str =
-    include_str!("../assets/gnome-shell/mochy-controls@mochy.app/icons/prev-symbolic.svg");
+    include_str!("../assets/gnome-shell/natki-controls@natki.app/icons/prev-symbolic.svg");
 const PLAY_SYMBOLIC_SVG: &str =
-    include_str!("../assets/gnome-shell/mochy-controls@mochy.app/icons/play-symbolic.svg");
+    include_str!("../assets/gnome-shell/natki-controls@natki.app/icons/play-symbolic.svg");
 const PAUSE_SYMBOLIC_SVG: &str =
-    include_str!("../assets/gnome-shell/mochy-controls@mochy.app/icons/pause-symbolic.svg");
+    include_str!("../assets/gnome-shell/natki-controls@natki.app/icons/pause-symbolic.svg");
 const NEXT_SYMBOLIC_SVG: &str =
-    include_str!("../assets/gnome-shell/mochy-controls@mochy.app/icons/next-symbolic.svg");
+    include_str!("../assets/gnome-shell/natki-controls@natki.app/icons/next-symbolic.svg");
 
 const EXTENSION_FILES: &[(&str, &str)] = &[
     ("metadata.json", METADATA_JSON),
     ("extension.js", EXTENSION_JS),
     ("stylesheet.css", STYLESHEET_CSS),
-    ("icons/mochy-symbolic.svg", MOCHY_SYMBOLIC_SVG),
+    ("icons/natki-symbolic.svg", NATKI_SYMBOLIC_SVG),
     ("icons/prev-symbolic.svg", PREV_SYMBOLIC_SVG),
     ("icons/play-symbolic.svg", PLAY_SYMBOLIC_SVG),
     ("icons/pause-symbolic.svg", PAUSE_SYMBOLIC_SVG),
@@ -62,7 +62,7 @@ impl GnomePanel {
     pub fn sync(&self, mode: SyncMode, wake: Arc<dyn Fn() + Send + Sync>) {
         let tx = self.tx.clone();
         let _ = std::thread::Builder::new()
-            .name("mochy-gnome-panel".into())
+            .name("natki-gnome-panel".into())
             .spawn(move || {
                 let update = run_sync(mode);
                 if tx.send(update).is_ok() {
@@ -299,11 +299,11 @@ mod tests {
     fn gsettings_strv_roundtrips() {
         assert_eq!(parse_gsettings_strv("@as []"), Vec::<String>::new());
         assert_eq!(parse_gsettings_strv("[]"), Vec::<String>::new());
-        let parsed = parse_gsettings_strv("['ubuntu-dock@ubuntu.com', 'mochy-controls@mochy.app']");
-        assert_eq!(parsed, vec!["ubuntu-dock@ubuntu.com", "mochy-controls@mochy.app"]);
+        let parsed = parse_gsettings_strv("['ubuntu-dock@ubuntu.com', 'natki-controls@natki.app']");
+        assert_eq!(parsed, vec!["ubuntu-dock@ubuntu.com", "natki-controls@natki.app"]);
         assert_eq!(
             format_gsettings_strv(&parsed),
-            "['ubuntu-dock@ubuntu.com', 'mochy-controls@mochy.app']"
+            "['ubuntu-dock@ubuntu.com', 'natki-controls@natki.app']"
         );
         assert_eq!(format_gsettings_strv(&[]), "@as []");
     }
@@ -318,11 +318,11 @@ mod tests {
             .expect("shell-version array");
         assert!(versions.iter().any(|v| v.as_str() == Some("50")));
         assert!(!EXTENSION_JS.trim().is_empty());
-        assert!(EXTENSION_JS.contains("Quit Mochy"));
+        assert!(EXTENSION_JS.contains("Quit Natki"));
         assert!(!EXTENSION_JS.contains("_syncMenuLabels"));
         assert!(!STYLESHEET_CSS.trim().is_empty());
         for svg in [
-            MOCHY_SYMBOLIC_SVG,
+            NATKI_SYMBOLIC_SVG,
             PREV_SYMBOLIC_SVG,
             PLAY_SYMBOLIC_SVG,
             PAUSE_SYMBOLIC_SVG,
@@ -333,7 +333,7 @@ mod tests {
             assert!(!svg.contains("stroke="));
         }
         // the symbolic logo has to stay hollow inside even when drawn straight from its filled paths
-        let tree = resvg::usvg::Tree::from_str(MOCHY_SYMBOLIC_SVG, &resvg::usvg::Options::default())
+        let tree = resvg::usvg::Tree::from_str(NATKI_SYMBOLIC_SVG, &resvg::usvg::Options::default())
             .expect("symbolic svg parses");
         let mut pixmap = resvg::tiny_skia::Pixmap::new(64, 64).expect("pixmap");
         let fit = (64.0 / tree.size().width()).min(64.0 / tree.size().height());
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn install_extension_writes_bundle_idempotently() {
-        let root = std::env::temp_dir().join(format!("mochy-gnome-ext-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("natki-gnome-ext-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         install_extension_at(&root).expect("install bundle");
         for &(rel, _) in EXTENSION_FILES {

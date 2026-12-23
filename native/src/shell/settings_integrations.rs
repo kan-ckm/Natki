@@ -9,11 +9,11 @@ use crate::gfx::{Color, Rect};
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
-use mochy_core::integrations::apple_music::{AppleMusicTrack, LIBRARY_SONGS_COLLECTION_ID};
-use mochy_core::integrations::discord::DiscordStatus;
-use mochy_core::integrations::spotify::{SpotifyTrack, LIKED_COLLECTION_ID};
-use mochy_core::youtube::models::{AlbumRef, ArtistRef, SongItem};
-use mochy_core::youtube::search::fold_phrase;
+use natki_core::integrations::apple_music::LIBRARY_SONGS_COLLECTION_ID;
+use natki_core::integrations::discord::DiscordStatus;
+use natki_core::integrations::spotify::{SpotifyTrack, LIKED_COLLECTION_ID};
+use natki_core::youtube::models::{AlbumRef, ArtistRef, SongItem};
+use natki_core::youtube::search::fold_phrase;
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -24,6 +24,37 @@ const DC_CARD: Color = Color::hex(0x111214);
 const DC_TEXT: Color = Color::hex(0xdbdee1);
 const DC_MUTED: Color = Color::hex(0xb5bac1);
 const DC_BUTTON: Color = Color::hex(0x4e5058);
+
+// shared transient UI state for Spotify / Apple Music (and future YouTube Music) sync pages
+#[derive(Default)]
+pub(crate) struct SyncPickerUi {
+    link: String,
+    pub connecting: bool,
+    candidates_for: Option<String>,
+    candidates: Vec<SongItem>,
+    candidates_loading: bool,
+    playlists_loading: bool,
+    expanded: Option<String>,
+    remote_tracks: HashMap<String, Vec<SpotifyTrack>>,
+    tracks_loading: Option<String>,
+    track_search: String,
+}
+
+impl SyncPickerUi {
+    fn clear_remote(&mut self) {
+        self.playlists_loading = false;
+        self.expanded = None;
+        self.remote_tracks.clear();
+        self.tracks_loading = None;
+        self.track_search.clear();
+    }
+
+    fn clear_candidates(&mut self) {
+        self.candidates_for = None;
+        self.candidates.clear();
+        self.candidates_loading = false;
+    }
+}
 
 // the text being typed on these pages, copied from settings when a page opens and written back as it changes
 #[derive(Default)]
@@ -39,28 +70,10 @@ pub(crate) struct IntegrationsUi {
     lfm_secret: String,
     pub lastfm_waiting: bool,
     pub lb_checking: bool,
-    spotify_link: String,
-    pub spotify_connecting: bool,
-    spotify_candidates_for: Option<String>,
-    spotify_candidates: Vec<SongItem>,
-    spotify_candidates_loading: bool,
-    spotify_playlists_loading: bool,
-    spotify_expanded: Option<String>,
-    spotify_remote_tracks: HashMap<String, Vec<SpotifyTrack>>,
-    spotify_tracks_loading: Option<String>,
-    spotify_track_search: String,
-    apple_link: String,
+    pub spotify: SyncPickerUi,
+    pub apple: SyncPickerUi,
     apple_token_input: String,
     apple_show_token_box: bool,
-    pub apple_connecting: bool,
-    apple_candidates_for: Option<String>,
-    apple_candidates: Vec<SongItem>,
-    apple_candidates_loading: bool,
-    apple_playlists_loading: bool,
-    apple_expanded: Option<String>,
-    apple_remote_tracks: HashMap<String, Vec<AppleMusicTrack>>,
-    apple_tracks_loading: Option<String>,
-    apple_track_search: String,
 }
 
 impl IntegrationsUi {
@@ -162,34 +175,24 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
 
     let sp = &shell.spotify;
-    let (spotify_line, spotify_live) = if let Some(ref prog) = shell.spotify_progress {
-        let count = if prog.total > 0 { format!(" ({}/{})", prog.done, prog.total) } else { String::new() };
-        (crate::i18n::tr(format!("Syncing{count}...").into()).into_owned(), false)
-    } else if sp.needs_reconnect {
-        (crate::i18n::tr_str("Needs reconnect").to_string(), false)
-    } else if sp.connected {
-        let who = sp.display_name.as_deref().unwrap_or(crate::i18n::tr_str("Spotify user"));
-        (crate::i18n::tr(format!("Signed in as {who}").into()).into_owned(), true)
-    } else if sp.matched_count > 0 {
-        (crate::i18n::tr(format!("{} matched \u{b7} Connect or import", sp.matched_count).into()).into_owned(), false)
-    } else {
-        (crate::i18n::tr_str("Import or connect").to_string(), false)
-    };
+    let (spotify_line, spotify_live) = sync_hub_status(
+        shell.spotify_progress.as_ref(),
+        sp.needs_reconnect,
+        sp.connected,
+        sp.display_name.as_deref(),
+        sp.matched_count,
+        "Spotify user",
+    );
 
     let am = &shell.apple_music;
-    let (apple_line, apple_live) = if let Some(ref prog) = shell.apple_music_progress {
-        let count = if prog.total > 0 { format!(" ({}/{})", prog.done, prog.total) } else { String::new() };
-        (crate::i18n::tr(format!("Syncing{count}...").into()).into_owned(), false)
-    } else if am.needs_reconnect {
-        (crate::i18n::tr_str("Needs reconnect").to_string(), false)
-    } else if am.connected {
-        let who = am.display_name.as_deref().unwrap_or(crate::i18n::tr_str("Apple Music user"));
-        (crate::i18n::tr(format!("Signed in as {who}").into()).into_owned(), true)
-    } else if am.matched_count > 0 {
-        (crate::i18n::tr(format!("{} matched \u{b7} Connect or import", am.matched_count).into()).into_owned(), false)
-    } else {
-        (crate::i18n::tr_str("Import or connect").to_string(), false)
-    };
+    let (apple_line, apple_live) = sync_hub_status(
+        shell.apple_music_progress.as_ref(),
+        am.needs_reconnect,
+        am.connected,
+        am.display_name.as_deref(),
+        am.matched_count,
+        "Apple Music user",
+    );
 
     col()
         .w_full()
@@ -204,6 +207,29 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .child(section_title("Scrobbling"))
         .child(card_group().child(r_scrob).child(row_divider()).child(r_at))
         .child_opt(note)
+}
+
+fn sync_hub_status(
+    progress: Option<&super::SpotifyProgress>,
+    needs_reconnect: bool,
+    connected: bool,
+    display_name: Option<&str>,
+    matched_count: usize,
+    default_user: &'static str,
+) -> (String, bool) {
+    if let Some(prog) = progress {
+        let count = if prog.total > 0 { format!(" ({}/{})", prog.done, prog.total) } else { String::new() };
+        (crate::i18n::tr(format!("Syncing{count}...").into()).into_owned(), false)
+    } else if needs_reconnect {
+        (crate::i18n::tr_str("Needs reconnect").to_string(), false)
+    } else if connected {
+        let who = display_name.unwrap_or(crate::i18n::tr_str(default_user));
+        (crate::i18n::tr(format!("Signed in as {who}").into()).into_owned(), true)
+    } else if matched_count > 0 {
+        (crate::i18n::tr(format!("{matched_count} matched \u{b7} Connect or import").into()).into_owned(), false)
+    } else {
+        (crate::i18n::tr_str("Import or connect").to_string(), false)
+    }
 }
 
 fn hub_card<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, title: &'static str, line: String, live: bool) -> El<'a> {
@@ -337,7 +363,7 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let a = activity(&shell.settings, &song, position, duration, playing || shell.current.is_none());
     let scale = 2.0;
     let cover = a.large_image.as_deref().and_then(|url| shell.images.get(&shell.backend, url, 80.0, 80.0, scale));
-    let heading = if a.kind == 2 { "LISTENING TO MOCHY" } else { "PLAYING MOCHY" };
+    let heading = if a.kind == 2 { "LISTENING TO NATKI" } else { "PLAYING NATKI" };
     let art = match cover {
         Some(img) => image(img).size(80.0, 80.0).radius(10.0).clip(),
         None => row().size(80.0, 80.0).radius(10.0).center().bg(Color::hex(0x2b2d31)).child(icon("music", 26.0, DC_MUTED)),
@@ -423,7 +449,7 @@ fn lastfm_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             .child(action_pill(ui, id("lfm-disconnect"), "Disconnect", true, false))
     };
     let mut keys = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0);
-    let built_in = mochy_core::integrations::scrobble::LASTFM_KEY.is_some();
+    let built_in = natki_core::integrations::scrobble::LASTFM_KEY.is_some();
     for (me, slot, key, hint) in [("lfm-key", 0, "key", "API key"), ("lfm-secret", 1, "secret", "Shared secret")] {
         let value = if slot == 0 { &mut shell.settings_ui.integrations.lfm_key } else { &mut shell.settings_ui.integrations.lfm_secret };
         let placeholder = if built_in { "Built in" } else { hint };
@@ -502,14 +528,14 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let exe = std::env::current_exe().ok();
     if ui.clicked(id("mcp-prompt")) {
         if let Some(ref p) = exe {
-            if crate::system::copy_text(mochy_core::mcp::mcp_setup_prompt(p)) {
+            if crate::system::copy_text(natki_core::mcp::mcp_setup_prompt(p)) {
                 shell.toast("Setup prompt copied.".into());
             }
         }
     }
     if ui.clicked(id("mcp-json")) {
         if let Some(ref p) = exe {
-            if crate::system::copy_text(mochy_core::mcp::mcp_config_json(p)) {
+            if crate::system::copy_text(natki_core::mcp::mcp_config_json(p)) {
                 shell.toast("JSON config copied.".into());
             }
         }
@@ -565,7 +591,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             .pad(14.0, 14.0, 14.0, 14.0)
             .gap(10.0)
             .child(text(
-                "All requests stay local on your machine. Paste the setup prompt into your AI assistant and keep Mochy Desktop open while connected.",
+                "All requests stay local on your machine. Paste the setup prompt into your AI assistant and keep Natki open while connected.",
                 font(12.5, TEXT_SECONDARY).line_height(1.4),
             ))
             .child(buttons);
@@ -573,8 +599,8 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         if shell.mcp_advanced {
             let cfg = exe
                 .as_deref()
-                .map(mochy_core::mcp::mcp_config_json)
-                .unwrap_or_else(|| "Could not find Mochy Desktop's executable path.".into());
+                .map(natki_core::mcp::mcp_config_json)
+                .unwrap_or_else(|| "Could not find Natki's executable path.".into());
             setup_card = setup_card
                 .child(text(cfg, font(12.0, TEXT).line_height(1.35)))
                 .child(row().child(action_pill(ui, id("mcp-json"), "Copy JSON config", false, false)));
@@ -586,10 +612,525 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     page
 }
 
+struct SyncPickerSpec {
+    refresh_id: &'static str,
+    all_id: &'static str,
+    none_id: &'static str,
+    primary_sel_id: &'static str,
+    primary_exp_id: &'static str,
+    pl_sel_prefix: &'static str,
+    pl_exp_prefix: &'static str,
+    track_search_id: &'static str,
+    tracks_all_id: &'static str,
+    tracks_none_id: &'static str,
+    track_row_prefix: &'static str,
+    unmatched_clear_id: &'static str,
+    unmatched_pick_prefix: &'static str,
+    unmatched_pin_prefix: &'static str,
+    primary_collection_id: &'static str,
+    primary_title: &'static str,
+    placeholder_icon: &'static str,
+    accent: Color,
+    primary_icon_bg: Color,
+    primary_icon_fg: Color,
+    loading_msg: &'static str,
+    empty_msg: &'static str,
+}
+
+const SPOTIFY_PICKER_SPEC: SyncPickerSpec = SyncPickerSpec {
+    refresh_id: "sp-pl-refresh",
+    all_id: "sp-pl-all",
+    none_id: "sp-pl-none",
+    primary_sel_id: "sp-sel-liked",
+    primary_exp_id: "sp-exp-liked",
+    pl_sel_prefix: "sp-sel-pl",
+    pl_exp_prefix: "sp-exp-pl",
+    track_search_id: "sp-track-search",
+    tracks_all_id: "sp-tracks-all",
+    tracks_none_id: "sp-tracks-none",
+    track_row_prefix: "sp-trk",
+    unmatched_clear_id: "sp-clear-unmatched",
+    unmatched_pick_prefix: "sp-pick",
+    unmatched_pin_prefix: "sp-pin",
+    primary_collection_id: LIKED_COLLECTION_ID,
+    primary_title: "Liked Songs",
+    placeholder_icon: "music",
+    accent: GREEN,
+    primary_icon_bg: GREEN.with_alpha(0.18),
+    primary_icon_fg: GREEN,
+    loading_msg: "Loading Spotify playlists...",
+    empty_msg: "No playlists cached yet. Click Refresh to load your Spotify library.",
+};
+
+const APPLE_PICKER_SPEC: SyncPickerSpec = SyncPickerSpec {
+    refresh_id: "am-pl-refresh",
+    all_id: "am-pl-all",
+    none_id: "am-pl-none",
+    primary_sel_id: "am-sel-lib",
+    primary_exp_id: "am-exp-lib",
+    pl_sel_prefix: "am-sel-pl",
+    pl_exp_prefix: "am-exp-pl",
+    track_search_id: "am-track-search",
+    tracks_all_id: "am-tracks-all",
+    tracks_none_id: "am-tracks-none",
+    track_row_prefix: "am-trk",
+    unmatched_clear_id: "am-clear-unmatched",
+    unmatched_pick_prefix: "am-pick",
+    unmatched_pin_prefix: "am-pin",
+    primary_collection_id: LIBRARY_SONGS_COLLECTION_ID,
+    primary_title: "Library Songs",
+    placeholder_icon: "album",
+    accent: Color::WHITE,
+    primary_icon_bg: Color::WHITE.with_alpha(0.10),
+    primary_icon_fg: TEXT,
+    loading_msg: "Loading Apple Music playlists...",
+    empty_msg: "No playlists cached yet. Click Refresh to load your Apple Music library.",
+};
+
+struct SyncPickerItem {
+    id: String,
+    name: String,
+    tracks_total: usize,
+    cover_url: Option<String>,
+}
+
+enum PickerAction {
+    RefreshPlaylists,
+    FetchTracks(String),
+    SaveConfig {
+        sync_primary: bool,
+        selected_playlists: Option<Vec<String>>,
+        excluded_tracks: Vec<String>,
+    },
+}
+
+enum UnmatchedAction {
+    ClearAll,
+    FetchCandidates(natki_core::integrations::spotify::UnmatchedTrack),
+    Pin {
+        track: natki_core::integrations::spotify::UnmatchedTrack,
+        song: SongItem,
+    },
+}
+
+fn check_box<'a>(ui: &mut Ui, me: crate::ui::Id, checked: bool, accent: Color) -> El<'a> {
+    let h = hover(ui, me);
+    row()
+        .id(me)
+        .size(22.0, 22.0)
+        .no_shrink()
+        .radius(6.0)
+        .center()
+        .bg(if checked { accent } else { Color::WHITE.with_alpha(0.08 + 0.08 * h) })
+        .stroke(1.0, if checked { accent } else { Color::WHITE.with_alpha(0.22) })
+        .child_if(checked, || icon("check", 13.0, Color::BLACK))
+}
+
+fn toggle_playlist_selected(selected_playlists: &mut Option<Vec<String>>, pl_id: &str, all_ids: &[String]) {
+    match selected_playlists {
+        None => {
+            *selected_playlists = Some(all_ids.iter().filter(|id| id.as_str() != pl_id).cloned().collect());
+        }
+        Some(list) => {
+            if let Some(pos) = list.iter().position(|id| id == pl_id) {
+                list.remove(pos);
+            } else {
+                list.push(pl_id.to_string());
+            }
+        }
+    }
+}
+
+fn toggle_track_excluded(excluded: &mut Vec<String>, source_id: &str) {
+    if let Some(pos) = excluded.iter().position(|x| x == source_id) {
+        excluded.remove(pos);
+    } else {
+        excluded.push(source_id.to_string());
+    }
+}
+
+fn sync_picker_card<'a>(
+    spec: &SyncPickerSpec,
+    state: &mut SyncPickerUi,
+    images: &mut crate::images::Images,
+    backend: &Backend,
+    ui: &mut Ui,
+    mut sync_primary: bool,
+    mut selected_playlists: Option<Vec<String>>,
+    mut excluded_tracks: Vec<String>,
+    pls: &[SyncPickerItem],
+) -> (El<'a>, Vec<PickerAction>) {
+    let mut actions = Vec::new();
+    let mut cfg_dirty = false;
+
+    // never auto-fetch on page/app open — load from cache and only hit the remote API on explicit Refresh
+    if ui.clicked(id(spec.refresh_id)) && !state.playlists_loading {
+        state.playlists_loading = true;
+        actions.push(PickerAction::RefreshPlaylists);
+    }
+    if ui.clicked(id(spec.all_id)) {
+        sync_primary = true;
+        selected_playlists = None;
+        cfg_dirty = true;
+    }
+    if ui.clicked(id(spec.none_id)) {
+        sync_primary = false;
+        selected_playlists = Some(Vec::new());
+        cfg_dirty = true;
+    }
+    if ui.clicked(id(spec.primary_sel_id)) {
+        sync_primary = !sync_primary;
+        cfg_dirty = true;
+    }
+    if ui.clicked(id(spec.primary_exp_id)) {
+        let was_open = state.expanded.as_deref() == Some(spec.primary_collection_id);
+        state.track_search.clear();
+        if was_open {
+            state.expanded = None;
+        } else {
+            state.expanded = Some(spec.primary_collection_id.to_string());
+            if !state.remote_tracks.contains_key(spec.primary_collection_id) {
+                state.tracks_loading = Some(spec.primary_collection_id.to_string());
+                actions.push(PickerAction::FetchTracks(spec.primary_collection_id.to_string()));
+            }
+        }
+    }
+
+    let all_ids: Vec<String> = pls.iter().map(|p| p.id.clone()).collect();
+    let is_selected = |sel: &Option<Vec<String>>, pid: &str| sel.as_ref().is_none_or(|ids| ids.iter().any(|x| x == pid));
+    let selected_count = (if sync_primary { 1 } else { 0 })
+        + pls.iter().filter(|p| is_selected(&selected_playlists, &p.id)).count();
+
+    let header = row()
+        .w_full()
+        .justify_between()
+        .align_center()
+        .gap(8.0)
+        .wrap()
+        .child(text(crate::i18n::tr(format!("{selected_count} selected").into()), bold(13.5, TEXT)))
+        .child(
+            row()
+                .gap(6.0)
+                .child(action_pill(ui, id(spec.all_id), "All", false, false))
+                .child(action_pill(ui, id(spec.none_id), "None", false, false))
+                .child(action_pill(ui, id(spec.refresh_id), if state.playlists_loading { "Loading..." } else { "Refresh" }, false, false)),
+        );
+
+    let mut card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(8.0).child(header);
+
+    // primary library row (Liked Songs / Library Songs) + optional expanded track drawer
+    let primary_open = state.expanded.as_deref() == Some(spec.primary_collection_id);
+    let primary_excl = state
+        .remote_tracks
+        .get(spec.primary_collection_id)
+        .map(|ts| ts.iter().filter(|t| excluded_tracks.iter().any(|x| x == &t.source_id)).count())
+        .unwrap_or(0);
+    let primary_sub = if primary_excl > 0 {
+        crate::i18n::tr(format!("Saved library \u{b7} {primary_excl} skipped").into()).into_owned()
+    } else {
+        crate::i18n::tr_str("Saved library").to_string()
+    };
+    let primary_art = row()
+        .size(38.0, 38.0)
+        .no_shrink()
+        .radius(8.0)
+        .center()
+        .bg(spec.primary_icon_bg)
+        .child(icon("heart", 16.0, spec.primary_icon_fg));
+    card = card.child(row_divider()).child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .align_center()
+            .child(check_box(ui, id(spec.primary_sel_id), sync_primary, spec.accent))
+            .child(primary_art)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text(spec.primary_title, bold(13.5, TEXT)))
+                    .child(text(primary_sub, font(11.5, TEXT_SECONDARY))),
+            )
+            .child(action_pill(ui, id(spec.primary_exp_id), if primary_open { "Hide" } else { "Tracks" }, false, false)),
+    );
+    if primary_open {
+        let (drawer, updated) = sync_track_drawer(spec, state, ui, spec.primary_collection_id, &mut excluded_tracks);
+        if updated {
+            cfg_dirty = true;
+        }
+        card = card.child(drawer);
+    }
+
+    if state.playlists_loading && pls.is_empty() {
+        card = card.child(text(spec.loading_msg, font(12.0, TEXT_TERTIARY)));
+    } else if pls.is_empty() {
+        card = card.child(text(spec.empty_msg, font(12.0, TEXT_TERTIARY)));
+    } else {
+        for (i, pl) in pls.iter().enumerate() {
+            if ui.clicked(id_at(spec.pl_sel_prefix, i)) {
+                toggle_playlist_selected(&mut selected_playlists, &pl.id, &all_ids);
+                cfg_dirty = true;
+            }
+            if ui.clicked(id_at(spec.pl_exp_prefix, i)) {
+                let was_open = state.expanded.as_deref() == Some(pl.id.as_str());
+                state.track_search.clear();
+                if was_open {
+                    state.expanded = None;
+                } else {
+                    state.expanded = Some(pl.id.clone());
+                    if !state.remote_tracks.contains_key(&pl.id) {
+                        state.tracks_loading = Some(pl.id.clone());
+                        actions.push(PickerAction::FetchTracks(pl.id.clone()));
+                    }
+                }
+            }
+            let selected = is_selected(&selected_playlists, &pl.id);
+            let is_open = state.expanded.as_deref() == Some(pl.id.as_str());
+            let excl = state
+                .remote_tracks
+                .get(&pl.id)
+                .map(|ts| ts.iter().filter(|t| excluded_tracks.iter().any(|x| x == &t.source_id)).count())
+                .unwrap_or(0);
+            let meta = if excl > 0 {
+                crate::i18n::tr(format!("{} songs \u{b7} {excl} skipped", pl.tracks_total).into()).into_owned()
+            } else {
+                crate::i18n::tr(format!("{} songs", pl.tracks_total).into()).into_owned()
+            };
+            let cover = pl.cover_url.as_deref().and_then(|url| images.get(backend, url, 38.0, 38.0, 2.0));
+            let art = match cover {
+                Some(img) => image(img).size(38.0, 38.0).no_shrink().radius(8.0).clip(),
+                None => row()
+                    .size(38.0, 38.0)
+                    .no_shrink()
+                    .radius(8.0)
+                    .center()
+                    .bg(Color::WHITE.with_alpha(0.08))
+                    .child(icon(spec.placeholder_icon, 16.0, TEXT_TERTIARY)),
+            };
+            card = card.child(row_divider()).child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .align_center()
+                    .child(check_box(ui, id_at(spec.pl_sel_prefix, i), selected, spec.accent))
+                    .child(art)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(text(pl.name.clone(), bold(13.0, TEXT).lines(1)))
+                            .child(text(meta, font(11.5, TEXT_SECONDARY).lines(1))),
+                    )
+                    .child(action_pill(ui, id_at(spec.pl_exp_prefix, i), if is_open { "Hide" } else { "Tracks" }, false, false)),
+            );
+            if is_open {
+                let (drawer, updated) = sync_track_drawer(spec, state, ui, &pl.id, &mut excluded_tracks);
+                if updated {
+                    cfg_dirty = true;
+                }
+                card = card.child(drawer);
+            }
+        }
+    }
+
+    if cfg_dirty {
+        actions.push(PickerAction::SaveConfig {
+            sync_primary,
+            selected_playlists,
+            excluded_tracks,
+        });
+    }
+    (card, actions)
+}
+
+fn sync_track_drawer<'a>(
+    spec: &SyncPickerSpec,
+    state: &mut SyncPickerUi,
+    ui: &mut Ui,
+    collection_id: &str,
+    excluded_tracks: &mut Vec<String>,
+) -> (El<'a>, bool) {
+    let mut drawer = col()
+        .w_full()
+        .p(10.0)
+        .gap(8.0)
+        .radius(12.0)
+        .bg(Color::WHITE.with_alpha(0.04));
+
+    if state.tracks_loading.as_deref() == Some(collection_id) {
+        return (drawer.child(text("Loading tracks...", font(12.0, TEXT_TERTIARY))), false);
+    }
+    let Some(all_tracks) = state.remote_tracks.get(collection_id).cloned() else {
+        return (drawer.child(text("No tracks found.", font(12.0, TEXT_TERTIARY))), false);
+    };
+
+    let (search_el, _, _) = text_field(
+        ui,
+        id(spec.track_search_id),
+        &mut state.track_search,
+        TextFieldOpts { placeholder: "Search songs in this playlist...", max_len: 80, ..TextFieldOpts::default() },
+    );
+    let q = fold_phrase(&state.track_search);
+    let filtered: Vec<SpotifyTrack> = if q.is_empty() {
+        all_tracks
+    } else {
+        all_tracks
+            .into_iter()
+            .filter(|t| fold_phrase(&t.title).contains(&q) || fold_phrase(&t.artist).contains(&q))
+            .collect()
+    };
+
+    let mut changed = false;
+    if ui.clicked(id(spec.tracks_all_id)) {
+        let ids: std::collections::HashSet<&str> = filtered.iter().map(|t| t.source_id.as_str()).collect();
+        let before = excluded_tracks.len();
+        excluded_tracks.retain(|id| !ids.contains(id.as_str()));
+        changed |= excluded_tracks.len() != before;
+    }
+    if ui.clicked(id(spec.tracks_none_id)) {
+        for t in &filtered {
+            if !excluded_tracks.iter().any(|x| x == &t.source_id) {
+                excluded_tracks.push(t.source_id.clone());
+                changed = true;
+            }
+        }
+    }
+
+    drawer = drawer.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .align_center()
+            .wrap()
+            .child(search_el.grow(1.0).min_w(180.0))
+            .child(action_pill(ui, id(spec.tracks_all_id), "Check all", false, false))
+            .child(action_pill(ui, id(spec.tracks_none_id), "Uncheck all", false, false)),
+    );
+
+    if filtered.is_empty() {
+        return (drawer.child(text("No songs match your search.", font(12.0, TEXT_TERTIARY))), changed);
+    }
+
+    let limit = 40usize;
+    for (j, tr) in filtered.iter().take(limit).enumerate() {
+        if ui.clicked(id_at(spec.track_row_prefix, j)) {
+            toggle_track_excluded(excluded_tracks, &tr.source_id);
+            changed = true;
+        }
+        let checked = !excluded_tracks.iter().any(|x| x == &tr.source_id);
+        let dur = if tr.duration_ms > 0 { clock(tr.duration_ms as f64 / 1000.0) } else { String::new() };
+        drawer = drawer.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .align_center()
+                .child(check_box(ui, id_at(spec.track_row_prefix, j), checked, spec.accent))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(text(tr.title.clone(), font(12.5, if checked { TEXT } else { TEXT_TERTIARY }).lines(1)))
+                        .child(text(tr.artist.clone(), font(11.0, TEXT_SECONDARY).lines(1))),
+                )
+                .child_if(!dur.is_empty(), || text(dur, font(11.0, TEXT_TERTIARY))),
+        );
+    }
+    if filtered.len() > limit {
+        drawer = drawer.child(text(
+            crate::i18n::tr(format!("Showing {limit} of {} songs — search above to filter.", filtered.len()).into()),
+            font(11.0, TEXT_TERTIARY),
+        ));
+    }
+    (drawer, changed)
+}
+
+fn sync_unmatched_card<'a>(
+    spec: &SyncPickerSpec,
+    state: &mut SyncPickerUi,
+    ui: &mut Ui,
+    unmatched: &[natki_core::integrations::spotify::UnmatchedTrack],
+) -> (El<'a>, Option<UnmatchedAction>) {
+    let mut action = None;
+    if ui.clicked(id(spec.unmatched_clear_id)) {
+        state.clear_candidates();
+        action = Some(UnmatchedAction::ClearAll);
+    }
+    let mut list = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
+        row()
+            .justify_between()
+            .align_center()
+            .child(text(crate::i18n::tr(format!("Unmatched ({})", unmatched.len()).into()), bold(13.5, TEXT)))
+            .child(action_pill(ui, id(spec.unmatched_clear_id), "Clear", false, false)),
+    );
+    for (i, tr) in unmatched.iter().take(8).enumerate() {
+        if ui.clicked(id_at(spec.unmatched_pick_prefix, i)) {
+            state.candidates_for = Some(tr.source_id.clone());
+            state.candidates.clear();
+            state.candidates_loading = true;
+            action = Some(UnmatchedAction::FetchCandidates(tr.clone()));
+        }
+        let expanded = state.candidates_for.as_deref() == Some(tr.source_id.as_str());
+        let mut item = col().w_full().gap(6.0).child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .align_center()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text(tr.title.clone(), bold(13.0, TEXT).lines(1)))
+                        .child(text(format!("{} \u{b7} {}", tr.artist, tr.reason), font(11.5, TEXT_SECONDARY).lines(1))),
+                )
+                .child(action_pill(ui, id_at(spec.unmatched_pick_prefix, i), "Choose version", false, false)),
+        );
+        if expanded {
+            if state.candidates_loading {
+                item = item.child(text("Searching YouTube Music...", font(11.5, TEXT_TERTIARY)));
+            } else {
+                let cands: Vec<SongItem> = state.candidates.iter().take(4).cloned().collect();
+                if cands.is_empty() {
+                    item = item.child(text("No candidates found.", font(11.5, TEXT_TERTIARY)));
+                } else {
+                    for (j, song) in cands.iter().enumerate() {
+                        if ui.clicked(id_at(spec.unmatched_pin_prefix, j)) {
+                            action = Some(UnmatchedAction::Pin { track: tr.clone(), song: song.clone() });
+                            state.clear_candidates();
+                        }
+                        let dur = song.duration.map(|d| clock(d as f64)).unwrap_or_default();
+                        item = item.child(
+                            row()
+                                .w_full()
+                                .px(10.0)
+                                .py(6.0)
+                                .radius(10.0)
+                                .bg(Color::WHITE.with_alpha(0.06))
+                                .gap(10.0)
+                                .align_center()
+                                .child(
+                                    col()
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .child(text(song.title.clone(), font(12.5, TEXT).lines(1)))
+                                        .child(text(format!("{} \u{b7} {dur}", song.artist_names()), font(11.0, TEXT_SECONDARY).lines(1))),
+                                )
+                                .child(action_pill(ui, id_at(spec.unmatched_pin_prefix, j), "Pin", false, true)),
+                        );
+                    }
+                }
+            }
+        }
+        list = list.child(row_divider()).child(item);
+    }
+    (list, action)
+}
+
 fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    // top-level button clicks
-    if ui.clicked(id("sp-connect")) && !shell.settings_ui.integrations.spotify_connecting {
-        shell.settings_ui.integrations.spotify_connecting = true;
+    if ui.clicked(id("sp-connect")) && !shell.settings_ui.integrations.spotify.connecting {
+        shell.settings_ui.integrations.spotify.connecting = true;
         shell.backend.spotify_connect();
     }
     if ui.clicked(id("sp-disconnect")) {
@@ -610,16 +1151,10 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     if ui.clicked(id("sp-undo")) {
         shell.backend.spotify_undo();
     }
-    if ui.clicked(id("sp-clear-unmatched")) {
-        shell.settings_ui.integrations.spotify_candidates_for = None;
-        shell.settings_ui.integrations.spotify_candidates.clear();
-        shell.backend.spotify_clear_unmatched();
-    }
 
     let snap = shell.spotify.clone();
     let busy = shell.spotify_progress.is_some();
 
-    // 1-click embedded sign-in card (child WebView exits right after capture so idle RAM stays 0 MB)
     let status_text = if snap.needs_reconnect {
         crate::i18n::tr_str("Session expired — sign in again").to_string()
     } else if snap.connected {
@@ -646,7 +1181,7 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     );
 
     if !snap.connected {
-        let connect_row = if shell.settings_ui.integrations.spotify_connecting {
+        let connect_row = if shell.settings_ui.integrations.spotify.connecting {
             row()
                 .gap(8.0)
                 .wrap()
@@ -663,7 +1198,6 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .child(connect_row);
     }
 
-    // 4 sync preference toggles
     let cfg = snap.config.clone();
     let (r_liked, f_liked) = toggle_row(ui, id("sp-sync-liked"), Some("heart"), "Sync liked songs", cfg.sync_liked);
     let (r_pl, f_pl) = toggle_row(ui, id("sp-sync-pl"), Some("music"), "Sync playlists", cfg.sync_playlists);
@@ -693,7 +1227,6 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(row_divider())
         .child(r_dl);
 
-    // actions + live progress card
     let mut actions_card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0);
     if let Some(ref prog) = shell.spotify_progress {
         let frac = if prog.total > 0 { (prog.done as f32 / prog.total as f32).clamp(0.0, 1.0) } else { 0.0 };
@@ -725,20 +1258,19 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         );
     }
 
-    // quick public link import (0 login / 0 API key)
     let (link_field, _, link_submitted) = text_field(
         ui,
         id("sp-link"),
-        &mut shell.settings_ui.integrations.spotify_link,
+        &mut shell.settings_ui.integrations.spotify.link,
         TextFieldOpts { placeholder: "Paste open.spotify.com playlist, album, or track link", max_len: 300, ..TextFieldOpts::default() },
     );
     if (ui.clicked(id("sp-import-link")) || link_submitted) && !busy {
-        let link = shell.settings_ui.integrations.spotify_link.trim().to_string();
+        let link = shell.settings_ui.integrations.spotify.link.trim().to_string();
         if link.is_empty() {
             shell.toast("Paste a Spotify link first.".into());
         } else {
             shell.backend.spotify_import_link(link);
-            shell.settings_ui.integrations.spotify_link.clear();
+            shell.settings_ui.integrations.spotify.link.clear();
         }
     }
     let link_card = card_group()
@@ -758,7 +1290,39 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(actions_card);
 
     if snap.connected {
-        let picker = spotify_picker_card(shell, ui);
+        let items: Vec<SyncPickerItem> = snap
+            .cached_playlists
+            .iter()
+            .map(|p| SyncPickerItem {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                tracks_total: p.tracks_total,
+                cover_url: p.cover_url.clone(),
+            })
+            .collect();
+        let (picker, actions) = sync_picker_card(
+            &SPOTIFY_PICKER_SPEC,
+            &mut shell.settings_ui.integrations.spotify,
+            &mut shell.images,
+            &shell.backend,
+            ui,
+            shell.spotify.config.sync_liked,
+            shell.spotify.config.selected_playlists.clone(),
+            shell.spotify.config.excluded_tracks.clone(),
+            &items,
+        );
+        for act in actions {
+            match act {
+                PickerAction::RefreshPlaylists => shell.backend.spotify_fetch_remote_playlists(),
+                PickerAction::FetchTracks(cid) => shell.backend.spotify_fetch_remote_tracks(cid),
+                PickerAction::SaveConfig { sync_primary, selected_playlists, excluded_tracks } => {
+                    shell.spotify.config.sync_liked = sync_primary;
+                    shell.spotify.config.selected_playlists = selected_playlists;
+                    shell.spotify.config.excluded_tracks = excluded_tracks;
+                    shell.backend.spotify_save_config(shell.spotify.config.clone());
+                }
+            }
+        }
         page = page.child(section_title("What to sync")).child(picker);
     }
 
@@ -768,77 +1332,14 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(section_title("Preferences"))
         .child(prefs_card);
 
-    // unmatched tracks review (up to 8 entries with Choose version & Pin)
     if !snap.unmatched.is_empty() {
-        let shown: Vec<_> = snap.unmatched.iter().take(8).cloned().collect();
-        let mut list = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
-            row()
-                .justify_between()
-                .align_center()
-                .child(text(crate::i18n::tr(format!("Unmatched ({})", snap.unmatched.len()).into()), bold(13.5, TEXT)))
-                .child(action_pill(ui, id("sp-clear-unmatched"), "Clear", false, false)),
-        );
-        for (i, tr) in shown.iter().enumerate() {
-            if ui.clicked(id_at("sp-pick", i)) {
-                shell.settings_ui.integrations.spotify_candidates_for = Some(tr.source_id.clone());
-                shell.settings_ui.integrations.spotify_candidates.clear();
-                shell.settings_ui.integrations.spotify_candidates_loading = true;
-                shell.backend.spotify_candidates(tr.clone());
+        let (list, action) = sync_unmatched_card(&SPOTIFY_PICKER_SPEC, &mut shell.settings_ui.integrations.spotify, ui, &snap.unmatched);
+        if let Some(act) = action {
+            match act {
+                UnmatchedAction::ClearAll => shell.backend.spotify_clear_unmatched(),
+                UnmatchedAction::FetchCandidates(tr) => shell.backend.spotify_candidates(tr),
+                UnmatchedAction::Pin { track, song } => shell.backend.spotify_pin_match(track, song),
             }
-            let expanded = shell.settings_ui.integrations.spotify_candidates_for.as_deref() == Some(tr.source_id.as_str());
-            let mut item = col().w_full().gap(6.0).child(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .align_center()
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(text(tr.title.clone(), bold(13.0, TEXT).lines(1)))
-                            .child(text(format!("{} \u{b7} {}", tr.artist, tr.reason), font(11.5, TEXT_SECONDARY).lines(1))),
-                    )
-                    .child(action_pill(ui, id_at("sp-pick", i), "Choose version", false, false)),
-            );
-            if expanded {
-                if shell.settings_ui.integrations.spotify_candidates_loading {
-                    item = item.child(text("Searching YouTube Music...", font(11.5, TEXT_TERTIARY)));
-                } else {
-                    let cands: Vec<SongItem> = shell.settings_ui.integrations.spotify_candidates.iter().take(4).cloned().collect();
-                    if cands.is_empty() {
-                        item = item.child(text("No candidates found.", font(11.5, TEXT_TERTIARY)));
-                    } else {
-                        for (j, song) in cands.iter().enumerate() {
-                            if ui.clicked(id_at("sp-pin", j)) {
-                                shell.backend.spotify_pin_match(tr.clone(), song.clone());
-                                shell.settings_ui.integrations.spotify_candidates_for = None;
-                                shell.settings_ui.integrations.spotify_candidates.clear();
-                            }
-                            let dur = song.duration.map(|d| clock(d as f64)).unwrap_or_default();
-                            item = item.child(
-                                row()
-                                    .w_full()
-                                    .px(10.0)
-                                    .py(6.0)
-                                    .radius(10.0)
-                                    .bg(Color::WHITE.with_alpha(0.06))
-                                    .gap(10.0)
-                                    .align_center()
-                                    .child(
-                                        col()
-                                            .grow(1.0)
-                                            .min_w(0.0)
-                                            .child(text(song.title.clone(), font(12.5, TEXT).lines(1)))
-                                            .child(text(format!("{} \u{b7} {dur}", song.artist_names()), font(11.0, TEXT_SECONDARY).lines(1))),
-                                    )
-                                    .child(action_pill(ui, id_at("sp-pin", j), "Pin", false, true)),
-                            );
-                        }
-                    }
-                }
-            }
-            list = list.child(row_divider()).child(item);
         }
         page = page.child(section_title("Needs review")).child(list);
     }
@@ -846,329 +1347,16 @@ fn spotify_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     page
 }
 
-fn check_box<'a>(ui: &mut Ui, me: crate::ui::Id, checked: bool) -> El<'a> {
-    let h = hover(ui, me);
-    row()
-        .id(me)
-        .size(22.0, 22.0)
-        .no_shrink()
-        .radius(6.0)
-        .center()
-        .bg(if checked { GREEN } else { Color::WHITE.with_alpha(0.08 + 0.08 * h) })
-        .stroke(1.0, if checked { GREEN } else { Color::WHITE.with_alpha(0.22) })
-        .child_if(checked, || icon("check", 13.0, Color::BLACK))
-}
-
-fn toggle_spotify_track_excluded(shell: &mut Shell, source_id: &str) {
-    let cfg = &mut shell.spotify.config;
-    if let Some(pos) = cfg.excluded_tracks.iter().position(|x| x == source_id) {
-        cfg.excluded_tracks.remove(pos);
-    } else {
-        cfg.excluded_tracks.push(source_id.to_string());
-    }
-    shell.backend.spotify_save_config(cfg.clone());
-}
-
-fn toggle_spotify_playlist_selected(shell: &mut Shell, pl_id: &str, all_ids: &[String]) {
-    let cfg = &mut shell.spotify.config;
-    match &mut cfg.selected_playlists {
-        None => {
-            cfg.selected_playlists = Some(all_ids.iter().filter(|id| id.as_str() != pl_id).cloned().collect());
-        }
-        Some(list) => {
-            if let Some(pos) = list.iter().position(|id| id == pl_id) {
-                list.remove(pos);
-            } else {
-                list.push(pl_id.to_string());
-            }
-        }
-    }
-    shell.backend.spotify_save_config(cfg.clone());
-}
-
-fn spotify_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    // never auto-fetch on page/app open — load from cache and only hit Spotify on explicit Refresh
-    if ui.clicked(id("sp-pl-refresh")) && !shell.settings_ui.integrations.spotify_playlists_loading {
-        shell.settings_ui.integrations.spotify_playlists_loading = true;
-        shell.backend.spotify_fetch_remote_playlists();
-    }
-    if ui.clicked(id("sp-pl-all")) {
-        shell.spotify.config.sync_liked = true;
-        shell.spotify.config.selected_playlists = None;
-        shell.backend.spotify_save_config(shell.spotify.config.clone());
-    }
-    if ui.clicked(id("sp-pl-none")) {
-        shell.spotify.config.sync_liked = false;
-        shell.spotify.config.selected_playlists = Some(Vec::new());
-        shell.backend.spotify_save_config(shell.spotify.config.clone());
-    }
-    if ui.clicked(id("sp-sel-liked")) {
-        shell.spotify.config.sync_liked = !shell.spotify.config.sync_liked;
-        shell.backend.spotify_save_config(shell.spotify.config.clone());
-    }
-    if ui.clicked(id("sp-exp-liked")) {
-        let was_open = shell.settings_ui.integrations.spotify_expanded.as_deref() == Some(LIKED_COLLECTION_ID);
-        shell.settings_ui.integrations.spotify_track_search.clear();
-        if was_open {
-            shell.settings_ui.integrations.spotify_expanded = None;
-        } else {
-            shell.settings_ui.integrations.spotify_expanded = Some(LIKED_COLLECTION_ID.to_string());
-            if !shell.settings_ui.integrations.spotify_remote_tracks.contains_key(LIKED_COLLECTION_ID) {
-                shell.settings_ui.integrations.spotify_tracks_loading = Some(LIKED_COLLECTION_ID.to_string());
-                shell.backend.spotify_fetch_remote_tracks(LIKED_COLLECTION_ID.to_string());
-            }
-        }
-    }
-
-    let pls = shell.spotify.cached_playlists.clone();
-    let all_ids: Vec<String> = pls.iter().map(|p| p.id.clone()).collect();
-    let selected_count = (if shell.spotify.config.sync_liked { 1 } else { 0 })
-        + pls.iter().filter(|p| shell.spotify.config.is_playlist_selected(&p.id)).count();
-
-    let header = row()
-        .w_full()
-        .justify_between()
-        .align_center()
-        .gap(8.0)
-        .wrap()
-        .child(text(crate::i18n::tr(format!("{selected_count} selected").into()), bold(13.5, TEXT)))
-        .child(
-            row()
-                .gap(6.0)
-                .child(action_pill(ui, id("sp-pl-all"), "All", false, false))
-                .child(action_pill(ui, id("sp-pl-none"), "None", false, false))
-                .child(action_pill(ui, id("sp-pl-refresh"), if shell.settings_ui.integrations.spotify_playlists_loading { "Loading..." } else { "Refresh" }, false, false)),
-        );
-
-    let mut card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(8.0).child(header);
-
-    // Liked Songs row + optional expanded track drawer
-    let liked_open = shell.settings_ui.integrations.spotify_expanded.as_deref() == Some(LIKED_COLLECTION_ID);
-    let liked_excl = shell
-        .settings_ui
-        .integrations
-        .spotify_remote_tracks
-        .get(LIKED_COLLECTION_ID)
-        .map(|ts| ts.iter().filter(|t| shell.spotify.config.is_track_excluded(&t.source_id)).count())
-        .unwrap_or(0);
-    let liked_sub = if liked_excl > 0 {
-        crate::i18n::tr(format!("Saved library \u{b7} {liked_excl} skipped").into()).into_owned()
-    } else {
-        crate::i18n::tr_str("Saved library").to_string()
-    };
-    let liked_art = row()
-        .size(38.0, 38.0)
-        .no_shrink()
-        .radius(8.0)
-        .center()
-        .bg(GREEN.with_alpha(0.18))
-        .child(icon("heart", 16.0, GREEN));
-    card = card.child(row_divider()).child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .align_center()
-            .child(check_box(ui, id("sp-sel-liked"), shell.spotify.config.sync_liked))
-            .child(liked_art)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(1.0)
-                    .child(text("Liked Songs", bold(13.5, TEXT)))
-                    .child(text(liked_sub, font(11.5, TEXT_SECONDARY))),
-            )
-            .child(action_pill(ui, id("sp-exp-liked"), if liked_open { "Hide" } else { "Tracks" }, false, false)),
-    );
-    if liked_open {
-        card = card.child(spotify_track_drawer(shell, ui, LIKED_COLLECTION_ID));
-    }
-
-    if shell.settings_ui.integrations.spotify_playlists_loading && pls.is_empty() {
-        card = card.child(text("Loading Spotify playlists...", font(12.0, TEXT_TERTIARY)));
-    } else if pls.is_empty() {
-        card = card.child(text("No playlists cached yet. Click Refresh to load your Spotify library.", font(12.0, TEXT_TERTIARY)));
-    } else {
-        for (i, pl) in pls.iter().enumerate() {
-            if ui.clicked(id_at("sp-sel-pl", i)) {
-                toggle_spotify_playlist_selected(shell, &pl.id, &all_ids);
-            }
-            if ui.clicked(id_at("sp-exp-pl", i)) {
-                let was_open = shell.settings_ui.integrations.spotify_expanded.as_deref() == Some(pl.id.as_str());
-                shell.settings_ui.integrations.spotify_track_search.clear();
-                if was_open {
-                    shell.settings_ui.integrations.spotify_expanded = None;
-                } else {
-                    shell.settings_ui.integrations.spotify_expanded = Some(pl.id.clone());
-                    if !shell.settings_ui.integrations.spotify_remote_tracks.contains_key(&pl.id) {
-                        shell.settings_ui.integrations.spotify_tracks_loading = Some(pl.id.clone());
-                        shell.backend.spotify_fetch_remote_tracks(pl.id.clone());
-                    }
-                }
-            }
-            let selected = shell.spotify.config.is_playlist_selected(&pl.id);
-            let is_open = shell.settings_ui.integrations.spotify_expanded.as_deref() == Some(pl.id.as_str());
-            let excl = shell
-                .settings_ui
-                .integrations
-                .spotify_remote_tracks
-                .get(&pl.id)
-                .map(|ts| ts.iter().filter(|t| shell.spotify.config.is_track_excluded(&t.source_id)).count())
-                .unwrap_or(0);
-            let meta = if excl > 0 {
-                crate::i18n::tr(format!("{} songs \u{b7} {excl} skipped", pl.tracks_total).into()).into_owned()
-            } else {
-                crate::i18n::tr(format!("{} songs", pl.tracks_total).into()).into_owned()
-            };
-            let cover = pl.cover_url.as_deref().and_then(|url| shell.images.get(&shell.backend, url, 38.0, 38.0, 2.0));
-            let art = match cover {
-                Some(img) => image(img).size(38.0, 38.0).no_shrink().radius(8.0).clip(),
-                None => row()
-                    .size(38.0, 38.0)
-                    .no_shrink()
-                    .radius(8.0)
-                    .center()
-                    .bg(Color::WHITE.with_alpha(0.08))
-                    .child(icon("music", 16.0, TEXT_TERTIARY)),
-            };
-            card = card.child(row_divider()).child(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .align_center()
-                    .child(check_box(ui, id_at("sp-sel-pl", i), selected))
-                    .child(art)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(1.0)
-                            .child(text(pl.name.clone(), bold(13.0, TEXT).lines(1)))
-                            .child(text(meta, font(11.5, TEXT_SECONDARY).lines(1))),
-                    )
-                    .child(action_pill(ui, id_at("sp-exp-pl", i), if is_open { "Hide" } else { "Tracks" }, false, false)),
-            );
-            if is_open {
-                card = card.child(spotify_track_drawer(shell, ui, &pl.id));
-            }
-        }
-    }
-
-    card
-}
-
-fn spotify_track_drawer<'a>(shell: &mut Shell, ui: &mut Ui, collection_id: &str) -> El<'a> {
-    let mut drawer = col()
-        .w_full()
-        .p(10.0)
-        .gap(8.0)
-        .radius(12.0)
-        .bg(Color::WHITE.with_alpha(0.04));
-
-    if shell.settings_ui.integrations.spotify_tracks_loading.as_deref() == Some(collection_id) {
-        return drawer.child(text("Loading tracks...", font(12.0, TEXT_TERTIARY)));
-    }
-    let Some(all_tracks) = shell.settings_ui.integrations.spotify_remote_tracks.get(collection_id).cloned() else {
-        return drawer.child(text("No tracks found.", font(12.0, TEXT_TERTIARY)));
-    };
-
-    let (search_el, _, _) = text_field(
-        ui,
-        id("sp-track-search"),
-        &mut shell.settings_ui.integrations.spotify_track_search,
-        TextFieldOpts { placeholder: "Search songs in this playlist...", max_len: 80, ..TextFieldOpts::default() },
-    );
-    let q = fold_phrase(&shell.settings_ui.integrations.spotify_track_search);
-    let filtered: Vec<SpotifyTrack> = if q.is_empty() {
-        all_tracks.clone()
-    } else {
-        all_tracks
-            .iter()
-            .filter(|t| fold_phrase(&t.title).contains(&q) || fold_phrase(&t.artist).contains(&q))
-            .cloned()
-            .collect()
-    };
-
-    if ui.clicked(id("sp-tracks-all")) {
-        let ids: std::collections::HashSet<&str> = filtered.iter().map(|t| t.source_id.as_str()).collect();
-        shell.spotify.config.excluded_tracks.retain(|id| !ids.contains(id.as_str()));
-        shell.backend.spotify_save_config(shell.spotify.config.clone());
-    }
-    if ui.clicked(id("sp-tracks-none")) {
-        let mut changed = false;
-        for t in &filtered {
-            if !shell.spotify.config.is_track_excluded(&t.source_id) {
-                shell.spotify.config.excluded_tracks.push(t.source_id.clone());
-                changed = true;
-            }
-        }
-        if changed {
-            shell.backend.spotify_save_config(shell.spotify.config.clone());
-        }
-    }
-
-    drawer = drawer.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .align_center()
-            .wrap()
-            .child(search_el.grow(1.0).min_w(180.0))
-            .child(action_pill(ui, id("sp-tracks-all"), "Check all", false, false))
-            .child(action_pill(ui, id("sp-tracks-none"), "Uncheck all", false, false)),
-    );
-
-    if filtered.is_empty() {
-        return drawer.child(text("No songs match your search.", font(12.0, TEXT_TERTIARY)));
-    }
-
-    let limit = 40usize;
-    for (j, tr) in filtered.iter().take(limit).enumerate() {
-        if ui.clicked(id_at("sp-trk", j)) {
-            toggle_spotify_track_excluded(shell, &tr.source_id);
-        }
-        let checked = !shell.spotify.config.is_track_excluded(&tr.source_id);
-        let dur = if tr.duration_ms > 0 { clock(tr.duration_ms as f64 / 1000.0) } else { String::new() };
-        drawer = drawer.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .align_center()
-                .child(check_box(ui, id_at("sp-trk", j), checked))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(text(tr.title.clone(), font(12.5, if checked { TEXT } else { TEXT_TERTIARY }).lines(1)))
-                        .child(text(tr.artist.clone(), font(11.0, TEXT_SECONDARY).lines(1))),
-                )
-                .child_if(!dur.is_empty(), || text(dur, font(11.0, TEXT_TERTIARY))),
-        );
-    }
-    if filtered.len() > limit {
-        drawer = drawer.child(text(
-            crate::i18n::tr(format!("Showing {limit} of {} songs — search above to filter.", filtered.len()).into()),
-            font(11.0, TEXT_TERTIARY),
-        ));
-    }
-    drawer
-}
-
 pub(super) fn accept_spotify(shell: &mut Shell, news: SpotifyNews) {
     match news {
         SpotifyNews::Snapshot(snap) => {
             if !snap.connected {
-                let ui = &mut shell.settings_ui.integrations;
-                ui.spotify_playlists_loading = false;
-                ui.spotify_expanded = None;
-                ui.spotify_remote_tracks.clear();
-                ui.spotify_tracks_loading = None;
-                ui.spotify_track_search.clear();
+                shell.settings_ui.integrations.spotify.clear_remote();
             }
             shell.spotify = snap;
         }
         SpotifyNews::Connecting(waiting) => {
-            shell.settings_ui.integrations.spotify_connecting = waiting;
+            shell.settings_ui.integrations.spotify.connecting = waiting;
         }
         SpotifyNews::Progress { stage, done, total, matched, unmatched } => {
             shell.spotify_progress = Some(super::SpotifyProgress { stage, done, total, matched, unmatched });
@@ -1181,25 +1369,27 @@ pub(super) fn accept_spotify(shell: &mut Shell, news: SpotifyNews) {
             shell.toast(message);
         }
         SpotifyNews::Candidates { source_id, candidates } => {
-            if shell.settings_ui.integrations.spotify_candidates_for.as_deref() == Some(source_id.as_str()) {
-                shell.settings_ui.integrations.spotify_candidates = candidates;
-                shell.settings_ui.integrations.spotify_candidates_loading = false;
+            let sp = &mut shell.settings_ui.integrations.spotify;
+            if sp.candidates_for.as_deref() == Some(source_id.as_str()) {
+                sp.candidates = candidates;
+                sp.candidates_loading = false;
             }
         }
         SpotifyNews::RemotePlaylists(res) => {
-            shell.settings_ui.integrations.spotify_playlists_loading = false;
+            shell.settings_ui.integrations.spotify.playlists_loading = false;
             match res {
                 Ok(list) => shell.spotify.cached_playlists = list,
                 Err(msg) => shell.toast(msg),
             }
         }
         SpotifyNews::RemoteTracks { collection_id, result } => {
-            if shell.settings_ui.integrations.spotify_tracks_loading.as_deref() == Some(collection_id.as_str()) {
-                shell.settings_ui.integrations.spotify_tracks_loading = None;
+            let sp = &mut shell.settings_ui.integrations.spotify;
+            if sp.tracks_loading.as_deref() == Some(collection_id.as_str()) {
+                sp.tracks_loading = None;
             }
             match result {
                 Ok(tracks) => {
-                    shell.settings_ui.integrations.spotify_remote_tracks.insert(collection_id, tracks);
+                    sp.remote_tracks.insert(collection_id, tracks);
                 }
                 Err(msg) => shell.toast(msg),
             }
@@ -1208,8 +1398,8 @@ pub(super) fn accept_spotify(shell: &mut Shell, news: SpotifyNews) {
 }
 
 fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    if ui.clicked(id("am-connect")) && !shell.settings_ui.integrations.apple_connecting {
-        shell.settings_ui.integrations.apple_connecting = true;
+    if ui.clicked(id("am-connect")) && !shell.settings_ui.integrations.apple.connecting {
+        shell.settings_ui.integrations.apple.connecting = true;
         shell.backend.apple_music_connect();
     }
     if ui.clicked(id("am-toggle-token")) {
@@ -1232,11 +1422,6 @@ fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     }
     if ui.clicked(id("am-undo")) {
         shell.backend.apple_music_undo();
-    }
-    if ui.clicked(id("am-clear-unmatched")) {
-        shell.settings_ui.integrations.apple_candidates_for = None;
-        shell.settings_ui.integrations.apple_candidates.clear();
-        shell.backend.apple_music_clear_unmatched();
     }
 
     let snap = shell.apple_music.clone();
@@ -1274,7 +1459,7 @@ fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         } else {
             "Use browser token"
         };
-        let connect_row = if shell.settings_ui.integrations.apple_connecting {
+        let connect_row = if shell.settings_ui.integrations.apple.connecting {
             row()
                 .gap(8.0)
                 .wrap()
@@ -1301,7 +1486,7 @@ fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 &mut shell.settings_ui.integrations.apple_token_input,
                 TextFieldOpts { placeholder: "Paste media-user-token cookie", max_len: 512, ..TextFieldOpts::default() },
             );
-            if (ui.clicked(id("am-token-save")) || tok_submitted) && !shell.settings_ui.integrations.apple_connecting {
+            if (ui.clicked(id("am-token-save")) || tok_submitted) && !shell.settings_ui.integrations.apple.connecting {
                 let tok = shell.settings_ui.integrations.apple_token_input.trim().to_string();
                 if tok.is_empty() {
                     shell.toast("Paste your Apple Music media-user-token first.".into());
@@ -1316,7 +1501,6 @@ fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         }
     }
 
-    // 4 sync preference toggles
     let cfg = snap.config.clone();
     let (r_lib, f_lib) = toggle_row(ui, id("am-sync-lib"), Some("heart"), "Sync library songs", cfg.sync_library_songs);
     let (r_pl, f_pl) = toggle_row(ui, id("am-sync-pl"), Some("music"), "Sync playlists", cfg.sync_playlists);
@@ -1346,7 +1530,6 @@ fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(row_divider())
         .child(r_dl);
 
-    // actions + live progress card
     let mut actions_card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0);
     if let Some(ref prog) = shell.apple_music_progress {
         let frac = if prog.total > 0 { (prog.done as f32 / prog.total as f32).clamp(0.0, 1.0) } else { 0.0 };
@@ -1378,20 +1561,19 @@ fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         );
     }
 
-    // quick public link import (0 login needed)
     let (link_field, _, link_submitted) = text_field(
         ui,
         id("am-link"),
-        &mut shell.settings_ui.integrations.apple_link,
+        &mut shell.settings_ui.integrations.apple.link,
         TextFieldOpts { placeholder: "Paste music.apple.com playlist, album, or song link", max_len: 300, ..TextFieldOpts::default() },
     );
     if (ui.clicked(id("am-import-link")) || link_submitted) && !busy {
-        let link = shell.settings_ui.integrations.apple_link.trim().to_string();
+        let link = shell.settings_ui.integrations.apple.link.trim().to_string();
         if link.is_empty() {
             shell.toast("Paste an Apple Music link first.".into());
         } else {
             shell.backend.apple_music_import_link(link);
-            shell.settings_ui.integrations.apple_link.clear();
+            shell.settings_ui.integrations.apple.link.clear();
         }
     }
     let link_card = card_group()
@@ -1411,7 +1593,39 @@ fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(actions_card);
 
     if snap.connected {
-        let picker = apple_picker_card(shell, ui);
+        let items: Vec<SyncPickerItem> = snap
+            .cached_playlists
+            .iter()
+            .map(|p| SyncPickerItem {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                tracks_total: p.tracks_total,
+                cover_url: p.cover_url.clone(),
+            })
+            .collect();
+        let (picker, actions) = sync_picker_card(
+            &APPLE_PICKER_SPEC,
+            &mut shell.settings_ui.integrations.apple,
+            &mut shell.images,
+            &shell.backend,
+            ui,
+            shell.apple_music.config.sync_library_songs,
+            shell.apple_music.config.selected_playlists.clone(),
+            shell.apple_music.config.excluded_tracks.clone(),
+            &items,
+        );
+        for act in actions {
+            match act {
+                PickerAction::RefreshPlaylists => shell.backend.apple_music_fetch_remote_playlists(),
+                PickerAction::FetchTracks(cid) => shell.backend.apple_music_fetch_remote_tracks(cid),
+                PickerAction::SaveConfig { sync_primary, selected_playlists, excluded_tracks } => {
+                    shell.apple_music.config.sync_library_songs = sync_primary;
+                    shell.apple_music.config.selected_playlists = selected_playlists;
+                    shell.apple_music.config.excluded_tracks = excluded_tracks;
+                    shell.backend.apple_music_save_config(shell.apple_music.config.clone());
+                }
+            }
+        }
         page = page.child(section_title("What to sync")).child(picker);
     }
 
@@ -1422,75 +1636,13 @@ fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(prefs_card);
 
     if !snap.unmatched.is_empty() {
-        let shown: Vec<_> = snap.unmatched.iter().take(8).cloned().collect();
-        let mut list = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
-            row()
-                .justify_between()
-                .align_center()
-                .child(text(crate::i18n::tr(format!("Unmatched ({})", snap.unmatched.len()).into()), bold(13.5, TEXT)))
-                .child(action_pill(ui, id("am-clear-unmatched"), "Clear", false, false)),
-        );
-        for (i, tr) in shown.iter().enumerate() {
-            if ui.clicked(id_at("am-pick", i)) {
-                shell.settings_ui.integrations.apple_candidates_for = Some(tr.source_id.clone());
-                shell.settings_ui.integrations.apple_candidates.clear();
-                shell.settings_ui.integrations.apple_candidates_loading = true;
-                shell.backend.apple_music_candidates(tr.clone());
+        let (list, action) = sync_unmatched_card(&APPLE_PICKER_SPEC, &mut shell.settings_ui.integrations.apple, ui, &snap.unmatched);
+        if let Some(act) = action {
+            match act {
+                UnmatchedAction::ClearAll => shell.backend.apple_music_clear_unmatched(),
+                UnmatchedAction::FetchCandidates(tr) => shell.backend.apple_music_candidates(tr),
+                UnmatchedAction::Pin { track, song } => shell.backend.apple_music_pin_match(track, song),
             }
-            let expanded = shell.settings_ui.integrations.apple_candidates_for.as_deref() == Some(tr.source_id.as_str());
-            let mut item = col().w_full().gap(6.0).child(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .align_center()
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(text(tr.title.clone(), bold(13.0, TEXT).lines(1)))
-                            .child(text(format!("{} \u{b7} {}", tr.artist, tr.reason), font(11.5, TEXT_SECONDARY).lines(1))),
-                    )
-                    .child(action_pill(ui, id_at("am-pick", i), "Choose version", false, false)),
-            );
-            if expanded {
-                if shell.settings_ui.integrations.apple_candidates_loading {
-                    item = item.child(text("Searching YouTube Music...", font(11.5, TEXT_TERTIARY)));
-                } else {
-                    let cands: Vec<SongItem> = shell.settings_ui.integrations.apple_candidates.iter().take(4).cloned().collect();
-                    if cands.is_empty() {
-                        item = item.child(text("No candidates found.", font(11.5, TEXT_TERTIARY)));
-                    } else {
-                        for (j, song) in cands.iter().enumerate() {
-                            if ui.clicked(id_at("am-pin", j)) {
-                                shell.backend.apple_music_pin_match(tr.clone(), song.clone());
-                                shell.settings_ui.integrations.apple_candidates_for = None;
-                                shell.settings_ui.integrations.apple_candidates.clear();
-                            }
-                            let dur = song.duration.map(|d| clock(d as f64)).unwrap_or_default();
-                            item = item.child(
-                                row()
-                                    .w_full()
-                                    .px(10.0)
-                                    .py(6.0)
-                                    .radius(10.0)
-                                    .bg(Color::WHITE.with_alpha(0.06))
-                                    .gap(10.0)
-                                    .align_center()
-                                    .child(
-                                        col()
-                                            .grow(1.0)
-                                            .min_w(0.0)
-                                            .child(text(song.title.clone(), font(12.5, TEXT).lines(1)))
-                                            .child(text(format!("{} \u{b7} {dur}", song.artist_names()), font(11.0, TEXT_SECONDARY).lines(1))),
-                                    )
-                                    .child(action_pill(ui, id_at("am-pin", j), "Pin", false, true)),
-                            );
-                        }
-                    }
-                }
-            }
-            list = list.child(row_divider()).child(item);
         }
         page = page.child(section_title("Needs review")).child(list);
     }
@@ -1498,329 +1650,16 @@ fn apple_music_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     page
 }
 
-fn check_box_mono<'a>(ui: &mut Ui, me: crate::ui::Id, checked: bool) -> El<'a> {
-    let h = hover(ui, me);
-    row()
-        .id(me)
-        .size(22.0, 22.0)
-        .no_shrink()
-        .radius(6.0)
-        .center()
-        .bg(if checked { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.08 * h) })
-        .stroke(1.0, if checked { Color::WHITE } else { Color::WHITE.with_alpha(0.22) })
-        .child_if(checked, || icon("check", 13.0, Color::BLACK))
-}
-
-fn toggle_apple_track_excluded(shell: &mut Shell, source_id: &str) {
-    let cfg = &mut shell.apple_music.config;
-    if let Some(pos) = cfg.excluded_tracks.iter().position(|x| x == source_id) {
-        cfg.excluded_tracks.remove(pos);
-    } else {
-        cfg.excluded_tracks.push(source_id.to_string());
-    }
-    shell.backend.apple_music_save_config(cfg.clone());
-}
-
-fn toggle_apple_playlist_selected(shell: &mut Shell, pl_id: &str, all_ids: &[String]) {
-    let cfg = &mut shell.apple_music.config;
-    match &mut cfg.selected_playlists {
-        None => {
-            cfg.selected_playlists = Some(all_ids.iter().filter(|id| id.as_str() != pl_id).cloned().collect());
-        }
-        Some(list) => {
-            if let Some(pos) = list.iter().position(|id| id == pl_id) {
-                list.remove(pos);
-            } else {
-                list.push(pl_id.to_string());
-            }
-        }
-    }
-    shell.backend.apple_music_save_config(cfg.clone());
-}
-
-fn apple_picker_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    // never auto-fetch on page/app open — load from cache and only hit Apple Music on explicit Refresh
-    if ui.clicked(id("am-pl-refresh")) && !shell.settings_ui.integrations.apple_playlists_loading {
-        shell.settings_ui.integrations.apple_playlists_loading = true;
-        shell.backend.apple_music_fetch_remote_playlists();
-    }
-    if ui.clicked(id("am-pl-all")) {
-        shell.apple_music.config.sync_library_songs = true;
-        shell.apple_music.config.selected_playlists = None;
-        shell.backend.apple_music_save_config(shell.apple_music.config.clone());
-    }
-    if ui.clicked(id("am-pl-none")) {
-        shell.apple_music.config.sync_library_songs = false;
-        shell.apple_music.config.selected_playlists = Some(Vec::new());
-        shell.backend.apple_music_save_config(shell.apple_music.config.clone());
-    }
-    if ui.clicked(id("am-sel-lib")) {
-        shell.apple_music.config.sync_library_songs = !shell.apple_music.config.sync_library_songs;
-        shell.backend.apple_music_save_config(shell.apple_music.config.clone());
-    }
-    if ui.clicked(id("am-exp-lib")) {
-        let was_open = shell.settings_ui.integrations.apple_expanded.as_deref() == Some(LIBRARY_SONGS_COLLECTION_ID);
-        shell.settings_ui.integrations.apple_track_search.clear();
-        if was_open {
-            shell.settings_ui.integrations.apple_expanded = None;
-        } else {
-            shell.settings_ui.integrations.apple_expanded = Some(LIBRARY_SONGS_COLLECTION_ID.to_string());
-            if !shell.settings_ui.integrations.apple_remote_tracks.contains_key(LIBRARY_SONGS_COLLECTION_ID) {
-                shell.settings_ui.integrations.apple_tracks_loading = Some(LIBRARY_SONGS_COLLECTION_ID.to_string());
-                shell.backend.apple_music_fetch_remote_tracks(LIBRARY_SONGS_COLLECTION_ID.to_string());
-            }
-        }
-    }
-
-    let pls = shell.apple_music.cached_playlists.clone();
-    let all_ids: Vec<String> = pls.iter().map(|p| p.id.clone()).collect();
-    let selected_count = (if shell.apple_music.config.sync_library_songs { 1 } else { 0 })
-        + pls.iter().filter(|p| shell.apple_music.config.is_playlist_selected(&p.id)).count();
-
-    let header = row()
-        .w_full()
-        .justify_between()
-        .align_center()
-        .gap(8.0)
-        .wrap()
-        .child(text(crate::i18n::tr(format!("{selected_count} selected").into()), bold(13.5, TEXT)))
-        .child(
-            row()
-                .gap(6.0)
-                .child(action_pill(ui, id("am-pl-all"), "All", false, false))
-                .child(action_pill(ui, id("am-pl-none"), "None", false, false))
-                .child(action_pill(ui, id("am-pl-refresh"), if shell.settings_ui.integrations.apple_playlists_loading { "Loading..." } else { "Refresh" }, false, false)),
-        );
-
-    let mut card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(8.0).child(header);
-
-    // Library Songs row + optional expanded track drawer
-    let lib_open = shell.settings_ui.integrations.apple_expanded.as_deref() == Some(LIBRARY_SONGS_COLLECTION_ID);
-    let lib_excl = shell
-        .settings_ui
-        .integrations
-        .apple_remote_tracks
-        .get(LIBRARY_SONGS_COLLECTION_ID)
-        .map(|ts| ts.iter().filter(|t| shell.apple_music.config.is_track_excluded(&t.source_id)).count())
-        .unwrap_or(0);
-    let lib_sub = if lib_excl > 0 {
-        crate::i18n::tr(format!("Saved library \u{b7} {lib_excl} skipped").into()).into_owned()
-    } else {
-        crate::i18n::tr_str("Saved library").to_string()
-    };
-    let lib_art = row()
-        .size(38.0, 38.0)
-        .no_shrink()
-        .radius(8.0)
-        .center()
-        .bg(Color::WHITE.with_alpha(0.10))
-        .child(icon("heart", 16.0, TEXT));
-    card = card.child(row_divider()).child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .align_center()
-            .child(check_box_mono(ui, id("am-sel-lib"), shell.apple_music.config.sync_library_songs))
-            .child(lib_art)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(1.0)
-                    .child(text("Library Songs", bold(13.5, TEXT)))
-                    .child(text(lib_sub, font(11.5, TEXT_SECONDARY))),
-            )
-            .child(action_pill(ui, id("am-exp-lib"), if lib_open { "Hide" } else { "Tracks" }, false, false)),
-    );
-    if lib_open {
-        card = card.child(apple_track_drawer(shell, ui, LIBRARY_SONGS_COLLECTION_ID));
-    }
-
-    if shell.settings_ui.integrations.apple_playlists_loading && pls.is_empty() {
-        card = card.child(text("Loading Apple Music playlists...", font(12.0, TEXT_TERTIARY)));
-    } else if pls.is_empty() {
-        card = card.child(text("No playlists cached yet. Click Refresh to load your Apple Music library.", font(12.0, TEXT_TERTIARY)));
-    } else {
-        for (i, pl) in pls.iter().enumerate() {
-            if ui.clicked(id_at("am-sel-pl", i)) {
-                toggle_apple_playlist_selected(shell, &pl.id, &all_ids);
-            }
-            if ui.clicked(id_at("am-exp-pl", i)) {
-                let was_open = shell.settings_ui.integrations.apple_expanded.as_deref() == Some(pl.id.as_str());
-                shell.settings_ui.integrations.apple_track_search.clear();
-                if was_open {
-                    shell.settings_ui.integrations.apple_expanded = None;
-                } else {
-                    shell.settings_ui.integrations.apple_expanded = Some(pl.id.clone());
-                    if !shell.settings_ui.integrations.apple_remote_tracks.contains_key(&pl.id) {
-                        shell.settings_ui.integrations.apple_tracks_loading = Some(pl.id.clone());
-                        shell.backend.apple_music_fetch_remote_tracks(pl.id.clone());
-                    }
-                }
-            }
-            let selected = shell.apple_music.config.is_playlist_selected(&pl.id);
-            let is_open = shell.settings_ui.integrations.apple_expanded.as_deref() == Some(pl.id.as_str());
-            let excl = shell
-                .settings_ui
-                .integrations
-                .apple_remote_tracks
-                .get(&pl.id)
-                .map(|ts| ts.iter().filter(|t| shell.apple_music.config.is_track_excluded(&t.source_id)).count())
-                .unwrap_or(0);
-            let meta = if excl > 0 {
-                crate::i18n::tr(format!("{} songs \u{b7} {excl} skipped", pl.tracks_total).into()).into_owned()
-            } else {
-                crate::i18n::tr(format!("{} songs", pl.tracks_total).into()).into_owned()
-            };
-            let cover = pl.cover_url.as_deref().and_then(|url| shell.images.get(&shell.backend, url, 38.0, 38.0, 2.0));
-            let art = match cover {
-                Some(img) => image(img).size(38.0, 38.0).no_shrink().radius(8.0).clip(),
-                None => row()
-                    .size(38.0, 38.0)
-                    .no_shrink()
-                    .radius(8.0)
-                    .center()
-                    .bg(Color::WHITE.with_alpha(0.08))
-                    .child(icon("album", 16.0, TEXT_TERTIARY)),
-            };
-            card = card.child(row_divider()).child(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .align_center()
-                    .child(check_box_mono(ui, id_at("am-sel-pl", i), selected))
-                    .child(art)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(1.0)
-                            .child(text(pl.name.clone(), bold(13.0, TEXT).lines(1)))
-                            .child(text(meta, font(11.5, TEXT_SECONDARY).lines(1))),
-                    )
-                    .child(action_pill(ui, id_at("am-exp-pl", i), if is_open { "Hide" } else { "Tracks" }, false, false)),
-            );
-            if is_open {
-                card = card.child(apple_track_drawer(shell, ui, &pl.id));
-            }
-        }
-    }
-
-    card
-}
-
-fn apple_track_drawer<'a>(shell: &mut Shell, ui: &mut Ui, collection_id: &str) -> El<'a> {
-    let mut drawer = col()
-        .w_full()
-        .p(10.0)
-        .gap(8.0)
-        .radius(12.0)
-        .bg(Color::WHITE.with_alpha(0.04));
-
-    if shell.settings_ui.integrations.apple_tracks_loading.as_deref() == Some(collection_id) {
-        return drawer.child(text("Loading tracks...", font(12.0, TEXT_TERTIARY)));
-    }
-    let Some(all_tracks) = shell.settings_ui.integrations.apple_remote_tracks.get(collection_id).cloned() else {
-        return drawer.child(text("No tracks found.", font(12.0, TEXT_TERTIARY)));
-    };
-
-    let (search_el, _, _) = text_field(
-        ui,
-        id("am-track-search"),
-        &mut shell.settings_ui.integrations.apple_track_search,
-        TextFieldOpts { placeholder: "Search songs in this playlist...", max_len: 80, ..TextFieldOpts::default() },
-    );
-    let q = fold_phrase(&shell.settings_ui.integrations.apple_track_search);
-    let filtered: Vec<AppleMusicTrack> = if q.is_empty() {
-        all_tracks.clone()
-    } else {
-        all_tracks
-            .iter()
-            .filter(|t| fold_phrase(&t.title).contains(&q) || fold_phrase(&t.artist).contains(&q))
-            .cloned()
-            .collect()
-    };
-
-    if ui.clicked(id("am-tracks-all")) {
-        let ids: std::collections::HashSet<&str> = filtered.iter().map(|t| t.source_id.as_str()).collect();
-        shell.apple_music.config.excluded_tracks.retain(|id| !ids.contains(id.as_str()));
-        shell.backend.apple_music_save_config(shell.apple_music.config.clone());
-    }
-    if ui.clicked(id("am-tracks-none")) {
-        let mut changed = false;
-        for t in &filtered {
-            if !shell.apple_music.config.is_track_excluded(&t.source_id) {
-                shell.apple_music.config.excluded_tracks.push(t.source_id.clone());
-                changed = true;
-            }
-        }
-        if changed {
-            shell.backend.apple_music_save_config(shell.apple_music.config.clone());
-        }
-    }
-
-    drawer = drawer.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .align_center()
-            .wrap()
-            .child(search_el.grow(1.0).min_w(180.0))
-            .child(action_pill(ui, id("am-tracks-all"), "Check all", false, false))
-            .child(action_pill(ui, id("am-tracks-none"), "Uncheck all", false, false)),
-    );
-
-    if filtered.is_empty() {
-        return drawer.child(text("No songs match your search.", font(12.0, TEXT_TERTIARY)));
-    }
-
-    let limit = 40usize;
-    for (j, tr) in filtered.iter().take(limit).enumerate() {
-        if ui.clicked(id_at("am-trk", j)) {
-            toggle_apple_track_excluded(shell, &tr.source_id);
-        }
-        let checked = !shell.apple_music.config.is_track_excluded(&tr.source_id);
-        let dur = if tr.duration_ms > 0 { clock(tr.duration_ms as f64 / 1000.0) } else { String::new() };
-        drawer = drawer.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .align_center()
-                .child(check_box_mono(ui, id_at("am-trk", j), checked))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(text(tr.title.clone(), font(12.5, if checked { TEXT } else { TEXT_TERTIARY }).lines(1)))
-                        .child(text(tr.artist.clone(), font(11.0, TEXT_SECONDARY).lines(1))),
-                )
-                .child_if(!dur.is_empty(), || text(dur, font(11.0, TEXT_TERTIARY))),
-        );
-    }
-    if filtered.len() > limit {
-        drawer = drawer.child(text(
-            crate::i18n::tr(format!("Showing {limit} of {} songs — search above to filter.", filtered.len()).into()),
-            font(11.0, TEXT_TERTIARY),
-        ));
-    }
-    drawer
-}
-
 pub(super) fn accept_apple_music(shell: &mut Shell, news: AppleMusicNews) {
     match news {
         AppleMusicNews::Snapshot(snap) => {
             if !snap.connected {
-                let ui = &mut shell.settings_ui.integrations;
-                ui.apple_playlists_loading = false;
-                ui.apple_expanded = None;
-                ui.apple_remote_tracks.clear();
-                ui.apple_tracks_loading = None;
-                ui.apple_track_search.clear();
+                shell.settings_ui.integrations.apple.clear_remote();
             }
             shell.apple_music = snap;
         }
         AppleMusicNews::Connecting(waiting) => {
-            shell.settings_ui.integrations.apple_connecting = waiting;
+            shell.settings_ui.integrations.apple.connecting = waiting;
         }
         AppleMusicNews::Progress { stage, done, total, matched, unmatched } => {
             shell.apple_music_progress = Some(super::SpotifyProgress { stage, done, total, matched, unmatched });
@@ -1833,25 +1672,27 @@ pub(super) fn accept_apple_music(shell: &mut Shell, news: AppleMusicNews) {
             shell.toast(message);
         }
         AppleMusicNews::Candidates { source_id, candidates } => {
-            if shell.settings_ui.integrations.apple_candidates_for.as_deref() == Some(source_id.as_str()) {
-                shell.settings_ui.integrations.apple_candidates = candidates;
-                shell.settings_ui.integrations.apple_candidates_loading = false;
+            let am = &mut shell.settings_ui.integrations.apple;
+            if am.candidates_for.as_deref() == Some(source_id.as_str()) {
+                am.candidates = candidates;
+                am.candidates_loading = false;
             }
         }
         AppleMusicNews::RemotePlaylists(res) => {
-            shell.settings_ui.integrations.apple_playlists_loading = false;
+            shell.settings_ui.integrations.apple.playlists_loading = false;
             match res {
                 Ok(list) => shell.apple_music.cached_playlists = list,
                 Err(msg) => shell.toast(msg),
             }
         }
         AppleMusicNews::RemoteTracks { collection_id, result } => {
-            if shell.settings_ui.integrations.apple_tracks_loading.as_deref() == Some(collection_id.as_str()) {
-                shell.settings_ui.integrations.apple_tracks_loading = None;
+            let am = &mut shell.settings_ui.integrations.apple;
+            if am.tracks_loading.as_deref() == Some(collection_id.as_str()) {
+                am.tracks_loading = None;
             }
             match result {
                 Ok(tracks) => {
-                    shell.settings_ui.integrations.apple_remote_tracks.insert(collection_id, tracks);
+                    am.remote_tracks.insert(collection_id, tracks);
                 }
                 Err(msg) => shell.toast(msg),
             }

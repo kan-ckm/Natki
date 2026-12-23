@@ -8,8 +8,8 @@ use crate::gfx::Color;
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id_at, id_pair, image, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
-use mochy_core::youtube::models::{FeedSection, SongItem, YTItem};
+use natki_core::library::{LibrarySnapshot, PlaylistSummary};
+use natki_core::youtube::models::{FeedSection, SongItem, YTItem};
 
 // youtube's music video kinds, plain audio tracks are atv and podcasts have their own
 const VIDEO_TYPES: [&str; 3] = ["MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC", "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"];

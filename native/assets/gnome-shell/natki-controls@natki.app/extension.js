@@ -11,7 +11,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-const MPRIS_BUS = 'org.mpris.MediaPlayer2.mochy';
+const MPRIS_BUS = 'org.mpris.MediaPlayer2.natki';
 const MPRIS_PATH = '/org/mpris/MediaPlayer2';
 const MPRIS_ROOT_IFACE = 'org.mpris.MediaPlayer2';
 const MPRIS_PLAYER_IFACE = 'org.mpris.MediaPlayer2.Player';
@@ -60,13 +60,13 @@ function truncateText(text, maxChars) {
     return `${chars.slice(0, maxChars - 1).join('').trimEnd()}…`;
 }
 
-const MochyPanelPill = GObject.registerClass(
-class MochyPanelPill extends PanelMenu.Button {
+const NatkiPanelPill = GObject.registerClass(
+class NatkiPanelPill extends PanelMenu.Button {
     _init(extPath) {
         // a right click opens the menu with quit, and a left click on a pill button runs it straight away
-        super._init(0.5, 'Mochy', false);
+        super._init(0.5, 'Natki', false);
         this.visible = false;
-        this.add_style_class_name('mochy-panel-pill');
+        this.add_style_class_name('natki-panel-pill');
 
         // the panel button's own click gesture goes, so each button inside answers a single click
         this._clickGesture?.set_enabled(false);
@@ -109,7 +109,7 @@ class MochyPanelPill extends PanelMenu.Button {
 
     _buildUi() {
         this._box = new St.BoxLayout({
-            style_class: 'mochy-panel-box',
+            style_class: 'natki-panel-box',
             y_align: Clutter.ActorAlign.CENTER,
         });
         this.add_child(this._box);
@@ -118,25 +118,25 @@ class MochyPanelPill extends PanelMenu.Button {
         this._pauseGicon = this._loadIcon('pause-symbolic');
 
         this._logoIcon = new St.Icon({
-            gicon: this._loadIcon('mochy-symbolic'),
+            gicon: this._loadIcon('natki-symbolic'),
             style_class: 'system-status-icon',
             icon_size: 15,
         });
         this._trackLabel = new St.Label({
-            style_class: 'mochy-track-label',
+            style_class: 'natki-track-label',
             y_align: Clutter.ActorAlign.CENTER,
             visible: false,
         });
         this._trackLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
 
         const logoContent = new St.BoxLayout({
-            style_class: 'mochy-logo-content',
+            style_class: 'natki-logo-content',
             y_align: Clutter.ActorAlign.CENTER,
         });
         logoContent.add_child(this._logoIcon);
         logoContent.add_child(this._trackLabel);
 
-        this._logoBtn = this._makeButton(logoContent, 'Show or hide Mochy', 'mochy-logo-btn');
+        this._logoBtn = this._makeButton(logoContent, 'Show or hide Natki', 'natki-logo-btn');
         this._logoBtn.connect('clicked', () => this._toggleWindow());
 
         this._prevIcon = new St.Icon({
@@ -182,7 +182,7 @@ class MochyPanelPill extends PanelMenu.Button {
 
     _makeButton(child, accessibleName, extraClass = '') {
         const btn = new St.Button({
-            style_class: extraClass ? `mochy-panel-btn ${extraClass}` : 'mochy-panel-btn',
+            style_class: extraClass ? `natki-panel-btn ${extraClass}` : 'natki-panel-btn',
             reactive: true,
             can_focus: true,
             track_hover: true,
@@ -206,7 +206,7 @@ class MochyPanelPill extends PanelMenu.Button {
     }
 
     _buildMenu() {
-        this._quitItem = new PopupMenu.PopupMenuItem('Quit Mochy');
+        this._quitItem = new PopupMenu.PopupMenuItem('Quit Natki');
         this._quitItem.connect('activate', () => this._sendQuit().catch(() => {}));
         this.menu.addMenuItem(this._quitItem);
     }
@@ -312,7 +312,7 @@ class MochyPanelPill extends PanelMenu.Button {
                         GLib.Variant.new('(ss)', [SNI_IFACE, 'Id']),
                         '(v)'
                     );
-                    if (idRes.deepUnpack()[0].deepUnpack() === 'mochy') {
+                    if (idRes.deepUnpack()[0].deepUnpack() === 'natki') {
                         found = name;
                         break;
                     }
@@ -433,9 +433,9 @@ class MochyPanelPill extends PanelMenu.Button {
                 const label = String(labelRaw).replace(/__/g, '_');
                 const enabledRaw = rawProps?.enabled?.deepUnpack?.() ?? rawProps?.enabled;
                 const enabled = enabledRaw === undefined ? true : !!enabledRaw;
-                if (label === 'Hide Mochy')
+                if (label === 'Hide Natki')
                     ids.hide = id;
-                else if (label === 'Show Mochy')
+                else if (label === 'Show Natki')
                     ids.show = id;
                 else if (label === 'Play' || label === 'Pause') {
                     ids.play = id;
@@ -519,24 +519,24 @@ class MochyPanelPill extends PanelMenu.Button {
 
     _setBtnDim(btn, disabled) {
         if (disabled)
-            btn.add_style_class_name('mochy-btn-disabled');
+            btn.add_style_class_name('natki-btn-disabled');
         else
-            btn.remove_style_class_name('mochy-btn-disabled');
+            btn.remove_style_class_name('natki-btn-disabled');
     }
 
-    _isMochyWindow(win) {
+    _isNatkiWindow(win) {
         if (!win)
             return false;
         const appId = win.get_gtk_application_id?.() ?? '';
         const wmClass = win.get_wm_class?.() ?? '';
         const wmInst = win.get_wm_class_instance?.() ?? '';
-        return appId === 'mochy'
-            || wmClass.toLowerCase() === 'mochy'
-            || wmInst.toLowerCase() === 'mochy';
+        return appId === 'natki'
+            || wmClass.toLowerCase() === 'natki'
+            || wmInst.toLowerCase() === 'natki';
     }
 
-    _findMochyWindow() {
-        const app = Shell.AppSystem.get_default().lookup_app('mochy.desktop');
+    _findNatkiWindow() {
+        const app = Shell.AppSystem.get_default().lookup_app('natki.desktop');
         if (app) {
             const wins = app.get_windows();
             if (wins.length > 0)
@@ -544,7 +544,7 @@ class MochyPanelPill extends PanelMenu.Button {
         }
         for (const actor of global.get_window_actors()) {
             const win = actor.meta_window;
-            if (this._isMochyWindow(win))
+            if (this._isNatkiWindow(win))
                 return win;
         }
         return null;
@@ -605,13 +605,13 @@ class MochyPanelPill extends PanelMenu.Button {
     async _hideWindow() {
         if (await this._triggerMenuOrActivate('hide'))
             return;
-        const win = this._findMochyWindow();
+        const win = this._findNatkiWindow();
         if (win && !win.minimized)
             win.minimize();
     }
 
     async _showWindow() {
-        const win = this._findMochyWindow();
+        const win = this._findNatkiWindow();
         if (win && !win.is_hidden?.()) {
             Main.activateWindow(win);
             return;
@@ -623,7 +623,7 @@ class MochyPanelPill extends PanelMenu.Button {
     }
 
     _toggleWindow() {
-        const win = this._findMochyWindow();
+        const win = this._findNatkiWindow();
         if (this._isWindowVisible(win))
             this._hideWindow().catch(() => {});
         else
@@ -721,9 +721,9 @@ class MochyPanelPill extends PanelMenu.Button {
     }
 });
 
-export default class MochyTopBarExtension extends Extension {
+export default class NatkiTopBarExtension extends Extension {
     enable() {
-        this._indicator = new MochyPanelPill(this.path);
+        this._indicator = new NatkiPanelPill(this.path);
         Main.panel.addToStatusArea(this.uuid, this._indicator, 1, 'right');
     }
 

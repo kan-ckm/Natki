@@ -42,7 +42,7 @@ jobs:
             short: win64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -85,12 +85,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $exe = "native/target/${{ matrix.target }}/release/mochy-native.exe"
-          Copy-Item -Path $exe -Destination dist/Mochy.exe -Force
-          Compress-Archive -Path dist/Mochy.exe -DestinationPath "dist/Mochy-$($env:VERSION)-windows-${{ matrix.word }}.zip" -Force
-          Copy-Item -Path $exe -Destination "dist/Mochy-$($env:VERSION)-${{ matrix.short }}.exe" -Force
+          $exe = "native/target/${{ matrix.target }}/release/natki-native.exe"
+          Copy-Item -Path $exe -Destination dist/Natki.exe -Force
+          Compress-Archive -Path dist/Natki.exe -DestinationPath "dist/Natki-$($env:VERSION)-windows-${{ matrix.word }}.zip" -Force
+          Copy-Item -Path $exe -Destination "dist/Natki-$($env:VERSION)-${{ matrix.short }}.exe" -Force
 
-      # per-user Inno Setup installer (Mochy-<ver>-win64-setup.exe) so Start Menu / Windows Search finds Mochy
+      # per-user Inno Setup installer (Natki-<ver>-win64-setup.exe) so Start Menu / Windows Search finds Natki
       - name: Build Windows installer
         shell: pwsh
         run: |
@@ -116,24 +116,24 @@ jobs:
           }
           if (-not $iscc) { throw "ISCC.exe (Inno Setup 6) not found" }
 
-          $srcExe = (Resolve-Path "dist/Mochy.exe").Path
+          $srcExe = (Resolve-Path "dist/Natki.exe").Path
           $outDir = (Resolve-Path "dist").Path
-          & $iscc "/DMyAppVersion=$($env:VERSION)" "/DMySourceExe=$srcExe" "/DMyOutputDir=$outDir" "scripts/mochy-setup.iss"
+          & $iscc "/DMyAppVersion=$($env:VERSION)" "/DMySourceExe=$srcExe" "/DMyOutputDir=$outDir" "scripts/natki-setup.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
-          $setup = "dist/Mochy-$($env:VERSION)-${{ matrix.short }}-setup.exe"
+          $setup = "dist/Natki-$($env:VERSION)-${{ matrix.short }}-setup.exe"
           if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not produced: $setup" }
 
       - name: Verify Windows installer
         shell: pwsh
         run: |
-          $setup = (Resolve-Path "dist/Mochy-$($env:VERSION)-${{ matrix.short }}-setup.exe").Path
+          $setup = (Resolve-Path "dist/Natki-$($env:VERSION)-${{ matrix.short }}-setup.exe").Path
           $proc = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
 
-          $appDir = Join-Path $env:LOCALAPPDATA "Programs\Mochy"
-          $exePath = Join-Path $appDir "Mochy.exe"
-          $startShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Mochy.lnk"
+          $appDir = Join-Path $env:LOCALAPPDATA "Programs\Natki"
+          $exePath = Join-Path $appDir "Natki.exe"
+          $startShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Natki.lnk"
           $uninstaller = Join-Path $appDir "unins000.exe"
           foreach ($p in @($exePath, $startShortcut, $uninstaller)) {
             if (-not (Test-Path -LiteralPath $p)) { throw "Expected installed file missing: $p" }
@@ -150,13 +150,13 @@ jobs:
           if (Test-Path -LiteralPath $startShortcut) { throw "Uninstaller did not remove $startShortcut" }
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: windows-${{ matrix.word }}
           path: |
-            dist/Mochy-*-windows-${{ matrix.word }}.zip
-            dist/Mochy-*-${{ matrix.short }}.exe
-            dist/Mochy-*-${{ matrix.short }}-setup.exe
+            dist/Natki-*-windows-${{ matrix.word }}.zip
+            dist/Natki-*-${{ matrix.short }}.exe
+            dist/Natki-*-${{ matrix.short }}-setup.exe
           if-no-files-found: error
 
   linux-x64:
@@ -164,7 +164,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Linux build dependencies
         run: |
@@ -210,31 +210,35 @@ jobs:
       - name: Package Linux tarball
         shell: bash
         run: |
-          pkg_dir="dist/Mochy-${VERSION}-linux-x64"
+          pkg_dir="dist/Natki-${VERSION}-linux-x64"
           mkdir -p "$pkg_dir"
-          cp native/target/release/mochy-native "$pkg_dir/mochy"
-          chmod +x "$pkg_dir/mochy"
-          cp native/assets/app-icons/icon.png "$pkg_dir/mochy.png"
+          cp native/target/release/natki-native "$pkg_dir/natki"
+          chmod +x "$pkg_dir/natki"
+          cp native/assets/app-icons/icon.png "$pkg_dir/natki.png"
 
-          cat > "$pkg_dir/mochy.desktop" <<'EOF'
+          cat > "$pkg_dir/natki.desktop" <<'EOF'
           [Desktop Entry]
-          Name=Mochy
+          Name=Natki
           Comment=Native desktop music player
-          Exec=mochy
-          Icon=mochy
+          Exec=natki
+          Icon=natki
           Terminal=false
           Type=Application
           Categories=AudioVideo;Audio;Music;Player;
-          StartupWMClass=mochy
+          StartupWMClass=natki
           EOF
 
-          tar -C dist -czf "dist/Mochy-${VERSION}-linux-x64.tar.gz" "Mochy-${VERSION}-linux-x64"
+          tar -C dist -czf "dist/Natki-${VERSION}-linux-x64.tar.gz" "Natki-${VERSION}-linux-x64"
+          cp scripts/install-natki.sh dist/install-natki.sh
+          chmod +x dist/install-natki.sh
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: linux-x64
-          path: dist/Mochy-*-linux-x64.tar.gz
+          path: |
+            dist/Natki-*-linux-x64.tar.gz
+            dist/install-natki.sh
           if-no-files-found: error
 
   # deb, rpm and arch packages made from the same linux build, named the way each distro names them so the updater keeps picking the tarball
@@ -245,10 +249,10 @@ jobs:
       NFPM_VERSION: 2.49.0
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download the Linux build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: linux-x64
           path: dist
@@ -286,14 +290,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p build/linux dist/packages
-          tar -xzf "dist/Mochy-${VERSION}-linux-x64.tar.gz" -C build/linux --strip-components=1
+          tar -xzf "dist/Natki-${VERSION}-linux-x64.tar.gz" -C build/linux --strip-components=1
           for packager in deb rpm archlinux; do
             nfpm package --config scripts/nfpm.yaml --packager "$packager" --target dist/packages/
           done
           ls -l dist/packages
 
       - name: Upload the packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: linux-packages
           path: dist/packages/*
@@ -320,20 +324,20 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
     steps:
       - name: Download the packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: linux-packages
           path: packages
 
-      - name: Install Mochy
+      - name: Install Natki
         run: ${{ matrix.install }}
 
       - name: Check it landed and every library it links is there
         run: |
-          test -x /usr/bin/mochy
-          test -f /usr/share/applications/mochy.desktop
-          test -f /usr/share/pixmaps/mochy.png
-          if ldd /usr/bin/mochy 2>&1 | grep 'not found'; then exit 1; fi
+          test -x /usr/bin/natki
+          test -f /usr/share/applications/natki.desktop
+          test -f /usr/share/pixmaps/natki.png
+          if ldd /usr/bin/natki 2>&1 | grep 'not found'; then exit 1; fi
 
   release:
     needs: [windows, linux-x64, linux-packages, linux-packages-check]
@@ -348,7 +352,7 @@ jobs:
     steps:
       - name: Checkout tag for release notes
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 1
 
@@ -372,7 +376,7 @@ jobs:
           fi
 
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: release-assets
           merge-multiple: true
@@ -383,7 +387,7 @@ jobs:
           ls -lh release-assets
           test -n "$(ls -A release-assets)"
           if [ "${{ github.ref_type }}" = "tag" ] || [ "${{ inputs.platforms }}" = "all" ]; then
-            for pattern in '*windows-x64.zip' '*win64.exe' '*win64-setup.exe' '*linux-x64.tar.gz' '*.deb' '*.rpm' '*.pkg.tar.zst'; do
+            for pattern in '*windows-x64.zip' '*win64.exe' '*win64-setup.exe' '*linux-x64.tar.gz' 'install-natki.sh' '*.deb' '*.rpm' '*.pkg.tar.zst'; do
               if ! compgen -G "release-assets/${pattern}" > /dev/null; then
                 echo "Missing expected release asset matching ${pattern}" >&2
                 exit 1
@@ -428,5 +432,5 @@ jobs:
             if [ "$PUBLISH" != "true" ]; then
               extra="--draft"
             fi
-            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" $extra --target "${{ github.sha }}" --title "Mochy $VERSION" --generate-notes
+            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" $extra --target "${{ github.sha }}" --title "Natki $VERSION" --generate-notes
           fi

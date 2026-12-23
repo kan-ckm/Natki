@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # builds the rust app for the iphone, in the phone layout, as an ipa you sideload with AltStore, Sideloadly or TrollStore, which sign it for your phone themselves
 # run it as scripts/build-ios.sh for the quicker optimised dev build, or add --release for the full one
-# to sign it here instead, set MOCHY_IOS_IDENTITY to a codesigning identity and MOCHY_IOS_PROFILE to a matching .mobileprovision
+# to sign it here instead, set NATKI_IOS_IDENTITY to a codesigning identity and NATKI_IOS_PROFILE to a matching .mobileprovision
 
 set -euo pipefail
 
@@ -18,10 +18,10 @@ fi
 TARGET=aarch64-apple-ios
 # ios 15 still runs on the iphone 6s, and everything the app draws with is there
 MIN_IOS=15.0
-BUNDLE_ID="${MOCHY_IOS_BUNDLE_ID:-com.mochy.native}"
+BUNDLE_ID="${NATKI_IOS_BUNDLE_ID:-com.natki.native}"
 
 # the release workflow passes the tag's version, otherwise it's the one in native/Cargo.toml
-VERSION="${MOCHY_VERSION:-$(grep -m1 '^version' native/Cargo.toml | cut -d'"' -f2)}"
+VERSION="${NATKI_VERSION:-$(grep -m1 '^version' native/Cargo.toml | cut -d'"' -f2)}"
 IFS=. read -r MAJOR MINOR PATCH <<<"${VERSION%%-*}"
 BUILD=$((MAJOR * 10000 + MINOR * 100 + PATCH))
 
@@ -34,23 +34,23 @@ if ! rustup target list --installed | grep -qx "$TARGET"; then
 fi
 
 # same keys as the desktop builds when they're around, never printed
-if [ -f "$HOME/.mochy-keys.env" ]; then
+if [ -f "$HOME/.natki-keys.env" ]; then
   set -a
   # shellcheck disable=SC1091
-  . "$HOME/.mochy-keys.env"
+  . "$HOME/.natki-keys.env"
   set +a
 fi
 
 export IPHONEOS_DEPLOYMENT_TARGET="$MIN_IOS"
-echo "Building Mochy for $TARGET ($PROFILE_DIR)..."
-(cd native && cargo build --bin mochy-native --target "$TARGET" ${PROFILE_FLAG[@]+"${PROFILE_FLAG[@]}"})
-BIN="native/target/$TARGET/$PROFILE_DIR/mochy-native"
+echo "Building Natki for $TARGET ($PROFILE_DIR)..."
+(cd native && cargo build --bin natki-native --target "$TARGET" ${PROFILE_FLAG[@]+"${PROFILE_FLAG[@]}"})
+BIN="native/target/$TARGET/$PROFILE_DIR/natki-native"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-APP="$STAGE/Payload/Mochy.app"
+APP="$STAGE/Payload/Natki.app"
 mkdir -p "$APP"
-cp "$BIN" "$APP/Mochy"
+cp "$BIN" "$APP/Natki"
 sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/" -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" -e "s/__MIN_IOS__/$MIN_IOS/" \
   native/ios/Info.plist >"$APP/Info.plist"
 
@@ -62,21 +62,21 @@ sips -z 120 120 "$STAGE/icon.png" --out "$APP/AppIcon60x60@2x.png" >/dev/null
 sips -z 180 180 "$STAGE/icon.png" --out "$APP/AppIcon60x60@3x.png" >/dev/null
 
 SIGNED=unsigned
-if [ -n "${MOCHY_IOS_IDENTITY:-}" ]; then
-  echo "Signing with $MOCHY_IOS_IDENTITY..."
-  if [ -n "${MOCHY_IOS_PROFILE:-}" ]; then
-    cp "$MOCHY_IOS_PROFILE" "$APP/embedded.mobileprovision"
-    security cms -D -i "$MOCHY_IOS_PROFILE" >"$STAGE/profile.plist"
+if [ -n "${NATKI_IOS_IDENTITY:-}" ]; then
+  echo "Signing with $NATKI_IOS_IDENTITY..."
+  if [ -n "${NATKI_IOS_PROFILE:-}" ]; then
+    cp "$NATKI_IOS_PROFILE" "$APP/embedded.mobileprovision"
+    security cms -D -i "$NATKI_IOS_PROFILE" >"$STAGE/profile.plist"
     /usr/libexec/PlistBuddy -x -c "Print :Entitlements" "$STAGE/profile.plist" >"$STAGE/entitlements.plist"
-    codesign --force --sign "$MOCHY_IOS_IDENTITY" --entitlements "$STAGE/entitlements.plist" "$APP"
+    codesign --force --sign "$NATKI_IOS_IDENTITY" --entitlements "$STAGE/entitlements.plist" "$APP"
   else
-    codesign --force --sign "$MOCHY_IOS_IDENTITY" "$APP"
+    codesign --force --sign "$NATKI_IOS_IDENTITY" "$APP"
   fi
   SIGNED=signed
 fi
 
 mkdir -p dist
-OUT="dist/Mochy-$VERSION-ios.ipa"
+OUT="dist/Natki-$VERSION-ios.ipa"
 rm -f "$OUT"
 (cd "$STAGE" && zip -qry "$REPO_ROOT/$OUT" Payload)
 echo "Created $OUT ($SIGNED)"

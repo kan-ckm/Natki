@@ -10,8 +10,8 @@ use crate::pages::{Covers, Opened};
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::song_about::{AboutSource, SongAbout, StoreKind};
-use mochy_core::youtube::models::SongItem;
+use natki_core::song_about::{AboutSource, SongAbout, StoreKind};
+use natki_core::youtube::models::SongItem;
 use serde_json::json;
 
 const MUTED: Color = Color::WHITE.with_alpha(0.56);
@@ -107,7 +107,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui, page: Page, song: &SongItem) {
             }
             if ui.clicked(id("sd-about-credit")) {
                 if let Some(url) = about.url_for(source) {
-                    let _ = mochy_core::integrations::open_in_browser(url);
+                    let _ = natki_core::integrations::open_in_browser(url);
                 }
                 return;
             }
@@ -123,7 +123,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui, page: Page, song: &SongItem) {
             }
             for (i, link) in about.links.iter().enumerate() {
                 if ui.clicked(id_at("sd-store", i)) {
-                    let _ = mochy_core::integrations::open_in_browser(&link.url);
+                    let _ = natki_core::integrations::open_in_browser(&link.url);
                     return;
                 }
             }

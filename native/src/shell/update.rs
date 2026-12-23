@@ -9,7 +9,7 @@ use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PANEL_RADIUS, SURFACE, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, row, text, El, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::updater::{Prepared, Release};
+use natki_core::updater::{Prepared, Release};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -76,6 +76,10 @@ pub(crate) struct UpdateState {
 
 impl UpdateState {
     pub(crate) fn step_back(&mut self) -> bool {
+        if self.sheet_open && natki_core::updater::is_package_managed() {
+            self.sheet_open = false;
+            return true;
+        }
         // mandatory update sheet swallows back/escape until the user updates
         self.sheet_open
     }
@@ -97,7 +101,7 @@ impl Shell {
     pub(crate) fn maybe_check_update(&mut self) {
         if !self.update.started {
             self.update.started = true;
-            mochy_core::updater::tidy();
+            natki_core::updater::tidy();
             if preview_update_enabled() {
                 self.accept_update(UpdateNews::Available(preview_release()));
                 return;
@@ -143,7 +147,7 @@ impl Shell {
     // downloads the update, then puts it in place and restarts into it
     pub(crate) fn install_update(&mut self) {
         if let Some(prepared) = self.update.ready.take() {
-            match mochy_core::updater::install(&prepared) {
+            match natki_core::updater::install(&prepared) {
                 Ok(()) => self.window_request = Some(super::WindowRequest::Quit),
                 Err(message) => {
                     self.update.note = Some(message.clone());
@@ -159,24 +163,33 @@ impl Shell {
             self.check_update(true);
             return;
         };
+        if natki_core::updater::is_package_managed() {
+            let _ = natki_core::integrations::open_in_browser(&release.page);
+            self.update.sheet_open = false;
+            self.toast("Natki was installed as a system package. Opened the releases page — update with your package manager.".into());
+            return;
+        }
         if release.asset_url.is_none() {
-            let _ = mochy_core::integrations::open_in_browser(&release.page);
+            let _ = natki_core::integrations::open_in_browser(&release.page);
             self.toast("There's no download for this computer yet, so the release page is open in your browser.".into());
             return;
         }
         self.update.progress = Some(0.0);
-        self.toast(format!("Downloading Mochy {}...", release.version));
+        self.toast(format!("Downloading Natki {}...", release.version));
         self.backend.download_update(release);
     }
 }
 
 // draws the centered, mandatory "What's new" update summary sheet on top of the app and settings
 pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
+    let package_managed = natki_core::updater::is_package_managed();
     if shell.update.sheet_open {
         if ui.clicked(id("upd-github")) {
             if let Some(page) = shell.update.shown.as_ref().map(|r| r.page.clone()).filter(|p| !p.is_empty()) {
-                let _ = mochy_core::integrations::open_in_browser(&page);
+                let _ = natki_core::integrations::open_in_browser(&page);
             }
+        } else if package_managed && ui.clicked(id("upd-later")) {
+            shell.update.sheet_open = false;
         } else if ui.clicked(id("upd-install")) {
             shell.install_update();
         }
@@ -299,11 +312,29 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
     }
     foot = foot.child(div().grow(1.0));
 
+    if package_managed {
+        let later_id = id("upd-later");
+        let later_lit = hover(ui, later_id);
+        let later_press = bounce(ui, later_id, 1.02, 0.96);
+        let later = row()
+            .id(later_id)
+            .h(38.0)
+            .px(14.0)
+            .radius(19.0)
+            .center()
+            .no_shrink()
+            .bg(Color::WHITE.with_alpha(0.08 + 0.06 * later_lit))
+            .scale(later_press)
+            .child(text("Later", font(13.0, TEXT_SECONDARY.lerp(TEXT, later_lit))));
+        foot = foot.child(later);
+    }
+
     let install_id = id("upd-install");
     let install_lit = hover(ui, install_id);
     let install_press = bounce(ui, install_id, 1.02, 0.96);
     let install_label = match shell.update.progress {
         Some(p) => format!("Downloading... {}%", (p * 100.0).round() as i32),
+        None if package_managed => "Open releases".to_string(),
         None => "Update now".to_string(),
     };
     let install_btn = row()
@@ -319,6 +350,13 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
 
     foot = foot.child(install_btn);
 
+    let pkg_note = package_managed.then(|| {
+        text(
+            "Installed as a Linux package — download the new package from GitHub and install via your package manager.",
+            font(12.0, TEXT_SECONDARY).wrap(inner_w.max(180.0)).line_height(1.38),
+        )
+    });
+
     let mut card = col()
         .id(id("upd-card"))
         .w(card_w)
@@ -333,6 +371,7 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
         .offset(0.0, 12.0 * (1.0 - open))
         .child(head)
         .child(body)
+        .child_opt(pkg_note)
         .child(foot);
     if glass {
         card = card.glass(GLASS_BLUR, GLASS_SATURATION);
@@ -368,9 +407,11 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
     }
     let state = &shell.update;
     let has_update = state.available.is_some();
+    let package_managed = natki_core::updater::is_package_managed();
     let (line, button) = match (&state.available, state.progress) {
         (_, Some(p)) => (format!("Downloading... {}%", (p * 100.0).round() as i32), "Downloading"),
-        (Some(r), None) => (format!("Mochy {} is ready to download", r.version), "Update now"),
+        (Some(r), None) if package_managed => (format!("Natki {} is ready to download", r.version), "Open releases"),
+        (Some(r), None) => (format!("Natki {} is ready to download", r.version), "Update now"),
         (None, None) if state.checking => ("Checking...".to_string(), "Checking"),
         (None, None) => (state.note.clone().unwrap_or_else(|| format!("You're on version {VERSION}")), "Check now"),
     };
@@ -385,8 +426,8 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         .py(12.0)
         .gap(12.0)
         .align_center()
-        .child(light_badge("mochy"))
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Mochy {VERSION}"), bold(14.0, TEXT))).child(text(line, font(12.5, TEXT_SECONDARY).lines(2))))
+        .child(light_badge("natki"))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Natki {VERSION}"), bold(14.0, TEXT))).child(text(line, font(12.5, TEXT_SECONDARY).lines(2))))
         .child(actions);
     col()
         .w_full()
@@ -408,7 +449,9 @@ fn format_size(bytes: u64) -> Option<String> {
 }
 
 fn preview_update_enabled() -> bool {
-    std::env::var_os("MOCHY_PREVIEW_UPDATE").is_some_and(|v| v != "0" && !v.is_empty())
+    std::env::var_os("NATKI_PREVIEW_UPDATE")
+        .or_else(|| std::env::var_os("MOCHY_PREVIEW_UPDATE"))
+        .is_some_and(|v| v != "0" && !v.is_empty())
 }
 
 fn preview_release() -> Release {
@@ -430,9 +473,9 @@ fn preview_release() -> Release {
 - Onboarding Apple Music button now opens Settings → Integrations → Apple Music directly
 - Settings search indexes Spotify and Apple Music shortcuts
 
-**Full Changelog**: https://github.com/kan-ckm/Mochy-Desktop/compare/v1.2.6...v1.2.7"
+**Full Changelog**: https://github.com/kan-ckm/Natki/compare/v1.2.6...v1.2.7"
             .into(),
-        page: format!("https://github.com/{}/releases", mochy_core::updater::REPO),
+        page: format!("https://github.com/{}/releases", natki_core::updater::REPO),
         asset_url: None,
         asset_name: None,
         size: 38_400_000,
@@ -650,14 +693,14 @@ mod tests {
         let raw = "\
 ## What's Changed
 <!-- internal note -->
-* feat(ui): Add **What's new** sheet by @kan-ckm in https://github.com/kan-ckm/Mochy-Desktop/pull/42
-* fix: Avoid `UNPLAYABLE` crash on Android client by @kan-ckm in https://github.com/kan-ckm/Mochy-Desktop/pull/41
-* perf(audio): Reuse resample buffers by @kan-ckm in https://github.com/kan-ckm/Mochy-Desktop/pull/40
+* feat(ui): Add **What's new** sheet by @kan-ckm in https://github.com/kan-ckm/Natki/pull/42
+* fix: Avoid `UNPLAYABLE` crash on Android client by @kan-ckm in https://github.com/kan-ckm/Natki/pull/41
+* perf(audio): Reuse resample buffers by @kan-ckm in https://github.com/kan-ckm/Natki/pull/40
 
 ## New Contributors
-* @bob made their first contribution in https://github.com/kan-ckm/Mochy-Desktop/pull/39
+* @bob made their first contribution in https://github.com/kan-ckm/Natki/pull/39
 
-**Full Changelog**: https://github.com/kan-ckm/Mochy-Desktop/compare/v1.2.6...v1.2.7";
+**Full Changelog**: https://github.com/kan-ckm/Natki/compare/v1.2.6...v1.2.7";
         let summary = parse_release_notes(raw);
         assert_eq!(summary.hidden, 0);
         assert_eq!(summary.items.len(), 3);

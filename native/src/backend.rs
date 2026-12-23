@@ -1,22 +1,22 @@
 // the core crate on a tokio thread of its own, the ui asks for things and picks up the answers between frames without ever waiting on the network
 
 use crate::audio::stream::StreamBuffer;
-use mochy_core::integrations::apple_music::{self, AppleMusicConfig, AppleMusicLinkKind, AppleMusicPlaylistMeta, AppleMusicSnapshot, AppleMusicStore, AppleMusicTrack, SyncedApplePlaylist};
-use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
-use mochy_core::integrations::scrobble::{self, Accounts, Listen};
-use mochy_core::integrations::spotify::{self, SpotifyConfig, SpotifyLinkKind, SpotifyPlaylistMeta, SpotifySnapshot, SpotifyStore, SpotifyTrack, SyncedPlaylist, UndoBatch, UnmatchedTrack};
-use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession, SavedCollectionKind};
-use mochy_core::modules::{self, Module};
-use mochy_core::offline::{self, LookupResult, OfflineEntry, OfflineSnapshot, OfflineStatus, OfflineStore};
-use mochy_core::profiles::{self, Check, Registry};
-use mochy_core::updater::{self, Prepared, Release};
-use mochy_core::link::{DeviceView, LinkHub, LinkStateView, PairingView, PlayerMirror};
-use mochy_core::local::LocalMusic;
-use mochy_core::lyrics::models::{Lyrics, LyricsProvider, LyricsQuery};
-use mochy_core::lyrics::service::LyricsService;
-use mochy_core::recommend::{self, Recommender, RowKind, Taste};
-use mochy_core::youtube::innertube::InnerTube;
-use mochy_core::youtube::models::{ArtistPage, FeedSection, HomePage, MoodSection, NextResult, SearchSuggestions, SongItem, StreamInfo, WatchEndpoint, YTItem};
+use natki_core::integrations::apple_music::{self, AppleMusicConfig, AppleMusicLinkKind, AppleMusicPlaylistMeta, AppleMusicSnapshot, AppleMusicStore, AppleMusicTrack, SyncedApplePlaylist};
+use natki_core::integrations::discord::{Activity, Discord, DiscordStatus};
+use natki_core::integrations::scrobble::{self, Accounts, Listen};
+use natki_core::integrations::spotify::{self, SpotifyConfig, SpotifyLinkKind, SpotifyPlaylistMeta, SpotifySnapshot, SpotifyStore, SpotifyTrack, SyncedPlaylist, UndoBatch, UnmatchedTrack};
+use natki_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession, SavedCollectionKind};
+use natki_core::modules::{self, Module};
+use natki_core::offline::{self, LookupResult, OfflineEntry, OfflineSnapshot, OfflineStatus, OfflineStore};
+use natki_core::profiles::{self, Check, Registry};
+use natki_core::updater::{self, Prepared, Release};
+use natki_core::link::{DeviceView, LinkHub, LinkStateView, PairingView, PlayerMirror};
+use natki_core::local::LocalMusic;
+use natki_core::lyrics::models::{Lyrics, LyricsProvider, LyricsQuery, IMPORTED_LYRICS_NAME, LOCAL_LYRICS_NAME};
+use natki_core::lyrics::service::LyricsService;
+use natki_core::recommend::{self, Recommender, RowKind, Taste};
+use natki_core::youtube::innertube::InnerTube;
+use natki_core::youtube::models::{ArtistPage, FeedSection, HomePage, MoodSection, NextResult, SearchSuggestions, SongItem, StreamInfo, WatchEndpoint, YTItem};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -105,7 +105,6 @@ pub enum CollectionId {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StorageStats {
     pub library_bytes: u64,
-    pub local_tracks: usize,
     pub local_bytes: u64,
     pub covers_bytes: u64,
     pub offline_tracks: usize,
@@ -125,9 +124,9 @@ pub enum Reply {
     Collection { id: CollectionId, result: Result<Collection, String> },
     Image { key: String, pixels: Option<Pixels> },
     // the lyrics found, and every source that answered, for the source picker
-    Lyrics { song_id: String, lyrics: Option<Lyrics>, picked: Option<LyricsProvider> },
+    Lyrics { song_id: String, lyrics: Option<Lyrics>, picked: Option<LyricsSource> },
     // which sources have lyrics for a song and how well timed they are (3 word, 2 line, 1 plain)
-    LyricsScan { song_id: String, found: Vec<(LyricsProvider, i32)>, recovered: Option<Lyrics> },
+    LyricsScan { song_id: String, found: Vec<(LyricsProvider, i32)>, module_found: Vec<(String, i32)>, recovered: Option<Lyrics> },
     Canvas { song_id: String, clip: Option<PathBuf> },
     CollectionCanvas { key: String, clip: Option<PathBuf> },
     Stream { song_id: String, result: Result<Playable, String> },
@@ -153,11 +152,11 @@ pub enum Reply {
     ArtistEditorial { id: String, apple: Option<crate::canvas::ArtistEditorial> },
     Profiles(ProfileNews),
     Modules(Vec<Module>),
-    McpStatus(mochy_core::mcp::McpStatus),
+    McpStatus(natki_core::mcp::McpStatus),
     ArtistClip { id: String, clip: Option<PathBuf> },
-    SongAbout { song_id: String, about: mochy_core::song_about::SongAbout },
-    VideoStream { song_id: String, stream: Option<mochy_core::youtube::models::VideoStreamInfo> },
-    LocalTracks { tracks: Vec<mochy_core::local::LocalTrack>, scanning: bool },
+    SongAbout { song_id: String, about: natki_core::song_about::SongAbout },
+    VideoStream { song_id: String, stream: Option<natki_core::youtube::models::VideoStreamInfo> },
+    LocalTracks { tracks: Vec<natki_core::local::LocalTrack>, scanning: bool },
     Offline(OfflineNews),
 }
 
@@ -280,12 +279,30 @@ pub enum CoverPick {
     Picture(PathBuf),
 }
 
+// a specific lyrics source selected by the user (built-in provider or enabled module id)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LyricsSource {
+    Provider(LyricsProvider),
+    Module(String),
+}
+
 // which lyrics to fetch, the usual (a remembered pick or the best source), a fresh automatic search, or one source in particular
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LyricsPick {
     Usual,
     Auto,
     Provider(LyricsProvider),
+    Module(String),
+}
+
+impl LyricsPick {
+    pub fn from_source(source: Option<&LyricsSource>) -> Self {
+        match source {
+            None => Self::Usual,
+            Some(LyricsSource::Provider(p)) => Self::Provider(*p),
+            Some(LyricsSource::Module(id)) => Self::Module(id.clone()),
+        }
+    }
 }
 
 // library answers travel on their own channel so the shell can read them alongside network replies
@@ -448,7 +465,7 @@ impl Backend {
             .worker_threads(2)
             .max_blocking_threads(6)
             .enable_all()
-            .thread_name("mochy-core")
+            .thread_name("natki-core")
             .build()
             .map_err(|e| format!("Couldn't start the background worker ({e})."))?;
         let (requests, mut incoming) = tokio::sync::mpsc::unbounded_channel::<Request>();
@@ -458,7 +475,7 @@ impl Backend {
         let (mcp_tx, mcp_commands) = mpsc::channel();
         let req_loop = requests.clone();
         std::thread::Builder::new()
-            .name("mochy-backend".into())
+            .name("natki-backend".into())
             .spawn(move || {
                 runtime.block_on(async move {
                     let innertube = InnerTube::new();
@@ -599,37 +616,24 @@ impl Backend {
                         let lock_bg = spotify_sync_lock.clone();
                         let act_bg = spotify_active.clone();
                         let act_bg_clear = act_bg.clone();
-                        let it_bg = innertube.clone();
-                        let lib_bg = library.clone();
-                        let loc_bg = local.clone();
-                        let off_bg = offline.clone();
-                        let dl_sem_bg = download_sem.clone();
-                        let dl_act_bg = active_downloads.clone();
-                        let dl_fail_bg = consecutive_dl_failures.clone();
-                        let out_bg = outgoing.clone();
-                        let lib_out_bg = lib_outgoing.clone();
-                        let wk_bg = wake.clone();
+                        let svc = SyncServices {
+                            innertube: innertube.clone(),
+                            library: library.clone(),
+                            local: local.clone(),
+                            offline: offline.clone(),
+                            download_sem: download_sem.clone(),
+                            active_downloads: active_downloads.clone(),
+                            fail_streak: consecutive_dl_failures.clone(),
+                            outgoing: outgoing.clone(),
+                            lib_outgoing: lib_outgoing.clone(),
+                            wake: wake.clone(),
+                        };
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_secs(4)).await;
                             let Ok(guard) = lock_bg.try_lock_owned() else { return };
                             let handle = tokio::spawn(async move {
                                 let _guard = guard;
-                                run_spotify_account_sync(
-                                    false,
-                                    true,
-                                    &sp_bg,
-                                    &it_bg,
-                                    &lib_bg,
-                                    &loc_bg,
-                                    &off_bg,
-                                    &dl_sem_bg,
-                                    &dl_act_bg,
-                                    &dl_fail_bg,
-                                    &out_bg,
-                                    &lib_out_bg,
-                                    &wk_bg,
-                                )
-                                .await;
+                                run_spotify_account_sync(false, true, &sp_bg, &svc).await;
                                 *act_bg_clear.lock().await = None;
                             });
                             *act_bg.lock().await = Some(handle.abort_handle());
@@ -642,37 +646,24 @@ impl Backend {
                         let lock_bg = apple_sync_lock.clone();
                         let act_bg = apple_active.clone();
                         let act_bg_clear = act_bg.clone();
-                        let it_bg = innertube.clone();
-                        let lib_bg = library.clone();
-                        let loc_bg = local.clone();
-                        let off_bg = offline.clone();
-                        let dl_sem_bg = download_sem.clone();
-                        let dl_act_bg = active_downloads.clone();
-                        let dl_fail_bg = consecutive_dl_failures.clone();
-                        let out_bg = outgoing.clone();
-                        let lib_out_bg = lib_outgoing.clone();
-                        let wk_bg = wake.clone();
+                        let svc = SyncServices {
+                            innertube: innertube.clone(),
+                            library: library.clone(),
+                            local: local.clone(),
+                            offline: offline.clone(),
+                            download_sem: download_sem.clone(),
+                            active_downloads: active_downloads.clone(),
+                            fail_streak: consecutive_dl_failures.clone(),
+                            outgoing: outgoing.clone(),
+                            lib_outgoing: lib_outgoing.clone(),
+                            wake: wake.clone(),
+                        };
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_secs(5)).await;
                             let Ok(guard) = lock_bg.try_lock_owned() else { return };
                             let handle = tokio::spawn(async move {
                                 let _guard = guard;
-                                run_apple_account_sync(
-                                    false,
-                                    true,
-                                    &am_bg,
-                                    &it_bg,
-                                    &lib_bg,
-                                    &loc_bg,
-                                    &off_bg,
-                                    &dl_sem_bg,
-                                    &dl_act_bg,
-                                    &dl_fail_bg,
-                                    &out_bg,
-                                    &lib_out_bg,
-                                    &wk_bg,
-                                )
-                                .await;
+                                run_apple_account_sync(false, true, &am_bg, &svc).await;
                                 *act_bg_clear.lock().await = None;
                             });
                             *act_bg.lock().await = Some(handle.abort_handle());
@@ -786,48 +777,33 @@ impl Backend {
                                             if let Some(l) = found.clone() {
                                                 lyrics.choose(l, &song_id).await;
                                             }
-                                            (found, Some(p))
+                                            (found, Some(LyricsSource::Provider(p)))
+                                        }
+                                        LyricsPick::Module(mid) => {
+                                            let module = mods
+                                                .read()
+                                                .await
+                                                .iter()
+                                                .find(|m| m.id == mid && m.enabled && m.has_lyrics())
+                                                .cloned();
+                                            let found = match module {
+                                                Some(m) => modules::lyrics(&innertube.http, &m, &track_of(&song)).await,
+                                                None => None,
+                                            };
+                                            if let Some(l) = found.clone() {
+                                                lyrics.choose(l, &song_id).await;
+                                            }
+                                            (found, Some(LyricsSource::Module(mid)))
                                         }
                                         LyricsPick::Auto | LyricsPick::Usual => {
                                             if matches!(pick, LyricsPick::Auto) {
                                                 lyrics.forget(&song_id).await;
                                             }
-                                            // imported lyrics win first, then sidecar .lrc beside a local file, then modules, then built-in sources
-                                            let mut from_module = offline::load_lyrics(&library.data_dir(), &song_id).and_then(|lrc| {
-                                                let mut parsed = mochy_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module)?;
-                                                parsed.provider_name = "Imported .lrc".into();
-                                                Some(parsed)
-                                            });
-                                            if from_module.is_none() && song.source.as_deref() == Some("local") {
-                                                if let Some(lrc) = local.sidecar_lyrics(&song_id).await {
-                                                    if let Some(mut parsed) = mochy_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module) {
-                                                        parsed.provider_name = "Local .lrc".into();
-                                                        from_module = Some(parsed);
-                                                    }
-                                                }
-                                            }
-                                            if from_module.is_none() {
-                                                for module in mods.read().await.iter().filter(|m| m.enabled && m.has_lyrics()) {
-                                                    if let Some(found) = modules::lyrics(&innertube.http, module, &track_of(&song)).await {
-                                                        from_module = Some(found);
-                                                        break;
-                                                    }
-                                                }
-                                            }
-                                            match from_module {
-                                                Some(found) => (Some(found), None),
-                                                None => {
-                                                    let settings = library.get_settings().await;
-                                                    let providers = settings.ordered_enabled_providers();
-                                                    let order_first = settings.prefs.pointer("/nowPlaying/lyricsOrderOverride").and_then(Value::as_bool).unwrap_or(false);
-                                                    (lyrics.lyrics(query, &providers, order_first).await.best, None)
-                                                }
-                                            }
+                                            (resolve_auto_lyrics(&song, true, &innertube, &library, &local, &lyrics, &mods).await, None)
                                         }
                                     };
                                     if let Some(ref mut found) = best {
-                                        let hangul = crate::shell::romanize::HANGUL.load(std::sync::atomic::Ordering::Relaxed);
-                                        crate::shell::romanize::populate_romanisation(found, hangul, crate::i18n::korean()).await;
+                                        romanize_lyrics(found).await;
                                     }
                                     Some(Reply::Lyrics { song_id, lyrics: best, picked })
                                 }
@@ -843,11 +819,11 @@ impl Backend {
                                                 return Err("That lyrics file is too large.".to_string());
                                             }
                                             let raw = std::fs::read_to_string(&path).map_err(|_| "Couldn't read that lyrics file.".to_string())?;
-                                            let mut parsed = mochy_core::lyrics::parser::LyricsParser::parse(&raw, LyricsProvider::Module)
+                                            let mut parsed = natki_core::lyrics::parser::LyricsParser::parse(&raw, LyricsProvider::Module)
                                                 .filter(|l| !l.lines.is_empty())
                                                 .ok_or_else(|| "That lyrics file is empty.".to_string())?;
                                             offline::save_lyrics(&data_dir, &song_id, &raw)?;
-                                            parsed.provider_name = "Imported .lrc".into();
+                                            parsed.provider_name = IMPORTED_LYRICS_NAME.into();
                                             Ok(parsed)
                                         })
                                         .await
@@ -855,8 +831,7 @@ impl Backend {
                                         match res {
                                             Ok(mut found) => {
                                                 lyrics.forget(&song.id).await;
-                                                let hangul = crate::shell::romanize::HANGUL.load(std::sync::atomic::Ordering::Relaxed);
-                                                crate::shell::romanize::populate_romanisation(&mut found, hangul, crate::i18n::korean()).await;
+                                                romanize_lyrics(&mut found).await;
                                                 let _ = outgoing.send(Reply::Toast(format!("Imported lyrics for {title}.")));
                                                 Some(Reply::Lyrics { song_id: song.id, lyrics: Some(found), picked: None })
                                             }
@@ -873,36 +848,9 @@ impl Backend {
                                         let _ = outgoing.send(Reply::Toast("Removed imported lyrics.".into()));
                                     }
                                     lyrics.forget(&song_id).await;
-                                    let mut from_local = None;
-                                    if song.source.as_deref() == Some("local") {
-                                        if let Some(lrc) = local.sidecar_lyrics(&song_id).await {
-                                            if let Some(mut parsed) = mochy_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module) {
-                                                parsed.provider_name = "Local .lrc".into();
-                                                from_local = Some(parsed);
-                                            }
-                                        }
-                                    }
-                                    if from_local.is_none() {
-                                        for module in mods.read().await.iter().filter(|m| m.enabled && m.has_lyrics()) {
-                                            if let Some(found) = modules::lyrics(&innertube.http, module, &track_of(&song)).await {
-                                                from_local = Some(found);
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    let mut best = match from_local {
-                                        Some(found) => Some(found),
-                                        None => {
-                                            let settings = library.get_settings().await;
-                                            let providers = settings.ordered_enabled_providers();
-                                            let order_first = settings.prefs.pointer("/nowPlaying/lyricsOrderOverride").and_then(Value::as_bool).unwrap_or(false);
-                                            let query = LyricsQuery::from_song(&song, None, None);
-                                            lyrics.lyrics(query, &providers, order_first).await.best
-                                        }
-                                    };
+                                    let mut best = resolve_auto_lyrics(&song, false, &innertube, &library, &local, &lyrics, &mods).await;
                                     if let Some(ref mut found) = best {
-                                        let hangul = crate::shell::romanize::HANGUL.load(std::sync::atomic::Ordering::Relaxed);
-                                        crate::shell::romanize::populate_romanisation(found, hangul, crate::i18n::korean()).await;
+                                        romanize_lyrics(found).await;
                                     }
                                     Some(Reply::Lyrics { song_id, lyrics: best, picked: None })
                                 }
@@ -912,14 +860,38 @@ impl Backend {
                                     let providers = settings.ordered_enabled_providers();
                                     let order_first = settings.prefs.pointer("/nowPlaying/lyricsOrderOverride").and_then(Value::as_bool).unwrap_or(false);
                                     let query = LyricsQuery::from_song(&song, None, None);
-                                    let all = lyrics.all_candidates(query.clone(), &providers).await;
+                                    let lyric_mods: Vec<Module> = mods
+                                        .read()
+                                        .await
+                                        .iter()
+                                        .filter(|m| m.enabled && m.has_lyrics())
+                                        .cloned()
+                                        .collect();
+                                    let mod_task = async {
+                                        let track = track_of(&song);
+                                        let mut out = Vec::new();
+                                        for m in lyric_mods {
+                                            if let Some(l) = modules::lyrics(&innertube.http, &m, &track).await {
+                                                out.push((m.id, l));
+                                            }
+                                        }
+                                        out
+                                    };
+                                    let (all, mod_hits) = tokio::join!(
+                                        lyrics.all_candidates(query.clone(), &providers),
+                                        mod_task,
+                                    );
                                     let found = all.iter().map(|c| (c.provider, c.lyrics.sync_raw)).collect();
-                                    let mut recovered = LyricsService::pick_best(&all, &query, providers.len(), order_first).map(|c| c.lyrics);
+                                    let module_found = mod_hits.iter().map(|(id, l)| (id.clone(), l.sync_raw)).collect();
+                                    let mut recovered = mod_hits
+                                        .into_iter()
+                                        .next()
+                                        .map(|(_, l)| l)
+                                        .or_else(|| LyricsService::pick_best(&all, &query, providers.len(), order_first).map(|c| c.lyrics));
                                     if let Some(ref mut l) = recovered {
-                                        let hangul = crate::shell::romanize::HANGUL.load(std::sync::atomic::Ordering::Relaxed);
-                                        crate::shell::romanize::populate_romanisation(l, hangul, crate::i18n::korean()).await;
+                                        romanize_lyrics(l).await;
                                     }
-                                    Some(Reply::LyricsScan { song_id, found, recovered })
+                                    Some(Reply::LyricsScan { song_id, found, module_found, recovered })
                                 }
                                 Request::SetLyricsOffset { song_id, offset_ms } => {
                                     library.set_lyrics_offset(&song_id, offset_ms).await;
@@ -949,7 +921,7 @@ impl Backend {
                                                 if let Some(buffer) = StreamBuffer::from_file(path) {
                                                     let file_size = Some(buffer.len());
                                                     let meta = StreamMeta {
-                                                        provider: "Offline (Mochy)".into(),
+                                                        provider: "Offline (Natki)".into(),
                                                         codec: entry.codec,
                                                         mime: Some(entry.mime),
                                                         sample_rate: None,
@@ -1395,7 +1367,7 @@ impl Backend {
                                     None
                                 }
                                 Request::PickLocalFiles => {
-                                    let picked = crate::system::pick_files("Import audio files (plays straight from disk)", "Audio files", mochy_core::local::AUDIO).await;
+                                    let picked = crate::system::pick_files("Import audio files (plays straight from disk)", "Audio files", natki_core::local::AUDIO).await;
                                     if !picked.is_empty() {
                                         let mut s = library.get_settings().await;
                                         let mut added = 0usize;
@@ -1720,7 +1692,7 @@ impl Backend {
                                     let song_id = song.id.clone();
                                     let out = outgoing.clone();
                                     let wk = wake.clone();
-                                    mochy_core::song_about::load(&innertube, &song, move |about| {
+                                    natki_core::song_about::load(&innertube, &song, move |about| {
                                         if out.send(Reply::SongAbout { song_id: song_id.clone(), about }).is_ok() {
                                             wk();
                                         }
@@ -1753,7 +1725,7 @@ impl Backend {
                                     Err(message) => Some(Reply::Toast(message)),
                                 },
                                 Request::ModulePickFile => {
-                                    let picked = crate::system::pick_file("Import a module", "Module archives", &["zip", "mochy", "json"]).await;
+                                    let picked = crate::system::pick_file("Import a module", "Module archives", &["zip", "natki", "mochy", "json"]).await;
                                     if let Some(path) = picked {
                                         let data_dir = library.data_dir();
                                         let res = tokio::task::spawn_blocking(move || modules::install_file(&data_dir, &path))
@@ -1900,35 +1872,22 @@ impl Backend {
                                     };
                                     let act_c = spotify_active.clone();
                                     let sp_c = spotify.clone();
-                                    let it_c = innertube.clone();
-                                    let lib_c = library.clone();
-                                    let loc_c = local.clone();
-                                    let off_c = offline.clone();
-                                    let dl_sem_c = download_sem.clone();
-                                    let dl_act_c = active_downloads.clone();
-                                    let dl_fail_c = consecutive_dl_failures.clone();
-                                    let out_c = outgoing.clone();
-                                    let lib_out_c = lib_outgoing.clone();
-                                    let wk_c = wake.clone();
+                                    let svc = SyncServices {
+                                        innertube: innertube.clone(),
+                                        library: library.clone(),
+                                        local: local.clone(),
+                                        offline: offline.clone(),
+                                        download_sem: download_sem.clone(),
+                                        active_downloads: active_downloads.clone(),
+                                        fail_streak: consecutive_dl_failures.clone(),
+                                        outgoing: outgoing.clone(),
+                                        lib_outgoing: lib_outgoing.clone(),
+                                        wake: wake.clone(),
+                                    };
                                     let act_clear = act_c.clone();
                                     let handle = tokio::spawn(async move {
                                         let _guard = guard;
-                                        run_spotify_account_sync(
-                                            full,
-                                            false,
-                                            &sp_c,
-                                            &it_c,
-                                            &lib_c,
-                                            &loc_c,
-                                            &off_c,
-                                            &dl_sem_c,
-                                            &dl_act_c,
-                                            &dl_fail_c,
-                                            &out_c,
-                                            &lib_out_c,
-                                            &wk_c,
-                                        )
-                                        .await;
+                                        run_spotify_account_sync(full, false, &sp_c, &svc).await;
                                         *act_clear.lock().await = None;
                                     });
                                     *act_c.lock().await = Some(handle.abort_handle());
@@ -1963,38 +1922,23 @@ impl Backend {
                                     };
                                     let act_c = spotify_active.clone();
                                     let act_clear = act_c.clone();
-                                    let sp_c = spotify.clone();
-                                    let it_c = innertube.clone();
-                                    let lib_c = library.clone();
-                                    let loc_c = local.clone();
-                                    let off_c = offline.clone();
-                                    let dl_sem_c = download_sem.clone();
-                                    let dl_act_c = active_downloads.clone();
-                                    let dl_fail_c = consecutive_dl_failures.clone();
-                                    let out_c = outgoing.clone();
-                                    let lib_out_c = lib_outgoing.clone();
-                                    let wk_c = wake.clone();
+                                    let store_c = SyncStore::Spotify(spotify.clone());
+                                    let svc = SyncServices {
+                                        innertube: innertube.clone(),
+                                        library: library.clone(),
+                                        local: local.clone(),
+                                        offline: offline.clone(),
+                                        download_sem: download_sem.clone(),
+                                        active_downloads: active_downloads.clone(),
+                                        fail_streak: consecutive_dl_failures.clone(),
+                                        outgoing: outgoing.clone(),
+                                        lib_outgoing: lib_outgoing.clone(),
+                                        wake: wake.clone(),
+                                    };
                                     let handle = tokio::spawn(async move {
                                         let _guard = guard;
                                         let source_key = format!("file:{}", name);
-                                        run_spotify_list_import(
-                                            source_key,
-                                            name,
-                                            tracks,
-                                            is_liked,
-                                            &sp_c,
-                                            &it_c,
-                                            &lib_c,
-                                            &loc_c,
-                                            &off_c,
-                                            &dl_sem_c,
-                                            &dl_act_c,
-                                            &dl_fail_c,
-                                            &out_c,
-                                            &lib_out_c,
-                                            &wk_c,
-                                        )
-                                        .await;
+                                        run_sync_list_import(source_key, name, tracks, is_liked, &store_c, &svc).await;
                                         *act_clear.lock().await = None;
                                     });
                                     *act_c.lock().await = Some(handle.abort_handle());
@@ -2012,54 +1956,29 @@ impl Backend {
                                         };
                                         let act_c = spotify_active.clone();
                                         let act_clear = act_c.clone();
-                                        let sp_c = spotify.clone();
-                                        let it_c = innertube.clone();
-                                        let lib_c = library.clone();
-                                        let loc_c = local.clone();
-                                        let off_c = offline.clone();
-                                        let dl_sem_c = download_sem.clone();
-                                        let dl_act_c = active_downloads.clone();
-                                        let dl_fail_c = consecutive_dl_failures.clone();
-                                        let out_c = outgoing.clone();
-                                        let lib_out_c = lib_outgoing.clone();
-                                        let wk_c = wake.clone();
+                                        let store_c = SyncStore::Spotify(spotify.clone());
+                                        let svc = SyncServices {
+                                            innertube: innertube.clone(),
+                                            library: library.clone(),
+                                            local: local.clone(),
+                                            offline: offline.clone(),
+                                            download_sem: download_sem.clone(),
+                                            active_downloads: active_downloads.clone(),
+                                            fail_streak: consecutive_dl_failures.clone(),
+                                            outgoing: outgoing.clone(),
+                                            lib_outgoing: lib_outgoing.clone(),
+                                            wake: wake.clone(),
+                                        };
                                         let handle = tokio::spawn(async move {
                                             let _guard = guard;
-                                            let _ = out_c.send(Reply::Spotify(SpotifyNews::Progress {
-                                                stage: "Fetching Spotify link...".into(),
-                                                done: 0,
-                                                total: 0,
-                                                matched: 0,
-                                                unmatched: 0,
-                                            }));
-                                            wk_c();
-                                            match spotify::fetch_public_link(&it_c.http, &trimmed).await {
+                                            store_c.emit_progress(&svc, "Fetching Spotify link...".into(), 0, 0, 0, 0);
+                                            match spotify::fetch_public_link(&svc.innertube.http, &trimmed).await {
                                                 Ok((kind, title, tracks)) => {
                                                     let as_liked = kind == SpotifyLinkKind::Track;
                                                     let source_key = format!("link:{trimmed}");
-                                                    run_spotify_list_import(
-                                                        source_key,
-                                                        title,
-                                                        tracks,
-                                                        as_liked,
-                                                        &sp_c,
-                                                        &it_c,
-                                                        &lib_c,
-                                                        &loc_c,
-                                                        &off_c,
-                                                        &dl_sem_c,
-                                                        &dl_act_c,
-                                                        &dl_fail_c,
-                                                        &out_c,
-                                                        &lib_out_c,
-                                                        &wk_c,
-                                                    )
-                                                    .await;
+                                                    run_sync_list_import(source_key, title, tracks, as_liked, &store_c, &svc).await;
                                                 }
-                                                Err(msg) => {
-                                                    let _ = out_c.send(Reply::Spotify(SpotifyNews::Finished { ok: false, message: msg }));
-                                                    wk_c();
-                                                }
+                                                Err(msg) => store_c.emit_finished(&svc, false, msg),
                                             }
                                             *act_clear.lock().await = None;
                                         });
@@ -2232,35 +2151,22 @@ impl Backend {
                                     };
                                     let act_c = apple_active.clone();
                                     let am_c = apple.clone();
-                                    let it_c = innertube.clone();
-                                    let lib_c = library.clone();
-                                    let loc_c = local.clone();
-                                    let off_c = offline.clone();
-                                    let dl_sem_c = download_sem.clone();
-                                    let dl_act_c = active_downloads.clone();
-                                    let dl_fail_c = consecutive_dl_failures.clone();
-                                    let out_c = outgoing.clone();
-                                    let lib_out_c = lib_outgoing.clone();
-                                    let wk_c = wake.clone();
+                                    let svc = SyncServices {
+                                        innertube: innertube.clone(),
+                                        library: library.clone(),
+                                        local: local.clone(),
+                                        offline: offline.clone(),
+                                        download_sem: download_sem.clone(),
+                                        active_downloads: active_downloads.clone(),
+                                        fail_streak: consecutive_dl_failures.clone(),
+                                        outgoing: outgoing.clone(),
+                                        lib_outgoing: lib_outgoing.clone(),
+                                        wake: wake.clone(),
+                                    };
                                     let act_clear = act_c.clone();
                                     let handle = tokio::spawn(async move {
                                         let _guard = guard;
-                                        run_apple_account_sync(
-                                            full,
-                                            false,
-                                            &am_c,
-                                            &it_c,
-                                            &lib_c,
-                                            &loc_c,
-                                            &off_c,
-                                            &dl_sem_c,
-                                            &dl_act_c,
-                                            &dl_fail_c,
-                                            &out_c,
-                                            &lib_out_c,
-                                            &wk_c,
-                                        )
-                                        .await;
+                                        run_apple_account_sync(full, false, &am_c, &svc).await;
                                         *act_clear.lock().await = None;
                                     });
                                     *act_c.lock().await = Some(handle.abort_handle());
@@ -2295,38 +2201,23 @@ impl Backend {
                                     };
                                     let act_c = apple_active.clone();
                                     let act_clear = act_c.clone();
-                                    let am_c = apple.clone();
-                                    let it_c = innertube.clone();
-                                    let lib_c = library.clone();
-                                    let loc_c = local.clone();
-                                    let off_c = offline.clone();
-                                    let dl_sem_c = download_sem.clone();
-                                    let dl_act_c = active_downloads.clone();
-                                    let dl_fail_c = consecutive_dl_failures.clone();
-                                    let out_c = outgoing.clone();
-                                    let lib_out_c = lib_outgoing.clone();
-                                    let wk_c = wake.clone();
+                                    let store_c = SyncStore::AppleMusic(apple.clone());
+                                    let svc = SyncServices {
+                                        innertube: innertube.clone(),
+                                        library: library.clone(),
+                                        local: local.clone(),
+                                        offline: offline.clone(),
+                                        download_sem: download_sem.clone(),
+                                        active_downloads: active_downloads.clone(),
+                                        fail_streak: consecutive_dl_failures.clone(),
+                                        outgoing: outgoing.clone(),
+                                        lib_outgoing: lib_outgoing.clone(),
+                                        wake: wake.clone(),
+                                    };
                                     let handle = tokio::spawn(async move {
                                         let _guard = guard;
                                         let source_key = format!("file:am:{name}");
-                                        run_apple_list_import(
-                                            source_key,
-                                            name,
-                                            tracks,
-                                            as_liked,
-                                            &am_c,
-                                            &it_c,
-                                            &lib_c,
-                                            &loc_c,
-                                            &off_c,
-                                            &dl_sem_c,
-                                            &dl_act_c,
-                                            &dl_fail_c,
-                                            &out_c,
-                                            &lib_out_c,
-                                            &wk_c,
-                                        )
-                                        .await;
+                                        run_sync_list_import(source_key, name, tracks, as_liked, &store_c, &svc).await;
                                         *act_clear.lock().await = None;
                                     });
                                     *act_c.lock().await = Some(handle.abort_handle());
@@ -2344,54 +2235,30 @@ impl Backend {
                                         };
                                         let act_c = apple_active.clone();
                                         let act_clear = act_c.clone();
-                                        let am_c = apple.clone();
-                                        let it_c = innertube.clone();
-                                        let lib_c = library.clone();
-                                        let loc_c = local.clone();
-                                        let off_c = offline.clone();
-                                        let dl_sem_c = download_sem.clone();
-                                        let dl_act_c = active_downloads.clone();
-                                        let dl_fail_c = consecutive_dl_failures.clone();
-                                        let out_c = outgoing.clone();
-                                        let lib_out_c = lib_outgoing.clone();
-                                        let wk_c = wake.clone();
+                                        let am_for_link = apple.clone();
+                                        let store_c = SyncStore::AppleMusic(apple.clone());
+                                        let svc = SyncServices {
+                                            innertube: innertube.clone(),
+                                            library: library.clone(),
+                                            local: local.clone(),
+                                            offline: offline.clone(),
+                                            download_sem: download_sem.clone(),
+                                            active_downloads: active_downloads.clone(),
+                                            fail_streak: consecutive_dl_failures.clone(),
+                                            outgoing: outgoing.clone(),
+                                            lib_outgoing: lib_outgoing.clone(),
+                                            wake: wake.clone(),
+                                        };
                                         let handle = tokio::spawn(async move {
                                             let _guard = guard;
-                                            let _ = out_c.send(Reply::AppleMusic(AppleMusicNews::Progress {
-                                                stage: "Fetching Apple Music link...".into(),
-                                                done: 0,
-                                                total: 0,
-                                                matched: 0,
-                                                unmatched: 0,
-                                            }));
-                                            wk_c();
-                                            match apple_music::fetch_public_link(&it_c.http, &am_c, &trimmed).await {
+                                            store_c.emit_progress(&svc, "Fetching Apple Music link...".into(), 0, 0, 0, 0);
+                                            match apple_music::fetch_public_link(&svc.innertube.http, &am_for_link, &trimmed).await {
                                                 Ok((kind, title, tracks)) => {
                                                     let as_liked = kind == AppleMusicLinkKind::Song;
                                                     let source_key = format!("link:am:{trimmed}");
-                                                    run_apple_list_import(
-                                                        source_key,
-                                                        title,
-                                                        tracks,
-                                                        as_liked,
-                                                        &am_c,
-                                                        &it_c,
-                                                        &lib_c,
-                                                        &loc_c,
-                                                        &off_c,
-                                                        &dl_sem_c,
-                                                        &dl_act_c,
-                                                        &dl_fail_c,
-                                                        &out_c,
-                                                        &lib_out_c,
-                                                        &wk_c,
-                                                    )
-                                                    .await;
+                                                    run_sync_list_import(source_key, title, tracks, as_liked, &store_c, &svc).await;
                                                 }
-                                                Err(msg) => {
-                                                    let _ = out_c.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: false, message: msg }));
-                                                    wk_c();
-                                                }
+                                                Err(msg) => store_c.emit_finished(&svc, false, msg),
                                             }
                                             *act_clear.lock().await = None;
                                         });
@@ -3006,8 +2873,8 @@ async fn spotify_webview_connect(
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Mochy executable ({e})."))?;
-    let handoff = std::env::temp_dir().join(format!("mochy-sp-login-{}.json", spotify::new_playlist_id()));
+    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Natki executable ({e})."))?;
+    let handoff = std::env::temp_dir().join(format!("natki-sp-login-{}.json", spotify::new_playlist_id()));
     let _ = tokio::fs::remove_file(&handoff).await;
 
     // kill_on_drop ensures cancelling the sign-in task closes the child WebView window immediately
@@ -3058,14 +2925,196 @@ async fn spotify_webview_connect(
     Ok(name)
 }
 
-async fn match_spotify_tracks(
+async fn romanize_lyrics(found: &mut Lyrics) {
+    let hangul = crate::shell::romanize::HANGUL.load(std::sync::atomic::Ordering::Relaxed);
+    crate::shell::romanize::populate_romanisation(found, hangul, crate::i18n::korean()).await;
+}
+
+// resolves lyrics in priority order: imported .lrc -> local sidecar .lrc -> enabled lyrics modules -> built-in providers
+async fn resolve_auto_lyrics(
+    song: &SongItem,
+    include_imported: bool,
+    innertube: &Arc<InnerTube>,
+    library: &Arc<Library>,
+    local: &Arc<LocalMusic>,
+    lyrics: &Arc<LyricsService>,
+    mods: &Arc<tokio::sync::RwLock<Vec<Module>>>,
+) -> Option<Lyrics> {
+    let song_id = &song.id;
+    let mut from_override = if include_imported {
+        offline::load_lyrics(&library.data_dir(), song_id).and_then(|lrc| {
+            let mut parsed = natki_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module)?;
+            parsed.provider_name = IMPORTED_LYRICS_NAME.into();
+            Some(parsed)
+        })
+    } else {
+        None
+    };
+    if from_override.is_none() && song.source.as_deref() == Some("local") {
+        if let Some(lrc) = local.sidecar_lyrics(song_id).await {
+            if let Some(mut parsed) = natki_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module) {
+                parsed.provider_name = LOCAL_LYRICS_NAME.into();
+                from_override = Some(parsed);
+            }
+        }
+    }
+    if from_override.is_none() {
+        let lyric_mods: Vec<Module> = mods
+            .read()
+            .await
+            .iter()
+            .filter(|m| m.enabled && m.has_lyrics())
+            .cloned()
+            .collect();
+        let track = track_of(song);
+        for module in &lyric_mods {
+            if let Some(found) = modules::lyrics(&innertube.http, module, &track).await {
+                from_override = Some(found);
+                break;
+            }
+        }
+    }
+    match from_override {
+        Some(found) => Some(found),
+        None => {
+            let settings = library.get_settings().await;
+            let providers = settings.ordered_enabled_providers();
+            let order_first = settings.prefs.pointer("/nowPlaying/lyricsOrderOverride").and_then(Value::as_bool).unwrap_or(false);
+            let query = LyricsQuery::from_song(song, None, None);
+            lyrics.lyrics(query, &providers, order_first).await.best
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SyncServices {
+    innertube: Arc<InnerTube>,
+    library: Arc<Library>,
+    local: Arc<LocalMusic>,
+    offline: Arc<OfflineStore>,
+    download_sem: Arc<Semaphore>,
+    active_downloads: Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
+    fail_streak: Arc<AtomicUsize>,
+    outgoing: mpsc::Sender<Reply>,
+    lib_outgoing: mpsc::Sender<LibraryReply>,
+    wake: Wake,
+}
+
+#[derive(Clone)]
+enum SyncStore {
+    Spotify(SpotifyStore),
+    AppleMusic(AppleMusicStore),
+}
+
+impl SyncStore {
+    fn log_label(&self) -> &'static str {
+        match self {
+            Self::Spotify(_) => "spotify",
+            Self::AppleMusic(_) => "apple music",
+        }
+    }
+
+    fn liked_stage(&self) -> &'static str {
+        match self {
+            Self::Spotify(_) => "Matching liked songs...",
+            Self::AppleMusic(_) => "Matching library songs...",
+        }
+    }
+
+    fn imported_desc(&self) -> &'static str {
+        match self {
+            Self::Spotify(_) => "Imported from Spotify",
+            Self::AppleMusic(_) => "Imported from Apple Music",
+        }
+    }
+
+    fn new_playlist_id(&self) -> String {
+        match self {
+            Self::Spotify(_) => spotify::new_playlist_id(),
+            Self::AppleMusic(_) => apple_music::new_playlist_id(),
+        }
+    }
+
+    fn auto_download_enabled(&self) -> bool {
+        match self {
+            Self::Spotify(s) => s.config().auto_download_synced,
+            Self::AppleMusic(s) => s.config().auto_download_synced,
+        }
+    }
+
+    fn existing_local_playlist_id(&self, source_key: &str) -> Option<String> {
+        match self {
+            Self::Spotify(s) => s.playlist_entry(source_key).map(|e| e.local_playlist_id),
+            Self::AppleMusic(s) => s.playlist_entry(source_key).map(|e| e.local_playlist_id),
+        }
+    }
+
+    fn put_playlist(&self, remote_id: String, local_id: String, name: String, snapshot_id: String) {
+        match self {
+            Self::Spotify(s) => s.put_playlist(SyncedPlaylist {
+                spotify_id: remote_id,
+                local_playlist_id: local_id,
+                name,
+                snapshot_id,
+                last_synced_at: SpotifyStore::now_unix(),
+            }),
+            Self::AppleMusic(s) => s.put_playlist(SyncedApplePlaylist {
+                apple_id: remote_id,
+                local_playlist_id: local_id,
+                name,
+                snapshot_id,
+                last_synced_at: AppleMusicStore::now_unix(),
+            }),
+        }
+    }
+
+    fn record_sync_result(&self, unmatched: Vec<UnmatchedTrack>, undo: Option<UndoBatch>) {
+        match self {
+            Self::Spotify(s) => s.record_sync_result(unmatched, undo, SpotifyStore::now_unix()),
+            Self::AppleMusic(s) => s.record_sync_result(unmatched, undo, AppleMusicStore::now_unix()),
+        }
+    }
+
+    fn emit_progress(&self, svc: &SyncServices, stage: String, done: usize, total: usize, matched: usize, unmatched: usize) {
+        let reply = match self {
+            Self::Spotify(_) => Reply::Spotify(SpotifyNews::Progress { stage, done, total, matched, unmatched }),
+            Self::AppleMusic(_) => Reply::AppleMusic(AppleMusicNews::Progress { stage, done, total, matched, unmatched }),
+        };
+        let _ = svc.outgoing.send(reply);
+        (svc.wake)();
+    }
+
+    fn emit_snapshot(&self, svc: &SyncServices) {
+        let reply = match self {
+            Self::Spotify(s) => Reply::Spotify(SpotifyNews::Snapshot(s.snapshot())),
+            Self::AppleMusic(s) => Reply::AppleMusic(AppleMusicNews::Snapshot(s.snapshot())),
+        };
+        let _ = svc.outgoing.send(reply);
+    }
+
+    fn emit_finished(&self, svc: &SyncServices, ok: bool, message: String) {
+        let reply = match self {
+            Self::Spotify(_) => Reply::Spotify(SpotifyNews::Finished { ok, message }),
+            Self::AppleMusic(_) => Reply::AppleMusic(AppleMusicNews::Finished { ok, message }),
+        };
+        let _ = svc.outgoing.send(reply);
+        (svc.wake)();
+    }
+
+    async fn match_track(&self, it: &Arc<InnerTube>, track: &SpotifyTrack) -> Result<Option<(spotify::MatchedTrack, bool)>, String> {
+        match self {
+            Self::Spotify(s) => spotify::match_track(it, s, track).await,
+            Self::AppleMusic(s) => apple_music::match_track(it, s, track).await,
+        }
+    }
+}
+
+async fn match_sync_tracks(
     stage: &str,
     tracks: Vec<SpotifyTrack>,
     target_playlist_id: Option<String>,
-    innertube: &Arc<InnerTube>,
-    store: &SpotifyStore,
-    outgoing: &mpsc::Sender<Reply>,
-    wake: &Wake,
+    store: &SyncStore,
+    svc: &SyncServices,
 ) -> (Vec<SongItem>, Vec<UnmatchedTrack>, bool) {
     let total = tracks.len();
     if total == 0 {
@@ -3082,10 +3131,8 @@ async fn match_spotify_tracks(
     let mut handles = Vec::with_capacity(total);
     for track in tracks {
         let sem = sem.clone();
-        let it = innertube.clone();
         let st = store.clone();
-        let out = outgoing.clone();
-        let wk = wake.clone();
+        let sv = svc.clone();
         let done = done.clone();
         let matched_count = matched_count.clone();
         let unmatched_count = unmatched_count.clone();
@@ -3102,7 +3149,7 @@ async fn match_spotify_tracks(
             if halted.load(Ordering::Acquire) {
                 return (None, None);
             }
-            let outcome = spotify::match_track(&it, &st, &track).await;
+            let outcome = st.match_track(&sv.innertube, &track).await;
             let result = match outcome {
                 Ok(Some((m, cache_hit))) => {
                     error_streak.store(0, Ordering::Release);
@@ -3131,7 +3178,7 @@ async fn match_spotify_tracks(
                 }
                 Err(err) => {
                     unmatched_count.fetch_add(1, Ordering::AcqRel);
-                    crate::diag::log(&format!("spotify match failed for '{}': {err}", track.title));
+                    crate::diag::log(&format!("{} match failed for '{}': {err}", st.log_label(), track.title));
                     let streak = error_streak.fetch_add(1, Ordering::AcqRel) + 1;
                     if streak >= SPOTIFY_ERROR_LIMIT {
                         halted.store(true, Ordering::Release);
@@ -3164,14 +3211,14 @@ async fn match_spotify_tracks(
                 false
             };
             if should_emit {
-                let _ = out.send(Reply::Spotify(SpotifyNews::Progress {
-                    stage: stage_name,
-                    done: d,
+                st.emit_progress(
+                    &sv,
+                    stage_name,
+                    d,
                     total,
-                    matched: matched_count.load(Ordering::Acquire),
-                    unmatched: unmatched_count.load(Ordering::Acquire),
-                }));
-                wk();
+                    matched_count.load(Ordering::Acquire),
+                    unmatched_count.load(Ordering::Acquire),
+                );
             }
             result
         }));
@@ -3192,121 +3239,90 @@ async fn match_spotify_tracks(
     (matched, unmatched, halted.load(Ordering::Acquire))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn maybe_auto_download_spotify(
-    songs: Vec<SongItem>,
-    store: &SpotifyStore,
-    innertube: &Arc<InnerTube>,
-    offline: &Arc<OfflineStore>,
-    library: &Arc<Library>,
-    local: &Arc<LocalMusic>,
-    download_sem: &Arc<Semaphore>,
-    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
-    fail_streak: &Arc<AtomicUsize>,
-    outgoing: &mpsc::Sender<Reply>,
-    wake: &Wake,
-) {
-    if !store.config().auto_download_synced || songs.is_empty() {
+async fn maybe_auto_download_synced(songs: Vec<SongItem>, store: &SyncStore, svc: &SyncServices) {
+    if !store.auto_download_enabled() || songs.is_empty() {
         return;
     }
-    let hq = library.get_settings().await.high_quality_audio;
+    let hq = svc.library.get_settings().await.high_quality_audio;
     let is_batch = songs.len() > 1;
     for song in songs {
         let _ = enqueue_offline_download(
             song,
             hq,
             is_batch,
-            innertube,
-            offline,
-            library,
-            local,
-            download_sem,
-            active_downloads,
-            fail_streak,
-            outgoing,
-            wake,
+            &svc.innertube,
+            &svc.offline,
+            &svc.library,
+            &svc.local,
+            &svc.download_sem,
+            &svc.active_downloads,
+            &svc.fail_streak,
+            &svc.outgoing,
+            &svc.wake,
         )
         .await;
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_spotify_list_import(
+async fn run_sync_list_import(
     source_key: String,
     title: String,
     tracks: Vec<SpotifyTrack>,
     as_liked: bool,
-    store: &SpotifyStore,
-    innertube: &Arc<InnerTube>,
-    library: &Arc<Library>,
-    local: &Arc<LocalMusic>,
-    offline: &Arc<OfflineStore>,
-    download_sem: &Arc<Semaphore>,
-    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
-    fail_streak: &Arc<AtomicUsize>,
-    outgoing: &mpsc::Sender<Reply>,
-    lib_outgoing: &mpsc::Sender<LibraryReply>,
-    wake: &Wake,
+    store: &SyncStore,
+    svc: &SyncServices,
 ) {
     let total = tracks.len();
-    let stage = if as_liked { "Matching liked songs...".to_string() } else { format!("Matching {title}...") };
-    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Progress { stage: stage.clone(), done: 0, total, matched: 0, unmatched: 0 }));
-    wake();
+    let stage = if as_liked { store.liked_stage().to_string() } else { format!("Matching {title}...") };
+    store.emit_progress(svc, stage.clone(), 0, total, 0, 0);
 
     let existing_pl = if as_liked {
         None
     } else {
-        let snap = library.snapshot().await;
+        let snap = svc.library.snapshot().await;
         store
-            .playlist_entry(&source_key)
-            .filter(|e| snap.playlists.iter().any(|p| p.id == e.local_playlist_id))
-            .map(|e| e.local_playlist_id)
+            .existing_local_playlist_id(&source_key)
+            .filter(|id| snap.playlists.iter().any(|p| p.id == *id))
     };
     let target_pl = if as_liked {
         None
     } else {
-        Some(existing_pl.clone().unwrap_or_else(spotify::new_playlist_id))
+        Some(existing_pl.clone().unwrap_or_else(|| store.new_playlist_id()))
     };
 
-    let (matched_songs, unmatched, halted) = match_spotify_tracks(&stage, tracks, target_pl.clone(), innertube, store, outgoing, wake).await;
+    let (matched_songs, unmatched, halted) = match_sync_tracks(&stage, tracks, target_pl.clone(), store, svc).await;
 
     let mut undo = UndoBatch::default();
     let mut newly_added_songs: Vec<SongItem> = Vec::new();
     if !matched_songs.is_empty() {
         if as_liked {
-            let new_ids = library.like_songs_batch(matched_songs.clone()).await;
+            let new_ids = svc.library.like_songs_batch(matched_songs.clone()).await;
             let new_set: std::collections::HashSet<&str> = new_ids.iter().map(String::as_str).collect();
             newly_added_songs.extend(matched_songs.iter().filter(|s| new_set.contains(s.id.as_str())).cloned());
             undo.liked_ids = new_ids;
         } else if let Some(pid) = target_pl {
             let created = existing_pl.is_none();
             if created {
-                library.create_playlist(pid.clone(), title.clone(), Some("Imported from Spotify".into()), None).await;
+                svc.library.create_playlist(pid.clone(), title.clone(), Some(store.imported_desc().into()), None).await;
                 undo.created_playlist_ids.push(pid.clone());
             }
-            let added_ids = library.add_all_to_playlist_returning_new(matched_songs.clone(), &pid).await;
+            let added_ids = svc.library.add_all_to_playlist_returning_new(matched_songs.clone(), &pid).await;
             let new_set: std::collections::HashSet<&str> = added_ids.iter().map(String::as_str).collect();
             newly_added_songs.extend(matched_songs.iter().filter(|s| new_set.contains(s.id.as_str())).cloned());
             if !created && !added_ids.is_empty() {
                 undo.added_to_playlists.push((pid.clone(), added_ids));
             }
-            store.put_playlist(SyncedPlaylist {
-                spotify_id: source_key,
-                local_playlist_id: pid,
-                name: title.clone(),
-                snapshot_id: String::new(),
-                last_synced_at: SpotifyStore::now_unix(),
-            });
+            store.put_playlist(source_key, pid, title.clone(), String::new());
         }
-        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+        let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
     }
 
     let matched_n = matched_songs.len();
     let unmatched_n = unmatched.len();
-    store.record_sync_result(unmatched, Some(undo), SpotifyStore::now_unix());
-    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
+    store.record_sync_result(unmatched, Some(undo));
+    store.emit_snapshot(svc);
 
-    maybe_auto_download_spotify(newly_added_songs, store, innertube, offline, library, local, download_sem, active_downloads, fail_streak, outgoing, wake).await;
+    maybe_auto_download_synced(newly_added_songs, store, svc).await;
 
     let msg = if halted {
         format!("Stopped early after {SPOTIFY_ERROR_LIMIT} YouTube errors. Matched {matched_n}, {unmatched_n} unmatched.")
@@ -3315,42 +3331,19 @@ async fn run_spotify_list_import(
     } else {
         format!("Imported {matched_n} of {total} songs from \u{201c}{title}\u{201d} ({unmatched_n} unmatched).")
     };
-    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: !halted, message: msg }));
-    wake();
+    store.emit_finished(svc, !halted, msg);
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_spotify_account_sync(
-    full: bool,
-    silent_if_empty: bool,
-    store: &SpotifyStore,
-    innertube: &Arc<InnerTube>,
-    library: &Arc<Library>,
-    local: &Arc<LocalMusic>,
-    offline: &Arc<OfflineStore>,
-    download_sem: &Arc<Semaphore>,
-    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
-    fail_streak: &Arc<AtomicUsize>,
-    outgoing: &mpsc::Sender<Reply>,
-    lib_outgoing: &mpsc::Sender<LibraryReply>,
-    wake: &Wake,
-) {
+async fn run_spotify_account_sync(full: bool, silent_if_empty: bool, store: &SpotifyStore, svc: &SyncServices) {
+    let sync_store = SyncStore::Spotify(store.clone());
     let cfg = store.config();
     if !silent_if_empty {
-        let _ = outgoing.send(Reply::Spotify(SpotifyNews::Progress {
-            stage: "Fetching Spotify library...".into(),
-            done: 0,
-            total: 0,
-            matched: 0,
-            unmatched: 0,
-        }));
-        wake();
+        sync_store.emit_progress(svc, "Fetching Spotify library...".into(), 0, 0, 0, 0);
     }
 
-    if let Err(msg) = spotify::ensure_session_token(&innertube.http, store).await {
-        let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
-        let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: false, message: msg }));
-        wake();
+    if let Err(msg) = spotify::ensure_session_token(&svc.innertube.http, store).await {
+        sync_store.emit_snapshot(svc);
+        sync_store.emit_finished(svc, false, msg);
         return;
     }
 
@@ -3363,43 +3356,42 @@ async fn run_spotify_account_sync(
 
     if cfg.sync_liked {
         let known = store.known_source_ids();
-        match spotify::fetch_liked_tracks_session(&innertube.http, store, &known, !full).await {
+        match spotify::fetch_liked_tracks_session(&svc.innertube.http, store, &known, !full).await {
             Ok(tracks) => {
                 let tracks: Vec<SpotifyTrack> = tracks.into_iter().filter(|t| !cfg.is_track_excluded(&t.source_id)).collect();
                 if !tracks.is_empty() {
-                    let (matched, miss, stop) = match_spotify_tracks("Matching liked songs...", tracks, None, innertube, store, outgoing, wake).await;
+                    let (matched, miss, stop) = match_sync_tracks(sync_store.liked_stage(), tracks, None, &sync_store, svc).await;
                     halted |= stop;
                     total_matched += matched.len();
                     all_unmatched.extend(miss);
                     if !matched.is_empty() {
-                        let new_ids = library.like_songs_batch(matched.clone()).await;
+                        let new_ids = svc.library.like_songs_batch(matched.clone()).await;
                         let new_set: std::collections::HashSet<&str> = new_ids.iter().map(String::as_str).collect();
                         newly_added_songs.extend(matched.into_iter().filter(|s| new_set.contains(s.id.as_str())));
                         let has_new = !new_ids.is_empty();
                         undo.liked_ids = new_ids;
                         // publish immediately so Liked Songs updates live across Library, Home, and any open view
                         if has_new {
-                            let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
-                            wake();
+                            let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
+                            (svc.wake)();
                         }
                     }
                 }
             }
             Err(msg) => {
-                let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: false, message: msg }));
-                wake();
+                sync_store.emit_finished(svc, false, msg);
                 return;
             }
         }
     }
 
     if cfg.sync_playlists && !halted {
-        match spotify::fetch_playlists_session(&innertube.http, store).await {
+        match spotify::fetch_playlists_session(&svc.innertube.http, store).await {
             Ok(playlists) => {
                 store.set_cached_playlists(playlists.clone());
-                let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
-                wake();
-                let lib_snap = library.snapshot().await;
+                sync_store.emit_snapshot(svc);
+                (svc.wake)();
+                let lib_snap = svc.library.snapshot().await;
                 for pl in playlists {
                     if halted {
                         break;
@@ -3415,7 +3407,7 @@ async fn run_spotify_account_sync(
                     if !full && existing_local_alive && existing.as_ref().is_some_and(|e| !pl.snapshot_id.is_empty() && e.snapshot_id == pl.snapshot_id) {
                         continue;
                     }
-                    let Ok(tracks) = spotify::fetch_playlist_tracks_session(&innertube.http, store, &pl.id).await else {
+                    let Ok(tracks) = spotify::fetch_playlist_tracks_session(&svc.innertube.http, store, &pl.id).await else {
                         continue;
                     };
                     let tracks: Vec<SpotifyTrack> = tracks.into_iter().filter(|t| !cfg.is_track_excluded(&t.source_id)).collect();
@@ -3428,38 +3420,31 @@ async fn run_spotify_account_sync(
                         spotify::new_playlist_id()
                     };
                     let stage = format!("Matching {}...", pl.name);
-                    let (matched, miss, stop) = match_spotify_tracks(&stage, tracks, Some(local_id.clone()), innertube, store, outgoing, wake).await;
+                    let (matched, miss, stop) = match_sync_tracks(&stage, tracks, Some(local_id.clone()), &sync_store, svc).await;
                     halted |= stop;
                     total_matched += matched.len();
                     all_unmatched.extend(miss);
                     if !matched.is_empty() {
                         if !existing_local_alive {
-                            library.create_playlist(local_id.clone(), pl.name.clone(), Some("Synced from Spotify".into()), None).await;
+                            svc.library.create_playlist(local_id.clone(), pl.name.clone(), Some("Synced from Spotify".into()), None).await;
                             undo.created_playlist_ids.push(local_id.clone());
                         }
-                        let added_ids = library.add_all_to_playlist_returning_new(matched.clone(), &local_id).await;
+                        let added_ids = svc.library.add_all_to_playlist_returning_new(matched.clone(), &local_id).await;
                         let new_set: std::collections::HashSet<&str> = added_ids.iter().map(String::as_str).collect();
                         newly_added_songs.extend(matched.into_iter().filter(|s| new_set.contains(s.id.as_str())));
                         if existing_local_alive && !added_ids.is_empty() {
                             undo.added_to_playlists.push((local_id.clone(), added_ids));
                         }
-                        store.put_playlist(SyncedPlaylist {
-                            spotify_id: pl.id,
-                            local_playlist_id: local_id,
-                            name: pl.name,
-                            snapshot_id: pl.snapshot_id,
-                            last_synced_at: SpotifyStore::now_unix(),
-                        });
+                        sync_store.put_playlist(pl.id, local_id, pl.name, pl.snapshot_id);
                         playlists_updated += 1;
                         // publish each playlist right after saving so users can play it immediately while remaining playlists sync
-                        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
-                        wake();
+                        let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
+                        (svc.wake)();
                     }
                 }
             }
             Err(msg) => {
-                let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: false, message: msg }));
-                wake();
+                sync_store.emit_finished(svc, false, msg);
                 return;
             }
         }
@@ -3468,12 +3453,12 @@ async fn run_spotify_account_sync(
     let added_total = newly_added_songs.len();
     let unmatched_n = all_unmatched.len();
     if added_total > 0 || !undo.created_playlist_ids.is_empty() {
-        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+        let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
     }
-    store.record_sync_result(all_unmatched, Some(undo), SpotifyStore::now_unix());
-    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(store.snapshot())));
+    sync_store.record_sync_result(all_unmatched, Some(undo));
+    sync_store.emit_snapshot(svc);
 
-    maybe_auto_download_spotify(newly_added_songs, store, innertube, offline, library, local, download_sem, active_downloads, fail_streak, outgoing, wake).await;
+    maybe_auto_download_synced(newly_added_songs, &sync_store, svc).await;
 
     if silent_if_empty && added_total == 0 && unmatched_n == 0 {
         return;
@@ -3485,8 +3470,7 @@ async fn run_spotify_account_sync(
     } else {
         format!("Synced Spotify: {added_total} new songs, {playlists_updated} playlists updated, {unmatched_n} unmatched.")
     };
-    let _ = outgoing.send(Reply::Spotify(SpotifyNews::Finished { ok: !halted, message: msg }));
-    wake();
+    sync_store.emit_finished(svc, !halted, msg);
 }
 
 async fn apple_webview_connect(
@@ -3495,8 +3479,8 @@ async fn apple_webview_connect(
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Mochy executable ({e})."))?;
-    let handoff = std::env::temp_dir().join(format!("mochy-am-login-{}.json", apple_music::new_playlist_id()));
+    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Natki executable ({e})."))?;
+    let handoff = std::env::temp_dir().join(format!("natki-am-login-{}.json", apple_music::new_playlist_id()));
     let _ = tokio::fs::remove_file(&handoff).await;
 
     let mut child = tokio::process::Command::new(exe)
@@ -3543,293 +3527,11 @@ async fn apple_webview_connect(
     Ok(name)
 }
 
-async fn match_apple_tracks(
-    stage: &str,
-    tracks: Vec<AppleMusicTrack>,
-    target_playlist_id: Option<String>,
-    innertube: &Arc<InnerTube>,
-    store: &AppleMusicStore,
-    outgoing: &mpsc::Sender<Reply>,
-    wake: &Wake,
-) -> (Vec<SongItem>, Vec<UnmatchedTrack>, bool) {
-    let total = tracks.len();
-    if total == 0 {
-        return (Vec::new(), Vec::new(), false);
-    }
-    let sem = Arc::new(Semaphore::new(SPOTIFY_MATCH_CONCURRENCY));
-    let done = Arc::new(AtomicUsize::new(0));
-    let matched_count = Arc::new(AtomicUsize::new(0));
-    let unmatched_count = Arc::new(AtomicUsize::new(0));
-    let error_streak = Arc::new(AtomicUsize::new(0));
-    let halted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let last_emit = Arc::new(tokio::sync::Mutex::new(Instant::now() - SPOTIFY_PROGRESS_INTERVAL));
-
-    let mut handles = Vec::with_capacity(total);
-    for track in tracks {
-        let sem = sem.clone();
-        let it = innertube.clone();
-        let st = store.clone();
-        let out = outgoing.clone();
-        let wk = wake.clone();
-        let done = done.clone();
-        let matched_count = matched_count.clone();
-        let unmatched_count = unmatched_count.clone();
-        let error_streak = error_streak.clone();
-        let halted = halted.clone();
-        let last_emit = last_emit.clone();
-        let stage_name = stage.to_string();
-        let target_pl = target_playlist_id.clone();
-
-        handles.push(tokio::spawn(async move {
-            let Ok(_permit) = sem.acquire_owned().await else {
-                return (None, None);
-            };
-            if halted.load(Ordering::Acquire) {
-                return (None, None);
-            }
-            let outcome = apple_music::match_track(&it, &st, &track).await;
-            let result = match outcome {
-                Ok(Some((m, cache_hit))) => {
-                    error_streak.store(0, Ordering::Release);
-                    matched_count.fetch_add(1, Ordering::AcqRel);
-                    if !cache_hit {
-                        tokio::time::sleep(SPOTIFY_MATCH_PACING).await;
-                    }
-                    (Some(m.song), None)
-                }
-                Ok(None) => {
-                    error_streak.store(0, Ordering::Release);
-                    unmatched_count.fetch_add(1, Ordering::AcqRel);
-                    tokio::time::sleep(SPOTIFY_MATCH_PACING).await;
-                    (
-                        None,
-                        Some(UnmatchedTrack {
-                            source_id: track.source_id,
-                            title: track.title,
-                            artist: track.artist,
-                            album: track.album,
-                            duration_ms: track.duration_ms,
-                            reason: "No close match found on YouTube Music".into(),
-                            target_playlist_id: target_pl,
-                        }),
-                    )
-                }
-                Err(err) => {
-                    unmatched_count.fetch_add(1, Ordering::AcqRel);
-                    crate::diag::log(&format!("apple music match failed for '{}': {err}", track.title));
-                    let streak = error_streak.fetch_add(1, Ordering::AcqRel) + 1;
-                    if streak >= SPOTIFY_ERROR_LIMIT {
-                        halted.store(true, Ordering::Release);
-                    }
-                    (
-                        None,
-                        Some(UnmatchedTrack {
-                            source_id: track.source_id,
-                            title: track.title,
-                            artist: track.artist,
-                            album: track.album,
-                            duration_ms: track.duration_ms,
-                            reason: "YouTube search error — try again later".into(),
-                            target_playlist_id: target_pl,
-                        }),
-                    )
-                }
-            };
-            let d = done.fetch_add(1, Ordering::AcqRel) + 1;
-            let should_emit = if d == total {
-                true
-            } else if let Ok(mut guard) = last_emit.try_lock() {
-                if guard.elapsed() >= SPOTIFY_PROGRESS_INTERVAL {
-                    *guard = Instant::now();
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if should_emit {
-                let _ = out.send(Reply::AppleMusic(AppleMusicNews::Progress {
-                    stage: stage_name,
-                    done: d,
-                    total,
-                    matched: matched_count.load(Ordering::Acquire),
-                    unmatched: unmatched_count.load(Ordering::Acquire),
-                }));
-                wk();
-            }
-            result
-        }));
-    }
-
-    let mut matched = Vec::new();
-    let mut unmatched = Vec::new();
-    for h in handles {
-        if let Ok((m, u)) = h.await {
-            if let Some(s) = m {
-                matched.push(s);
-            }
-            if let Some(miss) = u {
-                unmatched.push(miss);
-            }
-        }
-    }
-    (matched, unmatched, halted.load(Ordering::Acquire))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn maybe_auto_download_apple(
-    songs: Vec<SongItem>,
-    store: &AppleMusicStore,
-    innertube: &Arc<InnerTube>,
-    offline: &Arc<OfflineStore>,
-    library: &Arc<Library>,
-    local: &Arc<LocalMusic>,
-    download_sem: &Arc<Semaphore>,
-    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
-    fail_streak: &Arc<AtomicUsize>,
-    outgoing: &mpsc::Sender<Reply>,
-    wake: &Wake,
-) {
-    if !store.config().auto_download_synced || songs.is_empty() {
-        return;
-    }
-    let hq = library.get_settings().await.high_quality_audio;
-    let is_batch = songs.len() > 1;
-    for song in songs {
-        let _ = enqueue_offline_download(
-            song,
-            hq,
-            is_batch,
-            innertube,
-            offline,
-            library,
-            local,
-            download_sem,
-            active_downloads,
-            fail_streak,
-            outgoing,
-            wake,
-        )
-        .await;
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_apple_list_import(
-    source_key: String,
-    title: String,
-    tracks: Vec<AppleMusicTrack>,
-    as_liked: bool,
-    store: &AppleMusicStore,
-    innertube: &Arc<InnerTube>,
-    library: &Arc<Library>,
-    local: &Arc<LocalMusic>,
-    offline: &Arc<OfflineStore>,
-    download_sem: &Arc<Semaphore>,
-    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
-    fail_streak: &Arc<AtomicUsize>,
-    outgoing: &mpsc::Sender<Reply>,
-    lib_outgoing: &mpsc::Sender<LibraryReply>,
-    wake: &Wake,
-) {
-    let total = tracks.len();
-    let stage = if as_liked { "Matching library songs...".to_string() } else { format!("Matching {title}...") };
-    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Progress { stage: stage.clone(), done: 0, total, matched: 0, unmatched: 0 }));
-    wake();
-
-    let existing_pl = if as_liked {
-        None
-    } else {
-        let snap = library.snapshot().await;
-        store
-            .playlist_entry(&source_key)
-            .filter(|e| snap.playlists.iter().any(|p| p.id == e.local_playlist_id))
-            .map(|e| e.local_playlist_id)
-    };
-    let target_pl = if as_liked {
-        None
-    } else {
-        Some(existing_pl.clone().unwrap_or_else(apple_music::new_playlist_id))
-    };
-
-    let (matched_songs, unmatched, halted) = match_apple_tracks(&stage, tracks, target_pl.clone(), innertube, store, outgoing, wake).await;
-
-    let mut undo = UndoBatch::default();
-    let mut newly_added_songs: Vec<SongItem> = Vec::new();
-    if !matched_songs.is_empty() {
-        if as_liked {
-            let new_ids = library.like_songs_batch(matched_songs.clone()).await;
-            let new_set: std::collections::HashSet<&str> = new_ids.iter().map(String::as_str).collect();
-            newly_added_songs.extend(matched_songs.iter().filter(|s| new_set.contains(s.id.as_str())).cloned());
-            undo.liked_ids = new_ids;
-        } else if let Some(pid) = target_pl {
-            let created = existing_pl.is_none();
-            if created {
-                library.create_playlist(pid.clone(), title.clone(), Some("Imported from Apple Music".into()), None).await;
-                undo.created_playlist_ids.push(pid.clone());
-            }
-            let added_ids = library.add_all_to_playlist_returning_new(matched_songs.clone(), &pid).await;
-            let new_set: std::collections::HashSet<&str> = added_ids.iter().map(String::as_str).collect();
-            newly_added_songs.extend(matched_songs.iter().filter(|s| new_set.contains(s.id.as_str())).cloned());
-            if !created && !added_ids.is_empty() {
-                undo.added_to_playlists.push((pid.clone(), added_ids));
-            }
-            store.put_playlist(SyncedApplePlaylist {
-                apple_id: source_key,
-                local_playlist_id: pid,
-                name: title.clone(),
-                snapshot_id: String::new(),
-                last_synced_at: AppleMusicStore::now_unix(),
-            });
-        }
-        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
-    }
-
-    let matched_n = matched_songs.len();
-    let unmatched_n = unmatched.len();
-    store.record_sync_result(unmatched, Some(undo), AppleMusicStore::now_unix());
-    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
-
-    maybe_auto_download_apple(newly_added_songs, store, innertube, offline, library, local, download_sem, active_downloads, fail_streak, outgoing, wake).await;
-
-    let msg = if halted {
-        format!("Stopped early after {SPOTIFY_ERROR_LIMIT} YouTube errors. Matched {matched_n}, {unmatched_n} unmatched.")
-    } else if unmatched_n == 0 {
-        format!("Imported {matched_n} songs from \u{201c}{title}\u{201d}.")
-    } else {
-        format!("Imported {matched_n} of {total} songs from \u{201c}{title}\u{201d} ({unmatched_n} unmatched).")
-    };
-    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: !halted, message: msg }));
-    wake();
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_apple_account_sync(
-    full: bool,
-    silent_if_empty: bool,
-    store: &AppleMusicStore,
-    innertube: &Arc<InnerTube>,
-    library: &Arc<Library>,
-    local: &Arc<LocalMusic>,
-    offline: &Arc<OfflineStore>,
-    download_sem: &Arc<Semaphore>,
-    active_downloads: &Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
-    fail_streak: &Arc<AtomicUsize>,
-    outgoing: &mpsc::Sender<Reply>,
-    lib_outgoing: &mpsc::Sender<LibraryReply>,
-    wake: &Wake,
-) {
+async fn run_apple_account_sync(full: bool, silent_if_empty: bool, store: &AppleMusicStore, svc: &SyncServices) {
+    let sync_store = SyncStore::AppleMusic(store.clone());
     let cfg = store.config();
     if !silent_if_empty {
-        let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Progress {
-            stage: "Fetching Apple Music library...".into(),
-            done: 0,
-            total: 0,
-            matched: 0,
-            unmatched: 0,
-        }));
-        wake();
+        sync_store.emit_progress(svc, "Fetching Apple Music library...".into(), 0, 0, 0, 0);
     }
 
     let mut undo = UndoBatch::default();
@@ -3841,43 +3543,42 @@ async fn run_apple_account_sync(
 
     if cfg.sync_library_songs {
         let known = store.known_source_ids();
-        match apple_music::fetch_library_songs_session(&innertube.http, store, &known, !full).await {
+        match apple_music::fetch_library_songs_session(&svc.innertube.http, store, &known, !full).await {
             Ok(tracks) => {
                 let tracks: Vec<AppleMusicTrack> = tracks.into_iter().filter(|t| !cfg.is_track_excluded(&t.source_id)).collect();
                 if !tracks.is_empty() {
-                    let (matched, miss, stop) = match_apple_tracks("Matching library songs...", tracks, None, innertube, store, outgoing, wake).await;
+                    let (matched, miss, stop) = match_sync_tracks(sync_store.liked_stage(), tracks, None, &sync_store, svc).await;
                     halted |= stop;
                     total_matched += matched.len();
                     all_unmatched.extend(miss);
                     if !matched.is_empty() {
-                        let new_ids = library.like_songs_batch(matched.clone()).await;
+                        let new_ids = svc.library.like_songs_batch(matched.clone()).await;
                         let new_set: std::collections::HashSet<&str> = new_ids.iter().map(String::as_str).collect();
                         newly_added_songs.extend(matched.into_iter().filter(|s| new_set.contains(s.id.as_str())));
                         let has_new = !new_ids.is_empty();
                         undo.liked_ids = new_ids;
                         if has_new {
-                            let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
-                            wake();
+                            let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
+                            (svc.wake)();
                         }
                     }
                 }
             }
             Err(msg) => {
-                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
-                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: false, message: msg }));
-                wake();
+                sync_store.emit_snapshot(svc);
+                sync_store.emit_finished(svc, false, msg);
                 return;
             }
         }
     }
 
     if cfg.sync_playlists && !halted {
-        match apple_music::fetch_playlists_session(&innertube.http, store).await {
+        match apple_music::fetch_playlists_session(&svc.innertube.http, store).await {
             Ok(playlists) => {
                 store.set_cached_playlists(playlists.clone());
-                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
-                wake();
-                let lib_snap = library.snapshot().await;
+                sync_store.emit_snapshot(svc);
+                (svc.wake)();
+                let lib_snap = svc.library.snapshot().await;
                 for pl in playlists {
                     if halted {
                         break;
@@ -3892,7 +3593,7 @@ async fn run_apple_account_sync(
                     if !full && existing_local_alive && existing.as_ref().is_some_and(|e| !pl.snapshot_id.is_empty() && e.snapshot_id == pl.snapshot_id) {
                         continue;
                     }
-                    let Ok(tracks) = apple_music::fetch_playlist_tracks_session(&innertube.http, store, &pl.id).await else {
+                    let Ok(tracks) = apple_music::fetch_playlist_tracks_session(&svc.innertube.http, store, &pl.id).await else {
                         continue;
                     };
                     let tracks: Vec<AppleMusicTrack> = tracks.into_iter().filter(|t| !cfg.is_track_excluded(&t.source_id)).collect();
@@ -3905,39 +3606,32 @@ async fn run_apple_account_sync(
                         apple_music::new_playlist_id()
                     };
                     let stage = format!("Matching {}...", pl.name);
-                    let (matched, miss, stop) = match_apple_tracks(&stage, tracks, Some(local_id.clone()), innertube, store, outgoing, wake).await;
+                    let (matched, miss, stop) = match_sync_tracks(&stage, tracks, Some(local_id.clone()), &sync_store, svc).await;
                     halted |= stop;
                     total_matched += matched.len();
                     all_unmatched.extend(miss);
                     if !matched.is_empty() {
                         if !existing_local_alive {
-                            library.create_playlist(local_id.clone(), pl.name.clone(), Some("Synced from Apple Music".into()), None).await;
+                            svc.library.create_playlist(local_id.clone(), pl.name.clone(), Some("Synced from Apple Music".into()), None).await;
                             undo.created_playlist_ids.push(local_id.clone());
                         }
-                        let added_ids = library.add_all_to_playlist_returning_new(matched.clone(), &local_id).await;
+                        let added_ids = svc.library.add_all_to_playlist_returning_new(matched.clone(), &local_id).await;
                         let new_set: std::collections::HashSet<&str> = added_ids.iter().map(String::as_str).collect();
                         newly_added_songs.extend(matched.into_iter().filter(|s| new_set.contains(s.id.as_str())));
                         if existing_local_alive && !added_ids.is_empty() {
                             undo.added_to_playlists.push((local_id.clone(), added_ids));
                         }
-                        store.put_playlist(SyncedApplePlaylist {
-                            apple_id: pl.id,
-                            local_playlist_id: local_id,
-                            name: pl.name,
-                            snapshot_id: pl.snapshot_id,
-                            last_synced_at: AppleMusicStore::now_unix(),
-                        });
+                        sync_store.put_playlist(pl.id, local_id, pl.name, pl.snapshot_id);
                         playlists_updated += 1;
-                        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
-                        let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
-                        wake();
+                        let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
+                        sync_store.emit_snapshot(svc);
+                        (svc.wake)();
                     }
                 }
             }
             Err(msg) => {
-                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
-                let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: false, message: msg }));
-                wake();
+                sync_store.emit_snapshot(svc);
+                sync_store.emit_finished(svc, false, msg);
                 return;
             }
         }
@@ -3946,12 +3640,12 @@ async fn run_apple_account_sync(
     let added_total = newly_added_songs.len();
     let unmatched_n = all_unmatched.len();
     if added_total > 0 || !undo.created_playlist_ids.is_empty() {
-        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+        let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
     }
-    store.record_sync_result(all_unmatched, Some(undo), AppleMusicStore::now_unix());
-    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(store.snapshot())));
+    sync_store.record_sync_result(all_unmatched, Some(undo));
+    sync_store.emit_snapshot(svc);
 
-    maybe_auto_download_apple(newly_added_songs, store, innertube, offline, library, local, download_sem, active_downloads, fail_streak, outgoing, wake).await;
+    maybe_auto_download_synced(newly_added_songs, &sync_store, svc).await;
 
     if silent_if_empty && added_total == 0 && unmatched_n == 0 {
         return;
@@ -3963,8 +3657,7 @@ async fn run_apple_account_sync(
     } else {
         format!("Synced Apple Music: {added_total} new songs, {playlists_updated} playlists updated, {unmatched_n} unmatched.")
     };
-    let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Finished { ok: !halted, message: msg }));
-    wake();
+    sync_store.emit_finished(svc, !halted, msg);
 }
 
 // last.fm sign in trades a token approved in the browser for a session, waiting up to three minutes for the approval
@@ -3976,7 +3669,7 @@ async fn lastfm_sign_in(http: &reqwest::Client, key: &str, secret: &str) -> Inte
         Ok(t) => t,
         Err(e) => return IntegrationNews::LastfmFailed(format!("Last.fm said: {e}")),
     };
-    if !mochy_core::integrations::open_in_browser(&scrobble::lastfm_approve_url(key, &token)) {
+    if !natki_core::integrations::open_in_browser(&scrobble::lastfm_approve_url(key, &token)) {
         return IntegrationNews::LastfmFailed("Couldn't open your browser for Last.fm.".into());
     }
     for _ in 0..60 {
@@ -4102,7 +3795,6 @@ async fn compute_storage(library: &Library, local: &LocalMusic, offline: &Offlin
     let (offline_tracks, offline_bytes) = offline.storage_stats();
     StorageStats {
         library_bytes: library.store_size_bytes(),
-        local_tracks: tracks.len(),
         local_bytes,
         covers_bytes,
         offline_tracks,
@@ -4591,7 +4283,7 @@ async fn recommend(recommender: &Recommender, library: &Library, hide_explicit: 
 }
 
 async fn export_user_data(library: &Library, out: &mpsc::Sender<Reply>, wake: &Wake) {
-    let Some(file) = crate::system::save_file("Export Mochy backup", "mochy-backup.json", "JSON", &["json"]).await else { return };
+    let Some(file) = crate::system::save_file("Export Natki backup", "natki-backup.json", "JSON", &["json"]).await else { return };
     let msg = match library.export_json().await {
         Ok(json) => match std::fs::write(&file, json) {
             Ok(()) => "Exported your library and settings.".into(),
@@ -4605,7 +4297,7 @@ async fn export_user_data(library: &Library, out: &mpsc::Sender<Reply>, wake: &W
 }
 
 async fn import_user_data(library: &Library, out: &mpsc::Sender<Reply>, lib_out: &mpsc::Sender<LibraryReply>, wake: &Wake) {
-    let Some(file) = crate::system::pick_file("Import Mochy backup", "JSON", &["json"]).await else { return };
+    let Some(file) = crate::system::pick_file("Import Natki backup", "JSON", &["json"]).await else { return };
     let msg = match std::fs::read_to_string(&file) {
         Ok(raw) => match library.import_json(&raw).await {
             Ok(snap) => {
@@ -4788,7 +4480,7 @@ fn strip_decorative_brackets(title: &str) -> String {
 }
 
 fn pick_fallback_candidates(original: &SongItem, items: &[YTItem]) -> Vec<String> {
-    use mochy_core::youtube::search::fold_phrase;
+    use natki_core::youtube::search::fold_phrase;
 
     const VARIANT_WORDS: &[&str] = &[
         "remix",
@@ -5283,7 +4975,7 @@ mod tests {
 
     #[test]
     fn picked_cover_crops_to_720_square() {
-        let dir = std::env::temp_dir().join(format!("mochy-cover-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("natki-cover-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let src = dir.join("wide.png");
         let img = image::RgbImage::from_pixel(400, 200, image::Rgb([180, 60, 120]));
@@ -5335,7 +5027,7 @@ mod tests {
 
     #[test]
     fn pick_fallback_candidates_matches_audio_companion_and_rejects_mismatches() {
-        use mochy_core::youtube::models::ArtistRef;
+        use natki_core::youtube::models::ArtistRef;
         let song = |id: &str, title: &str, artist: &str, duration: i64, video_type: &str| SongItem {
             id: id.into(),
             title: title.into(),
@@ -5360,7 +5052,7 @@ mod tests {
 
     #[test]
     fn pick_mood_covers_prioritizes_playlists_and_songs_with_dedupe() {
-        use mochy_core::youtube::models::{AlbumItem, PlaylistItem};
+        use natki_core::youtube::models::{AlbumItem, PlaylistItem};
         let album = YTItem::Album(AlbumItem {
             browse_id: "a1".into(),
             playlist_id: None,

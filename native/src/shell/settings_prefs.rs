@@ -2,7 +2,7 @@
 
 use crate::audio::eq::{Band, BandKind, EqSettings};
 use crate::gfx::BlurQuality;
-use mochy_core::library::AppSettings;
+use natki_core::library::AppSettings;
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

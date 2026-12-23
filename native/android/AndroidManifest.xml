@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- the rust app on android: its own package and name, so it sits beside the kotlin mochy music (com.mochyy.mochymusic) instead of replacing it -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.mochy.native">
+    package="com.natki.native">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -11,7 +11,7 @@
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="true" />
 
     <application
-        android:label="Mochy Native"
+        android:label="Natki"
         android:icon="@mipmap/ic_launcher"
         android:hasCode="false"
         android:extractNativeLibs="true"
@@ -22,7 +22,7 @@
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|navigation"
             android:launchMode="singleTask">
-            <meta-data android:name="android.app.lib_name" android:value="mochy_native" />
+            <meta-data android:name="android.app.lib_name" android:value="natki_native" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

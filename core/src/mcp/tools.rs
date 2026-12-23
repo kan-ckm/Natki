@@ -258,7 +258,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "set_volume",
-            description: "Set Mochy Desktop's volume from 0 to 100 and save it for the next launch.",
+            description: "Set Natki's volume from 0 to 100 and save it for the next launch.",
             input: obj(json!({"volume": {"type": "number", "minimum": 0, "maximum": 100}}), &["volume"]),
             output: state.clone(),
             annotations: ann(false, false, true, false),
@@ -321,7 +321,7 @@ pub fn is_valid_collection_id(id: &str) -> bool {
 pub fn decode_args<T: serde::de::DeserializeOwned>(name: &str, raw: &Value) -> Result<T, String> {
     let defs = tool_definitions();
     let Some(tool) = defs.iter().find(|t| t.name == name) else {
-        return Err("unknown tool; list the Mochy tools and use a listed name".into());
+        return Err("unknown tool; list the Natki tools and use a listed name".into());
     };
     let obj_val = match raw {
         Value::Null => serde_json::Map::new(),

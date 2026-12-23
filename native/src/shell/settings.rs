@@ -18,7 +18,7 @@ use crate::theme::{
 };
 use crate::ui::{col, div, icon, id, id_at, paint, row, text, text_raw, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover, slider, text_field, toggle_switch, TextFieldOpts};
-use mochy_core::library::AppSettings;
+use natki_core::library::AppSettings;
 use serde_json::json;
 
 // matte oled & frosted glass modal colours
@@ -1330,7 +1330,7 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         set_pref(&mut shell.settings, &["nowPlaying", "hangulReadings"], json!(!hangul));
         super::romanize::HANGUL.store(!hangul, std::sync::atomic::Ordering::Relaxed);
         if let (Some(song), super::LyricsState::Found(_)) = (shell.current.clone(), &shell.lyrics) {
-            let pick = shell.lyrics_source.map_or(crate::backend::LyricsPick::Usual, crate::backend::LyricsPick::Provider);
+            let pick = crate::backend::LyricsPick::from_source(shell.lyrics_source.as_ref());
             shell.backend.lyrics(song, pick);
         }
         *dirty = true;
@@ -1536,7 +1536,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
     } else if top_bar {
         ("Installed. Log out and back in once so GNOME can load it.", Color::hex(0xfbbf24))
     } else {
-        ("Shows Mochy, Previous, Play/Pause and Next in the top bar", TEXT_SECONDARY)
+        ("Shows Natki, Previous, Play/Pause and Next in the top bar", TEXT_SECONDARY)
     };
     let (r_bar, f_bar) = toggle_row_note(ui, id("bh-topbar"), Some("play"), "Show playback buttons in top bar (GNOME)", note, top_bar);
     if f_bar {
@@ -1662,7 +1662,7 @@ fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
             crate::i18n::set_choice(value);
             // korean lyrics drop their romanised line in korean, so the song playing now loads its lyrics again
             if let (Some(song), super::LyricsState::Found(_)) = (shell.current.clone(), &shell.lyrics) {
-                let pick = shell.lyrics_source.map_or(crate::backend::LyricsPick::Usual, crate::backend::LyricsPick::Provider);
+                let pick = crate::backend::LyricsPick::from_source(shell.lyrics_source.as_ref());
                 shell.backend.lyrics(song, pick);
             }
             *dirty = true;
@@ -1760,7 +1760,7 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(stat_box("Offline Downloads", offline_summary));
 
     let dl_dir = if shell.offline_dir.is_empty() {
-        "~/Music/Mochy/Downloads".to_string()
+        "~/Music/Natki/Downloads".to_string()
     } else {
         shell.offline_dir.clone()
     };
@@ -2039,7 +2039,7 @@ fn render_experimental<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .gap(13.0)
         .radius(20.0)
         .align_center()
-        .child(light_badge("mochy"))
+        .child(light_badge("natki"))
         .child(text("First-user onboarding", bold(14.0, TEXT)).grow(1.0).min_w(0.0))
         .child(action_pill(ui, id("exp-onboarding"), "Launch", false, true));
 

@@ -2,7 +2,7 @@
 
 use super::{RepeatMode, Shell};
 use crate::mcp::{song_to_mcp_track, McpCommand};
-use mochy_core::mcp::{McpPage, McpState, McpTrack};
+use natki_core::mcp::{McpPage, McpState, McpTrack};
 use serde_json::{json, Value};
 
 impl Shell {

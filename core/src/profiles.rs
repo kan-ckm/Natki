@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const PASSCODE_LENGTH: usize = 6;
 const ROUNDS: u32 = 120_000;
@@ -58,12 +59,48 @@ pub enum Check {
     Waiting { until_ms: i64 },
 }
 
-// the folder every profile lives under, and the first one's data stays right here so nothing moves for people upgrading
+// the folder every profile lives under; env vars accept NATKI_* first with legacy MOCHY_* fallback
 pub fn base_dir() -> PathBuf {
-    let folder = if std::env::var("MOCHY_TOUR_DIR").is_ok() { "Mochy-tour" } else { "Mochy" };
+    let tour = std::env::var("NATKI_TOUR_DIR").is_ok() || std::env::var("MOCHY_TOUR_DIR").is_ok();
+    let folder = if tour { "Natki-tour" } else { "Natki" };
     // android has no shared data folder, so the app hands over its own private one
-    let root = std::env::var_os("MOCHY_DATA_DIR").map(PathBuf::from).or_else(dirs::data_dir);
+    let root = std::env::var_os("NATKI_DATA_DIR")
+        .or_else(|| std::env::var_os("MOCHY_DATA_DIR"))
+        .map(PathBuf::from)
+        .or_else(dirs::data_dir);
     root.unwrap_or_else(|| PathBuf::from(".")).join(folder)
+}
+
+// non-destructive one-time copy from legacy Mochy data dir when Natki doesn't exist yet
+pub fn migrate_legacy_dir_if_needed(old_dir: &Path, new_dir: &Path) -> bool {
+    if new_dir.exists() || !old_dir.is_dir() {
+        return false;
+    }
+    copy_dir_skip_transient(old_dir, new_dir).is_ok()
+}
+
+fn copy_dir_skip_transient(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(
+            name_str.as_ref(),
+            "instance.lock" | "instance.addr" | "mochy.log" | "mochy.prev.log" | "natki.log" | "natki.prev.log"
+        ) || name_str.ends_with(".tmp")
+        {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        if entry.file_type()?.is_dir() {
+            copy_dir_skip_transient(&from, &to)?;
+        } else if entry.file_type()?.is_file() {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 fn registry_path() -> PathBuf {
@@ -110,8 +147,20 @@ pub fn save(reg: &Registry) -> Result<(), String> {
     fs::write(&tmp, json).and_then(|_| fs::rename(&tmp, &path)).map_err(|_| "Couldn't save the profiles.".to_string())
 }
 
-// the folder the library opens, the active profile's
+// the folder the library opens, the active profile's (migrating legacy Mochy data once if needed)
 pub fn active_data_dir() -> PathBuf {
+    static MIGRATED: OnceLock<()> = OnceLock::new();
+    MIGRATED.get_or_init(|| {
+        let custom_dir = std::env::var_os("NATKI_DATA_DIR").is_some()
+            || std::env::var_os("MOCHY_DATA_DIR").is_some()
+            || std::env::var_os("NATKI_TOUR_DIR").is_some()
+            || std::env::var_os("MOCHY_TOUR_DIR").is_some();
+        if !custom_dir {
+            if let Some(root) = dirs::data_dir() {
+                let _ = migrate_legacy_dir_if_needed(&root.join("Mochy"), &root.join("Natki"));
+            }
+        }
+    });
     let dir = data_dir(&load().active);
     let _ = fs::create_dir_all(&dir);
     dir
@@ -248,5 +297,28 @@ mod tests {
         assert_ne!(stored.hash, "123456");
         assert!(matches("123456", &stored));
         assert!(!matches("654321", &stored));
+    }
+
+    #[test]
+    fn migrates_legacy_dir_non_destructively_and_skips_transient_files() {
+        let root = std::env::temp_dir().join(format!("natki-migrate-test-{}", uuid::Uuid::new_v4()));
+        let old = root.join("Mochy");
+        let new = root.join("Natki");
+        fs::create_dir_all(old.join("profiles")).unwrap();
+        fs::write(old.join("library.json"), "{}").unwrap();
+        fs::write(old.join("profiles").join("registry.json"), "{}").unwrap();
+        fs::write(old.join("instance.lock"), "123").unwrap();
+        fs::write(old.join("mochy.log"), "old log").unwrap();
+        fs::write(old.join("partial.tmp"), "temp").unwrap();
+
+        assert!(migrate_legacy_dir_if_needed(&old, &new));
+        assert!(new.join("library.json").is_file());
+        assert!(new.join("profiles").join("registry.json").is_file());
+        assert!(!new.join("instance.lock").exists());
+        assert!(!new.join("mochy.log").exists());
+        assert!(!new.join("partial.tmp").exists());
+        assert!(old.join("library.json").is_file(), "legacy dir must not be deleted");
+        assert!(!migrate_legacy_dir_if_needed(&old, &new), "second run must be a no-op");
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -1,4 +1,4 @@
-// the linux tray icon and its menu, over d-bus without gtk, so mochy can keep playing with the window closed
+// the linux tray icon and its menu, over d-bus without gtk, so natki can keep playing with the window closed
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -9,7 +9,7 @@ use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Category, Icon, Status, ToolTip, Tray, TrayMethods};
 use tokio::sync::{mpsc, watch};
 
-const MOCHY_TRAY_SVG: &str = include_str!("../assets/icons/mochy.svg");
+const NATKI_TRAY_SVG: &str = include_str!("../assets/icons/natki.svg");
 
 static TRAY_ICONS: LazyLock<Vec<Icon>> = LazyLock::new(decode_tray_icons);
 
@@ -29,7 +29,7 @@ impl TrayService {
         let online = Arc::new(AtomicBool::new(false));
         let online_thread = online.clone();
         let thread = std::thread::Builder::new()
-            .name("mochy-tray".into())
+            .name("natki-tray".into())
             .spawn(move || {
                 let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -74,14 +74,14 @@ impl Drop for TrayService {
     }
 }
 
-struct MochyTray {
+struct NatkiTray {
     snapshot: TraySnapshot,
     cmd_tx: mpsc::UnboundedSender<TrayCommand>,
     wake: Arc<dyn Fn() + Send + Sync>,
     online: Arc<AtomicBool>,
 }
 
-impl MochyTray {
+impl NatkiTray {
     fn send(&self, cmd: TrayCommand) {
         if self.cmd_tx.send(cmd).is_ok() {
             (self.wake)();
@@ -89,9 +89,9 @@ impl MochyTray {
     }
 }
 
-impl Tray for MochyTray {
+impl Tray for NatkiTray {
     fn id(&self) -> String {
-        "mochy".into()
+        "natki".into()
     }
 
     fn category(&self) -> Category {
@@ -99,7 +99,7 @@ impl Tray for MochyTray {
     }
 
     fn title(&self) -> String {
-        "Mochy".into()
+        "Natki".into()
     }
 
     fn status(&self) -> Status {
@@ -118,7 +118,7 @@ impl Tray for MochyTray {
         ToolTip {
             icon_name: String::new(),
             icon_pixmap: TRAY_ICONS.clone(),
-            title: "Mochy".into(),
+            title: "Natki".into(),
             description: format_tooltip(&self.snapshot),
         }
     }
@@ -161,9 +161,9 @@ impl Tray for MochyTray {
         }
 
         let (vis_label, vis_icon, hide_action) = if self.snapshot.window_visible {
-            ("Hide Mochy", "view-conceal-symbolic", true)
+            ("Hide Natki", "view-conceal-symbolic", true)
         } else {
-            ("Show Mochy", "view-restore-symbolic", false)
+            ("Show Natki", "view-restore-symbolic", false)
         };
         items.push(
             StandardItem {
@@ -243,7 +243,7 @@ async fn run_tray(
     wake: Arc<dyn Fn() + Send + Sync>,
     online: Arc<AtomicBool>,
 ) {
-    let tray = MochyTray {
+    let tray = NatkiTray {
         snapshot: initial,
         cmd_tx,
         wake,
@@ -272,7 +272,7 @@ fn read_activation_token() -> Option<String> {
 }
 
 fn decode_tray_icons() -> Vec<Icon> {
-    let svg = MOCHY_TRAY_SVG.replace("currentColor", "#ffffff");
+    let svg = NATKI_TRAY_SVG.replace("currentColor", "#ffffff");
     let Ok(tree) = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()) else {
         return Vec::new();
     };
@@ -329,7 +329,7 @@ fn format_tooltip(snapshot: &TraySnapshot) -> String {
     if snapshot.has_track && !snapshot.track_label.is_empty() {
         snapshot.track_label.clone()
     } else {
-        "Mochy Music".into()
+        "Natki Music".into()
     }
 }
 
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn tooltip_falls_back_when_stopped() {
         let snap = TraySnapshot::default();
-        assert_eq!(format_tooltip(&snap), "Mochy Music");
+        assert_eq!(format_tooltip(&snap), "Natki Music");
         let playing = TraySnapshot {
             has_track: true,
             track_label: "Bairan — Banjaare".into(),
@@ -393,7 +393,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let online = Arc::new(AtomicBool::new(true));
-        let mut tray = MochyTray {
+        let mut tray = NatkiTray {
             snapshot: TraySnapshot {
                 window_visible: true,
                 hide_icon: true,
@@ -404,12 +404,12 @@ mod tests {
             online,
         };
         crate::i18n::set_choice("en");
-        let label = |items: Vec<MenuItem<MochyTray>>| match items.into_iter().next() {
+        let label = |items: Vec<MenuItem<NatkiTray>>| match items.into_iter().next() {
             Some(MenuItem::Standard(item)) => item.label,
             _ => panic!("expected first item to be standard menu item"),
         };
-        assert_eq!(label(tray.menu()), "Hide Mochy");
+        assert_eq!(label(tray.menu()), "Hide Natki");
         tray.snapshot.window_visible = false;
-        assert_eq!(label(tray.menu()), "Show Mochy");
+        assert_eq!(label(tray.menu()), "Show Natki");
     }
 }

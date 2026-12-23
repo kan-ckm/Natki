@@ -2,7 +2,7 @@
 
 use crate::backend::Wake;
 use crate::gfx::{Gpu, ImageId, Renderer};
-use mochy_core::youtube::models::VideoStreamInfo;
+use natki_core::youtube::models::VideoStreamInfo;
 use rust_h264::decoder::{ChromaFormat, Frame, OrderedDecoder};
 use rust_h264::nal::{parse_avcc, parse_avcc_config};
 use std::collections::VecDeque;
@@ -1265,7 +1265,7 @@ impl YoutubeVideoPlayer {
             latest.clone(),
             latest_edges.clone(),
         );
-        let _ = std::thread::Builder::new().name("mochy-yt-video".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("natki-yt-video".into()).spawn(move || {
             run_yt_video(stream, side, side, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &wake);
         });
         Self {

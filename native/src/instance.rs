@@ -62,7 +62,7 @@ impl Guard {
         let token = self.token.clone();
         let shutdown = self.shutdown.clone();
         let handle = thread::Builder::new()
-            .name("mochy-instance".into())
+            .name("natki-instance".into())
             .spawn(move || serve(listener, token, shutdown, on_raise))
             .ok();
         self.thread = handle;
@@ -284,7 +284,7 @@ mod tests {
 
     fn temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("mochy-instance-{label}-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("natki-instance-{label}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

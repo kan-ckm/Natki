@@ -1,18 +1,18 @@
 [package]
-name = "mochy-native"
-version = "1.2.9"
-description = "Mochy Music, drawn natively on the gpu instead of in a webview"
-authors = ["Mochy"]
+name = "natki-native"
+version = "2.0.0"
+description = "Natki Music, drawn natively on the gpu instead of in a webview"
+authors = ["Natki"]
 edition = "2021"
-default-run = "mochy-native"
+default-run = "natki-native"
 
 [[bin]]
-name = "mochy-native"
+name = "natki-native"
 path = "src/main.rs"
 
 [[bin]]
-name = "mochy-mcp"
-path = "src/bin/mochy_mcp.rs"
+name = "natki-mcp"
+path = "src/bin/natki_mcp.rs"
 
 [dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "glsl", "naga-ir", "metal", "vulkan", "dx12"] }
@@ -23,7 +23,7 @@ cosmic-text = { version = "0.19", default-features = false, features = ["std", "
 etagere = "0.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 # youtube music, lyrics and the rest of the backend
-mochy-core = { path = "../core" }
+natki-core = { path = "../core" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process"] }
 # the same client the core crate uses, for downloading songs in ranged chunks

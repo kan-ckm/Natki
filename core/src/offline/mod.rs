@@ -1,4 +1,4 @@
-// offline downloads stored in a user-managed folder (default ~/Music/Mochy/Downloads)
+// offline downloads stored in a user-managed folder (default ~/Music/Natki/Downloads)
 // with internal video_id mapping, cover cache paths, and 3-layer self-healing in data_dir
 
 use crate::local::is_audio_path;
@@ -22,7 +22,8 @@ const FINGERPRINT_SLICE: usize = 64 * 1024;
 const MAX_WALK_DEPTH: usize = 12;
 const MAX_NAME_LEN: usize = 80;
 pub const MAX_LYRICS_BYTES: usize = 1024 * 1024;
-const MOCHY_ID_PREFIX: &str = "mochy:id=";
+const NATKI_ID_PREFIX: &str = "natki:id=";
+const LEGACY_MOCHY_ID_PREFIX: &str = "mochy:id=";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,7 +141,13 @@ pub fn default_downloads_dir() -> PathBuf {
     let music = dirs::audio_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
         .unwrap_or_else(|| PathBuf::from("Music"));
-    music.join("Mochy").join("Downloads")
+    let natki = music.join("Natki").join("Downloads");
+    let legacy = music.join("Mochy").join("Downloads");
+    if !natki.exists() && legacy.is_dir() {
+        legacy
+    } else {
+        natki
+    }
 }
 
 pub fn safe_id(video_id: &str) -> String {
@@ -312,7 +319,7 @@ pub fn allocate_target(downloads_dir: &Path, song: &SongItem, ext: &str) -> Resu
     Ok((final_path, part_path))
 }
 
-// writes metadata and a `mochy:id=<id>` marker via lofty; callers must run this on a copy and verify with symphonia before replacing
+// writes metadata and a `natki:id=<id>` marker via lofty; callers must run this on a copy and verify with symphonia before replacing
 pub fn embed_tags_safe(path: &Path, song: &SongItem, cover_bytes: Option<&[u8]>, ext: &str) -> bool {
     if ext.eq_ignore_ascii_case("webm") {
         return false;
@@ -337,7 +344,7 @@ pub fn embed_tags_safe(path: &Path, song: &SongItem, cover_bytes: Option<&[u8]>,
     if let Some(album) = song.album.as_ref().map(|a| a.name.trim()).filter(|n| !n.is_empty()) {
         tag.set_album(album.to_string());
     }
-    tag.insert_text(ItemKey::Comment, format!("{MOCHY_ID_PREFIX}{}", song.id));
+    tag.insert_text(ItemKey::Comment, format!("{NATKI_ID_PREFIX}{}", song.id));
     if let Some(bytes) = cover_bytes.filter(|b| !b.is_empty()) {
         let mime = detect_image_mime(bytes);
         let pic = Picture::unchecked(bytes.to_vec()).pic_type(PictureType::CoverFront).mime_type(mime).build();
@@ -346,23 +353,26 @@ pub fn embed_tags_safe(path: &Path, song: &SongItem, cover_bytes: Option<&[u8]>,
     tagged.save_to_path(path, WriteOptions::default()).is_ok()
 }
 
+fn strip_embedded_id_prefix(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix(NATKI_ID_PREFIX)
+        .or_else(|| trimmed.strip_prefix(LEGACY_MOCHY_ID_PREFIX))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
 pub fn read_embedded_video_id(path: &Path) -> Option<String> {
     let tagged = lofty::read_from_path(path).ok()?;
     for tag in tagged.tags() {
         for item in tag.get_strings(ItemKey::Comment) {
-            if let Some(id) = item.trim().strip_prefix(MOCHY_ID_PREFIX) {
-                let id = id.trim();
-                if !id.is_empty() {
-                    return Some(id.to_string());
-                }
+            if let Some(id) = strip_embedded_id_prefix(item) {
+                return Some(id.to_string());
             }
         }
         if let Some(comment) = tag.comment() {
-            if let Some(id) = comment.trim().strip_prefix(MOCHY_ID_PREFIX) {
-                let id = id.trim();
-                if !id.is_empty() {
-                    return Some(id.to_string());
-                }
+            if let Some(id) = strip_embedded_id_prefix(&comment) {
+                return Some(id.to_string());
             }
         }
     }
@@ -693,7 +703,7 @@ impl OfflineStore {
         (count, freed)
     }
 
-    // 3-layer self-heal: (1) (dev, inode), (2) lofty mochy:id tag, (3) 64 KiB head/tail sha-256 fingerprint
+    // 3-layer self-heal: (1) (dev, inode), (2) lofty natki:id/mochy:id tag, (3) 64 KiB head/tail sha-256 fingerprint
     // unmatched missing entries are removed to honor user deletions without silently re-downloading
     pub fn reconcile(&self) -> ReconcileReport {
         let (dir, mut entries) = {
@@ -780,7 +790,7 @@ impl OfflineStore {
                         }
                     }
                 }
-                // layer 2: embedded lofty mochy:id tag
+                // layer 2: embedded lofty natki:id (or legacy mochy:id) tag
                 if found.is_none() {
                     let map = tag_cache.get_or_insert_with(|| {
                         let mut m = HashMap::new();
@@ -906,7 +916,7 @@ mod tests {
     }
 
     fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mochy-offline-test-{tag}-{}", now_ms()));
+        let dir = std::env::temp_dir().join(format!("natki-offline-test-{tag}-{}", now_ms()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -1170,7 +1180,7 @@ mod tests {
     #[test]
     fn saves_loads_and_removes_imported_lyrics() {
         let root = std::env::temp_dir().join(format!(
-            "mochy-offline-lyrics-{}",
+            "natki-offline-lyrics-{}",
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         let raw = "\u{feff}[00:01.00]Hello\n[00:04.00]World\n";
@@ -1186,5 +1196,13 @@ mod tests {
         assert!(!remove_lyrics(&root, "gz_s6Wmuzl0"));
         assert_eq!(load_lyrics(&root, "gz_s6Wmuzl0"), None);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_both_natki_and_legacy_mochy_id_prefixes() {
+        assert_eq!(strip_embedded_id_prefix("natki:id=abc123"), Some("abc123"));
+        assert_eq!(strip_embedded_id_prefix("  mochy:id=xyz_99  "), Some("xyz_99"));
+        assert_eq!(strip_embedded_id_prefix("natki:id=   "), None);
+        assert_eq!(strip_embedded_id_prefix("other:id=abc"), None);
     }
 }

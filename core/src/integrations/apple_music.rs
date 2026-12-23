@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
@@ -24,11 +24,17 @@ const STORE_FILE: &str = "AppleMusicSync.json";
 const AMP_API_BASE: &str = "https://amp-api.music.apple.com";
 const TOKEN_MARGIN_SECS: u64 = 600;
 const TOKEN_GUESS_SECS: u64 = 6 * 3600;
+const TOKEN_RETRY_COOLDOWN_SECS: u64 = 10 * 60;
 const MAX_PLAYLIST_PAGES: usize = 50;
 const MAX_LIBRARY_PAGES: usize = 200;
 
-// bundled apple music web player developer token, used only when music.apple.com cannot be scraped
-const FALLBACK_DEV_TOKEN: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiIsImtpZCI6IldlYlBsYXlLaWQifQ.eyJpc3MiOiJBTVBXZWJQbGF5IiwiaWF0IjoxNzkwODk0NTM2LCJleHAiOjE3OTY5NDI1MzYsInJvb3RfaHR0cHNfb3JpZ2luIjpbImFwcGxlLmNvbSJdfQ.VPhwMsGxew0uPgpC1HvhCyQmaWNI5AmJsCxSRT3NFlbF79Gtfdg2O1r-QZv6Gbj7lzYtCSxsmcVDbWA9ujHsHA";
+#[derive(Default)]
+struct SharedDevToken {
+    cached: Option<(String, u64)>,
+    retry_after: u64,
+}
+
+static SHARED_DEV_TOKEN: OnceLock<tokio::sync::Mutex<SharedDevToken>> = OnceLock::new();
 
 fn default_true() -> bool {
     true
@@ -526,21 +532,60 @@ pub async fn fetch_developer_token(http: &reqwest::Client) -> Option<(String, u6
     None
 }
 
-pub async fn ensure_developer_token(http: &reqwest::Client, store: &AppleMusicStore) -> String {
+pub async fn shared_developer_token(http: &reqwest::Client) -> Option<String> {
+    let lock = SHARED_DEV_TOKEN.get_or_init(|| tokio::sync::Mutex::new(SharedDevToken::default()));
+    let mut state = lock.lock().await;
+    let now = AppleMusicStore::now_unix().max(0) as u64;
+    if let Some((ref tok, exp)) = state.cached {
+        if now + TOKEN_MARGIN_SECS < exp {
+            return Some(tok.clone());
+        }
+    }
+    if now < state.retry_after {
+        return None;
+    }
+    match fetch_developer_token(http).await {
+        Some((tok, exp)) => {
+            state.cached = Some((tok.clone(), exp));
+            state.retry_after = 0;
+            Some(tok)
+        }
+        None => {
+            state.retry_after = now + TOKEN_RETRY_COOLDOWN_SECS;
+            None
+        }
+    }
+}
+
+pub async fn forget_shared_developer_token() {
+    if let Some(lock) = SHARED_DEV_TOKEN.get() {
+        let mut state = lock.lock().await;
+        state.cached = None;
+        state.retry_after = 0;
+    }
+}
+
+async fn seed_shared_developer_token(token: String, expires_at: u64) {
+    let lock = SHARED_DEV_TOKEN.get_or_init(|| tokio::sync::Mutex::new(SharedDevToken::default()));
+    let mut state = lock.lock().await;
+    state.cached = Some((token, expires_at));
+    state.retry_after = 0;
+}
+
+pub async fn ensure_developer_token(http: &reqwest::Client, store: &AppleMusicStore) -> Result<String, String> {
     let now = AppleMusicStore::now_unix().max(0) as u64;
     if let Some((tok, exp)) = store.cached_dev_token() {
         if now + TOKEN_MARGIN_SECS < exp {
-            return tok;
+            seed_shared_developer_token(tok.clone(), exp).await;
+            return Ok(tok);
         }
     }
-    if let Some((tok, exp)) = fetch_developer_token(http).await {
+    if let Some(tok) = shared_developer_token(http).await {
+        let exp = jwt_exp(&tok).unwrap_or(now + TOKEN_GUESS_SECS);
         store.set_developer_token(tok.clone(), exp);
-        return tok;
+        return Ok(tok);
     }
-    store
-        .cached_dev_token()
-        .map(|(t, _)| t)
-        .unwrap_or_else(|| FALLBACK_DEV_TOKEN.to_string())
+    Err("Couldn't fetch Apple Music web token. Check your connection and try again.".into())
 }
 
 enum AmpError {
@@ -581,7 +626,7 @@ async fn amp_get(
         return Err(AmpError::Unauthorized("Apple Music is not signed in. Click Sign in with Apple Music first.".into()));
     };
     let url = full_amp_url(path_or_url, ensure_include_catalog);
-    let mut dev_token = ensure_developer_token(http, store).await;
+    let mut dev_token = ensure_developer_token(http, store).await.map_err(AmpError::Other)?;
 
     for attempt in 0..2 {
         let resp = http
@@ -601,7 +646,9 @@ async fn amp_get(
         }
         if matches!(status.as_u16(), 401 | 403) {
             if attempt == 0 {
+                forget_shared_developer_token().await;
                 if let Some((fresh, exp)) = fetch_developer_token(http).await {
+                    seed_shared_developer_token(fresh.clone(), exp).await;
                     store.set_developer_token(fresh.clone(), exp);
                     dev_token = fresh;
                     continue;
@@ -624,7 +671,7 @@ async fn amp_get(
 
 async fn amp_catalog_get(http: &reqwest::Client, store: &AppleMusicStore, path_or_url: &str) -> Result<Value, String> {
     let url = full_amp_url(path_or_url, false);
-    let mut dev_token = ensure_developer_token(http, store).await;
+    let mut dev_token = ensure_developer_token(http, store).await?;
 
     for attempt in 0..2 {
         let resp = http
@@ -640,7 +687,9 @@ async fn amp_catalog_get(http: &reqwest::Client, store: &AppleMusicStore, path_o
         let status = resp.status();
         if matches!(status.as_u16(), 401 | 403) {
             if attempt == 0 {
+                forget_shared_developer_token().await;
                 if let Some((fresh, exp)) = fetch_developer_token(http).await {
+                    seed_shared_developer_token(fresh.clone(), exp).await;
                     store.set_developer_token(fresh.clone(), exp);
                     dev_token = fresh;
                     continue;
@@ -1478,7 +1527,7 @@ mod tests {
 
     #[test]
     fn store_roundtrips_config_session_cache_and_pins() {
-        let dir = std::env::temp_dir().join(format!("mochy-am-store-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("natki-am-store-test-{}", uuid::Uuid::new_v4()));
         let store = AppleMusicStore::open(&dir);
         assert!(!store.snapshot().connected);
         assert!(store.set_manual_token("short".into()).is_err());
@@ -1513,5 +1562,29 @@ mod tests {
         reopened.disconnect();
         assert!(reopened.snapshot().cached_playlists.is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_jwt_exp_and_extracts_apple_scripts() {
+        assert_eq!(jwt_exp("header.eyJpc3MiOiJBTVBXZWJQbGF5IiwiZXhwIjoxNzg0MDU2ODU1fQ.sig"), Some(1784056855));
+        assert_eq!(jwt_exp("not-a-jwt"), None);
+        assert_eq!(jwt_exp("header.not_base64!.sig"), None);
+
+        let html = r#"
+            <html><head>
+            <script type="module" src="/assets/index~abc123.js"></script>
+            <script src="https://music.apple.com/assets/extra.js"></script>
+            <script src="/assets/index~abc123.js"></script>
+            <script src="/not-a-script.css"></script>
+            </head></html>
+        "#;
+        let scripts = extract_apple_scripts(html);
+        assert_eq!(
+            scripts,
+            vec![
+                "https://music.apple.com/assets/index~abc123.js".to_string(),
+                "https://music.apple.com/assets/extra.js".to_string(),
+            ]
+        );
     }
 }

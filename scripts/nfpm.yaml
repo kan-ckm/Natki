@@ -1,5 +1,5 @@
-# how mochy is packed for debian, ubuntu, fedora and arch, run by the release workflow with nfpm from the repo root
-name: mochy
+# how natki is packed for debian, ubuntu, fedora and arch, run by the release workflow with nfpm from the repo root
+name: natki
 arch: amd64
 platform: linux
 version: ${VERSION}
@@ -7,28 +7,28 @@ release: 1
 section: sound
 priority: optional
 maintainer: realidkroo <123474119+realidkroo@users.noreply.github.com>
-description: Mochy Music for your computer, a music player drawn natively on the GPU.
-vendor: Mochy
-homepage: https://github.com/kan-ckm/Mochy-Desktop
+description: Natki Music for your computer, a music player drawn natively on the GPU.
+vendor: Natki
+homepage: https://github.com/kan-ckm/Natki
 license: GPL-3.0
 
 # the workflow unpacks the linux tarball into build/linux first, so every package carries the very same program
 contents:
-  - src: build/linux/mochy
-    dst: /usr/bin/mochy
+  - src: build/linux/natki
+    dst: /usr/bin/natki
     file_info:
       mode: 0755
-  - src: build/linux/mochy.desktop
-    dst: /usr/share/applications/mochy.desktop
+  - src: build/linux/natki.desktop
+    dst: /usr/share/applications/natki.desktop
     file_info:
       mode: 0644
   # the icon is 1024 wide, so it goes in pixmaps where any size is fine instead of a sized hicolor folder
-  - src: build/linux/mochy.png
-    dst: /usr/share/pixmaps/mochy.png
+  - src: build/linux/natki.png
+    dst: /usr/share/pixmaps/natki.png
     file_info:
       mode: 0644
   - src: LICENSE
-    dst: /usr/share/licenses/mochy/LICENSE
+    dst: /usr/share/licenses/natki/LICENSE
     file_info:
       mode: 0644
 

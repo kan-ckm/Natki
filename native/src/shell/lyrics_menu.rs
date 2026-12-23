@@ -3,12 +3,12 @@
 use super::settings_prefs::blur_enabled;
 use super::sheet::{panel, place, scrim, TILE, TILE_LIT};
 use super::{LyricsState, Shell};
-use crate::backend::LyricsPick;
+use crate::backend::{LyricsPick, LyricsSource};
 use crate::gfx::{Color, Scene, TextSystem};
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::lyrics::models::LyricsProvider;
+use natki_core::lyrics::models::LyricsProvider;
 
 const WIDTH: f32 = 308.0;
 const ROW_H: f32 = 42.0;
@@ -21,8 +21,12 @@ pub(super) fn open(shell: &mut Shell, anchor: Id) {
         return;
     };
     shell.lyrics_menu = Some(anchor);
-    if shell.lyrics_found.as_ref().is_none_or(|(id, _)| *id != song.id) {
-        shell.lyrics_found = Some((song.id.clone(), Vec::new()));
+    if !shell.modules.asked {
+        shell.modules.asked = true;
+        shell.backend.modules();
+    }
+    if shell.lyrics_found.as_ref().is_none_or(|(id, _, _)| *id != song.id) {
+        shell.lyrics_found = Some((song.id.clone(), Vec::new(), Vec::new()));
         shell.lyrics_scanning = true;
         shell.backend.lyrics_scan(song);
     }
@@ -90,11 +94,25 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         shell.open_settings(Some("advanced"), None);
         return;
     }
+    let lyric_mods: Vec<String> = shell
+        .modules
+        .list
+        .iter()
+        .filter(|m| m.enabled && m.has_lyrics())
+        .map(|m| m.id.clone())
+        .collect();
+    if let Some(mid) = lyric_mods.iter().enumerate().find(|(i, _)| ui.clicked(id_at("lm-mod", *i))).map(|(_, id)| id.clone()) {
+        shell.lyrics_menu = None;
+        shell.lyrics = LyricsState::Finding;
+        shell.lyrics_source = Some(LyricsSource::Module(mid.clone()));
+        shell.backend.lyrics(song, LyricsPick::Module(mid));
+        return;
+    }
     let order = shell.settings.ordered_enabled_providers();
     if let Some(p) = order.iter().enumerate().find(|(i, _)| ui.clicked(id_at("lm-src", *i))).map(|(_, p)| *p) {
         shell.lyrics_menu = None;
         shell.lyrics = LyricsState::Finding;
-        shell.lyrics_source = Some(p);
+        shell.lyrics_source = Some(LyricsSource::Provider(p));
         shell.backend.lyrics(song, LyricsPick::Provider(p));
     }
 }
@@ -118,7 +136,19 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     scrim(ui, scene, text_system, id("lm-scrim"), open, w, h);
 
     let order = shell.settings.ordered_enabled_providers();
-    let found: Vec<(LyricsProvider, i32)> = shell.lyrics_found.as_ref().filter(|(sid, _)| shell.current.as_ref().is_some_and(|c| c.id == *sid)).map(|(_, f)| f.clone()).unwrap_or_default();
+    let lyric_mods: Vec<(String, String)> = shell
+        .modules
+        .list
+        .iter()
+        .filter(|m| m.enabled && m.has_lyrics())
+        .map(|m| (m.id.clone(), m.name.clone()))
+        .collect();
+    let (found, module_found): (Vec<(LyricsProvider, i32)>, Vec<(String, i32)>) = shell
+        .lyrics_found
+        .as_ref()
+        .filter(|(sid, _, _)| shell.current.as_ref().is_some_and(|c| c.id == *sid))
+        .map(|(_, f, mf)| (f.clone(), mf.clone()))
+        .unwrap_or_default();
     let scanning = shell.lyrics_scanning;
     let current_name = match &shell.lyrics {
         LyricsState::Found(l) => l.provider_name.clone(),
@@ -128,9 +158,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let song_offset = shell.song_lyrics_offset_ms();
     let total_offset = shell.lyrics_offset_ms();
 
-    let imported = matches!(&shell.lyrics, LyricsState::Found(l) if l.provider_name == "Imported .lrc");
+    let imported = matches!(&shell.lyrics, LyricsState::Found(l) if l.is_imported());
     let extra_rows = 2.0 + if imported { 1.0 } else { 0.0 };
-    let list_h = (order.len() as f32 * ROW_H).min((h * 0.40).max(140.0));
+    let list_h = ((lyric_mods.len() + order.len()) as f32 * ROW_H).min((h * 0.40).max(140.0));
     let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 8.0 + extra_rows * ROW_H;
     let (rect, rise) = place(ui, shell.lyrics_menu_shown, None, w, h, WIDTH, ph);
 
@@ -219,8 +249,34 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(text("Automatic", bold(14.0, if auto_on { Color::BLACK } else { TEXT })).grow(1.0))
         .child_if(auto_on, || icon("check", 15.0, Color::BLACK));
 
-    let picked = shell.lyrics_source;
+    let picked = shell.lyrics_source.clone();
     let mut list = col().scroll_y(id("lm-list")).h(list_h).radius(16.0).bg(TILE).clip();
+    for (i, (mid, mname)) in lyric_mods.iter().enumerate() {
+        let me = id_at("lm-mod", i);
+        let lit = hover(ui, me);
+        let sync = module_found.iter().find(|(id, _)| id == mid).map(|(_, s)| *s);
+        let (badge, strong) = match sync {
+            Some(3) => ("Word", true),
+            Some(2) => ("Line", true),
+            Some(_) => ("Plain", false),
+            None if scanning => ("...", false),
+            None => ("None", false),
+        };
+        let on = matches!(&picked, Some(LyricsSource::Module(id)) if id == mid);
+        list = list.child(
+            row()
+                .id(me)
+                .h(ROW_H)
+                .px(14.0)
+                .gap(8.0)
+                .align_center()
+                .bg(TILE_LIT.with_alpha(lit))
+                .child(text(mname.clone(), font(13.5, if sync.is_some() || scanning { TEXT } else { TEXT_TERTIARY }).lines(1)).grow(1.0).min_w(0.0))
+                .child(row().px(6.0).py(2.0).radius(999.0).bg(Color::WHITE.with_alpha(0.06)).child(text("Module", font(10.0, TEXT_TERTIARY))))
+                .child(row().px(8.0).py(3.0).radius(999.0).bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { TEXT } else { TEXT_SECONDARY }))))
+                .child(div().size(16.0, 16.0).center().child_if(on, || icon("check", 14.0, TEXT))),
+        );
+    }
     for (i, p) in order.iter().enumerate() {
         let me = id_at("lm-src", i);
         let lit = hover(ui, me);
@@ -232,7 +288,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             None if scanning => ("...", false),
             None => ("None", false),
         };
-        let on = picked == Some(*p);
+        let on = matches!(&picked, Some(LyricsSource::Provider(sp)) if sp == p);
         list = list.child(
             row()
                 .id(me)

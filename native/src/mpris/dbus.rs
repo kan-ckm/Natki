@@ -12,9 +12,9 @@ use zbus::zvariant::{ObjectPath, OwnedValue, Str, Value};
 
 use super::{estimated_position_secs, MprisCommand, MprisLoop, MprisPlayback, MprisSnapshot, MprisTrack};
 
-const MPRIS_BUS_NAME: &str = "org.mpris.MediaPlayer2.mochy";
+const MPRIS_BUS_NAME: &str = "org.mpris.MediaPlayer2.natki";
 const MPRIS_OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
-const TRACK_PATH_PREFIX: &str = "/org/mochy/Mochy/track/";
+const TRACK_PATH_PREFIX: &str = "/org/natki/Natki/track/";
 
 impl MprisPlayback {
     pub fn as_str(self) -> &'static str {
@@ -59,7 +59,7 @@ impl MprisService {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (state_tx, state_rx) = watch::channel(MprisSnapshot::default());
         let thread = std::thread::Builder::new()
-            .name("mochy-mpris".into())
+            .name("natki-mpris".into())
             .spawn(move || {
                 let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -149,12 +149,12 @@ impl RootInterface {
 
     #[zbus(property(emits_changed_signal = "const"))]
     async fn identity(&self) -> &'static str {
-        "Mochy"
+        "Natki"
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
     async fn desktop_entry(&self) -> &'static str {
-        "mochy"
+        "natki"
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
@@ -421,7 +421,7 @@ async fn connect_mpris(root: RootInterface, player: PlayerInterface) -> Option<z
     if let Ok(conn) = build_connection(MPRIS_BUS_NAME, root.clone(), player.clone()).await {
         return Some(conn);
     }
-    // fall back to an instance-qualified name when another mochy process owns the primary one
+    // fall back to an instance-qualified name when another natki process owns the primary one
     let fallback_name = format!("{MPRIS_BUS_NAME}.instance{}", std::process::id());
     build_connection(&fallback_name, root, player).await.ok()
 }
@@ -573,11 +573,11 @@ mod tests {
     #[test]
     fn track_object_path_encodes_hyphens_and_specials() {
         let p = track_object_path("dQw4w9WgXcQ-1_a");
-        assert_eq!(p, "/org/mochy/Mochy/track/dQw4w9WgXcQ_2d1__a");
+        assert_eq!(p, "/org/natki/Natki/track/dQw4w9WgXcQ_2d1__a");
         assert!(ObjectPath::try_from(p.as_str()).is_ok());
 
         let empty = track_object_path("");
-        assert_eq!(empty, "/org/mochy/Mochy/track/unknown");
+        assert_eq!(empty, "/org/natki/Natki/track/unknown");
         assert!(ObjectPath::try_from(empty.as_str()).is_ok());
     }
 
@@ -592,8 +592,8 @@ mod tests {
             Some("file:///tmp/cover.png".to_string())
         );
         assert_eq!(
-            format_art_url("/home/user/.cache/mochy/cover.png"),
-            Some("file:///home/user/.cache/mochy/cover.png".to_string())
+            format_art_url("/home/user/.cache/natki/cover.png"),
+            Some("file:///home/user/.cache/natki/cover.png".to_string())
         );
         assert_eq!(format_art_url("   "), None);
         assert_eq!(format_art_url("relative/cover.png"), None);

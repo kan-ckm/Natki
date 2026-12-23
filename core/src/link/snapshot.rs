@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn reads_a_phone_database() {
-        let dir = std::env::temp_dir().join(format!("mochy-snap-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("natki-snap-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("lib.db");
         let _ = std::fs::remove_file(&path);

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="Natki Terminology">
+	<suite name="Natki Suite" code="Ntki" description="What Natki is playing, and the controls to steer it.">
+		<enumeration name="ePlS" code="ePlS">
+			<enumerator name="stopped" code="kPSS"/>
+			<enumerator name="playing" code="kPSP"/>
+			<enumerator name="paused" code="kPSp"/>
+		</enumeration>
+		<class name="application" code="capp" description="The Natki application.">
+			<property name="current track" code="pTrk" type="track" access="r" description="The song Natki is playing or paused on."/>
+			<property name="player state" code="pPlS" type="ePlS" access="r" description="Is Natki stopped, playing or paused?"/>
+			<property name="player position" code="pPos" type="real" description="How far into the current track playback is, in seconds."/>
+		</class>
+		<class name="track" code="cTrk" description="A song in Natki." plural="tracks">
+			<property name="id" code="ID  " type="text" access="r" description="The song's id in Natki."/>
+			<property name="name" code="pnam" type="text" access="r" description="The song's title."/>
+			<property name="artist" code="pArt" type="text" access="r" description="The song's artists, separated by commas."/>
+			<property name="album" code="pAlb" type="text" access="r" description="The song's album, empty when it has none."/>
+			<property name="duration" code="pDur" type="real" access="r" description="The song's length in seconds."/>
+			<property name="artwork url" code="aUrl" type="text" access="r" description="The address of the song's cover picture."/>
+		</class>
+		<command name="playpause" code="NtkiPlPs" description="Play if paused, pause if playing."/>
+		<command name="play" code="NtkiPlay" description="Resume playback."/>
+		<command name="pause" code="NtkiPaus" description="Pause playback."/>
+		<command name="next track" code="NtkiNext" description="Skip to the next song."/>
+		<command name="previous track" code="NtkiPrev" description="Go back to the previous song, or the start of this one."/>
+	</suite>
+</dictionary>

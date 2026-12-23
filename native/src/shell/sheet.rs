@@ -8,8 +8,8 @@ use crate::pages::Opened;
 use crate::theme::{bold, font, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL as THEME_PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::library::SavedCollectionKind;
-use mochy_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
+use natki_core::library::SavedCollectionKind;
+use natki_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
 use serde_json::json;
 
 pub(super) const PANEL: Color = THEME_PANEL;

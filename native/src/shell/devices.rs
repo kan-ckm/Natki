@@ -7,7 +7,7 @@ use crate::gfx::{Color, Rect};
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, paint, row, text, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
-use mochy_core::link::DeviceView;
+use natki_core::link::DeviceView;
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -387,7 +387,7 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.settings_ui.devices.show_address_form = !shell.settings_ui.devices.show_address_form;
         if shell.settings_ui.devices.show_address_form && shell.settings_ui.devices.manual_addr.trim().is_empty() {
             if let Some(gw) = state.as_ref().and_then(|s| s.gateway.as_ref()) {
-                shell.settings_ui.devices.manual_addr = format!("{gw}:{}", mochy_core::link::PAIR_PORT);
+                shell.settings_ui.devices.manual_addr = format!("{gw}:{}", natki_core::link::PAIR_PORT);
             }
         }
     }

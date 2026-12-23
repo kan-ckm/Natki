@@ -1,6 +1,10 @@
 use regex::Regex;
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
+use std::sync::LazyLock;
+
+static SPAN_WS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"</span>[ \t\u{00A0}]+<span").unwrap());
 
 struct Span {
     text: String,
@@ -22,8 +26,7 @@ pub struct TTMLParser;
 
 impl TTMLParser {
     pub fn to_lrc(ttml: &str) -> Option<String> {
-        let re = Regex::new(r"</span>[ \t\u{00A0}]+<span").unwrap();
-        let marked = re.replace_all(ttml, "</span><ws/><span");
+        let marked = SPAN_WS_RE.replace_all(ttml, "</span><ws/><span");
         let doc = Document::parse(&marked).ok()?;
 
         let readings = Self::keyed_texts(&doc, "transliterations");

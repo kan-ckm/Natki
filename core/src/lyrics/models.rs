@@ -224,6 +224,9 @@ impl LyricsProvider {
     }
 }
 
+pub const IMPORTED_LYRICS_NAME: &str = "Imported .lrc";
+pub const LOCAL_LYRICS_NAME: &str = "Local .lrc";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lyrics {
@@ -257,6 +260,10 @@ impl Lyrics {
             has_duet,
             has_voice_tags,
         }
+    }
+
+    pub fn is_imported(&self) -> bool {
+        self.provider == LyricsProvider::Module && self.provider_name == IMPORTED_LYRICS_NAME
     }
 }
 

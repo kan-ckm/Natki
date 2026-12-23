@@ -10,7 +10,7 @@ use super::LyricsState;
 use crate::gfx::{Align, Color, GlyphAt, GlyphLook, Layer, Rect, RuntimeShader};
 use crate::theme::{bold, font, TEXT_SECONDARY};
 use crate::ui::{col, damped_step, div, paint, sub, text, text_raw, text_paint, Curve, El, Id, Painter, Ui};
-use mochy_core::lyrics::models::{LyricLine, LyricWord, Lyrics, Ruby};
+use natki_core::lyrics::models::{LyricLine, LyricWord, Lyrics, Ruby};
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -901,7 +901,7 @@ pub(crate) fn fake_word_timing(state: &mut LyricsState) {
             .map(|(word, w)| {
                 let span = (end - line.time) * w / total;
                 at += span;
-                mochy_core::lyrics::models::LyricWord { text: word.to_string(), start: at - span, end: at, space_after: true }
+                natki_core::lyrics::models::LyricWord { text: word.to_string(), start: at - span, end: at, space_after: true }
             })
             .collect();
         line.end = Some(end);

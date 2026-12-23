@@ -185,7 +185,7 @@ impl TextSystem {
         load_embedded_inter(&mut db);
         let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
         let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new().name("mochy-fonts".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("natki-fonts".into()).spawn(move || {
             let full = load_full_fonts();
             if tx.send(full).is_ok() {
                 wake();
@@ -656,7 +656,7 @@ mod tests {
             assert!(face.families.iter().any(|(name, _)| name == INTER_FAMILY));
         }
         let mut ts = TextSystem::new();
-        let laid = ts.layout("Mochy", &TextStyle::new(16.0, Weight::Bold, Color::WHITE), 1.0);
+        let laid = ts.layout("Natki", &TextStyle::new(16.0, Weight::Bold, Color::WHITE), 1.0);
         assert!(!laid.glyphs.is_empty());
         let font_id = laid.glyphs[0].key.font_id;
         let face = ts.fonts.db().face(font_id).expect("shaped glyph should use a loaded face");

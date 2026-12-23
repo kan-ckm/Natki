@@ -9,8 +9,8 @@ use crate::theme::{
 };
 use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Id, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::library::SavedCollectionKind;
-use mochy_core::youtube::models::YTItem;
+use natki_core::library::SavedCollectionKind;
+use natki_core::youtube::models::YTItem;
 
 pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, expand_t: f32) {
     let expanded = expand_t >= 0.35;
@@ -30,8 +30,8 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .px(if expanded { 6.0 } else { 0.0 })
         .align_center()
         .justify_center()
-        .child(icon("mochy", 22.0, Color::WHITE.with_alpha(0.94)))
-        .child_if(label_alpha > 0.02, || text("Mochy", bold(15.0, TEXT).lines(1)).opacity(label_alpha));
+        .child(icon("natki", 22.0, Color::WHITE.with_alpha(0.94)))
+        .child_if(label_alpha > 0.02, || text("Natki", bold(15.0, TEXT).lines(1)).opacity(label_alpha));
 
     let toggle_el = row()
         .id(toggle)

@@ -2766,76 +2766,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mochy-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "dirs 5.0.1",
- "flate2",
- "futures-util",
- "if-addrs",
- "image",
- "lofty",
- "mdns-sd",
- "regex",
- "reqwest",
- "ring",
- "roxmltree 0.20.0",
- "rusqlite",
- "serde",
- "serde_json",
- "tokio",
- "url",
- "uuid",
- "whoami",
-]
-
-[[package]]
-name = "mochy-native"
-version = "1.2.9"
-dependencies = [
- "arboard",
- "block2 0.6.2",
- "bytemuck",
- "cosmic-text",
- "cpal",
- "etagere",
- "image",
- "ksni",
- "lindera",
- "mochy-core",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-avf-audio",
- "objc2-foundation 0.3.2",
- "pinyin",
- "pollster",
- "reqwest",
- "resvg",
- "rfd",
- "rtrb",
- "rubato",
- "rust_h264",
- "serde_json",
- "souvlaki",
- "symphonia",
- "symphonia-opus",
- "sys-locale",
- "taffy",
- "tao",
- "tokio",
- "tray-icon",
- "unicode-normalization",
- "wgpu",
- "whoami",
- "winit",
- "winresource",
- "wry",
- "zbus",
-]
-
-[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2930,6 +2860,76 @@ dependencies = [
  "indexmap",
  "rustc-hash 1.1.0",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "natki-core"
+version = "2.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "dirs 5.0.1",
+ "flate2",
+ "futures-util",
+ "if-addrs",
+ "image",
+ "lofty",
+ "mdns-sd",
+ "regex",
+ "reqwest",
+ "ring",
+ "roxmltree 0.20.0",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "uuid",
+ "whoami",
+]
+
+[[package]]
+name = "natki-native"
+version = "2.0.0"
+dependencies = [
+ "arboard",
+ "block2 0.6.2",
+ "bytemuck",
+ "cosmic-text",
+ "cpal",
+ "etagere",
+ "image",
+ "ksni",
+ "lindera",
+ "natki-core",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-avf-audio",
+ "objc2-foundation 0.3.2",
+ "pinyin",
+ "pollster",
+ "reqwest",
+ "resvg",
+ "rfd",
+ "rtrb",
+ "rubato",
+ "rust_h264",
+ "serde_json",
+ "souvlaki",
+ "symphonia",
+ "symphonia-opus",
+ "sys-locale",
+ "taffy",
+ "tao",
+ "tokio",
+ "tray-icon",
+ "unicode-normalization",
+ "wgpu",
+ "whoami",
+ "winit",
+ "winresource",
+ "wry",
+ "zbus",
 ]
 
 [[package]]

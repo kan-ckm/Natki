@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds and installs this personal Mochy Desktop fork into ~/.local without touching /usr.
+# Builds and installs Natki into ~/.local without touching /usr.
 # Kept separate from upstream scripts/build-linux.sh to avoid merge conflicts when syncing upstream.
 
 set -euo pipefail
@@ -47,7 +47,12 @@ if [ -f "$HOME/.cargo/env" ]; then
 fi
 
 # Optional build-time integration keys kept outside the repo; never echoed.
-if [ -f "$HOME/.mochy-keys.env" ]; then
+if [ -f "$HOME/.natki-keys.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$HOME/.natki-keys.env"
+  set +a
+elif [ -f "$HOME/.mochy-keys.env" ]; then
   set -a
   # shellcheck disable=SC1091
   . "$HOME/.mochy-keys.env"
@@ -60,17 +65,17 @@ if [ "$SKIP_BUILD" = false ]; then
     exit 1
   fi
   if [ "$PROFILE" = "release" ]; then
-    echo "Building Mochy (release)..."
+    echo "Building Natki (release)..."
     cargo build --release --manifest-path native/Cargo.toml
   else
-    echo "Building Mochy (debug)..."
+    echo "Building Natki (debug)..."
     cargo build --manifest-path native/Cargo.toml
   fi
 fi
 
 TARGET_DIR="native/target/${PROFILE}"
-BIN_MAIN="${TARGET_DIR}/mochy-native"
-BIN_MCP="${TARGET_DIR}/mochy-mcp"
+BIN_MAIN="${TARGET_DIR}/natki-native"
+BIN_MCP="${TARGET_DIR}/natki-mcp"
 ICON_SRC="native/assets/app-icons/icon.png"
 
 if [ ! -f "$BIN_MAIN" ]; then
@@ -93,29 +98,29 @@ install_atomic() {
   mv -f "$tmp" "$dst"
 }
 
-install_atomic "$BIN_MAIN" "$BIN_DIR/mochy"
-echo "Installed $BIN_DIR/mochy ($PROFILE)"
+install_atomic "$BIN_MAIN" "$BIN_DIR/natki"
+echo "Installed $BIN_DIR/natki ($PROFILE)"
 
 if [ -f "$BIN_MCP" ]; then
-  install_atomic "$BIN_MCP" "$BIN_DIR/mochy-mcp"
-  echo "Installed $BIN_DIR/mochy-mcp ($PROFILE)"
+  install_atomic "$BIN_MCP" "$BIN_DIR/natki-mcp"
+  echo "Installed $BIN_DIR/natki-mcp ($PROFILE)"
 fi
 
 if [ -f "$ICON_SRC" ]; then
-  cp "$ICON_SRC" "${ICONS_DIR}/mochy.png.tmp.$$"
-  mv -f "${ICONS_DIR}/mochy.png.tmp.$$" "${ICONS_DIR}/mochy.png"
+  cp "$ICON_SRC" "${ICONS_DIR}/natki.png.tmp.$$"
+  mv -f "${ICONS_DIR}/natki.png.tmp.$$" "${ICONS_DIR}/natki.png"
 fi
 
-cat > "${APPS_DIR}/mochy.desktop" <<EOF
+cat > "${APPS_DIR}/natki.desktop" <<EOF
 [Desktop Entry]
-Name=Mochy
-Comment=Native desktop music player (personal fork)
-Exec=${BIN_DIR}/mochy
-Icon=mochy
+Name=Natki
+Comment=Native desktop music player
+Exec=${BIN_DIR}/natki
+Icon=natki
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Music;Player;
-StartupWMClass=mochy
+StartupWMClass=natki
 EOF
 
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -125,9 +130,9 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 fi
 
-if [ -x /usr/bin/mochy ]; then
-  echo "Note: /usr/bin/mochy also exists (system package)."
-  echo "      Ensure \$HOME/.local/bin precedes /usr/bin in PATH, or optionally remove it with: sudo pacman -R mochy"
+if [ -x /usr/bin/natki ]; then
+  echo "Note: /usr/bin/natki also exists (system package)."
+  echo "      Ensure \$HOME/.local/bin precedes /usr/bin in PATH, or optionally remove it with: sudo pacman -R natki"
 fi
 
-echo "Done! Launch with 'mochy' or from your application menu."
+echo "Done! Launch with 'natki' or from your application menu."

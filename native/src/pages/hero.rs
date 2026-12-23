@@ -6,7 +6,7 @@ use crate::gfx::{Color, Fill, ImageId, Rect};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, Curve, El, Painter, Ui};
 use crate::widgets::{bounce, hover};
-use mochy_core::youtube::models::{FeedSection, HomePage, SongItem, YTItem};
+use natki_core::youtube::models::{FeedSection, HomePage, SongItem, YTItem};
 use std::collections::HashSet;
 
 // ambient bleed height extending past Hero's layout bottom behind the Recently played heading
@@ -1281,7 +1281,7 @@ fn signature(page: Option<&HomePage>, current: Option<&SongItem>, personal: Pers
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mochy_core::youtube::models::{ArtistRef, FeedSection};
+    use natki_core::youtube::models::{ArtistRef, FeedSection};
 
     fn sample_song(id: &str, title: &str) -> SongItem {
         SongItem {

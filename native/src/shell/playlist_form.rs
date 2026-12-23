@@ -10,7 +10,7 @@ use crate::pages::library::parse_cover_choice;
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, Curve, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
-use mochy_core::youtube::models::SongItem;
+use natki_core::youtube::models::SongItem;
 use std::path::PathBuf;
 
 const WIDTH: f32 = 400.0;
@@ -71,7 +71,7 @@ impl PlaylistForm {
 pub(super) fn open_new(shell: &mut Shell, songs: Vec<SongItem>) {
     shell.sheet.close();
     let artwork = songs.first().map(|s| s.thumbnail.clone()).filter(|t| !t.is_empty());
-    shell.playlist_form = PlaylistForm { open: true, id: mochy_core::library::new_playlist_id(), songs, artwork, card: 1, touched: true, ..PlaylistForm::default() };
+    shell.playlist_form = PlaylistForm { open: true, id: natki_core::library::new_playlist_id(), songs, artwork, card: 1, touched: true, ..PlaylistForm::default() };
 }
 
 // one of yours, with its name, description and cover as they are now

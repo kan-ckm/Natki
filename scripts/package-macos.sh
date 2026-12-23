@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# builds a signed Mochy.app bundle and zips it for release
+# builds a signed Natki.app bundle and zips it for release
 
 set -euo pipefail
 
@@ -28,19 +28,19 @@ fi
 
 mkdir -p "$OUT_DIR"
 OUT_DIR_ABS="$(cd "$OUT_DIR" && pwd)"
-ZIP_PATH="$OUT_DIR_ABS/Mochy-${VERSION}-macos-${SUFFIX}.zip"
+ZIP_PATH="$OUT_DIR_ABS/Natki-${VERSION}-macos-${SUFFIX}.zip"
 
 # stage inside a temp directory so repeated runs into the same output folder never clash
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
-APP_DIR="$STAGE_DIR/Mochy.app"
+APP_DIR="$STAGE_DIR/Natki.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
-cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/Mochy"
-chmod +x "$APP_DIR/Contents/MacOS/Mochy"
+cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/Natki"
+chmod +x "$APP_DIR/Contents/MacOS/Natki"
 cp "$ICON_SRC" "$APP_DIR/Contents/Resources/icon.icns"
-cp "$REPO_ROOT/native/assets/Mochy.sdef" "$APP_DIR/Contents/Resources/Mochy.sdef"
+cp "$REPO_ROOT/native/assets/Natki.sdef" "$APP_DIR/Contents/Resources/Natki.sdef"
 
 cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -48,19 +48,19 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>Mochy</string>
+  <string>Natki</string>
   <key>CFBundleDisplayName</key>
-  <string>Mochy</string>
+  <string>Natki</string>
   <key>CFBundleIdentifier</key>
-  <string>com.mochy.desktop</string>
+  <string>com.natki.desktop</string>
   <key>CFBundleExecutable</key>
-  <string>Mochy</string>
+  <string>Natki</string>
   <key>CFBundleIconFile</key>
   <string>icon</string>
   <key>NSAppleScriptEnabled</key>
   <true/>
   <key>OSAScriptingDefinition</key>
-  <string>Mochy.sdef</string>
+  <string>Natki.sdef</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -80,7 +80,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 EOF
 
 # ad-hoc sign so macos can launch the bundle without an apple developer certificate
-(cd "$STAGE_DIR" && codesign --force --deep -s - Mochy.app)
+(cd "$STAGE_DIR" && codesign --force --deep -s - Natki.app)
 
 # ditto preserves bundle metadata and signatures inside the archive
 rm -f "$ZIP_PATH"

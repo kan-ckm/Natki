@@ -1,5 +1,5 @@
 {
-  description = "Mochy Desktop - native GPU-drawn music player";
+  description = "Natki - native GPU-drawn music player";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -15,7 +15,7 @@
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
 
-      mkMochy =
+      mkNatki =
         pkgs:
         let
           inherit (pkgs) lib stdenv;
@@ -40,10 +40,10 @@
           ];
 
           desktopItem = pkgs.makeDesktopItem {
-            name = "mochy";
-            exec = "mochy";
-            icon = "mochy";
-            desktopName = "Mochy";
+            name = "natki";
+            exec = "natki";
+            icon = "natki";
+            desktopName = "Natki";
             comment = "Native desktop music player";
             terminal = false;
             categories = [
@@ -52,11 +52,11 @@
               "Music"
               "Player"
             ];
-            startupWMClass = "mochy";
+            startupWMClass = "natki";
           };
         in
         pkgs.rustPlatform.buildRustPackage {
-          pname = "mochy";
+          pname = "natki";
           version = cargoToml.package.version;
 
           src = lib.fileset.toSource {
@@ -100,37 +100,37 @@
           '';
 
           postInstall = ''
-            mv "$out/bin/mochy-native" "$out/bin/mochy"
+            mv "$out/bin/natki-native" "$out/bin/natki"
           ''
           + lib.optionalString stdenv.hostPlatform.isLinux ''
             install -Dm644 native/assets/app-icons/32x32.png \
-              "$out/share/icons/hicolor/32x32/apps/mochy.png"
+              "$out/share/icons/hicolor/32x32/apps/natki.png"
             install -Dm644 native/assets/app-icons/128x128.png \
-              "$out/share/icons/hicolor/128x128/apps/mochy.png"
+              "$out/share/icons/hicolor/128x128/apps/natki.png"
             install -Dm644 native/assets/app-icons/128x128@2x.png \
-              "$out/share/icons/hicolor/256x256/apps/mochy.png"
+              "$out/share/icons/hicolor/256x256/apps/natki.png"
             install -Dm644 native/assets/app-icons/icon.png \
-              "$out/share/pixmaps/mochy.png"
+              "$out/share/pixmaps/natki.png"
             install -Dm644 LICENSE \
-              "$out/share/licenses/mochy/LICENSE"
+              "$out/share/licenses/natki/LICENSE"
           '';
 
           postFixup =
             lib.optionalString stdenv.hostPlatform.isLinux ''
-              patchelf --add-rpath "${lib.makeLibraryPath linuxRuntimeLibs}" "$out/bin/mochy"
+              patchelf --add-rpath "${lib.makeLibraryPath linuxRuntimeLibs}" "$out/bin/natki"
             ''
             + ''
-              wrapProgram "$out/bin/mochy" \
+              wrapProgram "$out/bin/natki" \
                 --suffix PATH : "${
                   lib.makeBinPath ([ pkgs.ffmpeg ] ++ lib.optionals stdenv.hostPlatform.isLinux [ pkgs.xdg-utils ])
                 }"
             '';
 
           meta = {
-            description = "Mochy Music for your computer, drawn natively on the GPU";
-            homepage = "https://github.com/ryukeicii/Mochy-Desktop";
+            description = "Natki Music for your computer, drawn natively on the GPU";
+            homepage = "https://github.com/kan-ckm/Natki";
             license = lib.licenses.gpl3Only;
-            mainProgram = "mochy";
+            mainProgram = "natki";
             platforms = systems;
           };
         };
@@ -140,11 +140,11 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          mochy = mkMochy pkgs;
+          natki = mkNatki pkgs;
         in
         {
-          default = mochy;
-          inherit mochy;
+          default = natki;
+          inherit natki;
         }
       );
 
@@ -154,11 +154,11 @@
           program = nixpkgs.lib.getExe self.packages.${system}.default;
           meta = self.packages.${system}.default.meta;
         };
-        mochy = self.apps.${system}.default;
+        natki = self.apps.${system}.default;
       });
 
       overlays.default = final: _prev: {
-        mochy = mkMochy final;
+        natki = mkNatki final;
       };
 
       devShells = forAllSystems (

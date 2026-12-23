@@ -50,11 +50,11 @@ pub use phone::Insets;
 pub use window_controls::WindowRequest;
 
 use crate::audio::Player;
-use crate::backend::{Backend, CollectionId, LibraryReply, LinkReply, Pixels, PlaylistEdit, Reply, StorageStats, Wake};
+use crate::backend::{Backend, CollectionId, LibraryReply, LinkReply, LyricsSource, Pixels, PlaylistEdit, Reply, StorageStats, Wake};
 use alert::Alert;
 use integrations::Integrations;
-use mochy_core::library::SavedCollectionKind;
-use mochy_core::lyrics::models::LyricsProvider;
+use natki_core::library::SavedCollectionKind;
+use natki_core::lyrics::models::LyricsProvider;
 use playback::PlayQueue;
 use crate::gfx::{Color, Gpu, Rect, Renderer, RuntimeShader, Scene, TextSystem};
 use crate::images::Images;
@@ -71,10 +71,10 @@ use crate::theme::{
     BG, BORDER_SUBTLE, BOTTOM_BAR_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, PANEL, PANEL_RADIUS, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, SURFACE,
 };
 use crate::ui::{id, id_at, sub, Curve, Id, Ui};
-use mochy_core::library::AppSettings;
-use mochy_core::link::LinkStateView;
-use mochy_core::lyrics::models::Lyrics;
-use mochy_core::youtube::models::SongItem;
+use natki_core::library::AppSettings;
+use natki_core::link::LinkStateView;
+use natki_core::lyrics::models::Lyrics;
+use natki_core::youtube::models::SongItem;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
@@ -139,15 +139,15 @@ pub struct Shell {
     pub(crate) update: update::UpdateState,
     pub(crate) profiles: profiles::ProfilesUi,
     pub(crate) modules: settings_modules::ModulesUi,
-    pub(crate) mcp_status: mochy_core::mcp::McpStatus,
+    pub(crate) mcp_status: natki_core::mcp::McpStatus,
     pub(crate) mcp_advanced: bool,
-    pub(crate) spotify: mochy_core::integrations::spotify::SpotifySnapshot,
+    pub(crate) spotify: natki_core::integrations::spotify::SpotifySnapshot,
     pub(crate) spotify_progress: Option<SpotifyProgress>,
-    pub(crate) apple_music: mochy_core::integrations::apple_music::AppleMusicSnapshot,
+    pub(crate) apple_music: natki_core::integrations::apple_music::AppleMusicSnapshot,
     pub(crate) apple_music_progress: Option<SpotifyProgress>,
     // the lyrics source people picked for this song (none is automatic), and which sources have lyrics for it
-    pub(crate) lyrics_source: Option<LyricsProvider>,
-    pub(crate) lyrics_found: Option<(String, Vec<(LyricsProvider, i32)>)>,
+    pub(crate) lyrics_source: Option<LyricsSource>,
+    pub(crate) lyrics_found: Option<(String, Vec<(LyricsProvider, i32)>, Vec<(String, i32)>)>,
     lyrics_scanning: bool,
     // the lyrics source picker, the button it opened from, and that button kept while the picker fades out
     lyrics_menu: Option<Id>,
@@ -355,11 +355,11 @@ impl Shell {
             integrations: Integrations::default(),
             update: update::UpdateState::default(),
             modules: settings_modules::ModulesUi::default(),
-            mcp_status: mochy_core::mcp::McpStatus::default(),
+            mcp_status: natki_core::mcp::McpStatus::default(),
             mcp_advanced: false,
-            spotify: mochy_core::integrations::spotify::SpotifySnapshot::default(),
+            spotify: natki_core::integrations::spotify::SpotifySnapshot::default(),
             spotify_progress: None,
-            apple_music: mochy_core::integrations::apple_music::AppleMusicSnapshot::default(),
+            apple_music: natki_core::integrations::apple_music::AppleMusicSnapshot::default(),
             apple_music_progress: None,
             profiles: {
                 let mut p = profiles::ProfilesUi::default();
@@ -769,10 +769,10 @@ impl Shell {
                     self.lyrics_source = picked;
                 }
             }
-            Reply::LyricsScan { song_id, found, recovered } => {
+            Reply::LyricsScan { song_id, found, module_found, recovered } => {
                 self.lyrics_scanning = false;
                 let same_song = self.current.as_ref().is_some_and(|s| s.id == song_id);
-                self.lyrics_found = Some((song_id, found));
+                self.lyrics_found = Some((song_id, found, module_found));
                 // If Automatic previously came up empty (e.g. transient network hiccup), display what the scan just found.
                 if same_song && self.lyrics_source.is_none() && matches!(self.lyrics, LyricsState::Missing) {
                     if let Some(lyrics) = recovered {
@@ -833,7 +833,7 @@ impl Shell {
             }
             Reply::Offline(news) => match news {
                 crate::backend::OfflineNews::Snapshot(snap) => {
-                    use mochy_core::offline::OfflineStatus;
+                    use natki_core::offline::OfflineStatus;
                     self.offline_dir = snap.downloads_dir;
                     self.offline_ids = snap.entries.iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song.id.clone()).collect();
                     self.offline_broken = snap.entries.iter().filter(|e| e.status == OfflineStatus::Broken).map(|e| e.song.id.clone()).collect();
@@ -880,8 +880,30 @@ impl Shell {
             Reply::Update(news) => self.accept_update(news),
             Reply::Profiles(news) => self.accept_profiles(news),
             Reply::Modules(list) => {
+                let sig = |items: &[natki_core::modules::Module]| -> Vec<(String, std::collections::BTreeMap<String, String>)> {
+                    items
+                        .iter()
+                        .filter(|m| m.enabled && m.has_lyrics())
+                        .map(|m| (m.id.clone(), m.values.clone()))
+                        .collect()
+                };
+                let was_loaded = self.modules.loaded;
+                let prev_sig = sig(&self.modules.list);
+                let next_sig = sig(&list);
                 self.modules.adding = false;
+                self.modules.loaded = true;
                 self.modules.list = list;
+                if was_loaded && prev_sig != next_sig {
+                    self.lyrics_found = None;
+                    let picked_gone = matches!(&self.lyrics_source, Some(LyricsSource::Module(id)) if !next_sig.iter().any(|(mid, _)| mid == id));
+                    if self.lyrics_source.is_none() || picked_gone {
+                        if let Some(song) = self.current.clone() {
+                            self.lyrics = LyricsState::Finding;
+                            self.lyrics_source = None;
+                            self.backend.lyrics(song, crate::backend::LyricsPick::Auto);
+                        }
+                    }
+                }
             }
             Reply::McpStatus(status) => {
                 self.mcp_status = status;
@@ -1390,7 +1412,7 @@ impl Shell {
     pub fn snapshot_play_result(&mut self) -> bool {
         let found = match &self.search.results {
             Some(Ok(r)) => r.top.iter().chain(r.sections.iter().flat_map(|s| s.items.iter())).find_map(|i| match i {
-                mochy_core::youtube::models::YTItem::Song(s) => Some(s.clone()),
+                natki_core::youtube::models::YTItem::Song(s) => Some(s.clone()),
                 _ => None,
             }),
             _ => None,
@@ -1402,7 +1424,7 @@ impl Shell {
     pub fn snapshot_open_artist(&mut self) -> bool {
         let found = match &self.search.results {
             Some(Ok(r)) => r.top.iter().chain(r.sections.iter().flat_map(|s| s.items.iter())).find_map(|i| match i {
-                mochy_core::youtube::models::YTItem::Artist(a) => Some((a.id.clone(), a.title.clone())),
+                natki_core::youtube::models::YTItem::Artist(a) => Some((a.id.clone(), a.title.clone())),
                 _ => None,
             }),
             _ => None,
@@ -2044,7 +2066,7 @@ impl Shell {
     // a search made it to a result, so the words are worth keeping in the history
     fn remember_search(&mut self) {
         let q = self.search.query.trim().to_string();
-        if q.is_empty() || mochy_core::youtube::search::parse_youtube_url(&q).is_some() {
+        if q.is_empty() || natki_core::youtube::search::parse_youtube_url(&q).is_some() {
             return;
         }
         self.settings.recent_searches.retain(|s| !s.eq_ignore_ascii_case(&q));

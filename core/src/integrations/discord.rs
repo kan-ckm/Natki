@@ -49,7 +49,7 @@ impl Discord {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(AtomicU8::new(0));
         let shared = status.clone();
-        let _ = std::thread::Builder::new().name("mochy-discord".into()).spawn(move || run(rx, client_id, shared));
+        let _ = std::thread::Builder::new().name("natki-discord".into()).spawn(move || run(rx, client_id, shared));
         Self { tx, status }
     }
 
@@ -189,7 +189,7 @@ pub fn line(text: &str, max: usize) -> Option<String> {
 
 // fills the placeholders people can put in any line
 pub fn fill(template: &str, title: &str, artist: &str, album: &str) -> String {
-    template.replace("{name}", title).replace("{artist}", artist).replace("{album}", album).replace("{app}", "Mochy")
+    template.replace("{name}", title).replace("{artist}", artist).replace("{album}", album).replace("{app}", "Natki")
 }
 
 #[cfg(unix)]
@@ -289,6 +289,6 @@ mod tests {
         assert_eq!(line("  ", 128), None);
         assert_eq!(line("a", 128).unwrap().chars().count(), 2);
         assert_eq!(line(&"x".repeat(200), 128).unwrap().chars().count(), 128);
-        assert_eq!(fill("{artist} on {app}", "Song", "Someone", ""), "Someone on Mochy");
+        assert_eq!(fill("{artist} on {app}", "Song", "Someone", ""), "Someone on Natki");
     }
 }

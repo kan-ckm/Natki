@@ -6,8 +6,8 @@ use crate::gfx::Color;
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
-use mochy_core::local::LocalTrack;
-use mochy_core::youtube::models::{SongItem, YTItem};
+use natki_core::local::LocalTrack;
+use natki_core::youtube::models::{SongItem, YTItem};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -489,7 +489,7 @@ fn empty_state<'a>(ui: &mut Ui, scanning: bool) -> El<'a> {
                         bold(20.0, TEXT),
                     ))
                     .child(text(
-                        "Add a folder, pick audio files, or scan your whole computer. Mochy indexes and streams FLAC, MP3, M4A, ALAC, WAV, OGG, and Opus straight from where they live without copying.",
+                        "Add a folder, pick audio files, or scan your whole computer. Natki indexes and streams FLAC, MP3, M4A, ALAC, WAV, OGG, and Opus straight from where they live without copying.",
                         font(13.5, TEXT_SECONDARY).lines(4),
                     )),
             )

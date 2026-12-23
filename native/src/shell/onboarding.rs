@@ -145,7 +145,7 @@ impl Default for OnboardingUi {
 }
 
 impl OnboardingUi {
-    pub(crate) fn launch(&mut self, settings: &mochy_core::library::AppSettings) {
+    pub(crate) fn launch(&mut self, settings: &natki_core::library::AppSettings) {
         self.open = true;
         self.step = Step::Splash;
         self.phone_modal = PhoneModal::Closed;
@@ -163,7 +163,7 @@ impl OnboardingUi {
         self.avatar_path = profile_avatar_path(settings);
     }
 
-    pub(crate) fn launch_at(&mut self, step: Step, modal: PhoneModal, settings: &mochy_core::library::AppSettings) {
+    pub(crate) fn launch_at(&mut self, step: Step, modal: PhoneModal, settings: &natki_core::library::AppSettings) {
         self.launch(settings);
         self.step = step;
         self.phone_modal = modal;
@@ -234,7 +234,7 @@ impl OnboardingUi {
         }
     }
 
-    pub(crate) fn sync_profile_from_settings(&mut self, settings: &mochy_core::library::AppSettings) {
+    pub(crate) fn sync_profile_from_settings(&mut self, settings: &natki_core::library::AppSettings) {
         let name = profile_name(settings);
         if !name.is_empty() && (self.username.trim().is_empty() || self.phone_modal == PhoneModal::Syncing || !self.username_seeded) {
             self.username = name;
@@ -456,7 +456,7 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
 
     let load_frac = if shell.onboarding.pinned { 0.68 } else { Curve::Ios.at((age / SPLASH_SECS).clamp(0.0, 1.0)) };
     let dots_n = ((time * 2.4) as usize) % 4;
-    let sub_label = format!("loading mochy-desktop{}", ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
+    let sub_label = format!("loading natki-desktop{}", ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
 
     let left_x = (full.w * 0.11).clamp(64.0, 150.0);
     let left_block = col()
@@ -466,7 +466,7 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
                 .opacity(logo_a)
                 .offset(0.0, logo_y)
                 .margin(0.0, 0.0, 14.0, 0.0)
-                .child(icon("mochy", 72.0, Color::WHITE)),
+                .child(icon("natki", 72.0, Color::WHITE)),
         )
         .child(
             text("Hello, Stranger!", bold(42.0, TEXT).tracking(-0.03))
@@ -555,7 +555,7 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .h_full()
         .justify_center()
         .pad(40.0, left_x, 48.0, left_x)
-        .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("mochy", 76.0, Color::WHITE)))
+        .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("natki", 76.0, Color::WHITE)))
         .child(text("Looks like it's the first time you are here!", bold(38.0, TEXT).tracking(-0.03)).opacity(h1_a).offset(0.0, h1_y))
         .child(
             text("How would you like to get started?", font(21.0, Color::WHITE.with_alpha(0.76)))
@@ -665,7 +665,7 @@ fn phone_silhouette<'a>() -> El<'a> {
         .radius(16.0)
         .center()
         .bg(Color::hex(0xd8d8dc))
-        .child(icon("mochy", 22.0, Color::hex(0x1a1a1d)))
+        .child(icon("natki", 22.0, Color::hex(0x1a1a1d)))
 }
 
 fn modal_action_pill<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str) -> El<'a> {
@@ -715,8 +715,8 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
             shell
                 .link_state
                 .as_ref()
-                .and_then(|s| s.address.as_ref().map(|ip| format!("{}  ·  {}:{}", s.name, ip, mochy_core::link::PAIR_PORT)))
-                .or_else(|| mochy_core::link::local_address().map(|ip| format!("This PC  ·  {ip}:{}", mochy_core::link::PAIR_PORT)))
+                .and_then(|s| s.address.as_ref().map(|ip| format!("{}  ·  {}:{}", s.name, ip, natki_core::link::PAIR_PORT)))
+                .or_else(|| natki_core::link::local_address().map(|ip| format!("This PC  ·  {ip}:{}", natki_core::link::PAIR_PORT)))
         });
 
     if let Some(dev) = &existing_dev {
@@ -730,7 +730,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
         shell.onboarding.manual_open = !shell.onboarding.manual_open;
         if shell.onboarding.manual_open && shell.onboarding.manual_addr.trim().is_empty() {
             if let Some(gw) = state.as_ref().and_then(|s| s.gateway.as_ref()) {
-                shell.onboarding.manual_addr = format!("{gw}:{}", mochy_core::link::PAIR_PORT);
+                shell.onboarding.manual_addr = format!("{gw}:{}", natki_core::link::PAIR_PORT);
             }
         }
     }
@@ -1014,12 +1014,12 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
     let (h_a, h_y) = stagger(age, 0.04, 0.55, 18.0, anim);
     let left_x = (full.w * 0.065).clamp(48.0, 92.0);
 
-    let crumb = breadcrumb(ui, &[("mochy onboarding", Some(id("ob-crumb-root"))), ("Importer", None)]);
+    let crumb = breadcrumb(ui, &[("natki onboarding", Some(id("ob-crumb-root"))), ("Importer", None)]);
 
     let top_cards = [
         (id_at("ob-imp-svc", 0), "music", "Spotify", "Import playlists", 0.12),
         (id_at("ob-imp-svc", 1), "album", "Apple Music", "Import library", 0.18),
-        (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Mochy", 0.24),
+        (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Natki", 0.24),
         (id("ob-imp-local"), "download", "Local music", "Add a folder", 0.30),
     ];
     let row1 = row()
@@ -1032,7 +1032,7 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         .child(importer_card(ui, top_cards[3], age, anim));
     let row3 = row()
         .gap(20.0)
-        .child(importer_card(ui, (id("ob-imp-backup"), "library", "Mochy Backup", "Import .json file", 0.38), age, anim))
+        .child(importer_card(ui, (id("ob-imp-backup"), "library", "Natki Backup", "Import .json file", 0.38), age, anim))
         .child(importer_card(ui, (id("ob-imp-phone"), "phone", "Android Phone", "Sync over Wi-Fi", 0.44), age, anim));
 
     let skip_id = id("ob-imp-skip");
@@ -1150,7 +1150,7 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
     let crumb = breadcrumb(
         ui,
         &[
-            ("mochy onboarding", Some(id("ob-crumb-root"))),
+            ("natki onboarding", Some(id("ob-crumb-root"))),
             ("Importer", Some(id("ob-crumb-imp"))),
             ("Profile Creator", None),
         ],
@@ -1328,8 +1328,8 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
     let top_bar = row()
         .gap(12.0)
         .align_center()
-        .child(icon("mochy", 22.0, Color::WHITE.with_alpha(0.55)))
-        .child(text("welcome to mochy", font(13.0, Color::WHITE.with_alpha(0.55))));
+        .child(icon("natki", 22.0, Color::WHITE.with_alpha(0.55)))
+        .child(text("welcome to natki", font(13.0, Color::WHITE.with_alpha(0.55))));
 
     let left_col = col()
         .w(panel_base_x)
@@ -1354,7 +1354,7 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
 }
 
 fn breadcrumb<'a>(ui: &mut Ui, items: &[(&'static str, Option<crate::ui::Id>)]) -> El<'a> {
-    let mut r = row().gap(10.0).align_center().child(icon("mochy", 22.0, Color::WHITE.with_alpha(0.55)));
+    let mut r = row().gap(10.0).align_center().child(icon("natki", 22.0, Color::WHITE.with_alpha(0.55)));
     for (idx, (label, click_id)) in items.iter().enumerate() {
         if idx > 0 {
             r = r.child(text(">", font(13.0, Color::WHITE.with_alpha(0.36))));

@@ -9,10 +9,10 @@ use crate::gfx::{Color, Fill, Rect};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, paint, row, sub, text, text_raw, Curve, El, Painter, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
-use mochy_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
-use mochy_core::local::LocalTrack;
-use mochy_core::youtube::models::{AlbumItem, MoodSection, PlaylistItem, SearchSuggestions, SongItem, YTItem};
-use mochy_core::youtube::search::{fold_phrase, parse_youtube_url, search_words};
+use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
+use natki_core::local::LocalTrack;
+use natki_core::youtube::models::{AlbumItem, MoodSection, PlaylistItem, SearchSuggestions, SongItem, YTItem};
+use natki_core::youtube::search::{fold_phrase, parse_youtube_url, search_words};
 use std::collections::{HashMap, HashSet};
 
 pub const FIELD: &str = "search-field";
@@ -1440,7 +1440,7 @@ fn saved_collection_to_item(saved: &SavedCollection) -> YTItem {
             artists: saved
                 .subtitle
                 .as_deref()
-                .map(|s| vec![mochy_core::youtube::models::ArtistRef { name: s.to_string(), id: None }])
+                .map(|s| vec![natki_core::youtube::models::ArtistRef { name: s.to_string(), id: None }])
                 .unwrap_or_default(),
             year: None,
             thumbnail: saved.cover.clone().unwrap_or_default(),
@@ -1468,8 +1468,8 @@ fn playlist_summary_to_item(pl: &PlaylistSummary) -> YTItem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mochy_core::library::MonthRecap;
-    use mochy_core::youtube::models::{AlbumRef, ArtistRef};
+    use natki_core::library::MonthRecap;
+    use natki_core::youtube::models::{AlbumRef, ArtistRef};
 
     fn sample_song(id: &str, title: &str, artist: &str, explicit: bool) -> SongItem {
         SongItem {

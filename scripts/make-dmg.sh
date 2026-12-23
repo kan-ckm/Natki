@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# turns a packaged Mochy.app zip into a dmg with the install banner behind it, Mochy on the left of the arrow and Applications on the right
+# turns a packaged Natki.app zip into a dmg with the install banner behind it, Natki on the left of the arrow and Applications on the right
 
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
-  echo "Usage: $0 <Mochy-...-macos-xxx.zip> <out.dmg>" >&2
+  echo "Usage: $0 <Natki-...-macos-xxx.zip> <out.dmg>" >&2
   exit 1
 fi
 
@@ -12,7 +12,7 @@ ZIP="$1"
 DMG="$2"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ART="$REPO_ROOT/native/assets/dmg"
-VOLUME="Mochy"
+VOLUME="Natki"
 
 # the banner is 660x400; the icons sit on its blue half, either side of the drawn arrow
 WIDTH=660
@@ -54,7 +54,7 @@ tell application "Finder"
   set icon size of viewOptions to $ICON_SIZE
   set text size of viewOptions to 13
   set background picture of viewOptions to (POSIX file "$MOUNT/.background/background.tiff" as alias)
-  set position of item "Mochy.app" of dmgFolder to {$APP_X, $APP_Y}
+  set position of item "Natki.app" of dmgFolder to {$APP_X, $APP_Y}
   set position of item "Applications" of dmgFolder to {$APPS_X, $APPS_Y}
   update dmgFolder without registering applications
   delay 1

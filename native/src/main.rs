@@ -6,18 +6,18 @@
 fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == mochy_native::spotify_webview::LOGIN_FLAG {
+        if arg == natki_native::spotify_webview::LOGIN_FLAG {
             if let Some(out_path) = args.next() {
-                mochy_native::spotify_webview::run_cli(&out_path);
+                natki_native::spotify_webview::run_cli(&out_path);
                 return;
             }
         }
-        if arg == mochy_native::apple_music_webview::LOGIN_FLAG {
+        if arg == natki_native::apple_music_webview::LOGIN_FLAG {
             if let Some(out_path) = args.next() {
-                mochy_native::apple_music_webview::run_cli(&out_path);
+                natki_native::apple_music_webview::run_cli(&out_path);
                 return;
             }
         }
     }
-    mochy_native::run();
+    natki_native::run();
 }
