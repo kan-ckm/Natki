@@ -769,9 +769,16 @@ impl Shell {
                     self.lyrics_source = picked;
                 }
             }
-            Reply::LyricsScan { song_id, found } => {
+            Reply::LyricsScan { song_id, found, recovered } => {
                 self.lyrics_scanning = false;
+                let same_song = self.current.as_ref().is_some_and(|s| s.id == song_id);
                 self.lyrics_found = Some((song_id, found));
+                // If Automatic previously came up empty (e.g. transient network hiccup), display what the scan just found.
+                if same_song && self.lyrics_source.is_none() && matches!(self.lyrics, LyricsState::Missing) {
+                    if let Some(lyrics) = recovered {
+                        self.lyrics = LyricsState::Found(lyrics);
+                    }
+                }
             }
             Reply::Stream { song_id, result } => self.accept_stream(song_id, result),
             Reply::Next { song_id, result } => self.accept_next(song_id, result),

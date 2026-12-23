@@ -127,7 +127,7 @@ pub enum Reply {
     // the lyrics found, and every source that answered, for the source picker
     Lyrics { song_id: String, lyrics: Option<Lyrics>, picked: Option<LyricsProvider> },
     // which sources have lyrics for a song and how well timed they are (3 word, 2 line, 1 plain)
-    LyricsScan { song_id: String, found: Vec<(LyricsProvider, i32)> },
+    LyricsScan { song_id: String, found: Vec<(LyricsProvider, i32)>, recovered: Option<Lyrics> },
     Canvas { song_id: String, clip: Option<PathBuf> },
     CollectionCanvas { key: String, clip: Option<PathBuf> },
     Stream { song_id: String, result: Result<Playable, String> },
@@ -315,6 +315,8 @@ enum Request {
     Image { key: String, url: String, width: u32, height: u32, blur: f32, fit: bool },
     Lyrics(SongItem, LyricsPick),
     LyricsScan(SongItem),
+    ImportLyrics(SongItem),
+    RemoveImportedLyrics(SongItem),
     SetLyricsOffset { song_id: String, offset_ms: i32 },
     Canvas { song: SongItem, high_quality: bool },
     CollectionCanvas { key: String, title: String, artist: String, is_album: bool, first_song: Option<SongItem>, high_quality: bool },
@@ -790,18 +792,20 @@ impl Backend {
                                             if matches!(pick, LyricsPick::Auto) {
                                                 lyrics.forget(&song_id).await;
                                             }
-                                            // a sidecar .lrc beside a local audio file wins before hitting network providers
-                                            let mut from_local = None;
-                                            if song.source.as_deref() == Some("local") {
+                                            // imported lyrics win first, then sidecar .lrc beside a local file, then modules, then built-in sources
+                                            let mut from_module = offline::load_lyrics(&library.data_dir(), &song_id).and_then(|lrc| {
+                                                let mut parsed = mochy_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module)?;
+                                                parsed.provider_name = "Imported .lrc".into();
+                                                Some(parsed)
+                                            });
+                                            if from_module.is_none() && song.source.as_deref() == Some("local") {
                                                 if let Some(lrc) = local.sidecar_lyrics(&song_id).await {
                                                     if let Some(mut parsed) = mochy_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module) {
                                                         parsed.provider_name = "Local .lrc".into();
-                                                        from_local = Some(parsed);
+                                                        from_module = Some(parsed);
                                                     }
                                                 }
                                             }
-                                            // lyrics modules come before the built-in sources while they're on
-                                            let mut from_module = from_local;
                                             if from_module.is_none() {
                                                 for module in mods.read().await.iter().filter(|m| m.enabled && m.has_lyrics()) {
                                                     if let Some(found) = modules::lyrics(&innertube.http, module, &track_of(&song)).await {
@@ -827,11 +831,95 @@ impl Backend {
                                     }
                                     Some(Reply::Lyrics { song_id, lyrics: best, picked })
                                 }
+                                Request::ImportLyrics(song) => {
+                                    let picked = crate::system::pick_file("Import lyrics", "Lyrics files", &["lrc", "txt"]).await;
+                                    if let Some(path) = picked {
+                                        let song_id = song.id.clone();
+                                        let title = song.title.clone();
+                                        let data_dir = library.data_dir();
+                                        let res = tokio::task::spawn_blocking(move || {
+                                            let len = std::fs::metadata(&path).map_err(|_| "Couldn't read that lyrics file.".to_string())?.len();
+                                            if len > offline::MAX_LYRICS_BYTES as u64 {
+                                                return Err("That lyrics file is too large.".to_string());
+                                            }
+                                            let raw = std::fs::read_to_string(&path).map_err(|_| "Couldn't read that lyrics file.".to_string())?;
+                                            let mut parsed = mochy_core::lyrics::parser::LyricsParser::parse(&raw, LyricsProvider::Module)
+                                                .filter(|l| !l.lines.is_empty())
+                                                .ok_or_else(|| "That lyrics file is empty.".to_string())?;
+                                            offline::save_lyrics(&data_dir, &song_id, &raw)?;
+                                            parsed.provider_name = "Imported .lrc".into();
+                                            Ok(parsed)
+                                        })
+                                        .await
+                                        .unwrap_or_else(|_| Err("Couldn't read that lyrics file.".to_string()));
+                                        match res {
+                                            Ok(mut found) => {
+                                                lyrics.forget(&song.id).await;
+                                                let hangul = crate::shell::romanize::HANGUL.load(std::sync::atomic::Ordering::Relaxed);
+                                                crate::shell::romanize::populate_romanisation(&mut found, hangul, crate::i18n::korean()).await;
+                                                let _ = outgoing.send(Reply::Toast(format!("Imported lyrics for {title}.")));
+                                                Some(Reply::Lyrics { song_id: song.id, lyrics: Some(found), picked: None })
+                                            }
+                                            Err(message) => Some(Reply::Toast(message)),
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Request::RemoveImportedLyrics(song) => {
+                                    let song_id = song.id.clone();
+                                    let removed = offline::remove_lyrics(&library.data_dir(), &song_id);
+                                    if removed {
+                                        let _ = outgoing.send(Reply::Toast("Removed imported lyrics.".into()));
+                                    }
+                                    lyrics.forget(&song_id).await;
+                                    let mut from_local = None;
+                                    if song.source.as_deref() == Some("local") {
+                                        if let Some(lrc) = local.sidecar_lyrics(&song_id).await {
+                                            if let Some(mut parsed) = mochy_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module) {
+                                                parsed.provider_name = "Local .lrc".into();
+                                                from_local = Some(parsed);
+                                            }
+                                        }
+                                    }
+                                    if from_local.is_none() {
+                                        for module in mods.read().await.iter().filter(|m| m.enabled && m.has_lyrics()) {
+                                            if let Some(found) = modules::lyrics(&innertube.http, module, &track_of(&song)).await {
+                                                from_local = Some(found);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    let mut best = match from_local {
+                                        Some(found) => Some(found),
+                                        None => {
+                                            let settings = library.get_settings().await;
+                                            let providers = settings.ordered_enabled_providers();
+                                            let order_first = settings.prefs.pointer("/nowPlaying/lyricsOrderOverride").and_then(Value::as_bool).unwrap_or(false);
+                                            let query = LyricsQuery::from_song(&song, None, None);
+                                            lyrics.lyrics(query, &providers, order_first).await.best
+                                        }
+                                    };
+                                    if let Some(ref mut found) = best {
+                                        let hangul = crate::shell::romanize::HANGUL.load(std::sync::atomic::Ordering::Relaxed);
+                                        crate::shell::romanize::populate_romanisation(found, hangul, crate::i18n::korean()).await;
+                                    }
+                                    Some(Reply::Lyrics { song_id, lyrics: best, picked: None })
+                                }
                                 Request::LyricsScan(song) => {
                                     let song_id = song.id.clone();
-                                    let providers = library.get_settings().await.ordered_enabled_providers();
-                                    let all = lyrics.all_candidates(LyricsQuery::from_song(&song, None, None), &providers).await;
-                                    Some(Reply::LyricsScan { song_id, found: all.iter().map(|c| (c.provider, c.lyrics.sync_raw)).collect() })
+                                    let settings = library.get_settings().await;
+                                    let providers = settings.ordered_enabled_providers();
+                                    let order_first = settings.prefs.pointer("/nowPlaying/lyricsOrderOverride").and_then(Value::as_bool).unwrap_or(false);
+                                    let query = LyricsQuery::from_song(&song, None, None);
+                                    let all = lyrics.all_candidates(query.clone(), &providers).await;
+                                    let found = all.iter().map(|c| (c.provider, c.lyrics.sync_raw)).collect();
+                                    let mut recovered = LyricsService::pick_best(&all, &query, providers.len(), order_first).map(|c| c.lyrics);
+                                    if let Some(ref mut l) = recovered {
+                                        let hangul = crate::shell::romanize::HANGUL.load(std::sync::atomic::Ordering::Relaxed);
+                                        crate::shell::romanize::populate_romanisation(l, hangul, crate::i18n::korean()).await;
+                                    }
+                                    Some(Reply::LyricsScan { song_id, found, recovered })
                                 }
                                 Request::SetLyricsOffset { song_id, offset_ms } => {
                                     library.set_lyrics_offset(&song_id, offset_ms).await;
@@ -2414,6 +2502,14 @@ impl Backend {
     // asks every enabled source, for the source picker's list
     pub fn lyrics_scan(&self, song: SongItem) {
         let _ = self.requests.send(Request::LyricsScan(song));
+    }
+
+    pub fn import_lyrics(&self, song: SongItem) {
+        let _ = self.requests.send(Request::ImportLyrics(song));
+    }
+
+    pub fn remove_imported_lyrics(&self, song: SongItem) {
+        let _ = self.requests.send(Request::RemoveImportedLyrics(song));
     }
 
     pub fn set_lyrics_offset(&self, song_id: String, offset_ms: i32) {

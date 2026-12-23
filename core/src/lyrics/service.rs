@@ -171,7 +171,9 @@ impl LyricsService {
 
         let mut found = Vec::new();
         let mut pending = providers.len();
-        let deadline = tokio::time::sleep(Duration::from_secs(if settle_early { 9 } else { 14 }));
+        // Keep the full 14s ceiling so slow providers (e.g. KuGou) don't vanish from Automatic while appearing in LyricsScan;
+        // once any candidate replies, settle_timer still finishes quickly.
+        let deadline = tokio::time::sleep(Duration::from_secs(14));
         tokio::pin!(deadline);
 
         let mut settle_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
@@ -325,13 +327,17 @@ impl LyricsService {
             query.album.as_deref().unwrap_or("")
         );
         let metadata = Script::dominant(&meta_joined);
+        // Prefer any native script present in the title itself so a long Latin channel name or
+        // "(Official Music Video)" / "(Lyrics + Vietsub)" doesn't drown out Japanese/Korean/Chinese/etc.
         let mut reference: Option<Script> = if metadata.is_native() {
             Some(metadata)
         } else {
-            candidates
-                .iter()
-                .find(|c| c.provider.is_language_reference() && c.script.is_native())
-                .map(|c| c.script)
+            Self::native_script_in(&query.title).or_else(|| {
+                candidates
+                    .iter()
+                    .find(|c| c.provider.is_language_reference() && c.script.is_native())
+                    .map(|c| c.script)
+            })
         };
         if reference == Some(Script::Han) && candidates.iter().any(|c| c.script == Script::Kana) {
             reference = Some(Script::Kana);
@@ -366,9 +372,13 @@ impl LyricsService {
             }));
         }
         if pool.is_empty() {
+            // A long Latin uploader/subtitle (e.g. "Kimberley Chen 陳芳語 - 愛你 (Official MV)") can tip
+            // Script::dominant toward Latin; still accept Han lyrics when metadata actually contains Han (without Kana).
+            let meta_has_han = meta_joined.chars().any(|c| Script::of_char(c) == Some(Script::Han))
+                && !meta_joined.chars().any(|c| Script::of_char(c) == Some(Script::Kana));
             pool = candidates
                 .iter()
-                .filter(|c| c.provider.is_chinese() && (chinese_song || c.script != Script::Han))
+                .filter(|c| c.provider.is_chinese() && (chinese_song || meta_has_han || c.script != Script::Han))
                 .collect();
         }
         if pool.is_empty() {
@@ -538,6 +548,17 @@ impl LyricsService {
         if words.len() < 8 {
             return None;
         }
+        // Vietnamese-exclusive letters (đ, ă, ơ, ư and the Latin Extended Additional block U+1EA0..=U+1EF9)
+        // reliably separate Vietnamese lyrics from English translations without relying on stop-word overlap.
+        let vi_chars = sample
+            .chars()
+            .filter(|&c| {
+                matches!(c, 'ă' | 'đ' | 'ơ' | 'ư') || ('\u{1EA0}'..='\u{1EF9}').contains(&c)
+            })
+            .count();
+        if vi_chars >= 3 {
+            return Some("vi");
+        }
         const TABLES: &[(&str, &[&str])] = &[
             ("en", &["the", "and", "you", "that", "with", "for", "this", "have", "your", "when", "know", "just", "don't", "can't", "will", "from"]),
             ("id", &["yang", "dan", "aku", "kamu", "kau", "tidak", "tak", "ini", "itu", "untuk", "dengan", "kita", "dari", "bisa", "lagi", "cinta", "hati", "pernah"]),
@@ -580,6 +601,19 @@ impl LyricsService {
         }
     }
 
+    fn native_script_in(text: &str) -> Option<Script> {
+        let mut counts: HashMap<Script, usize> = HashMap::new();
+        for c in text.chars() {
+            if let Some(s) = Script::of_char(c).filter(|s| s.is_native()) {
+                *counts.entry(s).or_insert(0) += 1;
+            }
+        }
+        if counts.contains_key(&Script::Kana) {
+            return Some(Script::Kana);
+        }
+        counts.into_iter().max_by_key(|(_, cnt)| *cnt).map(|(s, _)| s)
+    }
+
     fn majority(scripts: &[Script], min_votes: usize) -> Option<Script> {
         let mut counts: HashMap<Script, usize> = HashMap::new();
         for &s in scripts {
@@ -596,5 +630,99 @@ impl LyricsService {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(provider: LyricsProvider, text: &str, script: Script) -> LyricsCandidate {
+        let mut lyrics = LyricsParser::parse(&format!("[00:01.00]{text}\n[00:05.00]{text}"), provider).unwrap();
+        lyrics.sync = LyricsSync::Line;
+        lyrics.is_synced = true;
+        LyricsCandidate {
+            id: provider.as_str().to_string(),
+            provider,
+            provider_name: provider.display_name().to_string(),
+            lyrics,
+            order: 0,
+            script,
+        }
+    }
+
+    #[test]
+    fn pick_best_keeps_chinese_provider_for_mixed_latin_han_title() {
+        let q = LyricsQuery {
+            video_id: "test1".into(),
+            title: "Kimberley Chen 陳芳語 - 愛你 (Official Music Video)".into(),
+            artist: "chcchannel".into(),
+            first_artist: "chcchannel".into(),
+            album: None,
+            duration: 209,
+            lyrics_browse_id: None,
+        };
+        let cands = vec![candidate(LyricsProvider::Kugou, "就這樣愛你愛你愛你", Script::Han)];
+        let best = LyricsService::pick_best(&cands, &q, 13, false);
+        assert_eq!(best.map(|b| b.provider), Some(LyricsProvider::Kugou));
+    }
+
+    #[test]
+    fn pick_best_still_rejects_han_from_chinese_provider_for_latin_only_song() {
+        let q = LyricsQuery {
+            video_id: "test2".into(),
+            title: "Shape of You".into(),
+            artist: "Ed Sheeran".into(),
+            first_artist: "Ed Sheeran".into(),
+            album: None,
+            duration: 233,
+            lyrics_browse_id: None,
+        };
+        let cands = vec![candidate(LyricsProvider::Kugou, "就這樣愛你愛你愛你", Script::Han)];
+        assert!(LyricsService::pick_best(&cands, &q, 13, false).is_none());
+    }
+
+    #[test]
+    fn pick_best_prefers_native_korean_over_english_translation_when_latin_dominates_title() {
+        let q = LyricsQuery {
+            video_id: "test3".into(),
+            title: "BTS - 봄날 (Official Music Video Lyrics + Vietsub)".into(),
+            artist: "HYBE LABELS".into(),
+            first_artist: "HYBE LABELS".into(),
+            album: None,
+            duration: 274,
+            lyrics_browse_id: None,
+        };
+        let cands = vec![
+            candidate(
+                LyricsProvider::LrcLib,
+                "I miss you saying this makes me miss you more",
+                Script::Latin,
+            ),
+            candidate(LyricsProvider::YouLyPlus, "보고 싶다 이렇게 말하니까 더 보고 싶다", Script::Hangul),
+        ];
+        let best = LyricsService::pick_best(&cands, &q, 13, false);
+        assert_eq!(best.map(|b| b.script), Some(Script::Hangul));
+    }
+
+    #[test]
+    fn pick_best_prefers_kana_for_mixed_japanese_title_with_latin_noise() {
+        let q = LyricsQuery {
+            video_id: "test4".into(),
+            title: "Yonezu Kenshi - レモン (Official Music Video)".into(),
+            artist: "Kenshi Yonezu".into(),
+            first_artist: "Kenshi Yonezu".into(),
+            album: None,
+            duration: 256,
+            lyrics_browse_id: None,
+        };
+        assert_eq!(LyricsService::native_script_in(&q.title), Some(Script::Kana));
+    }
+
+    #[test]
+    fn latin_language_detects_vietnamese() {
+        let raw = "[00:01.00]Đêm xuống chậm, ánh đèn khẽ trôi qua\n[00:05.00]Tiếng bass trầm vọng giữa căn phòng tối\n[00:09.00]Chẳng cần vội, cứ để nhịp điệu dẫn lối";
+        let lyrics = LyricsParser::parse(raw, LyricsProvider::LrcLib).unwrap();
+        assert_eq!(LyricsService::latin_language(&lyrics), Some("vi"));
     }
 }

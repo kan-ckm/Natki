@@ -73,6 +73,18 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         shell.backend.lyrics(song, LyricsPick::Auto);
         return;
     }
+    if ui.clicked(id("lm-import")) {
+        shell.lyrics_menu = None;
+        shell.backend.import_lyrics(song);
+        return;
+    }
+    if ui.clicked(id("lm-remove-import")) {
+        shell.lyrics_menu = None;
+        shell.lyrics = LyricsState::Finding;
+        shell.lyrics_source = None;
+        shell.backend.remove_imported_lyrics(song);
+        return;
+    }
     if ui.clicked(id("lm-order")) {
         shell.lyrics_menu = None;
         shell.open_settings(Some("advanced"), None);
@@ -116,8 +128,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let song_offset = shell.song_lyrics_offset_ms();
     let total_offset = shell.lyrics_offset_ms();
 
-    let list_h = (order.len() as f32 * ROW_H).min((h * 0.44).max(150.0));
-    let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 8.0 + ROW_H;
+    let imported = matches!(&shell.lyrics, LyricsState::Found(l) if l.provider_name == "Imported .lrc");
+    let extra_rows = 2.0 + if imported { 1.0 } else { 0.0 };
+    let list_h = (order.len() as f32 * ROW_H).min((h * 0.40).max(140.0));
+    let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 8.0 + extra_rows * ROW_H;
     let (rect, rise) = place(ui, shell.lyrics_menu_shown, None, w, h, WIDTH, ph);
 
     let header = row()
@@ -233,19 +247,50 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         );
     }
 
+    let import_me = id("lm-import");
+    let import_lit = hover(ui, import_me);
+    let remove_me = id("lm-remove-import");
+    let remove_lit = hover(ui, remove_me);
     let order_me = id("lm-order");
     let order_lit = hover(ui, order_me);
-    let footer = row()
-        .id(order_me)
-        .h(ROW_H)
-        .px(14.0)
-        .gap(12.0)
+    let footer = col()
         .radius(16.0)
-        .align_center()
-        .bg(TILE.lerp(TILE_LIT, order_lit))
-        .child(icon("list", 15.0, Color::WHITE.with_alpha(0.85)))
-        .child(text("Source order", font(13.5, TEXT)).grow(1.0))
-        .child(icon("chevron", 13.0, TEXT_SECONDARY));
+        .bg(TILE)
+        .clip()
+        .child(
+            row()
+                .id(import_me)
+                .h(ROW_H)
+                .px(14.0)
+                .gap(12.0)
+                .align_center()
+                .bg(TILE_LIT.with_alpha(import_lit))
+                .child(icon("plus", 15.0, Color::WHITE.with_alpha(0.85)))
+                .child(text("Import .lrc", font(13.5, TEXT)).grow(1.0)),
+        )
+        .child_if(imported, || {
+            row()
+                .id(remove_me)
+                .h(ROW_H)
+                .px(14.0)
+                .gap(12.0)
+                .align_center()
+                .bg(TILE_LIT.with_alpha(remove_lit))
+                .child(icon("close", 14.0, Color::WHITE.with_alpha(0.75)))
+                .child(text("Remove imported .lrc", font(13.5, TEXT_SECONDARY)).grow(1.0))
+        })
+        .child(
+            row()
+                .id(order_me)
+                .h(ROW_H)
+                .px(14.0)
+                .gap(12.0)
+                .align_center()
+                .bg(TILE_LIT.with_alpha(order_lit))
+                .child(icon("list", 15.0, Color::WHITE.with_alpha(0.85)))
+                .child(text("Source order", font(13.5, TEXT)).grow(1.0))
+                .child(icon("chevron", 13.0, TEXT_SECONDARY)),
+        );
 
     let panel = panel(id("lm-panel"), open, rise, WIDTH, ph, 12.0, blur_enabled(&shell.settings))
         .child(header)

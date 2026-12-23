@@ -21,6 +21,7 @@ const INDEX_FILE: &str = "OfflineIndex.json";
 const FINGERPRINT_SLICE: usize = 64 * 1024;
 const MAX_WALK_DEPTH: usize = 12;
 const MAX_NAME_LEN: usize = 80;
+pub const MAX_LYRICS_BYTES: usize = 1024 * 1024;
 const MOCHY_ID_PREFIX: &str = "mochy:id=";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +153,56 @@ pub fn safe_id(video_id: &str) -> String {
     } else {
         out
     }
+}
+
+pub fn lyrics_path(data_dir: &Path, song_id: &str) -> PathBuf {
+    data_dir
+        .join("offline")
+        .join("lyrics")
+        .join(format!("{}.lrc", safe_id(song_id)))
+}
+
+// saves user-imported lyrics atomically under <data_dir>/offline/lyrics/<safe_id>.lrc
+pub fn save_lyrics(data_dir: &Path, song_id: &str, raw: &str) -> Result<PathBuf, String> {
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    if text.trim().is_empty() {
+        return Err("That lyrics file is empty.".into());
+    }
+    if text.len() > MAX_LYRICS_BYTES {
+        return Err("That lyrics file is too large.".into());
+    }
+    let path = lyrics_path(data_dir, song_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| "Couldn't save those lyrics.".to_string())?;
+    }
+    let tmp = path.with_extension("lrc.tmp");
+    let res = File::create(&tmp)
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|_| fs::rename(&tmp, &path));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err("Couldn't save those lyrics.".into());
+    }
+    Ok(path)
+}
+
+pub fn load_lyrics(data_dir: &Path, song_id: &str) -> Option<String> {
+    let path = lyrics_path(data_dir, song_id);
+    let len = fs::metadata(&path).ok()?.len();
+    if len == 0 || len > MAX_LYRICS_BYTES as u64 {
+        return None;
+    }
+    let text = fs::read_to_string(&path).ok()?;
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    (!clean.trim().is_empty()).then(|| clean.to_string())
+}
+
+pub fn remove_lyrics(data_dir: &Path, song_id: &str) -> bool {
+    let path = lyrics_path(data_dir, song_id);
+    fs::remove_file(&path).is_ok()
 }
 
 pub fn sanitize_component(raw: &str) -> String {
@@ -1113,6 +1164,27 @@ mod tests {
         assert!(!store.has_cover_url("https://lh3.googleusercontent.com/other=w320-h320"));
         assert_eq!(store.cover_bytes_for_url(resized).as_deref(), Some(&b"fake-jpeg-bytes"[..]));
         assert_eq!(store.cover_bytes_for_url(yt).as_deref(), Some(&b"fake-jpeg-bytes"[..]));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saves_loads_and_removes_imported_lyrics() {
+        let root = std::env::temp_dir().join(format!(
+            "mochy-offline-lyrics-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let raw = "\u{feff}[00:01.00]Hello\n[00:04.00]World\n";
+        let path = save_lyrics(&root, "gz_s6Wmuzl0", raw).unwrap();
+        assert!(path.is_file());
+        assert_eq!(
+            load_lyrics(&root, "gz_s6Wmuzl0").as_deref(),
+            Some("[00:01.00]Hello\n[00:04.00]World\n")
+        );
+        assert!(save_lyrics(&root, "empty", "   \n").is_err());
+        assert!(save_lyrics(&root, "huge", &"a".repeat(MAX_LYRICS_BYTES + 1)).is_err());
+        assert!(remove_lyrics(&root, "gz_s6Wmuzl0"));
+        assert!(!remove_lyrics(&root, "gz_s6Wmuzl0"));
+        assert_eq!(load_lyrics(&root, "gz_s6Wmuzl0"), None);
         let _ = fs::remove_dir_all(&root);
     }
 }
