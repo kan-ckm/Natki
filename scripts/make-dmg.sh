@@ -28,11 +28,18 @@ MOUNT="$WORK/mount"
 trap 'hdiutil detach "$MOUNT" -quiet -force >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 
 STAGE="$WORK/stage"
-mkdir -p "$STAGE/.background"
+mkdir -p "$STAGE"
 ditto -x -k "$ZIP" "$STAGE"
 ln -s /Applications "$STAGE/Applications"
-# one tiff holding both sizes, so retina screens get the sharp one
-tiffutil -cathidpicheck "$ART/background.png" "$ART/background@2x.png" -out "$STAGE/.background/background.tiff" >/dev/null 2>&1
+HAS_BANNER=0
+BG_LINE=""
+if [ -f "$ART/background.png" ] && [ -f "$ART/background@2x.png" ]; then
+  # one tiff holding both sizes, so retina screens get the sharp one
+  mkdir -p "$STAGE/.background"
+  tiffutil -cathidpicheck "$ART/background.png" "$ART/background@2x.png" -out "$STAGE/.background/background.tiff" >/dev/null 2>&1
+  HAS_BANNER=1
+  BG_LINE="set background picture of viewOptions to (POSIX file \"$MOUNT/.background/background.tiff\" as alias)"
+fi
 
 # a writable image first, so finder can save the window layout into it
 hdiutil create -volname "$VOLUME" -srcfolder "$STAGE" -fs HFS+ -format UDRW -ov "$WORK/rw.dmg" >/dev/null
@@ -53,7 +60,7 @@ tell application "Finder"
   set arrangement of viewOptions to not arranged
   set icon size of viewOptions to $ICON_SIZE
   set text size of viewOptions to 13
-  set background picture of viewOptions to (POSIX file "$MOUNT/.background/background.tiff" as alias)
+  $BG_LINE
   set position of item "Natki.app" of dmgFolder to {$APP_X, $APP_Y}
   set position of item "Applications" of dmgFolder to {$APPS_X, $APPS_Y}
   update dmgFolder without registering applications

@@ -1,6 +1,5 @@
-// the first run onboarding, a splash with the onboarding girl, the phone sync modal, the importer, the profile creator and the welcome swipe
+// the first run onboarding, a splash, the phone sync modal, the importer, the profile creator and the welcome swipe
 
-use super::onboarding_girl::{GirlMotion, GirlTextures};
 use super::profiles::{id_card, load_avatar_file, IdCardProps};
 use super::settings_prefs::{
     animations_enabled, ensure_profile_card_meta, profile_avatar_path, profile_card_number, profile_joined_label, profile_name, set_pref,
@@ -75,8 +74,6 @@ pub(crate) struct OnboardingUi {
     pub pinned: bool,
     step_at: Option<f32>,
     modal_at: Option<f32>,
-    girl: Option<GirlTextures>,
-    girl_motion: GirlMotion,
     // crisp vector textures for the welcome swipe panel's outlined chevrons and display type
     swipe_art: Option<(ImageId, ImageId)>,
     // profile creator state + async avatar file picker
@@ -116,8 +113,6 @@ impl Default for OnboardingUi {
             pinned: false,
             step_at: None,
             modal_at: None,
-            girl: None,
-            girl_motion: GirlMotion::default(),
             swipe_art: None,
             username: String::new(),
             username_seeded: false,
@@ -186,12 +181,9 @@ impl OnboardingUi {
         }
     }
 
-    // uploads the mascot, welcome art and avatar textures lazily while open, and frees them as soon as onboarding closes
+    // uploads welcome art and avatar textures lazily while open, and frees them as soon as onboarding closes
     pub(crate) fn sync_resources(&mut self, gpu: &Gpu, renderer: &mut Renderer) {
         if !self.open {
-            if let Some(girl) = self.girl.take() {
-                girl.dispose(renderer);
-            }
             if let Some((a, b)) = self.swipe_art.take() {
                 renderer.remove_image(a);
                 renderer.remove_image(b);
@@ -206,9 +198,6 @@ impl OnboardingUi {
         }
         if let Some(stale) = self.stale_avatar_tex.take() {
             renderer.remove_image(stale);
-        }
-        if self.girl.is_none() {
-            self.girl = GirlTextures::load(gpu, renderer);
         }
         if self.swipe_art.is_none() {
             self.swipe_art = upload_welcome_art(gpu, renderer);
@@ -435,20 +424,10 @@ fn draw_dot_grid(scene: &mut Scene, r: Rect, spacing: f32, dot_size: f32, alpha:
     }
 }
 
-// screen 0, the hello splash with the animated girl
+// screen 0, the hello splash
 
 fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, age: f32, time: f32, anim: bool) {
     draw_dot_grid(scene, full, 24.0, 2.2, 0.13, time, anim);
-
-    // animated android onboarding girl on the right half
-    let (girl_a, girl_y) = stagger(age, 0.04, 0.85, 44.0, anim);
-    if let Some(tex) = shell.onboarding.girl.as_ref() {
-        let girl_h = (full.h * 0.90).clamp(420.0, 760.0);
-        let girl_w = girl_h * (super::onboarding_girl::FRAME_WIDTH / super::onboarding_girl::FRAME_HEIGHT);
-        let girl_x = (full.w * 0.50).max(full.w - girl_w - 52.0);
-        let girl_rect = Rect::new(girl_x, full.h - girl_h + girl_y + 24.0, girl_w, girl_h);
-        shell.onboarding.girl_motion.draw(scene, tex, girl_rect, time, anim, girl_a);
-    }
 
     let (logo_a, logo_y) = stagger(age, 0.04, 0.65, 18.0, anim);
     let (title_a, title_y) = stagger(age, 0.16, 0.65, 22.0, anim);
@@ -458,8 +437,8 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
     let dots_n = ((time * 2.4) as usize) % 4;
     let sub_label = format!("loading natki-desktop{}", ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
 
-    let left_x = (full.w * 0.11).clamp(64.0, 150.0);
-    let left_block = col()
+    let center_block = col()
+        .align_center()
         .gap(10.0)
         .child(
             div()
@@ -493,9 +472,9 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         .id(id("ob-splash-hit"))
         .w_full()
         .h_full()
-        .align_center()
-        .pad(0.0, 48.0, 0.0, left_x)
-        .child(left_block);
+        .center()
+        .pad(0.0, 48.0, 0.0, 48.0)
+        .child(center_block);
     ui.render(scene, text_system, root, full);
 }
 

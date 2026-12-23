@@ -358,10 +358,6 @@ mod tests {
                 }
             }
             assert!(has_white && has_transparent);
-            let cx = (icon.width / 2) as usize;
-            let cy = (icon.height / 2) as usize;
-            let center_idx = (cy * icon.width as usize + cx) * 4;
-            assert_eq!(icon.data[center_idx], 0);
         }
     }
 

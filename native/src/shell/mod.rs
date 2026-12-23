@@ -12,7 +12,6 @@ mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris_bridge;
 mod onboarding;
-mod onboarding_girl;
 mod pane;
 mod phone;
 mod phone_player;
