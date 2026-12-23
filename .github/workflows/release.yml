@@ -133,10 +133,16 @@ jobs:
 
           $appDir = Join-Path $env:LOCALAPPDATA "Programs\Natki"
           $exePath = Join-Path $appDir "Natki.exe"
+          $icoPath = Join-Path $appDir "Natki.ico"
           $startShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Natki.lnk"
           $uninstaller = Join-Path $appDir "unins000.exe"
-          foreach ($p in @($exePath, $startShortcut, $uninstaller)) {
+          foreach ($p in @($exePath, $icoPath, $startShortcut, $uninstaller)) {
             if (-not (Test-Path -LiteralPath $p)) { throw "Expected installed file missing: $p" }
+          }
+          $wsh = New-Object -ComObject WScript.Shell
+          $lnk = $wsh.CreateShortcut($startShortcut)
+          if ($lnk.IconLocation -notlike "*Natki.ico*") {
+            throw "Expected Start Menu shortcut IconLocation to reference Natki.ico, got: $($lnk.IconLocation)"
           }
 
           $uproc = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru

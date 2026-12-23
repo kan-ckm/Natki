@@ -35,11 +35,11 @@ DefaultDirName={localappdata}\Programs\Natki
 DisableProgramGroupPage=yes
 AllowNoIcons=no
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 LicenseFile=..\LICENSE
 SetupIconFile=..\native\assets\app-icons\icon.ico
-UninstallDisplayIcon={app}\Natki.exe
+UninstallDisplayIcon={app}\Natki.ico
 UninstallDisplayName=Natki
 OutputDir={#MyOutputDir}
 ; Avoid "windows-x64" in the filename so core/src/updater.rs keeps picking the .zip asset
@@ -61,10 +61,11 @@ Name: "removelegacy"; Description: "Uninstall previous Mochy Desktop (keeps your
 
 [Files]
 Source: "{#MySourceExe}"; DestDir: "{app}"; DestName: "Natki.exe"; Flags: ignoreversion
+Source: "..\native\assets\app-icons\icon.ico"; DestDir: "{app}"; DestName: "Natki.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Natki"; Filename: "{app}\Natki.exe"; Comment: "Natki Music"
-Name: "{autodesktop}\Natki"; Filename: "{app}\Natki.exe"; Tasks: desktopicon; Comment: "Natki Music"
+Name: "{autoprograms}\Natki"; Filename: "{app}\Natki.exe"; IconFilename: "{app}\Natki.ico"; Comment: "Natki Music"
+Name: "{autodesktop}\Natki"; Filename: "{app}\Natki.exe"; IconFilename: "{app}\Natki.ico"; Tasks: desktopicon; Comment: "Natki Music"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\Natki.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\Natki.exe"; Flags: uninsdeletekey

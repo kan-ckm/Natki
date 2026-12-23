@@ -102,6 +102,13 @@ impl Shell {
         if !self.update.started {
             self.update.started = true;
             natki_core::updater::tidy();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            std::thread::spawn(|| {
+                if let Ok(exe) = std::env::current_exe() {
+                    let bytes = include_bytes!("../../assets/app-icons/icon.png");
+                    let _ = natki_core::updater::sync_linux_icon_bytes(&exe, bytes, true);
+                }
+            });
             if preview_update_enabled() {
                 self.accept_update(UpdateNews::Available(preview_release()));
                 return;

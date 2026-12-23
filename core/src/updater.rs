@@ -218,6 +218,8 @@ pub fn install(prepared: &Prepared) -> Result<(), String> {
             let _ = std::fs::rename(&old, &exe);
             return Err("Couldn't put the new version in place.".into());
         }
+        // ask explorer to refresh cached shortcut and taskbar icons after replacing the exe
+        let _ = hidden(Command::new("ie4uinit.exe").arg("-show")).spawn();
         Command::new(&exe).arg("--wait-instance").spawn().map_err(|_| "The update is in place. Open Natki again to use it.".to_string())?;
         Ok(())
     }
@@ -232,9 +234,65 @@ pub fn install(prepared: &Prepared) -> Result<(), String> {
         std::fs::copy(&prepared.path, &next).map_err(|_| "Couldn't put the new version in place.".to_string())?;
         let _ = std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755));
         std::fs::rename(&next, &exe).map_err(|_| "Couldn't replace Natki. Check you can write to where it's installed.".to_string())?;
+        if let Some(icon_src) = prepared.path.parent().map(|d| d.join("natki.png")) {
+            if let Ok(bytes) = std::fs::read(icon_src) {
+                let _ = sync_linux_icon_bytes(&exe, &bytes, false);
+            }
+        }
         Command::new(&exe).arg("--wait-instance").spawn().map_err(|_| "The update is in place. Open Natki again to use it.".to_string())?;
         Ok(())
     }
+}
+
+// resolves the user-local hicolor icon directory for a non-system linux binary (e.g. ~/.local/bin/natki)
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn linux_icon_paths(exe: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    if is_package_managed_path(exe) {
+        return None;
+    }
+    let bin_dir = exe.parent()?;
+    if bin_dir.file_name().and_then(|n| n.to_str()) != Some("bin") {
+        return None;
+    }
+    let prefix = bin_dir.parent()?;
+    let hicolor = prefix.join("share/icons/hicolor");
+    let icon = hicolor.join("512x512/apps/natki.png");
+    let desktop = prefix.join("share/applications/natki.desktop");
+    Some((hicolor, icon, desktop))
+}
+
+// keeps the linux app launcher icon in sync after updates; when only_if_installed is true, skips portable runs without a desktop entry
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn sync_linux_icon_bytes(exe: &Path, bytes: &[u8], only_if_installed: bool) -> bool {
+    let Some((hicolor, icon, desktop)) = linux_icon_paths(exe) else {
+        return false;
+    };
+    if only_if_installed && !icon.exists() && !desktop.exists() {
+        return false;
+    }
+    if std::fs::read(&icon).ok().as_deref() == Some(bytes) {
+        return false;
+    }
+    if let Some(parent) = icon.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    let tmp = icon.with_file_name(format!("natki.png.tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_err() {
+        return false;
+    }
+    if std::fs::rename(&tmp, &icon).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    let _ = hidden(Command::new("gtk-update-icon-cache"))
+        .args(["-f", "-t"])
+        .arg(&hicolor)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    true
 }
 
 // windows leaves the replaced program beside the new one, and it goes on the next start
@@ -274,5 +332,28 @@ mod tests {
         let usr_bin = is_package_managed_path(Path::new("/usr/bin/natki"));
         assert_eq!(usr_bin, cfg!(all(unix, not(target_os = "macos"))));
         assert!(!is_package_managed_path(Path::new("/home/user/.local/bin/natki")));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn syncs_linux_launcher_icon_only_when_installed_and_changed() {
+        let root = std::env::temp_dir().join(format!("natki-icon-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = root.join("bin/natki");
+        let icon = root.join("share/icons/hicolor/512x512/apps/natki.png");
+        let desktop = root.join("share/applications/natki.desktop");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        assert!(!sync_linux_icon_bytes(&exe, b"new-icon", true));
+        assert!(!icon.exists());
+
+        std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+        std::fs::write(&desktop, b"[Desktop Entry]\n").unwrap();
+        assert!(sync_linux_icon_bytes(&exe, b"new-icon", true));
+        assert_eq!(std::fs::read(&icon).unwrap(), b"new-icon");
+        // second call with identical bytes is a no-op
+        assert!(!sync_linux_icon_bytes(&exe, b"new-icon", true));
+        // package-managed paths are never touched
+        assert!(linux_icon_paths(Path::new("/usr/bin/natki")).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
