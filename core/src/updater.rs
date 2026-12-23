@@ -219,7 +219,7 @@ pub fn install(prepared: &Prepared) -> Result<(), String> {
             return Err("Couldn't put the new version in place.".into());
         }
         // ask explorer to refresh cached shortcut and taskbar icons after replacing the exe
-        let _ = hidden(Command::new("ie4uinit.exe").arg("-show")).spawn();
+        let _ = hidden(Command::new("ie4uinit.exe")).arg("-show").spawn();
         Command::new(&exe).arg("--wait-instance").spawn().map_err(|_| "The update is in place. Open Natki again to use it.".to_string())?;
         Ok(())
     }
