@@ -52,11 +52,6 @@ if [ -f "$HOME/.natki-keys.env" ]; then
   # shellcheck disable=SC1091
   . "$HOME/.natki-keys.env"
   set +a
-elif [ -f "$HOME/.mochy-keys.env" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "$HOME/.mochy-keys.env"
-  set +a
 fi
 
 if [ "$SKIP_BUILD" = false ]; then
@@ -133,10 +128,6 @@ fi
 if [ -x /usr/bin/natki ]; then
   echo "Note: /usr/bin/natki also exists (system package)."
   echo "      Ensure \$HOME/.local/bin precedes /usr/bin in PATH, or optionally remove it with: sudo pacman -R natki"
-fi
-
-if [ -x "$BIN_DIR/natki" ] && [ -d "$HOME/.local/share/Mochy" ]; then
-  "$BIN_DIR/natki" --migrate-legacy || true
 fi
 
 echo "Done! Launch with 'natki' or from your application menu."

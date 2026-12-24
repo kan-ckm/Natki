@@ -235,8 +235,6 @@ jobs:
           EOF
 
           tar -C dist -czf "dist/Natki-${VERSION}-linux-x64.tar.gz" "Natki-${VERSION}-linux-x64"
-          cp scripts/install-natki.sh dist/install-natki.sh
-          chmod +x dist/install-natki.sh
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v6
@@ -244,7 +242,6 @@ jobs:
           name: linux-x64
           path: |
             dist/Natki-*-linux-x64.tar.gz
-            dist/install-natki.sh
           if-no-files-found: error
 
   # deb, rpm and arch packages made from the same linux build, named the way each distro names them so the updater keeps picking the tarball
@@ -393,7 +390,7 @@ jobs:
           ls -lh release-assets
           test -n "$(ls -A release-assets)"
           if [ "${{ github.ref_type }}" = "tag" ] || [ "${{ inputs.platforms }}" = "all" ]; then
-            for pattern in '*windows-x64.zip' '*win64.exe' '*win64-setup.exe' '*linux-x64.tar.gz' 'install-natki.sh' '*.deb' '*.rpm' '*.pkg.tar.zst'; do
+            for pattern in '*windows-x64.zip' '*win64.exe' '*win64-setup.exe' '*linux-x64.tar.gz' '*.deb' '*.rpm' '*.pkg.tar.zst'; do
               if ! compgen -G "release-assets/${pattern}" > /dev/null; then
                 echo "Missing expected release asset matching ${pattern}" >&2
                 exit 1

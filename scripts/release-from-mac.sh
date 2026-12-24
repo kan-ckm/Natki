@@ -19,14 +19,8 @@ if [ -f "$HOME/.natki-keys.env" ]; then
   . "$HOME/.natki-keys.env"
   set +a
   echo "Using the build keys from ~/.natki-keys.env"
-elif [ -f "$HOME/.mochy-keys.env" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "$HOME/.mochy-keys.env"
-  set +a
-  echo "Using the build keys from ~/.mochy-keys.env"
 else
-  echo "No ~/.mochy-keys.env, so Last.fm and Discord will need people's own keys"
+  echo "No ~/.natki-keys.env, so Last.fm and Discord will need people's own keys"
 fi
 
 mkdir -p "$OUT"
