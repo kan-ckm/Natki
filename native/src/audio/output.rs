@@ -100,6 +100,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
                 chunk.commit_all();
             }
             consumed += (queued / ch) as u64;
+            shared.base_ms.store(shared.pending_base_ms.load(Ordering::Acquire), Ordering::Release);
             shared.played.store(0, Ordering::Release);
             shared.flush.store(false, Ordering::Release);
         }

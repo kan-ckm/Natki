@@ -73,6 +73,8 @@ pub(crate) struct Shared {
     pub played: AtomicU64,
     // where in the song that counting started, in milliseconds
     pub base_ms: AtomicU64,
+    // staged base_ms applied atomically alongside played=0 inside the audio callback during flush
+    pub pending_base_ms: AtomicU64,
     // set by the decoder after a seek or a new song, and the speaker drops everything queued and clears it
     pub flush: AtomicBool,
     pub decoded_all: AtomicBool,
@@ -97,6 +99,7 @@ impl Default for Shared {
             gain: AtomicU32::new(1.0f32.to_bits()),
             played: AtomicU64::new(0),
             base_ms: AtomicU64::new(0),
+            pending_base_ms: AtomicU64::new(0),
             flush: AtomicBool::new(false),
             decoded_all: AtomicBool::new(false),
             ended: AtomicBool::new(false),

@@ -210,7 +210,8 @@ impl Decoder {
     // empties what's queued for the speaker and starts counting the position again from seconds
     fn flush(&self, seconds: f64) {
         self.shared.switch_at.store(u64::MAX, Ordering::Release);
-        self.shared.base_ms.store((seconds * 1000.0) as u64, Ordering::Release);
+        // stage base_ms so the output callback swaps base_ms and played=0 together without spiking to target + old_played
+        self.shared.pending_base_ms.store((seconds * 1000.0) as u64, Ordering::Release);
         self.shared.flush.store(true, Ordering::Release);
         // the speaker drops what's queued on its next pass, which is a few milliseconds away
         for _ in 0..100 {
