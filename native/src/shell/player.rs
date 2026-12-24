@@ -5,9 +5,9 @@ use super::player_square::{self, Card};
 use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled, square_player};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SURFACE_HOVER, TEXT};
+use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, HOVER, SURFACE, SURFACE_HOVER, TEXT};
 use crate::transport::{play_glyph, skip_glyph};
-use crate::ui::{col, div, icon, id, paint, row, sub, text, Curve, El, Id, Painter, Ui};
+use crate::ui::{col, div, icon, id, paint, row, sub, text, text_raw, Curve, El, Id, Painter, Ui};
 use crate::video::VideoEdgeColors;
 use crate::widgets::{bounce, hover};
 use std::f32::consts::PI;
@@ -538,7 +538,7 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
     let (position, duration) = (shell.shown_position(), shell.duration());
     let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
 
-    let line = seek_line(ui, progress);
+    let line = seek_line(ui, progress, animations_enabled(&shell.settings));
     let times = time_row(position, duration);
 
     // move both title/seek and transport down in lockstep so the seek bar can never overlap the buttons mid-transition
@@ -603,10 +603,16 @@ pub(super) fn seek_track<'a>(seek: Id, height: f32, base_thick: f32, bump_thick:
     div().id(seek).h(height).w_full().child(bar)
 }
 
+// smooth hover/drag emphasis for seek tracks so quick clicks and releasing outside never snap abruptly
+pub(super) fn seek_lit(ui: &mut Ui, seek: Id, anim: bool) -> f32 {
+    let engaged = ui.hovered(seek) || ui.dragging(seek);
+    ui.anim(sub(seek, 2), if engaged { 1.0 } else { 0.0 }, if anim { HOVER } else { 0.0 }, Curve::Ease)
+}
+
 // the seek line, thicker under the pointer or while dragging, clicked or scrubbed anywhere along it
-pub(super) fn seek_line<'a>(ui: &mut Ui, progress: f32) -> El<'a> {
+pub(super) fn seek_line<'a>(ui: &mut Ui, progress: f32, anim: bool) -> El<'a> {
     let seek = id("fp-seek");
-    let lit = hover(ui, seek).max(if ui.dragging(seek) { 1.0 } else { 0.0 });
+    let lit = seek_lit(ui, seek, anim);
     seek_track(seek, 16.0, 4.0, 2.0, progress, lit, 0.28, 1.0)
 }
 
@@ -614,8 +620,8 @@ pub(super) fn seek_line<'a>(ui: &mut Ui, progress: f32) -> El<'a> {
 pub(super) fn time_row<'a>(position: f64, duration: f64) -> El<'a> {
     row()
         .justify_between()
-        .child(text(clock(position), font(12.5, Color::WHITE.with_alpha(0.72))))
-        .child(text(clock(duration), font(12.5, Color::WHITE.with_alpha(0.72))))
+        .child(text_raw(clock(position), font(12.5, Color::WHITE.with_alpha(0.72)).lines(1).tabular()))
+        .child(text_raw(clock(duration), font(12.5, Color::WHITE.with_alpha(0.72)).lines(1).tabular()))
 }
 
 // shuffle, previous, play, next and repeat in one row, the shell answers their clicks by id

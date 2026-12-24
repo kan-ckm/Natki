@@ -2,6 +2,7 @@
 
 use super::cover_fade;
 use super::player::{seek_line, time_row, transport_row, Stage, LYRICS_FROM};
+use super::settings_prefs::animations_enabled;
 use super::Shell;
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, SURFACE, TEXT};
@@ -95,7 +96,7 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
 
     col()
         .w_full()
-        .child(col().w_full().px(inset).child(time_row(position, duration)).child(seek_line(ui, progress).margin(4.0, 0.0, 0.0, 0.0)))
+        .child(col().w_full().px(inset).child(time_row(position, duration)).child(seek_line(ui, progress, animations_enabled(&shell.settings)).margin(4.0, 0.0, 0.0, 0.0)))
         .child(
             col()
                 .id(info_id)

@@ -402,6 +402,7 @@ impl Shell {
 
     // everything that follows a new song, whether it was picked or the speaker moved on to it by itself
     fn begin_song(&mut self, song: SongItem) {
+        self.pending_seek = None;
         // stop the old song's video decoders right away so background track skips never leave worker threads running
         if let Some(mut old) = self.canvas.take() {
             self.retired_images.extend(old.stop_and_take_textures());
@@ -574,9 +575,16 @@ impl Shell {
         self.steered().map_or_else(|| self.player.position(), super::steer::position)
     }
 
-    // position shown by the seek bars and timestamps, following an active drag before committing
+    // position shown by the seek bars and timestamps, following an active drag or a just-committed seek before audio catches up
     pub(crate) fn shown_position(&self) -> f64 {
-        self.seek_drag.as_ref().map_or_else(|| self.position(), |drag| drag.at)
+        if let Some(drag) = self.seek_drag.as_ref() {
+            return drag.at;
+        }
+        let song_id = self.current.as_ref().map(|s| s.id.as_str());
+        if let Some(pending) = self.pending_seek.as_ref().filter(|p| p.song_id.as_deref() == song_id) {
+            return pending.at;
+        }
+        self.position()
     }
 
     // handles click and drag scrubbing on both seek bars, previewing locally and committing once on release
@@ -593,6 +601,10 @@ impl Shell {
         let release_pos = self.seek_drag.as_ref().and_then(|d| pos_at(d.id));
         let fallback_pos = self.position();
         let commit = advance_seek_drag(&mut self.seek_drag, song_id, duration, fallback_pos, active, release_pos, clicked);
+        if self.seek_drag.is_some() {
+            // a new drag supersedes any earlier pending seek so canceling never snaps to an old target
+            self.pending_seek = None;
+        }
         if let Some(target) = commit {
             self.seek(target);
         }
@@ -607,7 +619,10 @@ impl Shell {
 
     pub(crate) fn seek(&mut self, to: f64) {
         if self.steered().is_some() {
-            return self.backend.link_remote_command("seek", Some(to));
+            let dur = self.duration();
+            let target = if dur > 0.0 { to.clamp(0.0, dur) } else { to.max(0.0) };
+            self.record_pending_seek(target);
+            return self.backend.link_remote_command("seek", Some(target));
         }
         self.seek_here(to);
     }
@@ -616,9 +631,20 @@ impl Shell {
     pub(crate) fn seek_here(&mut self, to: f64) {
         let dur = self.player.duration();
         let target = if dur > 0.0 { to.clamp(0.0, dur) } else { to.max(0.0) };
+        if self.player.has_song() {
+            self.record_pending_seek(target);
+        }
         self.player.seek(target);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.note_mpris_seek(target);
+    }
+
+    fn record_pending_seek(&mut self, target: f64) {
+        if self.duration() <= 0.0 {
+            self.pending_seek = None;
+            return;
+        }
+        self.pending_seek = Some(PendingSeek { at: target, song_id: self.current.as_ref().map(|s| s.id.clone()), since: self.clock_at });
     }
 
     // a click on a queue row plays that song, here or on the steered phone
@@ -783,6 +809,9 @@ impl Shell {
     pub(crate) fn tick_playback(&mut self, now: f32) {
         self.player.keep_output_alive();
         self.keep_session(now);
+        let song_id = self.current.as_ref().map(|s| s.id.as_str());
+        let (duration, actual) = (self.duration(), self.position());
+        resolve_pending_seek(&mut self.pending_seek, song_id, duration, actual, now);
         if self.sleep_timer.tick() {
             if self.steered().is_some() {
                 self.backend.link_remote_command("pause", None);
@@ -1024,6 +1053,27 @@ pub(super) struct SeekDrag {
     song_id: Option<String>,
 }
 
+// short-lived target held after releasing/clicking seek so the bar never snaps back before decode.rs flushes
+pub(super) struct PendingSeek {
+    pub(super) at: f64,
+    song_id: Option<String>,
+    since: f32,
+}
+
+const PENDING_SEEK_HOLD_SECS: f32 = 0.75;
+const PENDING_SEEK_MATCH_SECS: f64 = 0.35;
+
+fn resolve_pending_seek(state: &mut Option<PendingSeek>, song_id: Option<&str>, duration: f64, actual_pos: f64, now: f32) {
+    let Some(pending) = state.as_ref() else { return };
+    let elapsed = now - pending.since;
+    let same_song = pending.song_id.as_deref() == song_id;
+    let caught_up = (actual_pos - pending.at).abs() <= PENDING_SEEK_MATCH_SECS;
+    let expired = !(0.0..PENDING_SEEK_HOLD_SECS).contains(&elapsed);
+    if !same_song || duration <= 0.0 || caught_up || expired {
+        *state = None;
+    }
+}
+
 // pure state machine for seek-bar drag scrubbing: previews while held, commits once on release, cancels if the track changed
 fn advance_seek_drag(
     state: &mut Option<SeekDrag>,
@@ -1103,6 +1153,46 @@ mod tests {
         assert_eq!(advance_seek_drag(&mut drag, Some("song-2"), 180.0, 0.0, Some((sid, Some(30.0))), None, None), None);
         assert_eq!(advance_seek_drag(&mut drag, Some("song-2"), 0.0, 0.0, None, Some(30.0), None), None);
         assert!(drag.is_none());
+    }
+
+    #[test]
+    fn pending_seek_holds_until_audio_catches_up() {
+        let mut pending = Some(PendingSeek { at: 45.0, song_id: Some("song-1".into()), since: 10.0 });
+
+        // old audio position right after release keeps the target held
+        resolve_pending_seek(&mut pending, Some("song-1"), 200.0, 12.0, 10.05);
+        assert_eq!(pending.as_ref().map(|p| p.at), Some(45.0));
+
+        // transient overshoot while flushing still stays held
+        resolve_pending_seek(&mut pending, Some("song-1"), 200.0, 57.0, 10.10);
+        assert_eq!(pending.as_ref().map(|p| p.at), Some(45.0));
+
+        // clears immediately once audio catches up close to target
+        resolve_pending_seek(&mut pending, Some("song-1"), 200.0, 45.12, 10.15);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn pending_seek_clears_on_timeout_song_change_or_zero_duration() {
+        // timeout expires stale seek
+        let mut pending = Some(PendingSeek { at: 90.0, song_id: Some("song-1".into()), since: 5.0 });
+        resolve_pending_seek(&mut pending, Some("song-1"), 200.0, 10.0, 5.0 + PENDING_SEEK_HOLD_SECS);
+        assert!(pending.is_none());
+
+        // backward clock jump also expires cleanly instead of sticking
+        let mut pending = Some(PendingSeek { at: 90.0, song_id: Some("song-1".into()), since: 5.0 });
+        resolve_pending_seek(&mut pending, Some("song-1"), 200.0, 10.0, 4.9);
+        assert!(pending.is_none());
+
+        // song change clears immediately
+        let mut pending = Some(PendingSeek { at: 90.0, song_id: Some("song-1".into()), since: 5.0 });
+        resolve_pending_seek(&mut pending, Some("song-2"), 200.0, 0.0, 5.05);
+        assert!(pending.is_none());
+
+        // zero duration clears immediately
+        let mut pending = Some(PendingSeek { at: 90.0, song_id: Some("song-1".into()), since: 5.0 });
+        resolve_pending_seek(&mut pending, Some("song-1"), 0.0, 0.0, 5.05);
+        assert!(pending.is_none());
     }
 
     #[test]

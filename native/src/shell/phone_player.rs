@@ -6,7 +6,7 @@ use super::{cover_fade, lyrics, lyrics_menu, pane, queue, LyricsState, Shell};
 use crate::gfx::{Color, Fill, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::transport::{play_glyph, skip_glyph};
-use crate::ui::{col, div, icon, id, image, row, sub, text, Curve, El, Id, Ui};
+use crate::ui::{col, div, icon, id, image, row, sub, text, text_raw, Curve, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
 // the seek bar with the transport under it, shared by every view, and the row of buttons below that
@@ -262,12 +262,12 @@ fn controls<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     // the bar is five points, and the box around it is taller so a thumb finds it easily
     let seek = id("fp-seek");
-    let seek_lit = hover(ui, seek).max(if ui.dragging(seek) { 1.0 } else { 0.0 });
+    let seek_lit = super::player::seek_lit(ui, seek, animations_enabled(&shell.settings));
     let line = super::player::seek_track(seek, 22.0, 5.0, 1.5, progress, seek_lit, 0.25, 1.0);
     let times = row()
         .justify_between()
-        .child(text(clock(position), font(12.5, Color::WHITE.with_alpha(0.65))))
-        .child(text(clock(duration), font(12.5, Color::WHITE.with_alpha(0.65))));
+        .child(text_raw(clock(position), font(12.5, Color::WHITE.with_alpha(0.65)).lines(1).tabular()))
+        .child(text_raw(clock(duration), font(12.5, Color::WHITE.with_alpha(0.65)).lines(1).tabular()));
 
     let (prev_id, next_id, play_id) = (id("fp-prev"), id("fp-next"), id("fp-play"));
     let (went_back, went_on) = (ui.clicked(prev_id), ui.clicked(next_id));

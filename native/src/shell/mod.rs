@@ -212,6 +212,8 @@ pub struct Shell {
     volume: volume::VolumeUi,
     // active seek bar drag, previewed locally and committed once on release
     seek_drag: Option<playback::SeekDrag>,
+    // short-lived seek target kept on screen until the audio thread's position catches up
+    pending_seek: Option<playback::PendingSeek>,
     // decoded covers waiting to upload to the gpu, dripped a few per frame so bursts never hitch
     pending_images: VecDeque<(String, Option<Pixels>)>,
     // shared settings, storage stats and mochy link state
@@ -410,6 +412,7 @@ impl Shell {
             fp_controls_at: 0.0,
             volume: volume::VolumeUi::default(),
             seek_drag: None,
+            pending_seek: None,
             pending_images: VecDeque::new(),
             settings: AppSettings::default(),
             storage: StorageStats::default(),
@@ -1446,6 +1449,10 @@ impl Shell {
         self.tick_playback(time);
         self.tick_clock(time);
         self.handle_clicks(ui);
+        if self.pending_seek.is_some() {
+            // keep polling frames even while paused until the decoder confirms or expires the pending seek
+            ui.keep_moving();
+        }
         if let Some(action) = alert::clicked(self, ui) {
             self.alert_action(action);
         }

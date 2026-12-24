@@ -1,9 +1,10 @@
 // the docked matte bottom player bar, split into track info + like/download, centered transport + seekbar, and lyrics/queue/volume utilities
 
 use super::playback::RepeatMode;
+use super::player::clock;
 use super::settings_prefs::{animations_enabled, blur_enabled};
 use super::{cover_fade, volume, Metrics, PaneTab, Shell};
-use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{
     bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PANEL_RADIUS, PILL_ACTIVE, SURFACE,
     SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY,
@@ -187,19 +188,21 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let position = shell.shown_position();
     let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     let seek = id("pill-seek");
-    let seek_lit = hover(ui, seek).max(if ui.dragging(seek) { 1.0 } else { 0.0 });
+    let seek_lit = super::player::seek_lit(ui, seek, anim);
     let seek_bar = super::player::seek_track(seek, 14.0, 3.0, 2.0, progress, seek_lit, 0.14, 0.92).grow(1.0).min_w(60.0);
 
     let time_pos = if has_song { clock(position) } else { "0:00".to_string() };
     let time_dur = if duration > 0.0 { clock(duration) } else { "0:00".to_string() };
+    // reserve fixed tabular width from duration so changing digits never shifts the seek bar horizontally
+    let time_w = if duration >= 6000.0 { 46.0 } else if duration >= 600.0 { 38.0 } else { 32.0 };
     let seek_row = row()
         .w_full()
         .max_w(460.0)
         .gap(8.0)
         .align_center()
-        .child(text_raw(time_pos, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink())
+        .child(text_raw(time_pos, font(11.0, TEXT_TERTIARY).lines(1).align(Align::Right).tabular()).w(time_w).no_shrink())
         .child(seek_bar)
-        .child(text_raw(time_dur, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink());
+        .child(text_raw(time_dur, font(11.0, TEXT_TERTIARY).lines(1).align(Align::Left).tabular()).w(time_w).no_shrink());
 
     let center = col()
         .grow(4.0)
@@ -373,11 +376,6 @@ fn draw_tooltip(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         chip = chip.glass(GLASS_BLUR, GLASS_SATURATION);
     }
     ui.render(scene, text_system, chip, tip_rect);
-}
-
-fn clock(seconds: f64) -> String {
-    let s = seconds.max(0.0) as u64;
-    format!("{}:{:02}", s / 60, s % 60)
 }
 
 #[cfg(test)]
