@@ -71,7 +71,6 @@ impl GpuPrefs {
             .map(|s| wgpu::Backends::from_comma_list(s))
             .filter(|b| !b.is_empty());
         let env_sw = std::env::var("NATKI_SOFTWARE")
-            .or_else(|_| std::env::var("MOCHY_SOFTWARE"))
             .ok()
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let software = env_sw || args.iter().any(|a| a == "--software");

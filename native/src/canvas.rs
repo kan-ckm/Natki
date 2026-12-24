@@ -754,7 +754,7 @@ pub async fn save_clip(http: &reqwest::Client, name: String, url: String, side: 
 }
 
 fn cache_dir() -> PathBuf {
-    if let Ok(data) = std::env::var("NATKI_DATA_DIR").or_else(|_| std::env::var("MOCHY_DATA_DIR")) {
+    if let Ok(data) = std::env::var("NATKI_DATA_DIR") {
         let p = PathBuf::from(data);
         if !p.as_os_str().is_empty() {
             return p.join("cache").join("canvas");
@@ -838,7 +838,7 @@ pub fn ffmpeg() -> Option<&'static PathBuf> {
 fn find_ffmpeg() -> Option<PathBuf> {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     let mut places: Vec<PathBuf> = Vec::new();
-    if let Some(own) = std::env::var_os("NATKI_FFMPEG").or_else(|| std::env::var_os("MOCHY_FFMPEG")) {
+    if let Some(own) = std::env::var_os("NATKI_FFMPEG") {
         places.push(PathBuf::from(own));
     }
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {

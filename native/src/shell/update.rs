@@ -457,7 +457,6 @@ fn format_size(bytes: u64) -> Option<String> {
 
 fn preview_update_enabled() -> bool {
     std::env::var_os("NATKI_PREVIEW_UPDATE")
-        .or_else(|| std::env::var_os("MOCHY_PREVIEW_UPDATE"))
         .is_some_and(|v| v != "0" && !v.is_empty())
 }
 
