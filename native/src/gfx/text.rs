@@ -50,11 +50,13 @@ pub struct TextStyle {
     pub tracking: f32,
     // past this many lines the text ends in an ellipsis, and one line never wraps, like css text-overflow
     pub max_lines: Option<usize>,
+    // opentype tabular numerals (tnum) so changing digits never shift surrounding layout
+    pub tabular: bool,
 }
 
 impl TextStyle {
     pub fn new(size: f32, weight: Weight, color: Color) -> Self {
-        Self { size, weight, color, line_height: 1.25, max_width: None, align: Align::Left, tracking: TRACKING, max_lines: None }
+        Self { size, weight, color, line_height: 1.25, max_width: None, align: Align::Left, tracking: TRACKING, max_lines: None, tabular: false }
     }
 
     pub fn wrap(mut self, width: f32) -> Self {
@@ -84,6 +86,11 @@ impl TextStyle {
 
     pub fn lines(mut self, lines: usize) -> Self {
         self.max_lines = Some(lines.max(1));
+        self
+    }
+
+    pub fn tabular(mut self) -> Self {
+        self.tabular = true;
         self
     }
 }
@@ -442,11 +449,7 @@ impl TextSystem {
         if let (Some(lines), Some(_)) = (style.max_lines, style.max_width) {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         }
-        let weight = match style.weight {
-            Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
-            Weight::Bold => cosmic_text::Weight::BOLD,
-        };
-        let attrs = Attrs::new().family(Family::Name(INTER_FAMILY)).weight(weight).letter_spacing(style.tracking);
+        let attrs = text_attrs(style);
         let align = match style.align {
             Align::Left => None,
             Align::Center => Some(cosmic_text::Align::Center),
@@ -471,11 +474,7 @@ impl TextSystem {
         if let (Some(lines), Some(_)) = (style.max_lines, style.max_width) {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         }
-        let weight = match style.weight {
-            Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
-            Weight::Bold => cosmic_text::Weight::BOLD,
-        };
-        let attrs = Attrs::new().family(Family::Name(INTER_FAMILY)).weight(weight).letter_spacing(style.tracking);
+        let attrs = text_attrs(style);
         let align = match style.align {
             Align::Left => None,
             Align::Center => Some(cosmic_text::Align::Center),
@@ -584,6 +583,20 @@ fn break_units(word: &str) -> Vec<&str> {
     out
 }
 
+fn text_attrs(style: &TextStyle) -> Attrs<'static> {
+    let weight = match style.weight {
+        Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
+        Weight::Bold => cosmic_text::Weight::BOLD,
+    };
+    let mut attrs = Attrs::new().family(Family::Name(INTER_FAMILY)).weight(weight).letter_spacing(style.tracking);
+    if style.tabular {
+        let mut features = cosmic_text::FontFeatures::new();
+        features.enable(cosmic_text::FeatureTag::new(b"tnum"));
+        attrs = attrs.font_features(features);
+    }
+    attrs
+}
+
 fn layout_key(text: &str, style: &TextStyle, scale: f32) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mix = |h: &mut u64, v: u64| {
@@ -603,7 +616,10 @@ fn layout_key(text: &str, style: &TextStyle, scale: f32) -> u64 {
     mix(&mut h, style.size.to_bits() as u64 | ((style.line_height.to_bits() as u64) << 32));
     mix(&mut h, style.tracking.to_bits() as u64 | ((scale.to_bits() as u64) << 32));
     mix(&mut h, style.max_width.map_or(u64::MAX, |w| w.to_bits() as u64));
-    let flags = (style.weight as u64) | ((style.align as u64) << 2) | (style.max_lines.map_or(0, |n| n as u64 + 1) << 8);
+    let flags = (style.weight as u64)
+        | ((style.align as u64) << 2)
+        | ((style.tabular as u64) << 7)
+        | (style.max_lines.map_or(0, |n| n as u64 + 1) << 8);
     mix(&mut h, flags);
     h ^ (h >> 32)
 }
@@ -681,5 +697,21 @@ mod tests {
         assert!(ts.clear_mask);
         assert!(ts.clear_color);
         assert!(ts.uploads.is_empty());
+    }
+
+    #[test]
+    fn tabular_numerals_keep_clock_widths_constant() {
+        let mut ts = TextSystem::new();
+        let style = TextStyle::new(11.0, Weight::SemiBold, Color::WHITE).tracking(0.0).lines(1).tabular();
+        let w_narrow = ts.measure("1:11", &style).0;
+        let w_wide = ts.measure("8:88", &style).0;
+        let w_zero = ts.measure("0:00", &style).0;
+        assert!((w_narrow - w_wide).abs() < 0.01, "expected equal tabular widths: 1:11={w_narrow}, 8:88={w_wide}");
+        assert!((w_zero - w_wide).abs() < 0.01, "expected equal tabular widths: 0:00={w_zero}, 8:88={w_wide}");
+        let w_10 = ts.measure("88:88", &style).0;
+        let w_100 = ts.measure("888:88", &style).0;
+        assert!(w_wide < 32.0, "4-char clock {w_wide} should fit in pill 32px slot");
+        assert!(w_10 < 38.0, "5-char clock {w_10} should fit in pill 38px slot");
+        assert!(w_100 < 46.0, "6-char clock {w_100} should fit in pill 46px slot");
     }
 }
