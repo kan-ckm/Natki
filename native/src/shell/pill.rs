@@ -221,18 +221,27 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let pane_on = |tab: PaneTab| shell.pane == Some(tab);
     let lyrics_id = id("pill-lyrics");
     let lyrics_on = pane_on(PaneTab::Lyrics);
-    let (lyrics_btn, lyrics_lit) = lyrics_button(ui, lyrics_id, lyrics_on, compact_right);
-    track_tip(ui, lyrics_id, if lyrics_on { "Hide lyrics" } else { "Lyrics" }, lyrics_lit);
-
     let queue_id = id("pill-queue");
     let queue_on = pane_on(PaneTab::Queue);
-    let (queue_btn, queue_lit) = mode_button(ui, queue_id, "queue", 30.0, false, queue_on);
+    let active_pane_btn = if lyrics_on {
+        Some(lyrics_id)
+    } else if queue_on {
+        Some(queue_id)
+    } else {
+        None
+    };
+    let pane_drop = crate::ui::droplet(ui, id("pill-pane-drop"), active_pane_btn, None, crate::ui::DropletStyle::subtle(8.0));
+    let (lyrics_btn, lyrics_lit) = lyrics_button(ui, lyrics_id, lyrics_on, pane_drop.active_drawn, compact_right);
+    track_tip(ui, lyrics_id, if lyrics_on { "Hide lyrics" } else { "Lyrics" }, lyrics_lit);
+    let (queue_btn, queue_lit) = pane_mode_button(ui, queue_id, "queue", 30.0, queue_on, pane_drop.active_drawn);
     track_tip(ui, queue_id, if queue_on { "Hide queue" } else { "Queue" }, queue_lit);
+    let pane_group = row().gap(4.0).align_center().child(pane_drop.layer).child(lyrics_btn).child(queue_btn);
 
     let mini_id = id("pill-mini");
     let mini_lit = hover(ui, mini_id);
     let mini_press = bounce(ui, mini_id, 1.0, 0.92);
     let mini_on = shell.mini_open;
+    let mini_t = ui.active_t(mini_id, mini_on);
     if !shell.phone {
         track_tip(ui, mini_id, if mini_on { "Close Miniplayer" } else { "Miniplayer" }, mini_lit);
     }
@@ -242,15 +251,15 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(8.0)
         .center()
         .no_shrink()
-        .bg(if mini_on { pill_active() } else { surface_hover().with_alpha(mini_lit) })
+        .bg(surface_hover().with_alpha(mini_lit * (1.0 - mini_t)).lerp(pill_active(), mini_t))
         .scale(mini_press)
-        .child(icon("miniPlayer", 14.0, text_secondary().lerp(text_color(), if mini_on { 1.0 } else { mini_lit })))
-        .child_if(mini_on, || {
+        .child(icon("miniPlayer", 14.0, text_secondary().lerp(text_color(), mini_t.max(mini_lit))))
+        .child_if(mini_t > 0.01, || {
             div()
                 .absolute(None, None, Some(2.0), Some((30.0 - 3.5) * 0.5))
                 .size(3.5, 3.5)
                 .radius(1.75)
-                .bg(accent())
+                .bg(accent().with_alpha(mini_t))
         });
 
     let expand_id = id("pill-expand");
@@ -283,8 +292,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .gap(4.0)
         .align_center()
         .justify_end()
-        .child(lyrics_btn)
-        .child(queue_btn)
+        .child(pane_group)
         .child_if(!hide_volume, || volume::mini(shell, ui))
         .child_if(!shell.phone, || mini_btn)
         .child(expand_btn);
@@ -335,15 +343,22 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
 }
 
-fn lyrics_button<'a>(ui: &mut Ui, me: Id, active: bool, compact: bool) -> (El<'a>, f32) {
+fn lyrics_button<'a>(ui: &mut Ui, me: Id, active: bool, drop_drawn: bool, compact: bool) -> (El<'a>, f32) {
     if compact {
-        return mode_button(ui, me, "lyrics", 30.0, false, active);
+        return pane_mode_button(ui, me, "lyrics", 30.0, active, drop_drawn);
     }
     let h = hover(ui, me);
+    let on_t = ui.active_t(me, active);
     let press = bounce(ui, me, 1.0, 0.94);
-    let lit = if active { 1.0 } else { h };
+    let lit = on_t.max(h);
     let fg = text_secondary().lerp(text_color(), lit);
-    let bg = if active { pill_active() } else { surface_hover().with_alpha(h) };
+    let bg = if active && !drop_drawn {
+        pill_active()
+    } else if active {
+        Color::TRANSPARENT
+    } else {
+        surface_hover().with_alpha(h * (1.0 - on_t))
+    };
     let el = row()
         .id(me)
         .h(30.0)
@@ -359,16 +374,17 @@ fn lyrics_button<'a>(ui: &mut Ui, me: Id, active: bool, compact: bool) -> (El<'a
     (el, h)
 }
 
-fn mode_button<'a>(ui: &mut Ui, me: Id, name: &'static str, size: f32, on: bool, pane: bool) -> (El<'a>, f32) {
+fn pane_mode_button<'a>(ui: &mut Ui, me: Id, name: &'static str, size: f32, active: bool, drop_drawn: bool) -> (El<'a>, f32) {
     let h = hover(ui, me);
+    let on_t = ui.active_t(me, active);
     let press = bounce(ui, me, 1.0, 0.90);
-    let lit = if on || pane { 1.0 } else { h };
-    let bg = if pane {
+    let lit = on_t.max(h);
+    let bg = if active && !drop_drawn {
         pill_active()
-    } else if on {
-        pill_active().with_alpha(0.75 + 0.25 * h)
+    } else if active {
+        Color::TRANSPARENT
     } else {
-        surface_hover().with_alpha(h)
+        surface_hover().with_alpha(h * (1.0 - on_t))
     };
     let el = row()
         .id(me)
@@ -378,13 +394,37 @@ fn mode_button<'a>(ui: &mut Ui, me: Id, name: &'static str, size: f32, on: bool,
         .no_shrink()
         .bg(bg)
         .scale(press)
+        .child(icon(name, 14.0, text_secondary().lerp(text_color(), lit)));
+    (el, h)
+}
+
+fn mode_button<'a>(ui: &mut Ui, me: Id, name: &'static str, size: f32, on: bool, pane: bool) -> (El<'a>, f32) {
+    let h = hover(ui, me);
+    let active_t = ui.active_t(me, on || pane);
+    let press = bounce(ui, me, 1.0, 0.90);
+    let lit = active_t.max(h);
+    let idle_bg = surface_hover().with_alpha(h);
+    let target_bg = if pane {
+        pill_active()
+    } else {
+        pill_active().with_alpha(0.75 + 0.25 * h)
+    };
+    let bg = idle_bg.lerp(target_bg, active_t);
+    let el = row()
+        .id(me)
+        .size(size, size)
+        .radius(8.0)
+        .center()
+        .no_shrink()
+        .bg(bg)
+        .scale(press)
         .child(icon(name, 14.0, text_secondary().lerp(text_color(), lit)))
-        .child_if(on, || {
+        .child_if(active_t > 0.01 && on, || {
             div()
                 .absolute(None, None, Some(2.0), Some((size - 3.5) * 0.5))
                 .size(3.5, 3.5)
                 .radius(1.75)
-                .bg(accent())
+                .bg(accent().with_alpha(active_t))
         });
     (el, h)
 }

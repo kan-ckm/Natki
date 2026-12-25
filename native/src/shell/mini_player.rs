@@ -3,13 +3,13 @@
 use super::player::{self, clock};
 use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
 use super::{cover_fade, lyrics, Shell};
-use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
+use crate::gfx::{Align, Color, Fill, Rect, Scene, TextSystem};
 use crate::theme::{
     bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, panel_radius, surface,
     surface_hover, text_color, text_secondary,
 };
 use crate::transport::{play_glyph, skip_glyph};
-use crate::ui::{col, div, icon, id, row, text_raw, El, Id, Ui};
+use crate::ui::{col, div, droplet, icon, id, id_at, image, row, sub, text, text_raw, DropletStyle, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
 pub(crate) const MIN_W: f32 = 220.0;
@@ -18,10 +18,60 @@ pub(crate) const MAX_W: f32 = 560.0;
 pub(crate) const MAX_H: f32 = 560.0;
 pub(crate) const SQUARE_MIN_H: f32 = 156.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MiniTab {
+    #[default]
+    Lyrics,
+    Queue,
+}
+
 const CAPSULE_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, 0.78);
+const LYRICS_OPEN_SECS: f32 = 0.50;
+const LYRICS_CLOSE_SECS: f32 = 0.38;
 const VOL_HUD_SECS: f32 = 1.25;
 const VOL_HUD_FADE: f32 = 0.20;
 const VOL_STEP: f32 = 0.05;
+
+fn capsule_reserve_width(btn_size: f32, show_shape: bool) -> f32 {
+    let count = if show_shape { 5.0 } else { 4.0 };
+    // right margin + buttons + inter-button gaps + capsule px + gap to title text
+    10.0 + count * btn_size + (count - 1.0) * 2.0 + 6.0 + 8.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LayerOffsets {
+    sheet_y: f32,
+    header_dy: f32,
+    capsule_dy: f32,
+    body_dy: f32,
+    body_alpha: f32,
+    footer_dy: f32,
+}
+
+// synchronized bottom-up kinematics for the rising lyrics curtain, header/body/footer, and top-right option capsule
+fn lyrics_layer_offsets(h: f32, lyr_t: f32, hud: f32) -> LayerOffsets {
+    let t = lyr_t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    let body_travel = (h * 0.30).clamp(36.0, 96.0);
+    LayerOffsets {
+        sheet_y: h * inv,
+        header_dy: inv * 26.0,
+        capsule_dy: inv * (18.0 * (1.0 - hud.clamp(0.0, 1.0)) + 6.0),
+        body_dy: inv * body_travel,
+        body_alpha: ((t - 0.10) / 0.90).clamp(0.0, 1.0),
+        footer_dy: inv * 24.0,
+    }
+}
+
+// pre-composites black@black_alpha over veil so the feathered curtain edge never shows an alpha-doubling band
+fn composite_curtain(veil: Color, black_alpha: f32) -> Color {
+    let a = black_alpha + veil.a * (1.0 - black_alpha);
+    if a <= 0.0001 {
+        return Color::TRANSPARENT;
+    }
+    let scale = veil.a * (1.0 - black_alpha) / a;
+    Color::rgba(veil.r * scale, veil.g * scale, veil.b * scale, a)
+}
 
 pub(crate) fn is_square(_w: f32, h: f32) -> bool {
     h >= SQUARE_MIN_H
@@ -66,6 +116,9 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui, w: f32, h: f32) {
     if ui.clicked(id("mini-lyrics")) {
         shell.toggle_mini_lyrics(w, h);
     }
+    if ui.clicked(id("mini-queue")) {
+        shell.toggle_mini_queue(w, h);
+    }
     if ui.clicked(id("mini-pin")) {
         shell.toggle_mini_pin();
     }
@@ -89,7 +142,8 @@ pub(super) fn draw(
 ) {
     let window_hovered = ui.input.pointer.is_some_and(|(x, y)| x >= 0.0 && y >= 0.0 && x <= w && y <= h);
     let square = is_square(w, h);
-    if window_hovered && should_wheel_adjust_volume(shell.mini_lyrics_open, square) {
+    let panel_open = shell.mini_lyrics_open || shell.mini_queue_open;
+    if window_hovered && should_wheel_adjust_volume(panel_open, square) {
         let scroll_y = ui.input.raw_scroll_y();
         if scroll_y.abs() > 0.01 {
             let step = (-scroll_y / 48.0) * VOL_STEP;
@@ -101,11 +155,7 @@ pub(super) fn draw(
 
     let anim = animations_enabled(&shell.settings);
     if square {
-        if shell.mini_lyrics_open {
-            draw_square_lyrics(shell, ui, scene, text_system, w, h, anim, transparent);
-        } else {
-            draw_square(shell, ui, scene, text_system, w, h, window_hovered, anim, transparent);
-        }
+        draw_square(shell, ui, scene, text_system, w, h, window_hovered, anim, transparent);
     } else {
         draw_bar(shell, ui, scene, text_system, w, h, window_hovered, anim, transparent);
     }
@@ -192,6 +242,7 @@ fn draw_bar(
         .gap(2.0)
         .opacity(tools_alpha)
         .child(utility_button(ui, id("mini-lyrics"), "lyrics", 20.0, shell.mini_lyrics_open, text_secondary(), text_color()))
+        .child(utility_button(ui, id("mini-queue"), "queue", 20.0, shell.mini_queue_open, text_secondary(), text_color()))
         .child(utility_button(ui, id("mini-shape"), "grid", 20.0, false, text_secondary(), text_color()))
         .child(utility_button(ui, id("mini-pin"), "pin", 20.0, shell.mini_pinned, text_secondary(), text_color()))
         .child(utility_button(ui, id("mini-expand"), "expand", 20.0, false, text_secondary(), text_color()));
@@ -298,8 +349,50 @@ fn draw_square(
     let full = Rect::new(0.0, 0.0, w, h);
     let radius = if transparent { panel_radius() } else { 0.0 };
 
+    let panel_open = shell.mini_lyrics_open || shell.mini_queue_open;
+    let lyr_dur = if !anim {
+        0.0
+    } else if panel_open {
+        LYRICS_OPEN_SECS
+    } else {
+        LYRICS_CLOSE_SECS
+    };
+    let lyr_t = ui.flag(id("mini-lyrics-open"), panel_open, lyr_dur);
+    let cover_alpha = 1.0 - lyr_t;
+    let live_cover = lyr_t < 0.5;
+
+    let seek_id = id("mini-seek");
+    let hud_wanted = window_hovered || ui.input.down || !shell.playing() || ui.dragging(seek_id);
+    let hud = ui.flag(
+        id("mini-sq-hud"),
+        hud_wanted,
+        if !anim {
+            0.0
+        } else if hud_wanted {
+            0.22
+        } else {
+            0.30
+        },
+    );
+    let offsets = lyrics_layer_offsets(h, lyr_t, hud);
+
+    let (title, artist) = match &song {
+        Some(s) => (s.title.clone(), s.artist_names()),
+        None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string()),
+    };
+    let duration = shell.duration();
+    let position = shell.shown_position();
+    let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
+    let time_pos = if has_song { clock(position) } else { "0:00".to_string() };
+    let time_dur = if duration > 0.0 { clock(duration) } else { "0:00".to_string() };
+
+    let glass_on = blur_enabled(&shell.settings);
+    let chip_bg = if glass_on { glass_tint() } else { CAPSULE_BG };
+
     scene.push_clip(full, radius);
     scene.fill(full, radius, surface());
+
+    // Layer 0: full-bleed cover art shared by both cover and lyrics states
     let cover = cover_fade::cover(ui, id("mini-sq-cover"), url, anim, |u| shell.images.get(&shell.backend, u, w, h, scale));
     let art = cover.stack(
         w,
@@ -312,334 +405,386 @@ fn draw_square(
     );
     ui.render(scene, text_system, art, full);
 
-    // permanent subtle bottom scrim so title & artist always stay legible
-    let scrim_h = (h * 0.40).clamp(72.0, 148.0);
-    scene.fill(Rect::new(0.0, h - scrim_h * 0.55, w, scrim_h * 0.55), 0.0, Color::BLACK.with_alpha(0.42));
-    scene.fill(Rect::new(0.0, h - scrim_h, w, scrim_h * 0.45), 0.0, Color::BLACK.with_alpha(0.18));
-
-    let seek = id("mini-seek");
-    let hud_wanted = window_hovered || ui.input.down || !shell.playing() || ui.dragging(seek);
-    let hud = ui.flag(
-        id("mini-sq-hud"),
-        hud_wanted,
-        if !anim {
-            0.0
-        } else if hud_wanted {
-            0.22
-        } else {
-            0.30
-        },
-    );
-
-    if hud > 0.001 {
-        scene.fill(full, 0.0, Color::BLACK.with_alpha(0.46 * hud));
+    // Layer 1a: permanent cover bottom scrim + interactive HUD dimming, faded away as lyrics open
+    if cover_alpha > 0.001 {
+        let scrim_h = (h * 0.40).clamp(72.0, 148.0);
+        scene.fill(Rect::new(0.0, h - scrim_h * 0.55, w, scrim_h * 0.55), 0.0, Color::BLACK.with_alpha(0.42 * cover_alpha));
+        scene.fill(Rect::new(0.0, h - scrim_h, w, scrim_h * 0.45), 0.0, Color::BLACK.with_alpha(0.18 * cover_alpha));
+        if hud > 0.001 {
+            scene.fill(full, 0.0, Color::BLACK.with_alpha(0.46 * hud * cover_alpha));
+        }
     }
 
-    let (title, artist) = match &song {
-        Some(s) => (s.title.clone(), s.artist_names()),
-        None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string()),
-    };
-    let duration = shell.duration();
-    let position = shell.shown_position();
-    let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
-
-    if hud <= 0.01 {
+    // Layer 2: cover resting info and interactive cover controls
+    let rest_alpha = (1.0 - hud) * cover_alpha;
+    if rest_alpha > 0.01 {
         let rest_info = col()
             .w_full()
             .h_full()
             .justify_end()
+            .opacity(rest_alpha)
+            .offset(0.0, 10.0 * lyr_t)
             .child(
                 col()
                     .w_full()
                     .pad(0.0, 12.0, 10.0, 12.0)
                     .gap(2.0)
-                    .child(text_raw(title, bold(14.0, Color::WHITE).lines(1)))
-                    .child(text_raw(artist, font(12.0, Color::WHITE.with_alpha(0.76)).lines(1))),
+                    .child(text_raw(title.clone(), bold(14.0, Color::WHITE).lines(1)))
+                    .child(text_raw(artist.clone(), font(12.0, Color::WHITE.with_alpha(0.76)).lines(1))),
             );
         ui.render(scene, text_system, rest_info, full);
-        scene.fill(Rect::new(0.0, h - 2.5, w, 2.5), 0.0, Color::WHITE.with_alpha(0.22));
+        scene.fill(Rect::new(0.0, h - 2.5, w, 2.5), 0.0, Color::WHITE.with_alpha(0.22 * rest_alpha));
         if progress > 0.001 {
-            scene.fill(Rect::new(0.0, h - 2.5, (w * progress.clamp(0.0, 1.0)).max(2.5), 2.5), 0.0, Color::WHITE.with_alpha(0.94));
+            scene.fill(Rect::new(0.0, h - 2.5, (w * progress.clamp(0.0, 1.0)).max(2.5), 2.5), 0.0, Color::WHITE.with_alpha(0.94 * rest_alpha));
+        }
+    }
+
+    let cover_hud_alpha = hud * cover_alpha;
+    if cover_hud_alpha > 0.01 {
+        // distinct visual-only IDs while fading out so two live controls never share an Id in one frame
+        let like_c = if live_cover { id("mini-like") } else { sub(id("mini-like"), 99) };
+        let play_c = if live_cover { id("mini-play") } else { sub(id("mini-play"), 99) };
+        let prev_c = if live_cover { id("mini-prev") } else { sub(id("mini-prev"), 99) };
+        let next_c = if live_cover { id("mini-next") } else { sub(id("mini-next"), 99) };
+        let seek_c = if live_cover { seek_id } else { sub(seek_id, 99) };
+
+        let like_lit = hover(ui, like_c);
+        let like_press = bounce(ui, like_c, 1.0, 0.90);
+        let mut like_btn = row()
+            .id(like_c)
+            .size(30.0, 30.0)
+            .radius(15.0)
+            .center()
+            .no_shrink()
+            .bg(chip_bg.lerp(surface_hover(), 0.65 * like_lit))
+            .stroke(1.0, border_glass())
+            .scale(like_press)
+            .opacity(if has_song { 1.0 } else { 0.40 })
+            .child(icon(
+                if liked { "heartFilled" } else { "heart" },
+                14.0,
+                if liked { accent() } else { Color::WHITE.with_alpha(0.84 + 0.16 * like_lit) },
+            ));
+        if glass_on {
+            like_btn = like_btn.glass(GLASS_BLUR, GLASS_SATURATION);
+        }
+
+        // share the exact 46px header centerline with the top-right capsule while hovering the cover
+        let top_left = row().w_full().h(46.0).px(10.0).align_center().offset(0.0, offsets.capsule_dy).child(like_btn);
+
+        let play_lit = hover(ui, play_c);
+        let play_press = bounce(ui, play_c, 1.04, 0.90);
+        let play_btn = row()
+            .id(play_c)
+            .size(52.0, 52.0)
+            .radius(26.0)
+            .center()
+            .no_shrink()
+            .bg(accent().with_alpha(0.92 + 0.08 * play_lit))
+            .shadow(6.0, 18.0, Color::BLACK.with_alpha(0.35 * cover_hud_alpha))
+            .scale(play_press)
+            .child(play_glyph(ui, play_c, shell.playing(), (19.0, 22.0), accent_ink()));
+
+        let center = row()
+            .grow(1.0)
+            .w_full()
+            .align_center()
+            .justify_center()
+            .gap(14.0)
+            .scale(0.94 + 0.06 * hud)
+            .child(mini_skip_button(ui, prev_c, true, 38.0, Color::WHITE, Color::WHITE, Color::WHITE.with_alpha(0.16)))
+            .child(play_btn)
+            .child(mini_skip_button(ui, next_c, false, 38.0, Color::WHITE, Color::WHITE, Color::WHITE.with_alpha(0.16)));
+
+        let seek_lit = player::seek_lit(ui, seek_c, anim);
+        let bottom = col()
+            .w_full()
+            .pad(0.0, 12.0, 10.0, 12.0)
+            .gap(2.0)
+            .child(text_raw(title.clone(), bold(14.5, Color::WHITE).lines(1)))
+            .child(text_raw(artist.clone(), font(12.0, Color::WHITE.with_alpha(0.78)).lines(1)))
+            .child(div().w_full().pad(3.0, 0.0, 0.0, 0.0).child(player::seek_track(seek_c, 14.0, 3.0, 2.0, progress, seek_lit, 0.28, 0.96)))
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(text_raw(time_pos.clone(), font(11.0, Color::WHITE.with_alpha(0.74)).lines(1).align(Align::Left).tabular()))
+                    .child(text_raw(time_dur.clone(), font(11.0, Color::WHITE.with_alpha(0.74)).lines(1).align(Align::Right).tabular())),
+            );
+
+        let cover_hud = col().w_full().h_full().opacity(cover_hud_alpha).offset(0.0, 14.0 * lyr_t).child(top_left).child(center).child(bottom);
+        ui.render(scene, text_system, cover_hud, full);
+    }
+
+    // Layer 1b: rising dark lyrics curtain sweeping up from the bottom edge
+    if lyr_t > 0.001 {
+        let veil = match shell.images.theme(url) {
+            Some(theme) => panel().lerp(theme, 0.14).with_alpha(0.86),
+            None => panel().with_alpha(0.88),
+        };
+        let curtain = composite_curtain(veil, 0.28);
+        let sy = offsets.sheet_y.max(0.0);
+        let top_r = 20.0 * (1.0 - lyr_t);
+        let feather = 28.0_f32.min(h * 0.22) * (1.0 - lyr_t);
+        // extend past bottom by top_r so only the top corners round while clipped by `full`
+        let curtain_clip = Rect::new(0.0, sy, w, (h - sy) + top_r);
+        scene.push_clip(curtain_clip, top_r);
+        if feather > 0.5 {
+            scene.fill(
+                Rect::new(0.0, sy, w, feather + 1.0),
+                0.0,
+                Fill::Linear {
+                    from: (0.0, sy),
+                    to: (0.0, sy + feather + 1.0),
+                    start: curtain.with_alpha(0.0),
+                    end: curtain,
+                },
+            );
+            let solid_y = sy + feather;
+            if solid_y < h {
+                scene.fill(Rect::new(0.0, solid_y, w, (h - solid_y) + top_r), 0.0, curtain);
+            }
+        } else {
+            scene.fill(curtain_clip, 0.0, curtain);
+        }
+        if lyr_t > 0.02 && lyr_t < 0.98 {
+            let sheen = (lyr_t * (1.0 - lyr_t) * 4.0).clamp(0.0, 1.0);
+            scene.fill(Rect::new(0.0, sy, w, 1.0), 0.0, Color::WHITE.with_alpha(0.08 * sheen));
         }
         scene.pop_clip();
-        scene.stroke(full, radius, 1.0, border_subtle());
-        return;
     }
 
-    let glass_on = blur_enabled(&shell.settings);
-    let chip_bg = if glass_on { glass_tint() } else { CAPSULE_BG };
+    let btn_size = 26.0 - 2.0 * lyr_t;
+    let show_shape = w >= 260.0;
 
-    let like_id = id("mini-like");
-    let like_lit = hover(ui, like_id);
-    let like_press = bounce(ui, like_id, 1.0, 0.90);
-    let mut like_btn = row()
-        .id(like_id)
-        .size(30.0, 30.0)
-        .radius(15.0)
-        .center()
-        .no_shrink()
-        .bg(chip_bg.lerp(surface_hover(), 0.65 * like_lit))
-        .stroke(1.0, border_glass())
-        .scale(like_press)
-        .opacity(if has_song { 1.0 } else { 0.40 })
-        .child(icon(
-            if liked { "heartFilled" } else { "heart" },
-            14.0,
-            if liked { accent() } else { Color::WHITE.with_alpha(0.84 + 0.16 * like_lit) },
-        ));
-    if glass_on {
-        like_btn = like_btn.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
+    // Layer 3: drawer header, scrollable body (lyrics or queue), and footer rising in lockstep with the dark curtain
+    if lyr_t > 0.01 {
+        let like_l = if !live_cover { id("mini-like") } else { sub(id("mini-like"), 98) };
+        let play_l = if !live_cover { id("mini-play") } else { sub(id("mini-play"), 98) };
+        let prev_l = if !live_cover { id("mini-prev") } else { sub(id("mini-prev"), 98) };
+        let next_l = if !live_cover { id("mini-next") } else { sub(id("mini-next"), 98) };
+        let seek_l = if !live_cover { seek_id } else { sub(seek_id, 98) };
 
-    let mut capsule = row()
-        .gap(2.0)
-        .pad(2.0, 3.0, 2.0, 3.0)
-        .radius(15.0)
-        .bg(chip_bg)
-        .stroke(1.0, border_glass())
-        .child(utility_button(ui, id("mini-lyrics"), "lyrics", 26.0, shell.mini_lyrics_open, Color::WHITE.with_alpha(0.80), Color::WHITE))
-        .child(utility_button(ui, id("mini-shape"), "list", 26.0, false, Color::WHITE.with_alpha(0.80), Color::WHITE))
-        .child(utility_button(ui, id("mini-pin"), "pin", 26.0, shell.mini_pinned, Color::WHITE.with_alpha(0.80), Color::WHITE))
-        .child(utility_button(ui, id("mini-expand"), "expand", 26.0, false, Color::WHITE.with_alpha(0.80), Color::WHITE));
-    if glass_on {
-        capsule = capsule.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
-
-    let top_bar = row()
-        .w_full()
-        .pad(10.0, 10.0, 0.0, 10.0)
-        .align_center()
-        .justify_between()
-        .opacity(hud)
-        .child(like_btn)
-        .child(capsule);
-
-    let play_id = id("mini-play");
-    let play_lit = hover(ui, play_id);
-    let play_press = bounce(ui, play_id, 1.04, 0.90);
-    let play_btn = row()
-        .id(play_id)
-        .size(52.0, 52.0)
-        .radius(26.0)
-        .center()
-        .no_shrink()
-        .bg(accent().with_alpha(0.92 + 0.08 * play_lit))
-        .shadow(6.0, 18.0, Color::BLACK.with_alpha(0.35 * hud))
-        .scale(play_press)
-        .child(play_glyph(ui, play_id, shell.playing(), (19.0, 22.0), accent_ink()));
-
-    let prev_id = id("mini-prev");
-    let next_id = id("mini-next");
-    let center = row()
-        .grow(1.0)
-        .w_full()
-        .align_center()
-        .justify_center()
-        .gap(14.0)
-        .opacity(hud)
-        .scale(0.94 + 0.06 * hud)
-        .child(mini_skip_button(ui, prev_id, true, 38.0, Color::WHITE, Color::WHITE, Color::WHITE.with_alpha(0.16)))
-        .child(play_btn)
-        .child(mini_skip_button(ui, next_id, false, 38.0, Color::WHITE, Color::WHITE, Color::WHITE.with_alpha(0.16)));
-
-    let seek_lit = player::seek_lit(ui, seek, anim);
-    let time_pos = if has_song { clock(position) } else { "0:00".to_string() };
-    let time_dur = if duration > 0.0 { clock(duration) } else { "0:00".to_string() };
-    let bottom = col()
-        .w_full()
-        .pad(0.0, 12.0, 10.0, 12.0)
-        .gap(2.0)
-        .opacity(hud)
-        .child(text_raw(title, bold(14.5, Color::WHITE).lines(1)))
-        .child(text_raw(artist, font(12.0, Color::WHITE.with_alpha(0.78)).lines(1)))
-        .child(div().w_full().pad(3.0, 0.0, 0.0, 0.0).child(player::seek_track(seek, 14.0, 3.0, 2.0, progress, seek_lit, 0.28, 0.96)))
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .child(text_raw(time_pos, font(11.0, Color::WHITE.with_alpha(0.74)).lines(1).align(Align::Left).tabular()))
-                .child(text_raw(time_dur, font(11.0, Color::WHITE.with_alpha(0.74)).lines(1).align(Align::Right).tabular())),
+        let thumb_cover = cover_fade::cover(ui, id("mini-lyr-thumb"), url, anim, |u| shell.images.get(&shell.backend, u, 28.0, 28.0, scale));
+        let thumb = thumb_cover.stack(
+            28.0,
+            28.0,
+            6.0,
+            row().radius(6.0).center().bg(surface()).child(icon("music", 12.0, text_secondary())),
         );
+        // reserve exact right space for the floating top-right capsule so titles never collide
+        let capsule_reserve = capsule_reserve_width(btn_size, show_shape);
+        let header = col()
+            .w_full()
+            .opacity(lyr_t)
+            .offset(0.0, offsets.header_dy)
+            .child(
+                row()
+                    .w_full()
+                    .h(46.0)
+                    .pad(0.0, capsule_reserve, 0.0, 10.0)
+                    .gap(8.0)
+                    .align_center()
+                    .child(thumb.size(28.0, 28.0).no_shrink().radius(6.0).clip())
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .w(0.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(text_raw(title, bold(12.5, text_color()).lines(1)))
+                            .child(text_raw(artist, font(11.0, text_secondary()).lines(1))),
+                    ),
+            )
+            .child(div().w_full().h(1.0).bg(border_subtle()));
 
-    let root = col().w_full().h_full().child(top_bar).child(center).child(bottom);
-    ui.render(scene, text_system, root, full);
-    scene.pop_clip();
-    scene.stroke(full, radius, 1.0, border_subtle());
-}
+        let drawer_body = match shell.mini_last_tab {
+            MiniTab::Lyrics => {
+                let look = lyrics::LyricsLook {
+                    view: id("mini-lyrics-scroll"),
+                    size: (w * 0.052).clamp(15.0, 19.5),
+                    gap: 9.0,
+                    pad: (12.0, 14.0, 16.0, 14.0),
+                    follow_at: 0.36,
+                    blur_step: 0.9,
+                    blur_enabled: element_blur_enabled(&shell.settings),
+                    high_bloom: high_bloom_enabled(&shell.settings),
+                    romanize: romanize_enabled(&shell.settings),
+                    animations: anim,
+                    bloom_shader: shell.lyrics_bloom.clone(),
+                    edge_fade: true,
+                };
+                if !live_cover {
+                    if let Some(t) = lyrics::clicked_time(ui, &look, &shell.lyrics) {
+                        shell.seek_to_lyric(t);
+                    }
+                }
+                let now = shell.lyrics_clock();
+                let sung = lyrics::sung_line(&shell.lyrics, now);
+                lyrics::follow(ui, &look, &shell.lyrics, sung);
+                lyrics::view(ui, &shell.lyrics, sung, &look, now)
+            }
+            MiniTab::Queue => {
+                if !live_cover {
+                    if let Some(i) = (shell.index + 1..shell.queue.len()).take(50).find(|i| ui.clicked(id_at("mini-queue-row", *i))) {
+                        shell.play_queued(i);
+                    }
+                }
+                let upcoming: Vec<(usize, natki_core::youtube::models::SongItem)> =
+                    shell.queue.iter().cloned().enumerate().skip(shell.index + 1).take(50).collect();
+                let mut list = col().scroll_y(id("mini-queue-scroll")).grow(1.0).min_h(0.0).w_full().pad(6.0, 10.0, 8.0, 10.0).gap(2.0);
+                if upcoming.is_empty() {
+                    let msg = if has_song { "Finding what plays next..." } else { "Pick a song" };
+                    list = list.child(text(msg, font(12.0, text_secondary()).line_height(1.4)).pad(6.0, 4.0, 0.0, 4.0));
+                } else {
+                    list = list.child(text("Up next", bold(11.0, text_secondary())).pad(2.0, 4.0, 4.0, 4.0));
+                    for (i, next) in upcoming {
+                        let me = id_at("mini-queue-row", i);
+                        let h_row = hover(ui, me);
+                        let art = match shell.covers(scale).get(&next.thumbnail, 32.0, 32.0) {
+                            Some(c) => image(c).size(32.0, 32.0).radius(6.0),
+                            None => row().size(32.0, 32.0).no_shrink().radius(6.0).center().bg(surface()).child(icon("music", 12.0, text_secondary())),
+                        };
+                        let artist_line = next.artist_names();
+                        let r = row()
+                            .id(me)
+                            .p(5.0)
+                            .radius(8.0)
+                            .gap(8.0)
+                            .align_center()
+                            .bg(Color::WHITE.with_alpha(0.08 * h_row))
+                            .child(art)
+                            .child(
+                                col()
+                                    .grow(1.0)
+                                    .w(0.0)
+                                    .min_w(0.0)
+                                    .gap(1.0)
+                                    .child(text_raw(next.title, bold(12.0, text_color()).lines(1)))
+                                    .child(text_raw(artist_line, font(10.5, text_secondary()).lines(1))),
+                            );
+                        list = list.child(r);
+                    }
+                }
+                list
+            }
+        };
+        let body_slot = div()
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .opacity(offsets.body_alpha)
+            .offset(0.0, offsets.body_dy)
+            .child(drawer_body);
 
-fn draw_square_lyrics(
-    shell: &mut Shell,
-    ui: &mut Ui,
-    scene: &mut Scene,
-    text_system: &mut TextSystem,
-    w: f32,
-    h: f32,
-    anim: bool,
-    transparent: bool,
-) {
-    let song = shell.current.clone();
-    let has_song = song.is_some();
-    let liked = shell.current_liked();
-    let url = song.as_ref().map_or("", |s| s.thumbnail.as_str());
-    let scale = scene.scale();
-    let full = Rect::new(0.0, 0.0, w, h);
-    let radius = if transparent { panel_radius() } else { 0.0 };
+        let seek_lit = player::seek_lit(ui, seek_l, anim);
+        let like_lit = hover(ui, like_l);
+        let like_press = bounce(ui, like_l, 1.0, 0.90);
+        let like_btn = row()
+            .id(like_l)
+            .size(26.0, 26.0)
+            .radius(7.0)
+            .center()
+            .no_shrink()
+            .bg(surface_hover().with_alpha(like_lit))
+            .scale(like_press)
+            .opacity(if has_song { 1.0 } else { 0.35 })
+            .child(icon(
+                if liked { "heartFilled" } else { "heart" },
+                13.0,
+                if liked { accent() } else { text_secondary().lerp(text_color(), like_lit) },
+            ));
 
-    scene.push_clip(full, radius);
-    scene.fill(full, radius, panel());
+        let play_lit = hover(ui, play_l);
+        let play_press = bounce(ui, play_l, 1.0, 0.92);
+        let play_btn = row()
+            .id(play_l)
+            .size(30.0, 30.0)
+            .radius(15.0)
+            .center()
+            .no_shrink()
+            .bg(accent().with_alpha(0.92 + 0.08 * play_lit))
+            .scale(play_press)
+            .child(play_glyph(ui, play_l, shell.playing(), (11.0, 13.0), accent_ink()));
 
-    // soft cover backdrop beneath a dark veil so synced lyrics stay crisp
-    let bg_cover = cover_fade::cover(ui, id("mini-sq-cover"), url, anim, |u| shell.images.get(&shell.backend, u, w, h, scale));
-    let bg_art = bg_cover.stack(w, h, 0.0, div().bg(surface()));
-    ui.render(scene, text_system, bg_art, full);
-    let veil = match shell.images.theme(url) {
-        Some(theme) => panel().lerp(theme, 0.14).with_alpha(0.86),
-        None => panel().with_alpha(0.88),
-    };
-    scene.fill(full, radius, veil);
-    scene.fill(full, radius, Color::BLACK.with_alpha(0.28));
+        let footer = col()
+            .w_full()
+            .h(54.0)
+            .pad(2.0, 10.0, 6.0, 10.0)
+            .gap(2.0)
+            .opacity(lyr_t)
+            .offset(0.0, offsets.footer_dy)
+            .child(player::seek_track(seek_l, 12.0, 2.5, 2.0, progress, seek_lit, 0.22, 0.94))
+            .child(
+                row()
+                    .w_full()
+                    .align_center()
+                    .justify_between()
+                    .child(like_btn)
+                    .child(
+                        row()
+                            .gap(4.0)
+                            .align_center()
+                            .child(mini_skip_button(ui, prev_l, true, 26.0, text_secondary(), text_color(), surface_hover()))
+                            .child(play_btn)
+                            .child(mini_skip_button(ui, next_l, false, 26.0, text_secondary(), text_color(), surface_hover())),
+                    )
+                    .child(
+                        text_raw(format!("{time_pos} / {time_dur}"), font(10.5, text_secondary()).lines(1).align(Align::Right).tabular())
+                            .no_shrink(),
+                    ),
+            );
 
-    let glass_on = blur_enabled(&shell.settings);
-    let chip_bg = if glass_on { glass_tint() } else { CAPSULE_BG };
-
-    let thumb_cover = cover_fade::cover(ui, id("mini-lyr-thumb"), url, anim, |u| shell.images.get(&shell.backend, u, 28.0, 28.0, scale));
-    let thumb = thumb_cover.stack(
-        28.0,
-        28.0,
-        6.0,
-        row().radius(6.0).center().bg(surface()).child(icon("music", 12.0, text_secondary())),
-    );
-    let (title, artist) = match &song {
-        Some(s) => (s.title.clone(), s.artist_names()),
-        None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string()),
-    };
-
-    let mut capsule = row()
-        .gap(2.0)
-        .pad(2.0, 3.0, 2.0, 3.0)
-        .radius(15.0)
-        .bg(chip_bg)
-        .stroke(1.0, border_glass())
-        .child(utility_button(ui, id("mini-lyrics"), "lyrics", 24.0, true, Color::WHITE.with_alpha(0.82), Color::WHITE))
-        .child(utility_button(ui, id("mini-shape"), "list", 24.0, false, Color::WHITE.with_alpha(0.82), Color::WHITE))
-        .child(utility_button(ui, id("mini-pin"), "pin", 24.0, shell.mini_pinned, Color::WHITE.with_alpha(0.82), Color::WHITE))
-        .child(utility_button(ui, id("mini-expand"), "expand", 24.0, false, Color::WHITE.with_alpha(0.82), Color::WHITE));
-    if glass_on {
-        capsule = capsule.glass(GLASS_BLUR, GLASS_SATURATION);
+        let lyrics_root = col().w_full().h_full().child(header).child(body_slot).child(footer);
+        ui.render(scene, text_system, lyrics_root, full);
     }
 
-    let header = row()
-        .w_full()
-        .h(46.0)
-        .px(10.0)
-        .gap(8.0)
-        .align_center()
-        .child(thumb.size(28.0, 28.0).no_shrink().radius(6.0).clip())
-        .child(
-            col()
-                .grow(1.0)
-                .w(0.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(text_raw(title, bold(12.5, text_color()).lines(1)))
-                .child(text_raw(artist, font(11.0, text_secondary()).lines(1))),
-        )
-        .child(capsule);
-
-    let look = lyrics::LyricsLook {
-        view: id("mini-lyrics-scroll"),
-        size: (w * 0.052).clamp(15.0, 19.5),
-        gap: 9.0,
-        pad: (12.0, 14.0, 16.0, 14.0),
-        follow_at: 0.36,
-        blur_step: 0.9,
-        blur_enabled: element_blur_enabled(&shell.settings),
-        high_bloom: high_bloom_enabled(&shell.settings),
-        romanize: romanize_enabled(&shell.settings),
-        animations: anim,
-        bloom_shader: shell.lyrics_bloom.clone(),
-        edge_fade: true,
-    };
-    if let Some(t) = lyrics::clicked_time(ui, &look, &shell.lyrics) {
-        shell.seek_to_lyric(t);
-    }
-    let now = shell.lyrics_clock();
-    let sung = lyrics::sung_line(&shell.lyrics, now);
-    lyrics::follow(ui, &look, &shell.lyrics, sung);
-    let lyrics_body = div()
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .child(lyrics::view(ui, &shell.lyrics, sung, &look, now));
-
-    let duration = shell.duration();
-    let position = shell.shown_position();
-    let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
-    let seek = id("mini-seek");
-    let seek_lit = player::seek_lit(ui, seek, anim);
-
-    let like_id = id("mini-like");
-    let like_lit = hover(ui, like_id);
-    let like_press = bounce(ui, like_id, 1.0, 0.90);
-    let like_btn = row()
-        .id(like_id)
-        .size(26.0, 26.0)
-        .radius(7.0)
-        .center()
-        .no_shrink()
-        .bg(surface_hover().with_alpha(like_lit))
-        .scale(like_press)
-        .opacity(if has_song { 1.0 } else { 0.35 })
-        .child(icon(
-            if liked { "heartFilled" } else { "heart" },
-            13.0,
-            if liked { accent() } else { text_secondary().lerp(text_color(), like_lit) },
-        ));
-
-    let play_id = id("mini-play");
-    let play_lit = hover(ui, play_id);
-    let play_press = bounce(ui, play_id, 1.0, 0.92);
-    let play_btn = row()
-        .id(play_id)
-        .size(30.0, 30.0)
-        .radius(15.0)
-        .center()
-        .no_shrink()
-        .bg(accent().with_alpha(0.92 + 0.08 * play_lit))
-        .scale(play_press)
-        .child(play_glyph(ui, play_id, shell.playing(), (11.0, 13.0), accent_ink()));
-
-    let time_pos = if has_song { clock(position) } else { "0:00".to_string() };
-    let time_dur = if duration > 0.0 { clock(duration) } else { "0:00".to_string() };
-    let footer = col()
-        .w_full()
-        .h(54.0)
-        .px(10.0)
-        .pad(2.0, 10.0, 6.0, 10.0)
-        .gap(2.0)
-        .child(player::seek_track(seek, 12.0, 2.5, 2.0, progress, seek_lit, 0.22, 0.94))
-        .child(
+    // Layer 4: single continuous top-right option capsule anchored to the 46px header strip
+    let capsule_alpha = hud.max(lyr_t);
+    if capsule_alpha > 0.01 {
+        let icon_fg = Color::WHITE.with_alpha(0.80 + 0.02 * lyr_t);
+        let active_mini_tab_btn = if shell.mini_lyrics_open {
+            Some(id("mini-lyrics"))
+        } else if shell.mini_queue_open {
+            Some(id("mini-queue"))
+        } else {
+            None
+        };
+        let tab_drop = droplet(ui, id("mini-tab-drop"), active_mini_tab_btn, None, DropletStyle::subtle(btn_size * 0.5));
+        let tab_pair = row()
+            .gap(2.0)
+            .align_center()
+            .child(tab_drop.layer)
+            .child(tab_utility_button(ui, id("mini-lyrics"), "lyrics", btn_size, shell.mini_lyrics_open, tab_drop.active_drawn, icon_fg, Color::WHITE))
+            .child(tab_utility_button(ui, id("mini-queue"), "queue", btn_size, shell.mini_queue_open, tab_drop.active_drawn, icon_fg, Color::WHITE));
+        let mut capsule = row()
+            .gap(2.0)
+            .pad(2.0, 3.0, 2.0, 3.0)
+            .radius(btn_size * 0.5 + 2.0)
+            .bg(chip_bg)
+            .stroke(1.0, border_glass())
+            .child(tab_pair)
+            .child_if(show_shape, || utility_button(ui, id("mini-shape"), "swap", btn_size, false, icon_fg, Color::WHITE))
+            .child(utility_button(ui, id("mini-pin"), "pin", btn_size, shell.mini_pinned, icon_fg, Color::WHITE))
+            .child(utility_button(ui, id("mini-expand"), "expand", btn_size, false, icon_fg, Color::WHITE));
+        if glass_on {
+            capsule = capsule.glass(GLASS_BLUR, GLASS_SATURATION);
+        }
+        // wrap in a full-height column so ui.render doesn't stretch the row and center it vertically
+        let capsule_overlay = col().w_full().h_full().child(
             row()
                 .w_full()
+                .h(46.0)
+                .px(10.0)
+                .justify_end()
                 .align_center()
-                .justify_between()
-                .child(like_btn)
-                .child(
-                    row()
-                        .gap(4.0)
-                        .align_center()
-                        .child(mini_skip_button(ui, id("mini-prev"), true, 26.0, text_secondary(), text_color(), surface_hover()))
-                        .child(play_btn)
-                        .child(mini_skip_button(ui, id("mini-next"), false, 26.0, text_secondary(), text_color(), surface_hover())),
-                )
-                .child(
-                    text_raw(format!("{time_pos} / {time_dur}"), font(10.5, text_secondary()).lines(1).align(Align::Right).tabular())
-                        .no_shrink(),
-                ),
+                .opacity(capsule_alpha)
+                .offset(0.0, offsets.capsule_dy)
+                .child(capsule),
         );
+        ui.render(scene, text_system, capsule_overlay, full);
+    }
 
-    let root = col().w_full().h_full().child(header).child(div().w_full().h(1.0).bg(border_subtle())).child(lyrics_body).child(footer);
-    ui.render(scene, text_system, root, full);
     scene.pop_clip();
     scene.stroke(full, radius, 1.0, border_subtle());
 }
@@ -676,17 +821,41 @@ fn draw_volume_hud(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
     ui.render(scene, text_system, chip, rect);
 }
 
-fn utility_button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, size: f32, active: bool, fg: Color, fg_hot: Color) -> El<'a> {
+fn tab_utility_button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, size: f32, active: bool, drop_drawn: bool, fg: Color, fg_hot: Color) -> El<'a> {
     let lit = hover(ui, me);
+    let act_t = ui.active_t(me, active);
     let press = bounce(ui, me, 1.0, 0.88);
-    let color = if active { accent() } else { fg.lerp(fg_hot, lit) };
+    let color = fg.lerp(fg_hot, lit).lerp(accent(), act_t);
+    let bg = if active && !drop_drawn {
+        surface_hover().with_alpha(0.85)
+    } else if active {
+        Color::TRANSPARENT
+    } else {
+        surface_hover().with_alpha(lit * 0.85 * (1.0 - act_t))
+    };
     row()
         .id(me)
         .size(size, size)
         .radius(size * 0.5)
         .center()
         .no_shrink()
-        .bg(surface_hover().with_alpha(lit * if active { 1.0 } else { 0.85 }))
+        .bg(bg)
+        .scale(press)
+        .child(icon(glyph, (size * 0.50).clamp(11.0, 13.0), color))
+}
+
+fn utility_button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, size: f32, active: bool, fg: Color, fg_hot: Color) -> El<'a> {
+    let lit = hover(ui, me);
+    let act_t = ui.active_t(me, active);
+    let press = bounce(ui, me, 1.0, 0.88);
+    let color = fg.lerp(fg_hot, lit).lerp(accent(), act_t);
+    row()
+        .id(me)
+        .size(size, size)
+        .radius(size * 0.5)
+        .center()
+        .no_shrink()
+        .bg(surface_hover().with_alpha(lit * (0.85 + 0.15 * act_t)))
         .scale(press)
         .child(icon(glyph, (size * 0.50).clamp(11.0, 13.0), color))
 }
@@ -741,5 +910,47 @@ mod tests {
         assert!(should_wheel_adjust_volume(false, true));
         assert!(should_wheel_adjust_volume(true, false));
         assert!(!should_wheel_adjust_volume(true, true));
+    }
+
+    #[test]
+    fn lyrics_layer_offsets_rise_monotonically_and_settle_at_zero() {
+        let start = lyrics_layer_offsets(300.0, 0.0, 0.0);
+        let mid = lyrics_layer_offsets(300.0, 0.5, 0.0);
+        let end = lyrics_layer_offsets(300.0, 1.0, 0.0);
+
+        assert_eq!(start.sheet_y, 300.0);
+        assert!(mid.sheet_y < start.sheet_y && end.sheet_y == 0.0);
+        assert!(start.header_dy > mid.header_dy && mid.header_dy > end.header_dy && end.header_dy == 0.0);
+        assert!(start.capsule_dy > mid.capsule_dy && mid.capsule_dy > end.capsule_dy && end.capsule_dy == 0.0);
+        assert!(start.body_dy > mid.body_dy && mid.body_dy > end.body_dy && end.body_dy == 0.0);
+        assert!(start.footer_dy > mid.footer_dy && mid.footer_dy > end.footer_dy && end.footer_dy == 0.0);
+        assert_eq!(start.body_alpha, 0.0);
+        assert!(mid.body_alpha > 0.0 && mid.body_alpha < 1.0);
+        assert_eq!(end.body_alpha, 1.0);
+
+        // hovered cover reduces capsule travel but keeps continuous upward glide with zero endpoint offset
+        let hovered_start = lyrics_layer_offsets(300.0, 0.0, 1.0);
+        let hovered_end = lyrics_layer_offsets(300.0, 1.0, 1.0);
+        assert!(hovered_start.capsule_dy > 0.0 && hovered_start.capsule_dy < start.capsule_dy);
+        assert_eq!(hovered_end.capsule_dy, 0.0);
+    }
+
+    #[test]
+    fn composite_curtain_matches_two_stacked_fills() {
+        let veil = Color::rgba(0.20, 0.30, 0.40, 0.86);
+        let out = composite_curtain(veil, 0.28);
+        let expected_a = 0.28 + 0.86 * (1.0 - 0.28);
+        assert!((out.a - expected_a).abs() < 1e-5);
+        assert!(out.r < veil.r && out.g < veil.g && out.b < veil.b);
+    }
+
+    #[test]
+    fn capsule_reserve_width_scales_with_shape_button() {
+        let r4 = capsule_reserve_width(24.0, false);
+        let r5 = capsule_reserve_width(24.0, true);
+        assert!(r5 > r4);
+        assert!((r5 - r4 - 26.0).abs() < 1e-4);
+        assert!(r4 > 4.0 * 24.0 + 18.0);
+        assert!(r5 > 5.0 * 24.0 + 20.0);
     }
 }

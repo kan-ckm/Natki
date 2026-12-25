@@ -7,7 +7,7 @@ use crate::theme::{
     bold, font, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, OUTER_GAP, panel, panel_radius, pill_active,
     surface, surface_hover, text_color, text_secondary,
 };
-use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, Curve, El, Id, Ui};
+use crate::ui::{col, div, droplet, icon, id, id_at, image, row, sub, text, Curve, DropletStyle, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
 // an up next row is its cover plus padding, which is what a drag in the pane counts in
@@ -22,6 +22,11 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
 
     let tab = shell.shown_pane;
+    let active_tab_id = match tab {
+        PaneTab::Queue => id("pane-tab-queue"),
+        PaneTab::Lyrics => id("pane-tab-lyrics"),
+    };
+    let tab_drop = droplet(ui, id("pane-tab-drop"), Some(active_tab_id), None, DropletStyle::subtle(13.0));
     let header = row()
         .justify_between()
         .align_center()
@@ -33,8 +38,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .radius(999.0)
                 .bg(surface())
                 .stroke(1.0, border_subtle())
-                .child(tab_button(ui, id("pane-tab-queue"), "queue", tab == PaneTab::Queue))
-                .child(tab_button(ui, id("pane-tab-lyrics"), "lyrics", tab == PaneTab::Lyrics)),
+                .child(tab_drop.layer)
+                .child(tab_button(ui, id("pane-tab-queue"), "queue", tab == PaneTab::Queue, tab_drop.active_drawn))
+                .child(tab_button(ui, id("pane-tab-lyrics"), "lyrics", tab == PaneTab::Lyrics, tab_drop.active_drawn)),
         )
         .child(close_button(ui));
     let heading = match tab {
@@ -86,15 +92,23 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     ui.render(scene, text_system, pane, rect);
 }
 
-fn tab_button<'a>(ui: &mut Ui, me: Id, name: &'static str, active: bool) -> El<'a> {
+fn tab_button<'a>(ui: &mut Ui, me: Id, name: &'static str, active: bool, drop_drawn: bool) -> El<'a> {
     let h = hover(ui, me);
-    let lit = if active { 1.0 } else { h };
+    let on_t = ui.active_t(me, active);
+    let lit = on_t.max(h);
+    let bg = if active && !drop_drawn {
+        pill_active()
+    } else if active {
+        Color::TRANSPARENT
+    } else {
+        surface_hover().with_alpha(h * (1.0 - on_t))
+    };
     row()
         .id(me)
         .size(30.0, 26.0)
         .radius(13.0)
         .center()
-        .bg(if active { pill_active() } else { surface_hover().with_alpha(h) })
+        .bg(bg)
         .child(icon(name, 14.0, text_secondary().lerp(text_color(), lit)))
 }
 

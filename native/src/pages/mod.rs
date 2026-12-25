@@ -3,6 +3,7 @@
 pub mod artist;
 pub mod artwork;
 pub mod collection;
+pub mod filter_bar;
 pub mod hero;
 pub mod home;
 pub mod library;
@@ -62,6 +63,7 @@ pub fn shuffle_pill<'a>(ui: &mut Ui, me: Id, active: bool, height: f32) -> El<'a
 
 pub fn shuffle_pill_interactive<'a>(ui: &mut Ui, me: Option<Id>, active: bool, height: f32) -> El<'a> {
     let lit = me.map_or(0.0, |id| hover(ui, id));
+    let act_t = me.map_or(if active { 1.0 } else { 0.0 }, |id| ui.active_t(id, active));
     let press = me.map_or(1.0, |id| bounce(ui, id, 1.0, 0.94));
     let px = if height <= 30.0 { 11.0 } else { 14.0 };
     let mut el = row()
@@ -71,12 +73,12 @@ pub fn shuffle_pill_interactive<'a>(ui: &mut Ui, me: Option<Id>, active: bool, h
         .no_shrink()
         .radius(height * 0.5)
         .align_center()
-        .bg(if active { pill_active() } else { surface().lerp(surface_hover(), lit) })
-        .stroke(1.0, if active { border_glass() } else { border_subtle() })
+        .bg(surface().lerp(surface_hover(), lit).lerp(pill_active(), act_t))
+        .stroke(1.0, border_subtle().lerp(border_glass(), act_t))
         .scale(press)
         .child(icon("shuffle", if height <= 30.0 { 13.0 } else { 14.0 }, text_color()))
         .child(text("Shuffle", bold(if height <= 30.0 { 12.5 } else { 13.0 }, text_color())))
-        .child_if(active, || div().size(4.0, 4.0).no_shrink().radius(2.0).bg(accent()));
+        .child_if(act_t > 0.01, || div().size(4.0, 4.0).no_shrink().radius(2.0).bg(accent().with_alpha(act_t)));
     if let Some(id) = me {
         el = el.id(id);
     }

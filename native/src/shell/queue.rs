@@ -2,7 +2,7 @@
 
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::{bold, font, HOVER, surface, text_color};
+use crate::theme::{accent, accent_ink, bold, font, HOVER, surface, text_color};
 use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, Curve, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -169,13 +169,14 @@ fn clear_button<'a>(ui: &mut Ui) -> El<'a> {
 // a small round toggle, filled white while it's on
 fn toggle<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
     let lit = hover(ui, me);
+    let on_t = ui.active_t(me, on);
     let press = bounce(ui, me, 1.06, 0.92);
     row()
         .id(me)
         .size(32.0, 32.0)
         .radius(16.0)
         .center()
-        .bg(if on { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.14 + 0.1 * lit) })
+        .bg(Color::WHITE.with_alpha(0.14 + 0.1 * lit).lerp(accent(), on_t))
         .scale(press)
-        .child(icon(glyph, 14.0, if on { Color::BLACK } else { text_color() }))
+        .child(icon(glyph, 14.0, text_color().lerp(accent_ink(), on_t)))
 }

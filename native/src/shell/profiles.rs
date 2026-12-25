@@ -1,4 +1,4 @@
-// profiles, the who's listening screen when the app opens with more than one person or a passcode, the passcode pad, and the profiles page in settings
+// profiles, the who's listening screen when the app opens with more than one person or a passcode, the passcode pad, and the 2.5D spatial profile card in settings
 
 use super::settings::{action_pill, card_group, page_title, row_divider, section_title};
 use super::settings_prefs::{
@@ -7,13 +7,13 @@ use super::settings_prefs::{
 use super::Shell;
 use crate::backend::{ProfileEdit, ProfileNews};
 use crate::gfx::{Color, Fill, Gpu, ImageId, Rect, Renderer, Scene, TextSystem};
-use crate::theme::{bold, font, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id, id_at, image, paint, row, sub, text, Curve, El, Id, Painter, TextOp, Ui};
+use crate::theme::{accent, bold, border_glass, border_subtle, font, panel, surface, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, icon, id, id_at, image, paint, row, sub, text, text_raw, Curve, El, Id, Painter, Spring, TextOp, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::profiles::{Check, Profile, Registry, PASSCODE_LENGTH};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc;
 
 // what a right passcode leads to, into the app as this profile or a restart into another one
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,6 +27,12 @@ pub(crate) enum Then {
 enum Setup {
     First,
     Again(String),
+}
+
+pub(crate) struct AvatarTextures {
+    pub sharp: ImageId,
+    pub blurred: ImageId,
+    pub tint: Color,
 }
 
 #[derive(Default)]
@@ -46,17 +52,14 @@ pub(crate) struct ProfilesUi {
     setup: Option<Setup>,
     setup_pin: String,
     delete_armed: Option<String>,
-    // synced or picked avatar texture (reused on the Profile ID Card and left rail button)
+    // synced or picked avatar textures (sharp for avatar circle/rail + blurred 64x64 cover backdrop + sampled accent tint)
     avatar_path: Option<String>,
     pub(crate) avatar_tex: Option<ImageId>,
+    pub(crate) avatar_blur_tex: Option<ImageId>,
+    pub(crate) avatar_tint: Option<Color>,
     avatar_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     picked_avatar: Option<String>,
-    // cached rotated vertical marquee texture for ProfileIdCard (name, silver, tile_h, image)
-    marquee_tex: Option<(String, bool, f32, ImageId)>,
-    // android-matched showcase header textures (seamless dot tile & giant NATKI column)
-    dots_tex: Option<ImageId>,
-    giant_tex: Option<(f32, f32, ImageId)>,
-    // inline edit draft opened from the card name pencil icon
+    // inline edit draft opened from the card edit button
     editing_name: Option<String>,
 }
 
@@ -72,22 +75,33 @@ impl ProfilesUi {
         self.registry.profiles.iter().find(|p| p.id == self.registry.active)
     }
 
+    fn clear_avatar(&mut self, renderer: &mut Renderer) {
+        if let Some(old) = self.avatar_tex.take() {
+            renderer.remove_image(old);
+        }
+        if let Some(old) = self.avatar_blur_tex.take() {
+            renderer.remove_image(old);
+        }
+        self.avatar_tint = None;
+    }
+
     pub(crate) fn sync_resources(
         &mut self,
         gpu: &Gpu,
         renderer: &mut Renderer,
         settings: &natki_core::library::AppSettings,
-        marquee_wanted: Option<(String, bool)>,
     ) {
         if let Some(rx) = &self.avatar_rx {
             if let Ok(picked) = rx.try_recv() {
                 self.avatar_rx = None;
                 if let Some(path) = picked {
                     let path_str = path.to_string_lossy().to_string();
-                    if let Some(old) = self.avatar_tex.take() {
-                        renderer.remove_image(old);
+                    self.clear_avatar(renderer);
+                    if let Some(tex) = load_avatar_textures(gpu, renderer, &path) {
+                        self.avatar_tex = Some(tex.sharp);
+                        self.avatar_blur_tex = Some(tex.blurred);
+                        self.avatar_tint = Some(tex.tint);
                     }
-                    self.avatar_tex = load_avatar_file(gpu, renderer, &path);
                     self.avatar_path = Some(path_str.clone());
                     self.picked_avatar = Some(path_str);
                 }
@@ -96,52 +110,18 @@ impl ProfilesUi {
 
         let desired_path = profile_avatar_path(settings);
         if desired_path != self.avatar_path && self.picked_avatar.is_none() {
-            if let Some(old) = self.avatar_tex.take() {
-                renderer.remove_image(old);
+            self.clear_avatar(renderer);
+            if let Some(tex) = desired_path.as_deref().and_then(|p| load_avatar_textures(gpu, renderer, Path::new(p))) {
+                self.avatar_tex = Some(tex.sharp);
+                self.avatar_blur_tex = Some(tex.blurred);
+                self.avatar_tint = Some(tex.tint);
             }
-            self.avatar_tex = desired_path.as_deref().and_then(|p| load_avatar_file(gpu, renderer, Path::new(p)));
             self.avatar_path = desired_path;
         }
-
-        if let Some((name, silver)) = marquee_wanted {
-            let needs_rebuild = match &self.marquee_tex {
-                Some((cur_name, cur_silver, _, _)) => cur_name != &name || *cur_silver != silver,
-                None => true,
-            };
-            if needs_rebuild {
-                if let Some((_, _, _, old)) = self.marquee_tex.take() {
-                    renderer.remove_image(old);
-                }
-                if let Some((tile_h, tex)) = upload_marquee_tile(gpu, renderer, &name, silver) {
-                    self.marquee_tex = Some((name, silver, tile_h, tex));
-                }
-            }
-            if !silver {
-                if self.dots_tex.is_none() {
-                    self.dots_tex = Some(upload_dots_tile(gpu, renderer));
-                }
-                if self.giant_tex.is_none() {
-                    self.giant_tex = Some(upload_giant_tile(gpu, renderer));
-                }
-            }
-        }
-    }
-
-    pub(crate) fn marquee_for(&self, name: &str, silver: bool) -> Option<(ImageId, f32)> {
-        self.marquee_tex
-            .as_ref()
-            .filter(|(n, s, _, _)| n == name && *s == silver)
-            .map(|(_, _, h, id)| (*id, *h))
     }
 }
 
-pub(crate) fn load_avatar_file(gpu: &Gpu, renderer: &mut Renderer, path: &Path) -> Option<ImageId> {
-    let img = image::open(path).ok()?.to_rgba8();
-    let (w, h) = img.dimensions();
-    let side = w.min(h);
-    let cropped = image::imageops::crop_imm(&img, (w - side) / 2, (h - side) / 2, side, side).to_image();
-    let resized = image::imageops::resize(&cropped, 256, 256, image::imageops::FilterType::CatmullRom);
-    let mut rgba = resized.into_raw();
+fn premultiply_rgba(mut rgba: Vec<u8>) -> Vec<u8> {
     for px in rgba.chunks_exact_mut(4) {
         let a = px[3] as u32;
         if a < 255 {
@@ -150,189 +130,78 @@ pub(crate) fn load_avatar_file(gpu: &Gpu, renderer: &mut Renderer, path: &Path) 
             px[2] = ((px[2] as u32 * a + 127) / 255) as u8;
         }
     }
-    Some(renderer.upload_image_premul(gpu, 256, 256, &rgba))
+    rgba
 }
 
-fn swash_alpha(img: &cosmic_text::SwashImage, gx: usize, gy: usize, gw: usize) -> u8 {
-    use cosmic_text::SwashContent;
-    match img.content {
-        SwashContent::Mask => img.data[gy * gw + gx],
-        SwashContent::SubpixelMask => {
-            let base = (gy * gw + gx) * 3;
-            ((img.data[base] as u16 + img.data[base + 1] as u16 + img.data[base + 2] as u16) / 3) as u8
+// builds a creamy 64x64 gaussian-blurred cover backdrop and extracts a lively tint color from the avatar
+fn rasterize_avatar_blur(cropped: &image::RgbaImage) -> (Vec<u8>, Color) {
+    let small = image::imageops::resize(cropped, 64, 64, image::imageops::FilterType::Triangle);
+    let blurred = image::imageops::blur(&small, 5.5);
+
+    let (mut r_sum, mut g_sum, mut b_sum, mut w_sum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for px in small.pixels() {
+        if px[3] < 40 {
+            continue;
         }
-        SwashContent::Color => img.data[(gy * gw + gx) * 4 + 3],
+        let (r, g, b) = (px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let sat = max - min;
+        // weight saturated midtones higher so the rim glow matches the avatar's visual mood
+        let weight = 0.15 + sat * 1.6 + (1.0 - (max - 0.55).abs()).max(0.0) * 0.25;
+        r_sum += r * weight;
+        g_sum += g * weight;
+        b_sum += b * weight;
+        w_sum += weight;
     }
-}
-
-fn rasterize_rotated_text_rgba(phrase: &str, strip_w: f32, font_px_1x: f32, line_h_1x: f32, fg: Color, scale: f32) -> (u32, u32, f32, Vec<u8>) {
-    use cosmic_text::{fontdb, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
-
-    let font_px = font_px_1x * scale;
-    let line_h = line_h_1x * scale;
-
-    let mut fonts = FontSystem::new_with_fonts([fontdb::Source::Binary(Arc::new(crate::gfx::INTER_BOLD))]);
-    fonts.db_mut().set_sans_serif_family("Inter");
-    let mut swash = SwashCache::new();
-    let mut buffer = Buffer::new(&mut fonts, Metrics::new(font_px, line_h));
-    buffer.set_wrap(Wrap::None);
-    let attrs = Attrs::new().family(Family::Name("Inter")).weight(Weight::BOLD);
-    buffer.set_text(phrase, &attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(&mut fonts, false);
-
-    let mut line_w = 0.0f32;
-    let mut line_y = line_h * 0.7;
-    let mut min_hy = i32::MAX;
-    let mut max_hy = i32::MIN;
-    let mut max_hx = 0i32;
-
-    for run in buffer.layout_runs() {
-        line_w = line_w.max(run.line_w);
-        line_y = run.line_y;
-        for glyph in run.glyphs {
-            let phys = glyph.physical((0.0, 0.0), 1.0);
-            let Some(img) = swash.get_image_uncached(&mut fonts, phys.cache_key) else {
-                continue;
-            };
-            let gw = img.placement.width as usize;
-            let gh = img.placement.height as usize;
-            if gw == 0 || gh == 0 {
-                continue;
-            }
-            for gy in 0..gh {
-                let hy = phys.y + run.line_y.round() as i32 - img.placement.top + gy as i32;
-                for gx in 0..gw {
-                    if swash_alpha(&img, gx, gy, gw) > 0 {
-                        min_hy = min_hy.min(hy);
-                        max_hy = max_hy.max(hy);
-                        max_hx = max_hx.max(phys.x + img.placement.left + gx as i32);
-                    }
-                }
-            }
+    let tint = if w_sum > 0.001 {
+        let (r, g, b) = (r_sum / w_sum, g_sum / w_sum, b_sum / w_sum);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        if max - min < 0.06 {
+            accent()
+        } else {
+            // lift slightly so the glow stays vivid on dark panels
+            let boost = (0.82 / max.max(0.25)).clamp(1.0, 1.55);
+            Color::rgba((r * boost).clamp(0.0, 1.0), (g * boost).clamp(0.0, 1.0), (b * boost).clamp(0.0, 1.0), 1.0)
         }
-    }
-
-    let pw = (strip_w * scale).round().max(8.0) as u32;
-    let ph = ((line_w.ceil() as i32).max(max_hx + 8).max(160) as u32).max(160);
-    let tile_h = ph as f32 / scale;
-    let mut rgba = vec![0u8; (pw * ph * 4) as usize];
-
-    // center around actual rendered glyph bounds so rotated text sits dead-center in the strip
-    let mid_y = if min_hy <= max_hy {
-        (min_hy + max_hy) / 2
     } else {
-        (line_y - font_px * 0.35).round() as i32
+        accent()
     };
-    let strip_cx = (pw as i32) / 2;
 
-    for run in buffer.layout_runs() {
-        for glyph in run.glyphs {
-            let phys = glyph.physical((0.0, 0.0), 1.0);
-            let Some(img) = swash.get_image_uncached(&mut fonts, phys.cache_key) else {
-                continue;
-            };
-            let gw = img.placement.width as usize;
-            let gh = img.placement.height as usize;
-            if gw == 0 || gh == 0 {
-                continue;
-            }
-            for gy in 0..gh {
-                let hy = phys.y + run.line_y.round() as i32 - img.placement.top + gy as i32;
-                let dst_x = strip_cx - (hy - mid_y);
-                if dst_x < 0 || dst_x >= pw as i32 {
-                    continue;
-                }
-                for gx in 0..gw {
-                    let hx = phys.x + img.placement.left + gx as i32;
-                    let dst_y = hx;
-                    if dst_y < 0 || dst_y >= ph as i32 {
-                        continue;
-                    }
-                    let mask = swash_alpha(&img, gx, gy, gw);
-                    if mask == 0 {
-                        continue;
-                    }
-                    let cov = (mask as f32 / 255.0) * fg.a;
-                    let idx = ((dst_y as u32 * pw + dst_x as u32) * 4) as usize;
-                    let inv = 1.0 - cov;
-                    let r = (fg.r * cov * 255.0 + rgba[idx] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-                    let g = (fg.g * cov * 255.0 + rgba[idx + 1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-                    let b = (fg.b * cov * 255.0 + rgba[idx + 2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-                    let a = (cov * 255.0 + rgba[idx + 3] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-                    rgba[idx] = r;
-                    rgba[idx + 1] = g;
-                    rgba[idx + 2] = b;
-                    rgba[idx + 3] = a;
-                }
-            }
-        }
+    (premultiply_rgba(blurred.into_raw()), tint)
+}
+
+pub(crate) fn load_avatar_textures(gpu: &Gpu, renderer: &mut Renderer, path: &Path) -> Option<AvatarTextures> {
+    let img = image::open(path).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let side = w.min(h);
+    let cropped = image::imageops::crop_imm(&img, (w - side) / 2, (h - side) / 2, side, side).to_image();
+    let sharp_rgba = premultiply_rgba(image::imageops::resize(&cropped, 256, 256, image::imageops::FilterType::CatmullRom).into_raw());
+    let (blur_rgba, tint) = rasterize_avatar_blur(&cropped);
+    Some(AvatarTextures {
+        sharp: renderer.upload_image_premul(gpu, 256, 256, &sharp_rgba),
+        blurred: renderer.upload_image_premul(gpu, 64, 64, &blur_rgba),
+        tint,
+    })
+}
+
+#[derive(Clone, Copy, Default)]
+struct CardParallax {
+    tx: Spring,
+    ty: Spring,
+    lift: Spring,
+}
+
+// normalizes pointer position into [-1, 1] relative to the card center, returning (nx, ny, target_lift)
+fn normalize_pointer(rect: Rect, pointer: Option<(f32, f32)>) -> (f32, f32, f32) {
+    let Some((px, py)) = pointer else { return (0.0, 0.0, 0.0) };
+    if !rect.contains(px, py) {
+        return (0.0, 0.0, 0.0);
     }
-
-    (pw, ph, tile_h, rgba)
-}
-
-fn rasterize_rotated_marquee_rgba(name: &str, silver: bool) -> (u32, u32, f32, Vec<u8>) {
-    let display = if name.trim().is_empty() { "LISTENER" } else { name.trim() };
-    let phrase = format!("{}'s CARD   ·   ", display);
-    let fg = if silver {
-        Color::rgba(43.0 / 255.0, 43.0 / 255.0, 48.0 / 255.0, 0.78)
-    } else {
-        Color::hex(0x8a8a8a)
-    };
-    rasterize_rotated_text_rgba(&phrase, 48.0, 16.5, 22.0, fg, 2.0)
-}
-
-pub(crate) fn upload_marquee_tile(gpu: &Gpu, renderer: &mut Renderer, name: &str, silver: bool) -> Option<(f32, ImageId)> {
-    let (pw, ph, tile_h, rgba) = rasterize_rotated_marquee_rgba(name, silver);
-    Some((tile_h, renderer.upload_image_premul(gpu, pw, ph, &rgba)))
-}
-
-// 170px seamless tile of Android's 17dp dot grid (1.3dp anti-aliased dots in HeaderDots #262626)
-fn rasterize_dots_tile_rgba() -> (u32, Vec<u8>) {
-    const STEP: usize = 17;
-    const CELLS: usize = 10;
-    const SIZE: usize = STEP * CELLS;
-    const RADIUS: f32 = 1.35;
-    let c = Color::hex(0x262626);
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    for cy in 0..CELLS {
-        let dot_y = cy as f32 * STEP as f32 + STEP as f32 * 0.5;
-        for cx in 0..CELLS {
-            let dot_x = cx as f32 * STEP as f32 + STEP as f32 * 0.5;
-            let y0 = (dot_y - RADIUS - 1.0).floor().max(0.0) as usize;
-            let y1 = (dot_y + RADIUS + 1.0).ceil().min((SIZE - 1) as f32) as usize;
-            let x0 = (dot_x - RADIUS - 1.0).floor().max(0.0) as usize;
-            let x1 = (dot_x + RADIUS + 1.0).ceil().min((SIZE - 1) as f32) as usize;
-            for py in y0..=y1 {
-                for px in x0..=x1 {
-                    let dx = (px as f32 + 0.5) - dot_x;
-                    let dy = (py as f32 + 0.5) - dot_y;
-                    let dist = (dx * dx + dy * dy).sqrt();
-                    let cov = (RADIUS + 0.5 - dist).clamp(0.0, 1.0);
-                    if cov <= 0.0 {
-                        continue;
-                    }
-                    let idx = (py * SIZE + px) * 4;
-                    rgba[idx] = (c.r * cov * 255.0).round() as u8;
-                    rgba[idx + 1] = (c.g * cov * 255.0).round() as u8;
-                    rgba[idx + 2] = (c.b * cov * 255.0).round() as u8;
-                    rgba[idx + 3] = (cov * 255.0).round() as u8;
-                }
-            }
-        }
-    }
-    (SIZE as u32, rgba)
-}
-
-fn upload_dots_tile(gpu: &Gpu, renderer: &mut Renderer) -> ImageId {
-    let (sz, rgba) = rasterize_dots_tile_rgba();
-    renderer.upload_image_premul(gpu, sz, sz, &rgba)
-}
-
-fn upload_giant_tile(gpu: &Gpu, renderer: &mut Renderer) -> (f32, f32, ImageId) {
-    let strip_w = 108.0f32;
-    let (pw, ph, tile_h, rgba) = rasterize_rotated_text_rgba("NATKI   ", strip_w, 108.0, 128.0, Color::hex(0x272727), 1.0);
-    (pw as f32, tile_h, renderer.upload_image_premul(gpu, pw, ph, &rgba))
+    let nx = (((px - rect.x) / rect.w.max(1.0)) * 2.0 - 1.0).clamp(-1.0, 1.0);
+    let ny = (((py - rect.y) / rect.h.max(1.0)) * 2.0 - 1.0).clamp(-1.0, 1.0);
+    (nx, ny, 1.0)
 }
 
 #[derive(Default)]
@@ -342,17 +211,20 @@ pub(crate) struct CardEdits {
 }
 
 pub(crate) struct IdCardProps<'a> {
+    pub card_id: Id,
     pub name: String,
     pub card_number: String,
     pub joined_label: String,
     pub avatar: Option<ImageId>,
+    pub avatar_blur: Option<ImageId>,
+    pub avatar_tint: Option<Color>,
     pub avatar_click_id: Option<Id>,
-    pub marquee: Option<(ImageId, f32)>,
+    pub stats: Option<(usize, usize, usize)>,
+    pub locked: bool,
     pub silver: bool,
     pub show_edit_hint: bool,
     pub edit_name: Option<&'a mut String>,
     pub width: f32,
-    pub time: f32,
     pub anim: bool,
 }
 
@@ -368,20 +240,87 @@ fn mini_icon_btn<'a>(ui: &mut Ui, btn_id: Id, ic: &'static str, bg: Color, fg: C
         .child(icon(ic, 11.0, fg))
 }
 
-// mobile-matched 1.89:1 Profile ID Card (dark in Settings -> Profiles, brushed silver in Onboarding Welcome)
+fn stat_chip<'a>(icon_name: &'static str, value: usize, label: &'static str, tint: Color, silver: bool) -> El<'a> {
+    let bg = if silver {
+        Color::BLACK.with_alpha(0.10)
+    } else {
+        surface().with_alpha(0.56)
+    };
+    let fg = if silver { Color::hex(0x18181c) } else { text_color() };
+    let muted = if silver { Color::hex(0x3a3a42) } else { text_secondary() };
+    let border = if silver { Color::BLACK.with_alpha(0.14) } else { border_glass() };
+    row()
+        .h(26.0)
+        .px(9.0)
+        .gap(5.0)
+        .radius(999.0)
+        .align_center()
+        .bg(bg)
+        .stroke(1.0, border)
+        .child(icon(icon_name, 11.5, tint))
+        .child(text_raw(value.to_string(), bold(11.5, fg).tabular()))
+        .child(text(label, font(11.0, muted).lines(1)))
+}
+
+// 2.5D spatial parallax profile card (Aceternity 3D Card spirit) with blurred avatar cover backdrop & specular sheen
 pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, CardEdits) {
     let silver = props.silver;
-    let width = if props.width > 0.0 { props.width } else { 400.0 };
-    let height = (width / 1.89).round();
-    let strip_w = (width * 40.0 / 332.0).round();
-    let unit = width / 332.0;
-    let primary = if silver { Color::hex(0x111114) } else { Color::WHITE };
-    let muted = if silver { Color::hex(0x3a3a40) } else { Color::hex(0xb5b5b5) };
-    let avatar_bg = if silver { Color::hex(0x5a5a60) } else { Color::hex(0x4f4f4f) };
-    let strip_bg = if silver { Color::BLACK.with_alpha(0.18) } else { Color::hex(0x1b1b1b) };
+    let width = if props.width > 0.0 { props.width } else { 440.0 };
+    let height = (width * 0.56).round().max(232.0);
     let radius = 22.0;
+    let outer_pad = 12.0;
 
+    let (target_tx, target_ty, target_lift) = match ui.rect(props.card_id) {
+        Some(rect) => normalize_pointer(rect, ui.input.pointer),
+        None => (0.0, 0.0, 0.0),
+    };
+    let dt = ui.dt();
+    let (tx, ty, lift, still_moving) = {
+        let state = ui.memory::<CardParallax>(props.card_id);
+        if props.anim {
+            state.tx.step(target_tx, 220.0, 0.78, dt);
+            state.ty.step(target_ty, 220.0, 0.78, dt);
+            state.lift.step(target_lift, 200.0, 0.80, dt);
+            let moving = !state.tx.settled(target_tx) || !state.ty.settled(target_ty) || !state.lift.settled(target_lift);
+            (state.tx.x, state.ty.x, state.lift.x.clamp(0.0, 1.0), moving)
+        } else {
+            *state = CardParallax::default();
+            (0.0, 0.0, 0.0, false)
+        }
+    };
+    if still_moving {
+        ui.keep_moving();
+    }
+
+    let glow = props.avatar_tint.unwrap_or_else(accent);
+    let blur_tex = props.avatar_blur;
+    let primary = if silver { Color::hex(0x111114) } else { text_color() };
+    let muted = if silver { Color::hex(0x3a3a40) } else { text_secondary() };
+    let subtle = if silver { Color::hex(0x4b4b52) } else { text_tertiary() };
+    let avatar_bg = if silver { Color::hex(0x525258) } else { surface().lerp(glow, 0.24) };
+
+    // dynamic floating drop shadow + soft accent aura shifting opposite to the pointer (z = -24)
+    let shadow_paint = paint(move |p: &mut Painter<'_>, r: Rect| {
+        let sx = r.x - tx * 12.0;
+        let sy = r.y + 10.0 - ty * 8.0;
+        let shadow_r = Rect::new(sx, sy, r.w, r.h);
+        p.scene.soft(shadow_r, radius, 22.0 + 14.0 * lift, Color::BLACK.with_alpha(0.46 + 0.14 * lift));
+        if lift > 0.01 {
+            p.scene.soft(
+                Rect::new(r.x - tx * 6.0, r.y + 4.0 - ty * 5.0, r.w, r.h),
+                radius,
+                26.0,
+                glow.with_alpha((if silver { 0.14 } else { 0.22 }) * lift),
+            );
+        }
+    })
+    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+
+    // card body backdrop: blurred avatar cover (parallaxed opposite), dark readability veil, and specular sheen
+    let base_panel = panel();
+    let base_surface = surface();
     let backdrop = paint(move |p: &mut Painter<'_>, r: Rect| {
+        p.scene.push_clip(r, radius);
         if silver {
             p.scene.fill(
                 r,
@@ -389,70 +328,127 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
                 Fill::Linear {
                     from: (r.x, r.y),
                     to: (r.right(), r.bottom()),
-                    start: Color::hex(0xbfc1c6),
-                    end: Color::hex(0x9c9ea5),
+                    start: Color::hex(0xd0d2d7),
+                    end: Color::hex(0xa4a6ae),
                 },
             );
-            p.scene.fill(
-                r,
-                radius,
-                Fill::Linear {
-                    from: (r.x + r.w * 0.12, r.y),
-                    to: (r.x + r.w * 0.65, r.bottom()),
-                    start: Color::hex(0xe9eaee).with_alpha(0.58),
-                    end: Color::hex(0xa9abb2).with_alpha(0.28),
-                },
-            );
-            // subtle brushed metallic sheen lines inside the card
-            p.scene.push_clip(r, radius);
-            let mut y = r.y + 4.0;
-            while y < r.bottom() {
-                p.scene.fill(Rect::new(r.x, y, r.w, 1.0), 0.0, Color::WHITE.with_alpha(0.03));
-                y += 4.0;
-            }
-            p.scene.pop_clip();
         } else {
-            p.scene.fill(r, radius, Color::hex(0x2f2f2f));
             p.scene.fill(
                 r,
                 radius,
                 Fill::Linear {
                     from: (r.x, r.y),
-                    to: (r.x, r.bottom()),
-                    start: Color::WHITE.with_alpha(0.045),
-                    end: Color::TRANSPARENT,
+                    to: (r.right(), r.bottom()),
+                    start: base_panel.lerp(glow, 0.18),
+                    end: base_surface,
                 },
             );
         }
+
+        if let Some(btex) = blur_tex {
+            // draw blurred avatar zoomed 1.18x and counter-shifted for deep background parallax
+            let zoom = 1.18;
+            let side = r.w.max(r.h) * zoom;
+            let bx = r.x + (r.w - side) * 0.5 - tx * 8.0;
+            let by = r.y + (r.h - side) * 0.5 - ty * 6.0;
+            p.scene.image(btex, Rect::new(bx, by, side, side), 0.0, if silver { 0.50 } else { 0.88 });
+        }
+
+        // readability veil so text remains crisp over bright or busy avatars
+        p.scene.fill(r, 0.0, base_panel.with_alpha(if silver { 0.28 } else { 0.48 }));
+        p.scene.fill(
+            r,
+            0.0,
+            Fill::Linear {
+                from: (r.x, r.y),
+                to: (r.x, r.bottom()),
+                start: Color::BLACK.with_alpha(0.06),
+                end: Color::BLACK.with_alpha(if silver { 0.24 } else { 0.56 }),
+            },
+        );
+
+        // pointer-following specular sheen (holographic Apple Card / Aceternity glare feel)
+        if lift > 0.005 {
+            let cx = r.x + (0.5 + tx * 0.42) * r.w;
+            let cy = r.y + (0.5 + ty * 0.42) * r.h;
+            let spot_w = r.w * 0.62;
+            let spot_h = r.h * 0.78;
+            let spot = Rect::new(cx - spot_w * 0.5, cy - spot_h * 0.5, spot_w, spot_h);
+            p.scene.soft(spot, spot_h * 0.5, 42.0, Color::WHITE.with_alpha(0.14 * lift));
+            p.scene.soft(spot, spot_h * 0.5, 58.0, glow.with_alpha(0.14 * lift));
+        }
+
+        // subtle top highlight edge
+        p.scene.fill(
+            Rect::new(r.x, r.y, r.w, 1.5),
+            0.0,
+            Color::WHITE.with_alpha((if silver { 0.45 } else { 0.16 }) + 0.14 * lift),
+        );
+        p.scene.pop_clip();
     })
     .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
 
+    let border_col = if silver {
+        Color::WHITE.with_alpha(0.36 + 0.22 * lift)
+    } else {
+        border_glass().lerp(glow, 0.36 * lift)
+    };
+
+    // top metadata row (z = +30)
+    let badge_bg = if silver { Color::BLACK.with_alpha(0.10) } else { Color::BLACK.with_alpha(0.28) };
+    let status_pill = row()
+        .h(24.0)
+        .px(10.0)
+        .gap(5.0)
+        .radius(999.0)
+        .align_center()
+        .bg(badge_bg)
+        .stroke(1.0, border_col.with_alpha(border_col.a * 0.85))
+        .child(icon(if props.locked { "lock" } else { "sparkles" }, 11.0, if props.locked { glow } else { muted }))
+        .child(text(if props.locked { "Passcode on" } else { "Spatial ID" }, bold(10.5, primary.with_alpha(0.9)).lines(1)));
+
+    let top_row = row()
+        .w_full()
+        .align_center()
+        .justify_between()
+        .offset(tx * 5.0, ty * 3.5)
+        .child(
+            row()
+                .gap(7.0)
+                .align_center()
+                .child(icon("natki", 17.0, glow))
+                .child(text_raw("NATKI LISTENER", bold(10.5, muted).tracking(0.10).lines(1))),
+        )
+        .child(status_pill);
+
+    // hero avatar (z = +90 — floats highest above the card surface)
+    let avatar_sz = (width * 0.215).round().clamp(84.0, 102.0);
+    let avatar_rad = avatar_sz * 0.5;
     let avatar_el = {
-        let sz = (unit * 96.0).round().clamp(88.0, 118.0);
-        let rad = sz * 0.5;
         let (click_hover, click_scale) = if let Some(cid) = props.avatar_click_id {
             (hover(ui, cid), bounce(ui, cid, 1.04, 0.95))
         } else {
             (0.0, 1.0)
         };
         let mut inner = if let Some(tex) = props.avatar {
-            div().size(sz, sz).radius(rad).clip().no_shrink().child(image(tex).w_full().h_full().radius(rad))
+            div().size(avatar_sz, avatar_sz).radius(avatar_rad).clip().no_shrink().child(image(tex).w_full().h_full().radius(avatar_rad))
         } else {
             row()
-                .size(sz, sz)
-                .radius(rad)
+                .size(avatar_sz, avatar_sz)
+                .radius(avatar_rad)
                 .center()
                 .no_shrink()
                 .bg(avatar_bg)
-                .child(icon(if props.avatar_click_id.is_some() { "plus" } else { "profile" }, 34.0, Color::WHITE.with_alpha(0.92)))
+                .child(icon(if props.avatar_click_id.is_some() { "plus" } else { "profile" }, 32.0, Color::WHITE.with_alpha(0.92)))
         };
         if let Some(cid) = props.avatar_click_id {
-            inner = inner
-                .id(cid)
-                .scale(click_scale)
-                .stroke(1.5, Color::WHITE.with_alpha(0.14 + 0.34 * click_hover));
+            inner = inner.id(cid).scale(click_scale);
         }
         inner
+            .stroke(2.0, Color::WHITE.with_alpha(0.24 + 0.34 * lift.max(click_hover)))
+            .shadow(10.0 + 6.0 * lift, 22.0, Color::BLACK.with_alpha(0.45))
+            .scale(1.0 + 0.03 * lift)
+            .offset(tx * 12.0, ty * 8.5)
     };
 
     let display_name = if props.name.trim().is_empty() {
@@ -460,40 +456,8 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
     } else {
         props.name.trim().to_string()
     };
-    let time = props.time;
-    let anim = props.anim;
-    let marquee = props.marquee;
-    if anim && marquee.is_some() {
-        ui.keep_moving();
-    }
-
-    let stub = paint(move |p: &mut Painter<'_>, r: Rect| {
-        // extend clip left inside the card so the vertical divider stays crisp while right corners clip at `radius`
-        let clip_r = Rect::new(r.x - radius * 2.0, r.y, r.w + radius * 2.0, r.h);
-        p.scene.push_clip(clip_r, radius);
-        p.scene.fill(r, 0.0, strip_bg);
-        if let Some((tex, tile_h)) = marquee {
-            if tile_h > 1.0 {
-                let offset = if anim { (time * 28.0) % tile_h } else { 0.0 };
-                let mut y = r.y + offset - tile_h;
-                while y < r.bottom() {
-                    p.scene.image(tex, Rect::new(r.x, y, r.w, tile_h), 0.0, 1.0);
-                    y += tile_h;
-                }
-            }
-        }
-        p.scene.pop_clip();
-    })
-    .w(strip_w)
-    .h_full()
-    .no_shrink();
 
     let mut edits = CardEdits::default();
-
-    let usr_row = row()
-        .align_center()
-        .child(text(format!("PROFILE USR#{}", props.card_number), bold((unit * 10.5).clamp(10.0, 12.0), muted).tracking(0.06)));
-
     let name_row = if let Some(draft) = props.edit_name.as_deref_mut() {
         let (field, _, submitted) = text_field(
             ui,
@@ -503,9 +467,9 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
                 placeholder: "Name",
                 max_len: 32,
                 font_size: 14.0,
-                height: 28.0,
+                height: 30.0,
                 radius: 8.0,
-                bg: Some(Color::BLACK.with_alpha(0.35)),
+                bg: Some(Color::BLACK.with_alpha(0.42)),
                 ..TextFieldOpts::default()
             },
         );
@@ -520,63 +484,105 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
             .align_center()
             .gap(5.0)
             .child(div().grow(1.0).min_w(0.0).child(field))
-            .child(mini_icon_btn(ui, id("pf-card-name-save"), "check", Color::WHITE.with_alpha(0.18), primary))
+            .child(mini_icon_btn(ui, id("pf-card-name-save"), "check", glow.with_alpha(0.28), primary))
             .child(mini_icon_btn(ui, id("pf-card-name-cancel"), "close", Color::WHITE.with_alpha(0.08), muted))
-    } else if props.show_edit_hint {
-        let btn_id = id("pf-card-edit-name");
-        let h = hover(ui, btn_id);
-        row()
-            .id(btn_id)
-            .align_center()
-            .gap(6.0)
-            .px(6.0)
-            .py(2.0)
-            .margin(-2.0, 0.0, -2.0, -6.0)
-            .radius(8.0)
-            .bg(Color::WHITE.with_alpha(0.09 * h))
-            .child(text(display_name, bold((unit * 21.0).clamp(20.0, 24.0), primary).lines(1)))
-            .child(icon("edit", (unit * 12.0).clamp(11.0, 14.0), primary.with_alpha(0.70 + 0.30 * h)))
     } else {
         row()
             .align_center()
             .gap(6.0)
-            .child(text(display_name, bold((unit * 21.0).clamp(20.0, 24.0), primary).lines(1)))
+            .child(text_raw(display_name, bold(23.0, primary).tracking(-0.025).lines(1)))
     };
 
-    let left = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .pad(unit * 18.0, unit * 12.0, unit * 18.0, unit * 20.0)
-        .justify_between()
-        .child(usr_row)
+    let stats_row = props.stats.map(|(liked, offline, local)| {
+        row()
+            .gap(6.0)
+            .wrap()
+            .offset(tx * 6.0, ty * 4.0)
+            .child(stat_chip("heartFilled", liked, "liked", glow, silver))
+            .child(stat_chip("download", offline, "offline", glow, silver))
+            .child(stat_chip("folderFilled", local, "local", glow, silver))
+    });
+
+    let hero = row()
+        .w_full()
+        .align_center()
+        .gap(16.0)
+        .child(avatar_el)
         .child(
-            row()
-                .w_full()
-                .align_center()
-                .gap(unit * 16.0)
-                .child(avatar_el)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(3.0)
-                        .child(text("ID CARD OF", bold((unit * 9.5).clamp(9.5, 11.0), muted).tracking(0.08)))
-                        .child(name_row)
-                        .child(text(format!("joined at {}", props.joined_label), bold((unit * 10.5).clamp(10.0, 12.0), primary.with_alpha(0.85)).lines(1))),
-                ),
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(5.0)
+                .offset(tx * 8.0, ty * 5.5)
+                .child(name_row)
+                .child(text(format!("joined at {}", props.joined_label), font(12.0, muted).lines(1)))
+                .child_opt(stats_row.map(|s| div().pad(4.0, 0.0, 0.0, 0.0).child(s))),
         );
 
-    let card = row()
+    // bottom action bar (z = +25 — Aceternity footer style)
+    let mut footer_right = row().gap(8.0).align_center();
+    if props.show_edit_hint && props.edit_name.is_none() {
+        let photo_id = id("pf-card-photo-btn");
+        let photo_lit = hover(ui, photo_id);
+        let photo_press = bounce(ui, photo_id, 1.0, 0.94);
+        footer_right = footer_right.child(
+            row()
+                .id(photo_id)
+                .h(28.0)
+                .px(11.0)
+                .gap(5.0)
+                .radius(999.0)
+                .align_center()
+                .bg(Color::WHITE.with_alpha(0.08 + 0.08 * photo_lit))
+                .stroke(1.0, border_glass())
+                .scale(photo_press)
+                .child(icon("album", 12.0, primary))
+                .child(text("Photo", bold(11.5, primary).lines(1))),
+        );
+
+        let edit_id = id("pf-card-edit-name");
+        let edit_lit = hover(ui, edit_id);
+        let edit_press = bounce(ui, edit_id, 1.0, 0.94);
+        footer_right = footer_right.child(
+            row()
+                .id(edit_id)
+                .h(28.0)
+                .px(12.0)
+                .gap(5.0)
+                .radius(999.0)
+                .align_center()
+                .bg(glow.with_alpha(0.90 + 0.10 * edit_lit))
+                .scale(edit_press)
+                .child(icon("edit", 11.5, Color::hex(0x0c0e16)))
+                .child(text("Edit name", bold(11.5, Color::hex(0x0c0e16)).lines(1))),
+        );
+    }
+
+    let footer = row()
+        .w_full()
+        .align_center()
+        .justify_between()
+        .offset(tx * 4.0, ty * 2.5)
+        .child(text_raw(format!("ID · {}", props.card_number), bold(11.0, subtle).tracking(0.06).tabular().lines(1)))
+        .child(footer_right);
+
+    let card_body = col()
         .w(width)
         .h(height)
         .radius(radius)
-        .clip()
-        .stroke(1.0, Color::WHITE.with_alpha(if silver { 0.34 } else { 0.08 }))
+        .pad(18.0, 20.0, 16.0, 20.0)
+        .justify_between()
+        .stroke(1.0, border_col)
+        .scale(1.0 + 0.016 * lift)
+        .offset(tx * 3.0, ty * 2.2)
+        .child(shadow_paint)
         .child(backdrop)
-        .child(left)
-        .child(stub);
-    (card, edits)
+        .child(top_row)
+        .child(hero)
+        .child(footer);
+
+    let outer = row().id(props.card_id).pad(outer_pad, outer_pad, outer_pad + 4.0, outer_pad).child(card_body);
+    (outer, edits)
 }
 
 impl Shell {
@@ -825,7 +831,7 @@ fn apply_profile_name(shell: &mut Shell, me: Option<&Profile>, name: String, dir
     *dirty = true;
 }
 
-// the profiles page in settings, the Mobile-style Profile ID Card, switching, names, passcodes and adding someone
+// the profiles page in settings with the 2.5D Spatial Listening Card, switching, names, passcodes and adding someone
 pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let mut settings_dirty = ensure_profile_card_meta(&mut shell.settings);
     if let Some(picked) = shell.profiles.picked_avatar.take() {
@@ -833,7 +839,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         set_pref(&mut shell.settings, &["profile", "avatarSynced"], json!(false));
         settings_dirty = true;
     }
-    if ui.clicked(id("pf-card-avatar")) && shell.profiles.avatar_rx.is_none() {
+    if (ui.clicked(id("pf-card-avatar")) || ui.clicked(id("pf-card-photo-btn"))) && shell.profiles.avatar_rx.is_none() {
         let (tx, rx) = mpsc::channel();
         let wake = shell.wake.clone();
         shell.profiles.avatar_rx = Some(rx);
@@ -866,12 +872,9 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let card_number = profile_card_number(&shell.settings);
     let joined_label = profile_joined_label(&shell.settings);
     let anim = animations_enabled(&shell.settings);
-    let marquee = shell.profiles.marquee_for(&card_name, false);
-
     let greeting_name = if card_name.trim().is_empty() { "friend".to_string() } else { card_name.trim().to_string() };
-    let dots_tex = shell.profiles.dots_tex;
-    let giant_tex = shell.profiles.giant_tex;
-    let card_time = ui.time();
+    let stats = (shell.liked_ids.len(), shell.offline_ids.len(), shell.local.tracks.len());
+    let locked = me_profile.as_ref().is_some_and(Profile::locked);
 
     if ui.clicked(id("pf-card-edit-name")) {
         shell.profiles.editing_name = Some(card_name.clone());
@@ -879,21 +882,23 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     }
 
     let mut editing_name = shell.profiles.editing_name.take();
-
     let (card_el, card_edits) = id_card(
         ui,
         IdCardProps {
+            card_id: id("pf-spatial-card"),
             name: card_name,
             card_number,
             joined_label,
             avatar: shell.profiles.avatar_tex,
+            avatar_blur: shell.profiles.avatar_blur_tex,
+            avatar_tint: shell.profiles.avatar_tint,
             avatar_click_id: Some(id("pf-card-avatar")),
-            marquee,
+            stats: Some(stats),
+            locked,
             silver: false,
             show_edit_hint: true,
             edit_name: editing_name.as_mut(),
-            width: 400.0,
-            time: card_time,
+            width: 440.0,
             anim,
         },
     );
@@ -916,39 +921,23 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .child(action_pill(ui, id("pf-sync-phone"), format!("Sync from {dev_name}"), false, false))
     });
 
-    // Android ProfileScreen-style dotted showcase header with giant drifting NATKI backdrop
-    let header_bg = paint(move |p: &mut Painter<'_>, r: Rect| {
+    // clean ambient Obsidian/Matugen stage matching the blurred avatar tint (replaces legacy dotted Mochy backdrop)
+    let stage_glow = shell.profiles.avatar_tint.unwrap_or_else(accent);
+    let stage_bg = panel();
+    let stage_backdrop = paint(move |p: &mut Painter<'_>, r: Rect| {
         let radius = 24.0;
-        p.scene.fill(r, radius, Color::hex(0x1c1c1c));
+        p.scene.fill(r, radius, stage_bg);
         p.scene.push_clip(r, radius);
-        if let Some((gw, tile_h, gtex)) = giant_tex {
-            if tile_h > 1.0 {
-                let offset = if anim { (card_time * 16.0) % tile_h } else { 0.0 };
-                let gx = r.right() - gw * 0.72;
-                let mut y = r.y - offset - tile_h;
-                while y < r.bottom() {
-                    p.scene.image(gtex, Rect::new(gx, y, gw, tile_h), 0.0, 1.0);
-                    y += tile_h;
-                }
-            }
-        }
-        if let Some(dtex) = dots_tex {
-            let mut y = r.y;
-            while y < r.bottom() {
-                let mut x = r.x;
-                while x < r.right() {
-                    p.scene.image(dtex, Rect::new(x, y, 170.0, 170.0), 0.0, 1.0);
-                    x += 170.0;
-                }
-                y += 170.0;
-            }
-        }
-        // soft elevation under the centered card
-        let shadow_w = 400.0f32.min(r.w - 32.0);
-        let shadow_h = shadow_w / 1.89;
-        let sx = r.x + (r.w - shadow_w) * 0.5;
-        let sy = r.y + 82.0;
-        p.scene.soft(Rect::new(sx, sy + 6.0, shadow_w, shadow_h), 24.0, 18.0, Color::BLACK.with_alpha(0.55));
+        p.scene.fill(
+            r,
+            radius,
+            Fill::Linear {
+                from: (r.x, r.y),
+                to: (r.right(), r.bottom()),
+                start: stage_glow.with_alpha(0.11),
+                end: Color::TRANSPARENT,
+            },
+        );
         p.scene.pop_clip();
     })
     .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
@@ -957,17 +946,17 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .w_full()
         .radius(24.0)
         .clip()
-        .pad(22.0, 22.0, 20.0, 22.0)
-        .gap(16.0)
+        .pad(22.0, 22.0, 18.0, 22.0)
+        .gap(10.0)
         .margin(0.0, 0.0, 18.0, 0.0)
-        .stroke(1.0, Color::WHITE.with_alpha(0.06))
-        .child(header_bg)
+        .stroke(1.0, border_subtle())
+        .child(stage_backdrop)
         .child(
             row()
                 .w_full()
                 .align_center()
                 .gap(10.0)
-                .child(icon("natki", 22.0, Color::WHITE))
+                .child(icon("natki", 22.0, stage_glow))
                 .child(text(format!("Hey, {greeting_name}!"), bold(22.0, text_color()).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
         )
         .child(row().w_full().justify_center().child(card_el))
@@ -1098,18 +1087,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rotated_marquee_rasterizes_pixels_with_embedded_inter() {
-        let (pw, ph, tile_h, rgba) = rasterize_rotated_marquee_rgba("Kuldip", false);
-        assert_eq!(pw, 96);
-        assert!(ph >= 160);
-        assert!(tile_h >= 80.0);
-        assert!(rgba.chunks_exact(4).any(|px| px[3] > 0));
+    fn normalize_pointer_centers_clamps_and_resets_outside() {
+        let r = Rect::new(100.0, 50.0, 200.0, 100.0);
+        assert_eq!(normalize_pointer(r, None), (0.0, 0.0, 0.0));
+        assert_eq!(normalize_pointer(r, Some((10.0, 10.0))), (0.0, 0.0, 0.0));
+        assert_eq!(normalize_pointer(r, Some((200.0, 100.0))), (0.0, 0.0, 1.0));
+        assert_eq!(normalize_pointer(r, Some((100.0, 50.0))), (-1.0, -1.0, 1.0));
+        let (rx, ry, lift) = normalize_pointer(r, Some((299.0, 149.0)));
+        assert!(rx > 0.98 && ry > 0.97 && lift == 1.0);
+        assert_eq!(normalize_pointer(r, Some((300.0, 150.0))), (0.0, 0.0, 0.0));
     }
 
     #[test]
-    fn dots_tile_rasterizes_grid() {
-        let (sz, rgba) = rasterize_dots_tile_rgba();
-        assert_eq!(sz, 170);
-        assert!(rgba.chunks_exact(4).any(|px| px[3] > 0));
+    fn rasterize_avatar_blur_outputs_64_square_and_vibrant_tint() {
+        let img = image::RgbaImage::from_pixel(128, 128, image::Rgba([40, 120, 220, 255]));
+        let (rgba, tint) = rasterize_avatar_blur(&img);
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        assert!(tint.b > tint.r, "expected blue-dominant tint from blue avatar, got {tint:?}");
     }
 }

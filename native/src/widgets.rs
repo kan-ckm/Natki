@@ -1,8 +1,8 @@
 // the small pieces every screen shares, like button feel, icon buttons, toggle switches, sliders and text fields
 
 use crate::gfx::Color;
-use crate::theme::{bold, font, border_subtle, HOVER, pill_active, surface_hover, text_color, text_secondary};
-use crate::ui::{col, div, icon, id_at, row, sub, text, Curve, El, Id, Ui};
+use crate::theme::{accent, accent_ink, bold, font, border_subtle, HOVER, pill_active, surface_hover, text_color, text_secondary};
+use crate::ui::{col, div, droplet, icon, id, id_at, row, sub, text, Curve, DropletStyle, El, Id, Ui};
 
 // buttons grow a little under the pointer and shrink a little while held
 pub fn bounce(ui: &mut Ui, me: Id, hover: f32, press: f32) -> f32 {
@@ -37,19 +37,25 @@ pub fn icon_button<'a>(ui: &mut Ui, me: Id, name: &'static str, glyph: (f32, f32
         .child(icon(name, glyph.0, Color::WHITE.with_alpha(rest + (1.0 - rest) * h)).size(glyph.0, glyph.1))
 }
 
-// an ios style pill switch, 44 by 26, with a thumb that slides between white and dark
+// an ios style pill switch, 44 by 26, themed to the active palette accent when enabled
 pub fn toggle_switch<'a>(ui: &mut Ui, me: Id, on: bool) -> El<'a> {
-    let t = ui.flag(sub(me, 10), on, 0.26);
-    let lerp = |a: f32, b: f32| a + (b - a) * t;
-    let track = Color::rgba(lerp(58.0 / 255.0, 245.0 / 255.0), lerp(58.0 / 255.0, 245.0 / 255.0), lerp(60.0 / 255.0, 247.0 / 255.0), 1.0);
-    let knob = Color::rgba(lerp(1.0, 10.0 / 255.0), lerp(1.0, 10.0 / 255.0), lerp(1.0, 12.0 / 255.0), 1.0);
+    let dur = if ui.animations { 0.26 } else { 0.0 };
+    let t = ui.flag(sub(me, 10), on, dur);
+    let track = surface_hover().lerp(accent(), t);
+    let knob = text_secondary().lerp(text_color(), 0.55).lerp(accent_ink(), t);
     let thumb = div()
         .size(20.0, 20.0)
         .radius(10.0)
         .bg(knob)
         .shadow(1.0, 4.0, Color::BLACK.with_alpha(0.28))
         .absolute(Some(3.0), None, None, Some(3.0 + 18.0 * t));
-    div().size(44.0, 26.0).radius(13.0).no_shrink().bg(track).child(thumb)
+    div()
+        .size(44.0, 26.0)
+        .radius(13.0)
+        .no_shrink()
+        .bg(track)
+        .stroke(1.0, border_subtle().with_alpha(border_subtle().a * (1.0 - t)))
+        .child(thumb)
 }
 
 // a horizontal slider that gives back its element, plus the new value while it's dragged or clicked
@@ -77,9 +83,9 @@ pub fn slider<'a>(ui: &mut Ui, me: Id, value: f32, min: f32, max: f32, step: f32
         .absolute(Some(10.0), Some(8.0), None, Some(8.0))
         .h(4.0)
         .radius(2.0)
-        .bg(Color::WHITE.with_alpha(0.16))
+        .bg(surface_hover())
         .clip()
-        .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(frac).bg(Color::WHITE));
+        .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(frac).bg(accent()));
     // thumb positioned via an invisible spacer so percentage placement matches the track cleanly
     let thumb_size = 16.0 + 2.0 * active;
     let thumb_wrap = div()
@@ -97,7 +103,7 @@ pub fn slider<'a>(ui: &mut Ui, me: Id, value: f32, min: f32, max: f32, step: f32
                         .radius(thumb_size * 0.5)
                         .no_shrink()
                         .offset(-thumb_size * 0.5, 0.0)
-                        .bg(Color::WHITE)
+                        .bg(accent().lerp(text_color(), 0.25))
                         .shadow(2.0, 6.0, Color::BLACK.with_alpha(0.42)),
                 ),
         );
@@ -220,8 +226,10 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
     (field, edited || cleared, submitted)
 }
 
-// grouped single-row capsule filter bar shared across search, library and local pages
+// grouped single-row capsule filter bar with a sliding liquid droplet active indicator
 pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static str], active: usize) -> El<'a> {
+    let active_id = (active < labels.len()).then(|| id_at(prefix, active));
+    let drop = droplet(ui, id(prefix), active_id, None, DropletStyle::subtle(999.0));
     let mut strip = row()
         .self_start()
         .wrap()
@@ -229,16 +237,20 @@ pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static 
         .gap(4.0)
         .radius(999.0)
         .bg(Color::hex(0x151518))
-        .stroke(1.0, border_subtle());
+        .stroke(1.0, border_subtle())
+        .child(drop.layer);
     for (i, label) in labels.iter().enumerate() {
         let me = id_at(prefix, i);
         let on = i == active;
+        let on_t = ui.active_t(me, on);
         let lit = hover(ui, me);
         let press = bounce(ui, me, 1.0, 0.97);
-        let bg = if on {
+        let bg = if on && !drop.active_drawn {
             pill_active()
+        } else if on {
+            Color::TRANSPARENT
         } else {
-            surface_hover().with_alpha(lit)
+            surface_hover().with_alpha(lit * (1.0 - on_t))
         };
         strip = strip.child(
             row()
@@ -250,7 +262,7 @@ pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static 
                 .no_shrink()
                 .bg(bg)
                 .scale(press)
-                .child(text(*label, bold(13.0, if on { text_color() } else { text_secondary() }))),
+                .child(text(*label, bold(13.0, text_secondary().lerp(text_color(), on_t.max(lit * 0.5))))),
         );
     }
     strip

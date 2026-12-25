@@ -705,6 +705,7 @@ fn track_list<'a>(
         let quality = track.quality();
         let dur = format_duration(track.duration);
 
+        let act_t = ui.active_t(me, active);
         list = list.child(
             row()
                 .id(me)
@@ -714,7 +715,7 @@ fn track_list<'a>(
                 .gap(10.0)
                 .radius(10.0)
                 .align_center()
-                .bg(if active { pill_active() } else { surface_hover().with_alpha(lit) })
+                .bg(surface_hover().with_alpha(lit).lerp(pill_active(), act_t))
                 .child(row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, text_tertiary()))))
                 .child(thumb)
                 .child(

@@ -1,11 +1,12 @@
 // an album or playlist detail view with a light theme top wash, compact 1:1 cover header, and unified full-width track table
 
+use super::filter_bar::{self, SongSort, SortMenuSpec};
 use super::shelves::Frame;
 use super::{liked_heart_cover, play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive, sticky_progress, Covers, Opened, PagePlayback};
 use crate::backend::{Collection, CollectionId};
 use crate::gfx::{Color, Fill, Rect, Scene};
 use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, HoldReorderOpts, Reorder, Spring, Ui};
+use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, text_raw, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::youtube::models::SongItem;
 use natki_core::youtube::search::fold_phrase;
@@ -41,6 +42,7 @@ pub enum SongFilter {
     All,
     Liked,
     Downloaded,
+    NotDownloaded,
     Local,
 }
 
@@ -50,31 +52,8 @@ impl SongFilter {
             Self::All => "All",
             Self::Liked => "Liked",
             Self::Downloaded => "Downloaded",
+            Self::NotDownloaded => "Not downloaded",
             Self::Local => "Local",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SongSort {
-    #[default]
-    Custom,
-    Title,
-    Artist,
-    Album,
-    Duration,
-}
-
-impl SongSort {
-    pub const ALL: [Self; 5] = [Self::Custom, Self::Title, Self::Artist, Self::Album, Self::Duration];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Custom => "Custom order",
-            Self::Title => "Title",
-            Self::Artist => "Artist",
-            Self::Album => "Album",
-            Self::Duration => "Duration",
         }
     }
 }
@@ -94,6 +73,7 @@ pub struct CollectionPage {
     pub filter: String,
     pub song_filter: SongFilter,
     pub sort: SongSort,
+    pub sort_desc: bool,
     pub sort_menu_open: bool,
 }
 
@@ -117,11 +97,20 @@ pub enum Action {
 
 impl CollectionPage {
     pub fn new(opened: Opened) -> Self {
-        Self { opened, loaded: None, editable: false, filter: String::new(), song_filter: SongFilter::All, sort: SongSort::Custom, sort_menu_open: false }
+        Self {
+            opened,
+            loaded: None,
+            editable: false,
+            filter: String::new(),
+            song_filter: SongFilter::All,
+            sort: SongSort::Custom,
+            sort_desc: false,
+            sort_menu_open: false,
+        }
     }
 
     pub fn is_filtered_or_sorted(&self) -> bool {
-        !self.filter.trim().is_empty() || self.song_filter != SongFilter::All || self.sort != SongSort::Custom
+        !self.filter.trim().is_empty() || self.song_filter != SongFilter::All || self.sort != SongSort::Custom || self.sort_desc
     }
 
     // reads a hold-or-grip drag on your own playlist's rows, auto-scrolls near viewport edges, and moves the song immediately on drop
@@ -219,39 +208,66 @@ impl CollectionPage {
         if ui.clicked(id("collection-retry")) {
             action = Action::Retry;
         }
-        if ui.clicked(id("collection-filter-reset")) {
+        if ui.clicked(id("collection-empty-reset")) {
             self.filter.clear();
             self.song_filter = SongFilter::All;
             self.sort = SongSort::Custom;
+            self.sort_desc = false;
             self.sort_menu_open = false;
         }
         if ui.clicked(id("collection-sort")) {
             self.sort_menu_open = !self.sort_menu_open;
         } else if self.sort_menu_open {
-            if let Some(k) = (0..SongSort::ALL.len()).find(|&k| ui.clicked(id_at("collection-sort-opt", k))) {
-                self.sort = SongSort::ALL[k];
-                self.sort_menu_open = false;
+            if ui.clicked(id("collection-sort-asc")) {
+                self.sort_desc = false;
+            } else if ui.clicked(id("collection-sort-desc")) {
+                self.sort_desc = true;
+            } else if let Some(k) = (0..SongSort::ALL.len()).find(|&k| ui.clicked(id_at("collection-sort-opt", k))) {
+                let picked = SongSort::ALL[k];
+                if picked == self.sort {
+                    self.sort_desc = !self.sort_desc;
+                } else {
+                    self.sort = picked;
+                    self.sort_desc = false;
+                    self.sort_menu_open = false;
+                }
             } else if ui.input.escape || (ui.input.pressed && !ui.pointer_in(id("collection-sort-menu")) && !ui.pointer_in(id("collection-sort"))) {
                 self.sort_menu_open = false;
             }
         }
 
-        let has_local = self.collection().is_some_and(|c| c.songs.iter().any(|s| s.source.is_some()));
-        let filter_options: Vec<SongFilter> = if has_local {
-            vec![SongFilter::All, SongFilter::Liked, SongFilter::Downloaded, SongFilter::Local]
-        } else {
-            vec![SongFilter::All, SongFilter::Liked, SongFilter::Downloaded]
+        let (downloadable_count, done_count, active_count, all_downloaded, has_local, song_count) = {
+            let songs = self.songs();
+            let dl = songs.iter().filter(|s| s.source.is_none()).count();
+            let done = songs.iter().filter(|s| offline_ids.contains(&s.id)).count();
+            let active = songs.iter().filter(|s| offline_active.contains_key(&s.id)).count();
+            let local = songs.iter().any(|s| s.source.is_some());
+            (dl, done, active, dl > 0 && done >= dl, local, songs.len())
         };
-        for (k, &opt) in filter_options.iter().enumerate() {
-            if ui.clicked(id_at("collection-filter-chip", k)) {
-                self.song_filter = opt;
+
+        let mut filter_options = vec![SongFilter::All];
+        if !self.is_liked_songs() {
+            filter_options.push(SongFilter::Liked);
+        }
+        if downloadable_count > 0 {
+            filter_options.push(SongFilter::Downloaded);
+            if done_count > 0 && done_count < downloadable_count {
+                filter_options.push(SongFilter::NotDownloaded);
             }
         }
-        if !has_local && self.song_filter == SongFilter::Local {
+        if has_local {
+            filter_options.push(SongFilter::Local);
+        }
+        for (k, &opt) in filter_options.iter().enumerate() {
+            if ui.clicked(id_at("collection-filter-chip", k)) {
+                self.song_filter = if self.song_filter == opt { SongFilter::All } else { opt };
+            }
+        }
+        if !filter_options.contains(&self.song_filter) {
             self.song_filter = SongFilter::All;
         }
 
-        let has_filter_bar = self.collection().is_some_and(|c| c.songs.len() > 1);
+        let has_filter_bar = song_count > 1;
         let search_field = if has_filter_bar {
             let (field, _, _) = text_field(
                 ui,
@@ -265,7 +281,7 @@ impl CollectionPage {
                     px: 12.0,
                     icon_size: 13.0,
                     icon: Some("search"),
-                    clearable: true,
+                    clearable: false,
                     ..TextFieldOpts::default()
                 },
             );
@@ -274,11 +290,11 @@ impl CollectionPage {
             None
         };
 
+        let songs = self.songs();
         let query_folded = fold_phrase(&self.filter);
         let is_filtered_or_sorted = self.is_filtered_or_sorted();
-        let songs = self.songs();
         let total_count = songs.len();
-        let visible_indices = visible_song_indices(songs, &query_folded, self.song_filter, self.sort, liked_ids, offline_ids);
+        let visible_indices = visible_song_indices(songs, &query_folded, self.song_filter, self.sort, self.sort_desc, liked_ids, offline_ids);
         let shown_count = visible_indices.len();
         let visible_mine = playback.playing_id.is_some_and(|pid| visible_indices.iter().any(|&idx| songs[idx].id == pid));
 
@@ -290,74 +306,30 @@ impl CollectionPage {
         }
 
         let filter_bar = search_field.map(|search| {
-            let mut bar = row().w_full().h(FILTER_BAR_H).no_shrink().gap(8.0).align_center().child(search);
-            for (k, &opt) in filter_options.iter().enumerate() {
-                let chip_id = id_at("collection-filter-chip", k);
-                let on = self.song_filter == opt;
-                let lit = hover(ui, chip_id);
-                let press = bounce(ui, chip_id, 1.0, 0.96);
-                bar = bar.child(
-                    row()
-                        .id(chip_id)
-                        .h(30.0)
-                        .px(12.0)
-                        .radius(15.0)
-                        .center()
-                        .no_shrink()
-                        .bg(if on { pill_active() } else { surface().lerp(surface_hover(), lit) })
-                        .stroke(1.0, border_subtle())
-                        .scale(press)
-                        .child(text(opt.label(), bold(12.5, if on { text_color() } else { text_secondary() }))),
-                );
-            }
-            bar = bar.child(div().grow(1.0));
-            if is_filtered_or_sorted {
-                let reset_id = id("collection-filter-reset");
-                let reset_lit = hover(ui, reset_id);
-                let reset_press = bounce(ui, reset_id, 1.0, 0.96);
-                bar = bar
-                    .child(text_raw(format!("{shown_count} / {total_count}"), font(11.5, text_tertiary())).no_shrink())
-                    .child(
-                        row()
-                            .id(reset_id)
-                            .h(30.0)
-                            .px(10.0)
-                            .gap(4.0)
-                            .radius(15.0)
-                            .center()
-                            .no_shrink()
-                            .bg(surface().lerp(surface_hover(), reset_lit))
-                            .stroke(1.0, border_subtle())
-                            .scale(reset_press)
-                            .child(icon("close", 10.5, text_secondary()))
-                            .child(text("Reset", font(12.0, text_secondary()))),
-                    );
-            }
-            let sort_id = id("collection-sort");
-            let sort_on = self.sort != SongSort::Custom || self.sort_menu_open;
-            let sort_lit = hover(ui, sort_id);
-            let sort_press = bounce(ui, sort_id, 1.0, 0.96);
-            bar.child(
-                row()
-                    .id(sort_id)
-                    .h(30.0)
-                    .px(12.0)
-                    .gap(6.0)
-                    .radius(15.0)
-                    .center()
-                    .no_shrink()
-                    .bg(if sort_on { pill_active() } else { surface().lerp(surface_hover(), sort_lit) })
-                    .stroke(1.0, border_subtle())
-                    .scale(sort_press)
-                    .child(text(self.sort.label(), bold(12.0, if sort_on { text_color() } else { text_secondary() })))
-                    .child(icon("list", 13.0, if sort_on { text_color() } else { text_secondary() })),
-            )
+            let chip_labels: Vec<&'static str> = filter_options.iter().map(|o| o.label()).collect();
+            let active_chip = filter_options.iter().position(|&opt| opt == self.song_filter);
+            let chips = filter_bar::filter_chips(ui, id("col-filter-drop"), "collection-filter-chip", &chip_labels, active_chip);
+            let count = filter_bar::count_badge(ui, id("col-filter-count"), shown_count, total_count);
+            let sort_pill = filter_bar::sort_pill(
+                ui,
+                id("collection-sort"),
+                self.sort.label(),
+                self.sort != SongSort::Custom || self.sort_desc,
+                self.sort_desc,
+                self.sort_menu_open,
+            );
+            row()
+                .w_full()
+                .h(FILTER_BAR_H)
+                .no_shrink()
+                .gap(8.0)
+                .align_center()
+                .child(search)
+                .child(chips)
+                .child(div().grow(1.0))
+                .child_opt(count)
+                .child(sort_pill)
         });
-
-        let downloadable_count = songs.iter().filter(|s| s.source.is_none()).count();
-        let done_count = songs.iter().filter(|s| offline_ids.contains(&s.id)).count();
-        let active_count = songs.iter().filter(|s| offline_active.contains_key(&s.id)).count();
-        let all_downloaded = downloadable_count > 0 && done_count >= downloadable_count;
         if (ui.clicked(id("collection-download")) || ui.clicked(id("collection-sticky-download"))) && downloadable_count > 0 {
             if active_count > 0 {
                 action = Action::CancelDownloads;
@@ -403,6 +375,7 @@ impl CollectionPage {
         let save_btn = save_state.map(|saved| {
             let save_id = id("collection-save");
             let save_lit = hover(ui, save_id);
+            let save_t = ui.active_t(save_id, saved);
             let save_press = bounce(ui, save_id, 1.0, 0.94);
             row()
                 .id(save_id)
@@ -411,10 +384,10 @@ impl CollectionPage {
                 .gap(6.0)
                 .radius(PILL_H * 0.5)
                 .align_center()
-                .bg(if saved { pill_active() } else { surface().lerp(surface_hover(), save_lit) })
+                .bg(surface().lerp(surface_hover(), save_lit).lerp(pill_active(), save_t))
                 .stroke(1.0, border_subtle())
                 .scale(save_press)
-                .child(icon(if saved { "heartFilled" } else { "heart" }, 13.0, if saved { accent() } else { text_color() }))
+                .child(icon(if saved { "heartFilled" } else { "heart" }, 13.0, text_color().lerp(accent(), save_t)))
                 .child(text(if saved { "Saved" } else { "Save" }, bold(13.0, text_color())))
         });
 
@@ -428,6 +401,8 @@ impl CollectionPage {
         } else {
             ("download", crate::i18n::tr_str("Download").to_string())
         };
+        let dl_t = ui.active_t(dl_id, all_downloaded);
+        let dl_icon_t = ui.active_t(sub(dl_id, 31), all_downloaded || active_count > 0);
         let dl_btn = row()
             .id(dl_id)
             .h(PILL_H)
@@ -435,10 +410,10 @@ impl CollectionPage {
             .gap(6.0)
             .radius(PILL_H * 0.5)
             .align_center()
-            .bg(if all_downloaded { pill_active() } else { surface().lerp(surface_hover(), dl_lit) })
+            .bg(surface().lerp(surface_hover(), dl_lit).lerp(pill_active(), dl_t))
             .stroke(1.0, border_subtle())
             .scale(dl_press)
-            .child(icon(dl_icon, 13.0, if all_downloaded || active_count > 0 { accent() } else { text_color() }))
+            .child(icon(dl_icon, 13.0, text_color().lerp(accent(), dl_icon_t)))
             .child(text(dl_label, bold(13.0, text_color())));
 
         let cover_img = self.cover().and_then(|u| covers.get(u, cover_size, cover_size));
@@ -543,15 +518,17 @@ impl CollectionPage {
                 let sdl_id = id("collection-sticky-download");
                 let sdl_lit = if interactive { hover(ui, sdl_id) } else { 0.0 };
                 let sdl_press = if interactive { bounce(ui, sdl_id, 1.0, 0.94) } else { 1.0 };
+                let sdl_t = if interactive { ui.active_t(sdl_id, all_downloaded) } else if all_downloaded { 1.0 } else { 0.0 };
+                let sdl_icon_t = if interactive { ui.active_t(sub(sdl_id, 31), all_downloaded || active_count > 0) } else if all_downloaded || active_count > 0 { 1.0 } else { 0.0 };
                 let mut btn = row()
                     .size(30.0, 30.0)
                     .no_shrink()
                     .radius(15.0)
                     .center()
-                    .bg(if all_downloaded { pill_active() } else { surface().lerp(surface_hover(), sdl_lit) })
+                    .bg(surface().lerp(surface_hover(), sdl_lit).lerp(pill_active(), sdl_t))
                     .stroke(1.0, border_subtle())
                     .scale(sdl_press)
-                    .child(icon(dl_icon, 13.0, if all_downloaded || active_count > 0 { accent() } else { text_color() }));
+                    .child(icon(dl_icon, 13.0, text_color().lerp(accent(), sdl_icon_t)));
                 if interactive {
                     btn = btn.id(sdl_id);
                 }
@@ -706,8 +683,28 @@ impl CollectionPage {
             Some(Ok(collection)) => {
                 let count = visible_indices.len();
                 if count == 0 && is_filtered_or_sorted {
+                    let empty_reset = id("collection-empty-reset");
+                    let er_lit = hover(ui, empty_reset);
                     return div().w_full().h_full().child(
-                        list.child(text("No songs match your filters.", font(13.5, text_secondary())).margin(16.0, 0.0, 0.0, 8.0)),
+                        list.child(
+                            row()
+                                .gap(10.0)
+                                .align_center()
+                                .margin(16.0, 0.0, 0.0, 8.0)
+                                .child(text("No songs match your filters.", font(13.5, text_secondary())))
+                                .child(
+                                    row()
+                                        .id(empty_reset)
+                                        .h(28.0)
+                                        .px(12.0)
+                                        .radius(14.0)
+                                        .center()
+                                        .no_shrink()
+                                        .bg(surface().lerp(surface_hover(), er_lit))
+                                        .stroke(1.0, border_subtle())
+                                        .child(text("Show all", bold(12.0, text_color()))),
+                                ),
+                        ),
                     );
                 }
                 let stride = STRIDE;
@@ -980,53 +977,30 @@ impl CollectionPage {
                     None
                 };
 
-                let menu_t = ui.flag(id("collection-sort-menu-open"), self.sort_menu_open, if animations { 0.16 } else { 0.0 });
-                let sort_menu = (menu_t > 0.005).then(|| {
-                    let trigger_rect = ui.rect(id("collection-sort"));
-                    let (menu_top, menu_left) = match trigger_rect {
-                        Some(r) => (
-                            (r.bottom() - area.y + 6.0).clamp(8.0, (area.h - 220.0).max(8.0)),
-                            (r.right() - area.x - SORT_MENU_W).clamp(8.0, (area.w - SORT_MENU_W - 8.0).max(8.0)),
-                        ),
-                        None => (frame.top + 80.0, (area.w - frame.gutter - SORT_MENU_W).max(8.0)),
-                    };
-                    let mut menu = col()
-                        .id(id("collection-sort-menu"))
-                        .absolute(Some(menu_top), None, None, Some(menu_left))
-                        .w(SORT_MENU_W)
-                        .p(6.0)
-                        .gap(2.0)
-                        .radius(12.0)
-                        .bg(if glass { glass_tint() } else { panel() })
-                        .stroke(1.0, border_glass())
-                        .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.5 * menu_t))
-                        .opacity(menu_t)
-                        .scale(0.95 + 0.05 * menu_t)
-                        .offset(0.0, -6.0 * (1.0 - menu_t))
-                        .child(text("Sort by", bold(11.0, text_tertiary())).px(10.0).py(6.0));
-                    for (k, &opt) in SongSort::ALL.iter().enumerate() {
-                        let opt_id = id_at("collection-sort-opt", k);
-                        let active = self.sort == opt;
-                        let lit = hover(ui, opt_id);
-                        menu = menu.child(
-                            row()
-                                .id(opt_id)
-                                .w_full()
-                                .h(34.0)
-                                .px(10.0)
-                                .radius(8.0)
-                                .justify_between()
-                                .align_center()
-                                .bg(surface_hover().with_alpha(lit))
-                                .child(text(opt.label(), if active { bold(13.0, accent()) } else { font(13.0, text_color()) }))
-                                .child_if(active, || icon("check", 13.0, accent())),
-                        );
-                    }
-                    if glass {
-                        menu = menu.glass(GLASS_BLUR, GLASS_SATURATION);
-                    }
-                    menu
-                });
+                let sort_labels: Vec<&'static str> = SongSort::ALL.iter().map(|o| o.label()).collect();
+                let active_sort_idx = SongSort::ALL.iter().position(|&o| o == self.sort).unwrap_or(0);
+                let sort_menu = filter_bar::sort_popover(
+                    ui,
+                    SortMenuSpec {
+                        menu_id: id("collection-sort-menu"),
+                        trigger_id: id("collection-sort"),
+                        open_flag_id: id("collection-sort-menu-open"),
+                        drop_id: id("collection-sort-drop"),
+                        dir_drop_id: id("collection-sort-dir-drop"),
+                        opt_prefix: "collection-sort-opt",
+                        asc_id: id("collection-sort-asc"),
+                        desc_id: id("collection-sort-desc"),
+                        options: &sort_labels,
+                        active_idx: active_sort_idx,
+                        desc: self.sort_desc,
+                        open: self.sort_menu_open,
+                        width: SORT_MENU_W,
+                        area,
+                        fallback_pos: (frame.top + 80.0, (area.w - frame.gutter - SORT_MENU_W).max(8.0)),
+                        animations,
+                        glass,
+                    },
+                );
 
                 div().w_full().h_full().clip().child(list).child_opt(sticky_overlay).child_opt(drag_overlay).child_opt(sort_menu)
             }
@@ -1058,24 +1032,12 @@ fn clock(seconds: i64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn song_matches_filter(song: &SongItem, query_folded: &str) -> bool {
-    if query_folded.is_empty() {
-        return true;
-    }
-    if fold_phrase(&song.title).contains(query_folded) {
-        return true;
-    }
-    if song.artists.iter().any(|a| fold_phrase(&a.name).contains(query_folded)) {
-        return true;
-    }
-    song.album.as_ref().is_some_and(|al| fold_phrase(&al.name).contains(query_folded))
-}
-
 fn visible_song_indices(
     songs: &[SongItem],
     query_folded: &str,
     song_filter: SongFilter,
     sort: SongSort,
+    sort_desc: bool,
     liked_ids: &HashSet<String>,
     offline_ids: &HashSet<String>,
 ) -> Vec<usize> {
@@ -1083,35 +1045,18 @@ fn visible_song_indices(
         .iter()
         .enumerate()
         .filter(|(_, s)| {
-            song_matches_filter(s, query_folded)
+            filter_bar::song_matches_query(s, query_folded)
                 && match song_filter {
                     SongFilter::All => true,
                     SongFilter::Liked => liked_ids.contains(&s.id),
                     SongFilter::Downloaded => offline_ids.contains(&s.id),
+                    SongFilter::NotDownloaded => s.source.is_none() && !offline_ids.contains(&s.id),
                     SongFilter::Local => s.source.is_some(),
                 }
         })
         .map(|(i, _)| i)
         .collect();
-    match sort {
-        SongSort::Custom => {}
-        SongSort::Title => indices.sort_by(|&a, &b| fold_phrase(&songs[a].title).cmp(&fold_phrase(&songs[b].title))),
-        SongSort::Artist => indices.sort_by(|&a, &b| {
-            fold_phrase(&songs[a].artist_names())
-                .cmp(&fold_phrase(&songs[b].artist_names()))
-                .then_with(|| fold_phrase(&songs[a].title).cmp(&fold_phrase(&songs[b].title)))
-        }),
-        SongSort::Album => indices.sort_by(|&a, &b| {
-            let alb_a = songs[a].album.as_ref().map(|al| fold_phrase(&al.name)).unwrap_or_default();
-            let alb_b = songs[b].album.as_ref().map(|al| fold_phrase(&al.name)).unwrap_or_default();
-            match (alb_a.is_empty(), alb_b.is_empty()) {
-                (true, false) => std::cmp::Ordering::Greater,
-                (false, true) => std::cmp::Ordering::Less,
-                _ => alb_a.cmp(&alb_b).then_with(|| fold_phrase(&songs[a].title).cmp(&fold_phrase(&songs[b].title))),
-            }
-        }),
-        SongSort::Duration => indices.sort_by(|&a, &b| songs[a].duration.unwrap_or(i64::MAX).cmp(&songs[b].duration.unwrap_or(i64::MAX))),
-    }
+    filter_bar::sort_song_indices(songs, &mut indices, sort, sort_desc);
     indices
 }
 
@@ -1161,11 +1106,11 @@ mod tests {
     #[test]
     fn collection_filter_matches_diacritics_and_artists() {
         let song = make_song("s1", "Em Của Ngày Hôm Qua", "Sơn Tùng M-TP", Some(230), false);
-        assert!(song_matches_filter(&song, ""));
-        assert!(song_matches_filter(&song, &fold_phrase("ngay hom qua")));
-        assert!(song_matches_filter(&song, &fold_phrase("son tung")));
-        assert!(song_matches_filter(&song, &fold_phrase("tuyen tap")));
-        assert!(!song_matches_filter(&song, &fold_phrase("completely different")));
+        assert!(filter_bar::song_matches_query(&song, ""));
+        assert!(filter_bar::song_matches_query(&song, &fold_phrase("ngay hom qua")));
+        assert!(filter_bar::song_matches_query(&song, &fold_phrase("son tung")));
+        assert!(filter_bar::song_matches_query(&song, &fold_phrase("tuyen tap")));
+        assert!(!filter_bar::song_matches_query(&song, &fold_phrase("completely different")));
     }
 
     #[test]
@@ -1178,11 +1123,12 @@ mod tests {
         let liked: HashSet<String> = ["a".into(), "c".into()].into();
         let offline: HashSet<String> = ["c".into()].into();
 
-        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Custom, &liked, &offline), vec![0, 1, 2]);
-        assert_eq!(visible_song_indices(&songs, "", SongFilter::Liked, SongSort::Custom, &liked, &offline), vec![0, 2]);
-        assert_eq!(visible_song_indices(&songs, "", SongFilter::Downloaded, SongSort::Custom, &liked, &offline), vec![2]);
-        assert_eq!(visible_song_indices(&songs, "", SongFilter::Local, SongSort::Custom, &liked, &offline), vec![1]);
-        assert_eq!(visible_song_indices(&songs, &fold_phrase("mid"), SongFilter::Liked, SongSort::Custom, &liked, &offline), vec![2]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Custom, false, &liked, &offline), vec![0, 1, 2]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::Liked, SongSort::Custom, false, &liked, &offline), vec![0, 2]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::Downloaded, SongSort::Custom, false, &liked, &offline), vec![2]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::NotDownloaded, SongSort::Custom, false, &liked, &offline), vec![0]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::Local, SongSort::Custom, false, &liked, &offline), vec![1]);
+        assert_eq!(visible_song_indices(&songs, &fold_phrase("mid"), SongFilter::Liked, SongSort::Custom, false, &liked, &offline), vec![2]);
     }
 
     #[test]
@@ -1197,10 +1143,12 @@ mod tests {
         songs[2].album = Some(AlbumRef { id: String::new(), name: "Ace".into() });
         let empty = HashSet::new();
 
-        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Title, &empty, &empty), vec![1, 2, 0]);
-        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Artist, &empty, &empty), vec![2, 1, 0]);
-        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Album, &empty, &empty), vec![2, 0, 1]);
-        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Duration, &empty, &empty), vec![2, 0, 1]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Title, false, &empty, &empty), vec![1, 2, 0]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Title, true, &empty, &empty), vec![0, 2, 1]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Artist, false, &empty, &empty), vec![2, 1, 0]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Album, false, &empty, &empty), vec![2, 0, 1]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Duration, false, &empty, &empty), vec![2, 0, 1]);
+        assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Duration, true, &empty, &empty), vec![0, 2, 1]);
     }
 
     #[test]

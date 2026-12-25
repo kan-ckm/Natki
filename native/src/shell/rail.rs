@@ -7,7 +7,7 @@ use crate::pages::Opened;
 use crate::theme::{
     bold, font, border_subtle, panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary,
 };
-use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Id, Ui};
+use crate::ui::{col, div, droplet, icon, id, id_at, image, row, text, text_raw, DropletStyle, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::SavedCollectionKind;
 use natki_core::youtube::models::YTItem;
@@ -30,7 +30,13 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .px(if expanded { 6.0 } else { 0.0 })
         .align_center()
         .justify_center()
-        .child(icon("natki", 22.0, Color::WHITE.with_alpha(0.94)))
+        .child(
+            div()
+                .size(22.0, 22.0)
+                .no_shrink()
+                .sensor(id("corner-logo-mark"))
+                .child_if(!shell.launch_splash.hides_corner_logo(), || icon("natki", 22.0, Color::WHITE.with_alpha(0.94))),
+        )
         .child_if(label_alpha > 0.02, || text("Natki", bold(15.0, text_color()).lines(1)).opacity(label_alpha));
 
     let toggle_el = row()
@@ -49,27 +55,39 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         col().w_full().align_center().gap(6.0).child(logo_el).child(toggle_el)
     };
 
+    let active_nav_id = match shell.tab {
+        Tab::Home => id("nav-home"),
+        Tab::Search => id("nav-search"),
+        Tab::Library => id("nav-library"),
+        Tab::Local => id("nav-local"),
+    };
+    let nav_drop = droplet(ui, id("rail-nav-drop"), Some(active_nav_id), None, DropletStyle::subtle(10.0));
     let nav = col()
         .w_full()
         .gap(4.0)
-        .child(nav_row(ui, id("nav-home"), "Home", if shell.tab == Tab::Home { "homeFilled" } else { "home" }, shell.tab == Tab::Home, expanded, label_alpha))
-        .child(nav_row(ui, id("nav-search"), "Search", if shell.tab == Tab::Search { "searchFilled" } else { "search" }, shell.tab == Tab::Search, expanded, label_alpha))
-        .child(nav_row(ui, id("nav-library"), "Library", if shell.tab == Tab::Library { "libraryFilled" } else { "library" }, shell.tab == Tab::Library, expanded, label_alpha))
-        .child(nav_row(ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, expanded, label_alpha));
+        .child(nav_drop.layer)
+        .child(nav_row(ui, id("nav-home"), "Home", if shell.tab == Tab::Home { "homeFilled" } else { "home" }, shell.tab == Tab::Home, nav_drop.active_drawn, expanded, label_alpha))
+        .child(nav_row(ui, id("nav-search"), "Search", if shell.tab == Tab::Search { "searchFilled" } else { "search" }, shell.tab == Tab::Search, nav_drop.active_drawn, expanded, label_alpha))
+        .child(nav_row(ui, id("nav-library"), "Library", if shell.tab == Tab::Library { "libraryFilled" } else { "library" }, shell.tab == Tab::Library, nav_drop.active_drawn, expanded, label_alpha))
+        .child(nav_row(ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, nav_drop.active_drawn, expanded, label_alpha));
+
+    let showing = shell.route.as_ref().map(|r| &r.opened.id).cloned();
+    let entries = rail_playlists(shell);
+    let active_pl_id = entries.iter().position(|e| showing.as_ref() == Some(&e.collection_id)).map(|i| id_at("rail-playlist", i));
+    let pl_drop = droplet(ui, id("rail-pl-drop"), active_pl_id, Some(id("rail-scroll")), DropletStyle::subtle(10.0));
 
     let mut playlists = col()
         .scroll_y(id("rail-scroll"))
         .no_scrollbar()
+        .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .w_full()
         .gap(4.0)
         .pad(2.0, 0.0, 2.0, 0.0)
         .child(liked_button(ui, expanded, label_alpha));
 
-    let showing = shell.route.as_ref().map(|r| &r.opened.id).cloned();
     let mut to_open = None;
-    for (i, entry) in rail_playlists(shell).into_iter().enumerate() {
+    for (i, entry) in entries.into_iter().enumerate() {
         let me = id_at("rail-playlist", i);
         if ui.clicked(me) {
             to_open = Some(Opened {
@@ -82,19 +100,49 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
             super::sheet::open_item(shell, entry.menu_item.clone(), me, None);
         }
         let art = entry.art.as_deref().and_then(|u| shell.covers(scene.scale()).get(u, 34.0, 34.0));
-        playlists = playlists.child(playlist_button(ui, me, &entry, art, showing.as_ref() == Some(&entry.collection_id), expanded, label_alpha));
+        playlists = playlists.child(playlist_button(ui, me, &entry, art, showing.as_ref() == Some(&entry.collection_id), pl_drop.active_drawn, expanded, label_alpha));
     }
-    let playlists = playlists.child(new_button(ui, expanded, label_alpha));
+    let playlists = col().grow(1.0).min_h(0.0).w_full().clip().child(pl_drop.layer).child(playlists.child(new_button(ui, expanded, label_alpha)));
     if let Some(opened) = to_open {
         shell.open(opened, None);
     }
 
     let sync = id("rail-sync");
-    let sync_lit = hover(ui, sync);
-    let sync_press = bounce(ui, sync, 1.0, 0.95);
+    let guide = id("rail-guide");
+    let gear = id("rail-settings");
+    let cmd = id("rail-cmd");
     let sync_on = shell.sync_page_open();
     let sync_busy = shell.any_sync_active();
-    let sync_fg = if sync_on || sync_busy { text_color() } else { text_secondary().lerp(text_color(), sync_lit) };
+    let guide_on = shell.guide.open || (shell.tab == Tab::Home && shell.route.is_none() && shell.artist.is_none() && !shell.settings_ui.open && shell.show_quick_guide());
+    let gear_on = shell.settings_ui.open;
+    let cmd_on = shell.palette_ui.open;
+    let active_footer_id = if cmd_on {
+        Some(cmd)
+    } else if gear_on {
+        Some(gear)
+    } else if sync_on {
+        Some(sync)
+    } else if guide_on {
+        Some(guide)
+    } else {
+        None
+    };
+    let foot_drop = droplet(ui, id("rail-foot-drop"), active_footer_id, None, DropletStyle::subtle(10.0));
+    let foot_bg = |me: Id, on: bool, lit: f32, on_t: f32| {
+        let owned_by_drop = foot_drop.active_drawn && active_footer_id == Some(me);
+        if on && !owned_by_drop {
+            pill_active()
+        } else if on {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha(lit * (1.0 - on_t))
+        }
+    };
+
+    let sync_lit = hover(ui, sync);
+    let sync_on_t = ui.active_t(sync, sync_on);
+    let sync_press = bounce(ui, sync, 1.0, 0.95);
+    let sync_fg = if sync_busy { text_color() } else { text_secondary().lerp(text_color(), sync_on_t.max(sync_lit)) };
     let sync_btn = row()
         .id(sync)
         .w_full()
@@ -105,7 +153,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .align_center()
         .justify_center()
         .no_shrink()
-        .bg(if sync_on { pill_active() } else { surface_hover().with_alpha(sync_lit) })
+        .bg(foot_bg(sync, sync_on, sync_lit, sync_on_t))
         .scale(sync_press)
         .child(row().size(20.0, 20.0).center().no_shrink().child(icon("update", 16.0, sync_fg)))
         .child_if(expanded, || {
@@ -116,34 +164,34 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         })
         .child_if(expanded && sync_busy, || div().size(6.0, 6.0).radius(3.0).no_shrink().bg(Color::WHITE).opacity(label_alpha));
 
-    let guide = id("rail-guide");
     let guide_lit = hover(ui, guide);
+    let guide_on_t = ui.active_t(guide, guide_on);
     let guide_press = bounce(ui, guide, 1.0, 0.95);
-    let guide_on = shell.guide.open || (shell.tab == Tab::Home && shell.route.is_none() && shell.artist.is_none() && !shell.settings_ui.open && shell.show_quick_guide());
+    let guide_fg = text_secondary().lerp(text_color(), guide_on_t.max(guide_lit));
     let guide_btn = footer_row(
         guide,
         expanded,
         label_alpha,
-        if guide_on { pill_active() } else { surface_hover().with_alpha(guide_lit) },
+        foot_bg(guide, guide_on, guide_lit, guide_on_t),
         guide_press,
-        icon("info", 16.0, if guide_on { text_color() } else { text_secondary().lerp(text_color(), guide_lit) }),
+        icon("info", 16.0, guide_fg),
         "Guide",
-        if guide_on { text_color() } else { text_secondary().lerp(text_color(), guide_lit) },
+        guide_fg,
     );
 
-    let gear = id("rail-settings");
     let gear_lit = hover(ui, gear);
+    let gear_on_t = ui.active_t(gear, gear_on);
     let gear_press = bounce(ui, gear, 1.0, 0.95);
-    let gear_on = shell.settings_ui.open;
+    let gear_fg = text_secondary().lerp(text_color(), gear_on_t.max(gear_lit));
     let gear_btn = footer_row(
         gear,
         expanded,
         label_alpha,
-        if gear_on { pill_active() } else { surface_hover().with_alpha(gear_lit) },
+        foot_bg(gear, gear_on, gear_lit, gear_on_t),
         gear_press,
-        icon("settings", 16.0, if gear_on { text_color() } else { text_secondary().lerp(text_color(), gear_lit) }),
+        icon("settings", 16.0, gear_fg),
         "Settings",
-        if gear_on { text_color() } else { text_secondary().lerp(text_color(), gear_lit) },
+        gear_fg,
     );
 
     let profile = id("rail-profile");
@@ -176,22 +224,22 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .child(avatar)
         .child_if(expanded, || text_raw(profile_label, font(13.0, text_secondary().lerp(text_color(), profile_lit)).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha));
 
-    let cmd = id("rail-cmd");
     let cmd_lit = hover(ui, cmd);
+    let cmd_on_t = ui.active_t(cmd, cmd_on);
     let cmd_press = bounce(ui, cmd, 1.0, 0.95);
-    let cmd_on = shell.palette_ui.open;
+    let cmd_fg = text_secondary().lerp(text_color(), cmd_on_t.max(cmd_lit));
     let cmd_btn = footer_row(
         cmd,
         expanded,
         label_alpha,
-        if cmd_on { pill_active() } else { surface_hover().with_alpha(cmd_lit) },
+        foot_bg(cmd, cmd_on, cmd_lit, cmd_on_t),
         cmd_press,
-        icon("search", 16.0, if cmd_on { text_color() } else { text_secondary().lerp(text_color(), cmd_lit) }),
+        icon("search", 16.0, cmd_fg),
         "Commands (Ctrl+K)",
-        if cmd_on { text_color() } else { text_secondary().lerp(text_color(), cmd_lit) },
+        cmd_fg,
     );
 
-    let footer = col().w_full().gap(4.0).child(cmd_btn).child(sync_btn).child(guide_btn).child(gear_btn).child(profile_btn);
+    let footer = col().w_full().gap(4.0).child(foot_drop.layer).child(cmd_btn).child(sync_btn).child(guide_btn).child(gear_btn).child(profile_btn);
 
     let rail = col()
         .w_full()
@@ -211,11 +259,19 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     ui.render(scene, text_system, rail, rect);
 }
 
-fn nav_row<'a>(ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, selected: bool, expanded: bool, label_alpha: f32) -> El<'a> {
+#[allow(clippy::too_many_arguments)]
+fn nav_row<'a>(ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, selected: bool, drop_drawn: bool, expanded: bool, label_alpha: f32) -> El<'a> {
     let h = hover(ui, me);
+    let on_t = ui.active_t(me, selected);
     let press = bounce(ui, me, 1.0, 0.96);
-    let bg = if selected { pill_active() } else { surface_hover().with_alpha(h) };
-    let fg = if selected { text_color() } else { text_secondary().lerp(text_color(), h) };
+    let bg = if selected && !drop_drawn {
+        pill_active()
+    } else if selected {
+        Color::TRANSPARENT
+    } else {
+        surface_hover().with_alpha(h * (1.0 - on_t))
+    };
+    let fg = text_secondary().lerp(text_color(), on_t.max(h));
     row()
         .id(me)
         .w_full()
@@ -294,8 +350,10 @@ pub(super) fn rail_playlists(shell: &Shell) -> Vec<RailPlaylist> {
     list
 }
 
-fn playlist_button<'a>(ui: &mut Ui, me: Id, p: &RailPlaylist, art: Option<crate::gfx::ImageId>, open: bool, expanded: bool, label_alpha: f32) -> El<'a> {
+#[allow(clippy::too_many_arguments)]
+fn playlist_button<'a>(ui: &mut Ui, me: Id, p: &RailPlaylist, art: Option<crate::gfx::ImageId>, open: bool, drop_drawn: bool, expanded: bool, label_alpha: f32) -> El<'a> {
     let h = hover(ui, me);
+    let on_t = ui.active_t(me, open);
     let press = bounce(ui, me, 1.0, 0.96);
     let face = match art {
         Some(img) => image(img).size(34.0, 34.0).radius(8.0),
@@ -310,7 +368,14 @@ fn playlist_button<'a>(ui: &mut Ui, me: Id, p: &RailPlaylist, art: Option<crate:
                 .child(text(letter, bold(13.0, Color::WHITE.with_alpha(0.84))))
         }
     };
-    let face = face.stroke(if open { 1.5 } else { 0.0 }, if open { Color::WHITE.with_alpha(0.75) } else { Color::TRANSPARENT });
+    let face = face.stroke(1.5 * on_t, Color::WHITE.with_alpha(0.75 * on_t));
+    let bg = if open && !drop_drawn {
+        pill_active()
+    } else if open {
+        Color::TRANSPARENT
+    } else {
+        surface_hover().with_alpha(h * (1.0 - on_t))
+    };
     row()
         .id(me)
         .w_full()
@@ -321,10 +386,10 @@ fn playlist_button<'a>(ui: &mut Ui, me: Id, p: &RailPlaylist, art: Option<crate:
         .align_center()
         .justify_center()
         .no_shrink()
-        .bg(if open { pill_active() } else { surface_hover().with_alpha(h) })
+        .bg(bg)
         .scale(press)
         .child(face)
-        .child_if(expanded, || text_raw(p.name.clone(), font(13.0, if open { text_color() } else { text_secondary().lerp(text_color(), h) }).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
+        .child_if(expanded, || text_raw(p.name.clone(), font(13.0, text_secondary().lerp(text_color(), on_t.max(h))).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
 }
 
 fn liked_button<'a>(ui: &mut Ui, expanded: bool, label_alpha: f32) -> El<'a> {

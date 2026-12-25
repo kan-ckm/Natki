@@ -16,15 +16,13 @@ use crate::theme::{
     accent, accent_ink, bold, font, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, panel, pill_active, surface, surface_hover,
     text_color, text_secondary, text_tertiary,
 };
-use crate::ui::{col, div, icon, id, id_at, paint, row, text, text_raw, El, Id, Painter, Ui};
+use crate::ui::{col, div, droplet, icon, id, id_at, paint, row, text, text_raw, DropletStyle, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover, slider, text_field, toggle_switch, TextFieldOpts};
 use natki_core::library::AppSettings;
 use serde_json::json;
 
 // matte oled & frosted glass modal colours
 const MODAL_GLASS_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0, 0.82);
-const BADGE_BG: Color = Color::hex(0xe8e8ea);
-const BADGE_INK: Color = Color::hex(0x111111);
 const DANGER: Color = Color::hex(0xff8a80);
 const GREEN: Color = Color::hex(0x4ade80);
 
@@ -292,8 +290,10 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
     );
 
     // Reserve BAR_HIT (14px) on the right so the scrollbar never overlaps category buttons
-    let mut list = col().scroll_y(id("sp-list-scroll")).grow(1.0).min_h(0.0).gap(4.0).pad(12.0, 14.0, 22.0, 0.0);
+    let mut list = col().scroll_y(id("sp-list-scroll")).grow(1.0).min_h(0.0).w_full().gap(4.0).pad(12.0, 14.0, 22.0, 0.0);
     let query = shell.settings_ui.search.trim();
+    let active_cat_id = (!shell.phone && query.is_empty()).then(|| id_at("sp-cat", shell.settings_ui.category as usize));
+    let cat_drop = droplet(ui, id("sp-cat-drop"), active_cat_id, Some(id("sp-list-scroll")), DropletStyle::pill(10.0));
     if !query.is_empty() {
         let hits = search_matches(query);
         if hits.is_empty() {
@@ -325,15 +325,22 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                 let me = id_at("sp-cat", cat as usize);
                 // a phone's list only leads somewhere, so nothing in it stays lit
                 let active = !shell.phone && shell.settings_ui.category == cat;
+                let act_t = ui.active_t(me, active);
                 let h = hover(ui, me);
-                let bg = if active { pill_active() } else { surface_hover().with_alpha(h) };
+                let bg = if active && !cat_drop.active_drawn {
+                    pill_active()
+                } else if active {
+                    Color::TRANSPARENT
+                } else {
+                    surface_hover().with_alpha(h * (1.0 - act_t))
+                };
                 let badge = row()
                     .size(28.0, 28.0)
                     .radius(8.0)
                     .center()
                     .no_shrink()
-                    .bg(Color::WHITE.with_alpha(if active { 0.14 } else { 0.06 }))
-                    .child(icon(cat.icon(), 14.0, Color::WHITE.with_alpha(if active { 1.0 } else { 0.80 })));
+                    .bg(surface().lerp(Color::TRANSPARENT, act_t))
+                    .child(icon(cat.icon(), 14.0, text_secondary().lerp(accent(), act_t)));
                 let item = row()
                     .id(me)
                     .w_full()
@@ -343,14 +350,16 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                     .gap(10.0)
                     .radius(10.0)
                     .bg(bg)
-                    .stroke(1.0, if active { border_subtle() } else { Color::TRANSPARENT })
+                    .stroke(1.0, if active && !cat_drop.active_drawn { border_subtle() } else { Color::TRANSPARENT })
                     .child(badge)
-                    .child(text(cat.label(), bold(13.5, Color::WHITE.with_alpha(if active { 1.0 } else { 0.86 })).lines(1)).grow(1.0).min_w(0.0))
-                    .child_if(shell.phone, || icon("chevron", 12.0, Color::WHITE.with_alpha(0.4)));
+                    .child(text(cat.label(), bold(13.5, text_secondary().lerp(text_color(), act_t.max(h * 0.5))).lines(1)).grow(1.0).min_w(0.0))
+                    .child_if(shell.phone, || icon("chevron", 12.0, text_tertiary()));
                 list = list.child(item);
             }
         }
     }
+
+    let list_wrap = col().grow(1.0).min_h(0.0).w_full().clip().child(cat_drop.layer).child(list);
 
     col()
         .w(width)
@@ -359,7 +368,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
         .pad(pad.0, pad.1, pad.2, pad.3)
         .child(text("Settings", bold(34.0, text_color()).tracking(-0.03)).margin(0.0, 0.0, 16.0, 6.0))
         .child(search_el)
-        .child(list)
+        .child(list_wrap)
 }
 
 fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaults: &mut bool, pad: (f32, f32, f32, f32), head: Option<El<'a>>) -> El<'a> {
@@ -413,8 +422,9 @@ pub(super) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
         .radius(17.0)
         .center()
         .no_shrink()
-        .bg(BADGE_BG)
-        .child(icon(icon_name, 16.0, BADGE_INK))
+        .bg(pill_active().lerp(accent(), 0.14))
+        .stroke(1.0, border_subtle())
+        .child(icon(icon_name, 16.0, accent()))
 }
 
 pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a> {
@@ -493,11 +503,11 @@ pub(super) fn action_pill<'a>(ui: &mut Ui, me: Id, label: impl crate::ui::IntoTe
     let h = hover(ui, me);
     let s = bounce(ui, me, 1.02, 0.96);
     let (bg, fg) = if solid {
-        (Color::WHITE.with_alpha(0.92 + 0.08 * h), Color::BLACK)
+        (accent().with_alpha(0.92 + 0.08 * h), accent_ink())
     } else if danger {
         (Color::rgba(1.0, 0.35, 0.35, 0.14 + 0.08 * h), DANGER)
     } else {
-        (Color::WHITE.with_alpha(0.09 + 0.08 * h), text_color())
+        (surface_hover().with_alpha(0.75 + 0.25 * h), text_color())
     };
     row()
         .id(me)
@@ -641,7 +651,7 @@ fn bento_card_frame<'a>(me: Id, h: f32, active_border: bool, motif: BentoMotif, 
         .id(me)
         .radius(16.0)
         .bg(surface().lerp(surface_hover(), h))
-        .stroke(1.0, if active_border { Color::WHITE.with_alpha(0.28) } else { border_subtle() })
+        .stroke(1.0, if active_border { accent().with_alpha(0.45) } else { border_subtle() })
         .clip()
         .child(paint(move |p: &mut Painter<'_>, r: Rect| paint_bento_motif(p, r, motif, tint)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .child(content)
@@ -912,7 +922,9 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
     }
 
     // preset chips
-    let mut presets_row = row().w_full().wrap().gap(7.0).margin(10.0, 0.0, 12.0, 0.0);
+    let active_preset_id = EQ_PRESETS.iter().position(|p| p.id == preset_id).map(|idx| id_at("eq-preset", idx));
+    let preset_drop = droplet(ui, id("eq-preset-drop"), active_preset_id, None, DropletStyle::accent(999.0));
+    let mut presets_row = row().w_full().wrap().gap(7.0).margin(10.0, 0.0, 12.0, 0.0).child(preset_drop.layer);
     for (idx, preset) in EQ_PRESETS.iter().enumerate() {
         let me = id_at("eq-preset", idx);
         if ui.clicked(me) {
@@ -922,15 +934,23 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
             *dirty = true;
         }
         let active = preset_id == preset.id;
+        let act_t = ui.active_t(me, active);
         let h = hover(ui, me);
+        let bg = if active && !preset_drop.active_drawn {
+            accent()
+        } else if active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
+        };
         presets_row = presets_row.child(
             row()
                 .id(me)
                 .px(13.0)
                 .py(7.0)
                 .radius(999.0)
-                .bg(if active { Color::WHITE } else { Color::WHITE.with_alpha(0.09 + 0.07 * h) })
-                .child(text(preset.name, bold(12.5, if active { Color::BLACK } else { text_color() }))),
+                .bg(bg)
+                .child(text(preset.name, bold(12.5, text_color().lerp(accent_ink(), act_t)))),
         );
     }
 
@@ -1025,7 +1045,7 @@ fn draw_eq_curve(p: &mut Painter<'_>, r: Rect, eq: &crate::audio::eq::EqSettings
     p.scene.fill(Rect::new(r.x, mid_y, r.w, 1.0), 0.0, Color::WHITE.with_alpha(if detailed { 0.14 } else { 0.11 }));
 
     let samples = if detailed { 220 } else { 64 };
-    let color = if eq.enabled { Color::WHITE } else { Color::WHITE.with_alpha(0.38) };
+    let color = if eq.enabled { accent() } else { text_tertiary() };
     let flat_eq = crate::audio::eq::EqSettings { preamp_db: 0.0, ..eq.clone() };
     let y_at_u = |u: f32| -> (f32, f32) {
         let freq = 20.0 * (1000.0f32).powf(u);
@@ -1069,7 +1089,7 @@ fn draw_eq_curve(p: &mut Painter<'_>, r: Rect, eq: &crate::audio::eq::EqSettings
     };
 
     if detailed && eq.enabled {
-        draw_ribbon(p.scene, stroke_r * 2.4, 3.2, Color::WHITE.with_alpha(0.11));
+        draw_ribbon(p.scene, stroke_r * 2.4, 3.2, accent().with_alpha(0.14));
     }
     draw_ribbon(p.scene, stroke_r, feather, color);
 
@@ -1078,10 +1098,10 @@ fn draw_eq_curve(p: &mut Painter<'_>, r: Rect, eq: &crate::audio::eq::EqSettings
         for freq in EQ_FREQS {
             let (nx, ny) = y_at_u(eq_freq_u(freq));
             if eq.enabled {
-                p.scene.fill(Rect::new(nx - 5.5, ny - 5.5, 11.0, 11.0), 5.5, Color::WHITE.with_alpha(0.16));
-                p.scene.fill(Rect::new(nx - 3.2, ny - 3.2, 6.4, 6.4), 3.2, Color::WHITE);
+                p.scene.fill(Rect::new(nx - 5.5, ny - 5.5, 11.0, 11.0), 5.5, accent().with_alpha(0.20));
+                p.scene.fill(Rect::new(nx - 3.2, ny - 3.2, 6.4, 6.4), 3.2, accent());
             } else {
-                p.scene.fill(Rect::new(nx - 2.4, ny - 2.4, 4.8, 4.8), 2.4, Color::WHITE.with_alpha(0.32));
+                p.scene.fill(Rect::new(nx - 2.4, ny - 2.4, 4.8, 4.8), 2.4, text_tertiary());
             }
         }
     }
@@ -1089,7 +1109,9 @@ fn draw_eq_curve(p: &mut Painter<'_>, r: Rect, eq: &crate::audio::eq::EqSettings
 
 fn render_audio_quality<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let opts = [("auto", "Auto"), ("high", "High"), ("low", "Low")];
-    let mut group = card_group();
+    let active_id = opts.iter().position(|(val, _)| shell.settings.audio_quality == *val).map(|idx| id_at("aq-opt", idx));
+    let aq_drop = droplet(ui, id("aq-opt-drop"), active_id, None, DropletStyle::pill(20.0));
+    let mut group = card_group().child(aq_drop.layer);
     for (idx, (val, title)) in opts.iter().enumerate() {
         let me = id_at("aq-opt", idx);
         if ui.clicked(me) {
@@ -1098,7 +1120,15 @@ fn render_audio_quality<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
             *dirty = true;
         }
         let active = shell.settings.audio_quality == *val;
+        let act_t = ui.active_t(me, active);
         let h = hover(ui, me);
+        let bg = if active && !aq_drop.active_drawn {
+            pill_active()
+        } else if active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha(0.55 * h * (1.0 - act_t))
+        };
         if idx > 0 {
             group = group.child(row_divider());
         }
@@ -1111,15 +1141,15 @@ fn render_audio_quality<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
                 .py(12.0)
                 .gap(12.0)
                 .radius(20.0)
-                .bg(Color::WHITE.with_alpha(if active { 0.08 } else { 0.04 * h }))
-                .child(text(*title, bold(14.0, text_color())).grow(1.0).min_w(0.0))
+                .bg(bg)
+                .child(text(*title, bold(14.0, text_secondary().lerp(text_color(), act_t.max(h * 0.5)))).grow(1.0).min_w(0.0))
                 .child(
                     div()
                         .size(18.0, 18.0)
                         .radius(9.0)
-                        .stroke(2.0, if active { Color::WHITE } else { Color::WHITE.with_alpha(0.3) })
+                        .stroke(2.0, text_tertiary().lerp(accent(), act_t))
                         .center()
-                        .child_if(active, || div().size(8.0, 8.0).radius(4.0).bg(Color::WHITE)),
+                        .child_if(act_t > 0.01, || div().size(8.0 * (0.4 + 0.6 * act_t), 8.0 * (0.4 + 0.6 * act_t)).radius(4.0).bg(accent().with_alpha(act_t))),
                 ),
         );
     }
@@ -1190,12 +1220,20 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         .child(card_group().child(r_sil).child(row_divider()).child(r_fail).child(row_divider()).child(r_to))
 }
 
-// gapless or crossfade, each a card with the phone's picture of how the songs meet, and the fade's length under it
+// gapless or crossfade, each a card with a sliding liquid droplet selection ring and fade length below
 fn transition_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let mode = pref_str(&shell.settings, &["playback", "transition"], "gapless").to_string();
     let secs = pref_f32(&shell.settings, &["playback", "crossfadeSecs"], 6.0).clamp(1.0, 12.0);
     let modes = [("gapless", "Gapless", 0.04), ("crossfade", "Crossfade", 0.18 + 0.62 * (secs - 1.0) / 11.0)];
-    let mut cards = row().w_full().gap(10.0);
+    let active_idx = modes.iter().position(|(key, _, _)| *key == mode);
+    let tr_drop = droplet(
+        ui,
+        id("pb-transition-drop"),
+        active_idx.map(|i| id_at("pb-transition", i)),
+        None,
+        DropletStyle { radius: 24.0, fill: pill_active().lerp(surface(), 0.35), stroke: Some(accent().with_alpha(0.50)), gloss: 0.7 },
+    );
+    let mut cards = row().w_full().gap(10.0).child(tr_drop.layer);
     for (i, (key, label, overlap)) in modes.iter().enumerate() {
         let me = id_at("pb-transition", i);
         if ui.clicked(me) && mode != *key {
@@ -1204,7 +1242,21 @@ fn transition_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         }
         let picked = mode == *key;
         let h = hover(ui, me);
-        let lit = ui.flag(crate::ui::sub(me, 3), picked, 0.3);
+        let lit = ui.active_t(me, picked);
+        let bg = if picked && !tr_drop.active_drawn {
+            pill_active().lerp(surface(), 0.35)
+        } else if picked {
+            Color::TRANSPARENT
+        } else {
+            surface().lerp(surface_hover(), h * (1.0 - lit))
+        };
+        let stroke_c = if picked && !tr_drop.active_drawn {
+            accent().with_alpha(0.50)
+        } else if picked {
+            Color::TRANSPARENT
+        } else {
+            border_subtle().with_alpha(border_subtle().a * (1.0 - lit))
+        };
         let picture = transition_picture::picture(ui, me, *overlap, picked && *key == "crossfade").w_full().h(64.0);
         cards = cards.child(
             col()
@@ -1214,10 +1266,16 @@ fn transition_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
                 .p(14.0)
                 .gap(10.0)
                 .radius(24.0)
-                .bg(surface().lerp(Color::hex(0x2a2a2a), h.max(lit * 0.6)))
-                .stroke(1.5, Color::WHITE.with_alpha(0.5 * lit))
+                .bg(bg)
+                .stroke(1.5, stroke_c)
                 .child(picture)
-                .child(row().justify_between().align_center().child(text(*label, bold(14.0, text_color()))).child_if(picked, || icon("check", 15.0, text_color()))),
+                .child(
+                    row()
+                        .justify_between()
+                        .align_center()
+                        .child(text(*label, bold(14.0, text_secondary().lerp(text_color(), lit.max(h * 0.5)))))
+                        .child_if(lit > 0.01, || icon("check", 15.0, accent().with_alpha(lit))),
+                ),
         );
     }
     let mut block = col().w_full().gap(10.0).child(cards);
@@ -1415,6 +1473,14 @@ fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
         ("square", "Square", true, BentoMotif::Blocks, MOTIF_SLATE),
         ("edge", "Edge to edge", false, BentoMotif::Arcs, MOTIF_PLUM),
     ];
+    let active_style_id = Some(id_at("np-style", if square { 0 } else { 1 }));
+    let style_drop = droplet(
+        ui,
+        id("np-style-drop"),
+        active_style_id,
+        None,
+        DropletStyle { radius: 16.0, fill: pill_active().lerp(surface(), 0.35), stroke: Some(accent().with_alpha(0.50)), gloss: 0.7 },
+    );
     let mut cards: Vec<El<'a>> = Vec::with_capacity(2);
     for (i, (key, label, is_square, motif, tint)) in styles.into_iter().enumerate() {
         let me = id_at("np-style", i);
@@ -1424,18 +1490,57 @@ fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
             *dirty = true;
         }
         let picked = square == is_square;
+        let lit = ui.active_t(me, picked);
         let h = hover(ui, me);
+        let bg = if picked && !style_drop.active_drawn {
+            pill_active().lerp(surface(), 0.35)
+        } else if picked {
+            Color::TRANSPARENT
+        } else {
+            surface().lerp(surface_hover(), h * (1.0 - lit))
+        };
+        let stroke_c = if picked && !style_drop.active_drawn {
+            accent().with_alpha(0.50)
+        } else if picked {
+            Color::TRANSPARENT
+        } else {
+            border_subtle().with_alpha(border_subtle().a * (1.0 - lit))
+        };
         let picture = paint(move |p: &mut Painter<'_>, r: Rect| style_picture(p, r, is_square, cover)).w_full().h(84.0);
         let body = col()
             .w_full()
             .p(14.0)
             .gap(10.0)
             .child(picture)
-            .child(row().justify_between().align_center().child(text(label, bold(14.0, text_color()))).child_if(picked, || icon("check", 15.0, text_color())));
-        cards.push(bento_card_frame(me, h, picked, motif, tint, body));
+            .child(
+                row()
+                    .justify_between()
+                    .align_center()
+                    .child(text(label, bold(14.0, text_secondary().lerp(text_color(), lit.max(h * 0.5)))))
+                    .child_if(lit > 0.01, || icon("check", 15.0, accent().with_alpha(lit))),
+            );
+        cards.push(
+            div()
+                .id(me)
+                .radius(16.0)
+                .bg(bg)
+                .stroke(1.5, stroke_c)
+                .clip()
+                .child(paint(move |p: &mut Painter<'_>, r: Rect| paint_bento_motif(p, r, motif, tint)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+                .child(body),
+        );
     }
     let mut it = cards.into_iter();
-    bento_row(shell.phone, it.next().unwrap(), it.next().unwrap())
+    if shell.phone {
+        col().w_full().gap(10.0).child(style_drop.layer).child(it.next().unwrap().w_full()).child(it.next().unwrap().w_full())
+    } else {
+        row()
+            .w_full()
+            .gap(12.0)
+            .child(style_drop.layer)
+            .child(it.next().unwrap().grow(1.0).w(0.0).min_w(0.0))
+            .child(it.next().unwrap().grow(1.0).w(0.0).min_w(0.0))
+    }
 }
 
 // the cover on the left either filling its half and fading into the wash or as a small rounded square, and lyric lines on the right
@@ -1562,7 +1667,9 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let amb = shell.settings.animated_backgrounds;
 
     let theme_opts = [("obsidian", "Obsidian"), ("native", "Native (Matugen)"), ("monochrome", "Monochrome")];
-    let mut theme_pills = row().gap(6.0).wrap().justify_end();
+    let active_theme_id = theme_opts.iter().position(|(val, _)| *val == mode).map(|idx| id_at("ap-theme", idx));
+    let theme_drop = droplet(ui, id("ap-theme-drop"), active_theme_id, None, DropletStyle::accent(999.0));
+    let mut theme_pills = row().gap(6.0).wrap().justify_end().child(theme_drop.layer);
     for (idx, (val, label)) in theme_opts.into_iter().enumerate() {
         let me = id_at("ap-theme", idx);
         if ui.clicked(me) && val != mode {
@@ -1570,8 +1677,16 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
             *dirty = true;
         }
         let active = val == mode;
+        let act_t = ui.active_t(me, active);
         let h = hover(ui, me);
         let press = bounce(ui, me, 1.0, 0.94);
+        let bg = if active && !theme_drop.active_drawn {
+            accent()
+        } else if active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
+        };
         theme_pills = theme_pills.child(
             row()
                 .id(me)
@@ -1579,9 +1694,9 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .px(12.0)
                 .radius(999.0)
                 .center()
-                .bg(if active { accent() } else { surface_hover().with_alpha(0.75 + 0.25 * h) })
+                .bg(bg)
                 .scale(press)
-                .child(text(label, bold(12.0, if active { accent_ink() } else { text_color() }).lines(1))),
+                .child(text(label, bold(12.0, text_color().lerp(accent_ink(), act_t)).lines(1))),
         );
     }
     let theme_note = if mode == "native" {
@@ -1612,7 +1727,9 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
 
     let bar_pos = super::settings_prefs::player_bar_position(&shell.settings).to_string();
     let pos_opts = [("bottom", "Bottom"), ("bottom-left", "Bottom left"), ("bottom-right", "Bottom right"), ("top", "Top")];
-    let mut pos_pills = row().gap(6.0).wrap().justify_end();
+    let active_pos_id = pos_opts.iter().position(|(val, _)| *val == bar_pos).map(|idx| id_at("ap-bar-pos", idx));
+    let pos_drop = droplet(ui, id("ap-bar-pos-drop"), active_pos_id, None, DropletStyle::accent(999.0));
+    let mut pos_pills = row().gap(6.0).wrap().justify_end().child(pos_drop.layer);
     for (idx, (val, label)) in pos_opts.into_iter().enumerate() {
         let me = id_at("ap-bar-pos", idx);
         if ui.clicked(me) && val != bar_pos {
@@ -1620,8 +1737,16 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
             *dirty = true;
         }
         let active = val == bar_pos;
+        let act_t = ui.active_t(me, active);
         let h = hover(ui, me);
         let press = bounce(ui, me, 1.0, 0.94);
+        let bg = if active && !pos_drop.active_drawn {
+            accent()
+        } else if active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
+        };
         pos_pills = pos_pills.child(
             row()
                 .id(me)
@@ -1629,9 +1754,9 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .px(11.0)
                 .radius(999.0)
                 .center()
-                .bg(if active { accent() } else { surface_hover().with_alpha(0.75 + 0.25 * h) })
+                .bg(bg)
                 .scale(press)
-                .child(text(label, bold(12.0, if active { accent_ink() } else { text_color() }).lines(1))),
+                .child(text(label, bold(12.0, text_color().lerp(accent_ink(), act_t)).lines(1))),
         );
     }
     let bar_pos_row = row()
@@ -1791,7 +1916,9 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
 fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let opts = [("system", "System"), ("en", "English"), ("ko", "한국어"), ("vi", "Tiếng Việt")];
     let current = super::settings_prefs::language(&shell.settings).to_string();
-    let mut pills = row().gap(6.0).wrap().justify_end();
+    let active_id = opts.iter().position(|(value, _)| *value == current).map(|idx| id_at("bh-lang", idx));
+    let lang_drop = droplet(ui, id("bh-lang-drop"), active_id, None, DropletStyle::accent(999.0));
+    let mut pills = row().gap(6.0).wrap().justify_end().child(lang_drop.layer);
     for (idx, (value, label)) in opts.into_iter().enumerate() {
         let me = id_at("bh-lang", idx);
         if ui.clicked(me) && value != current {
@@ -1804,7 +1931,28 @@ fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
             }
             *dirty = true;
         }
-        pills = pills.child(action_pill(ui, me, label, false, value == current));
+        let active = value == current;
+        let act_t = ui.active_t(me, active);
+        let h = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.94);
+        let bg = if active && !lang_drop.active_drawn {
+            accent()
+        } else if active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
+        };
+        pills = pills.child(
+            row()
+                .id(me)
+                .h(30.0)
+                .px(12.0)
+                .radius(999.0)
+                .center()
+                .bg(bg)
+                .scale(press)
+                .child(text(label, bold(12.0, text_color().lerp(accent_ink(), act_t)).lines(1))),
+        );
     }
     let copy = col().grow(1.0).min_w(80.0).child(text("Language", bold(14.0, text_color())));
     row().w_full().min_h(52.0).px(14.0).py(10.0).gap(13.0).child(light_badge("info")).child(copy).child(pills)
@@ -1814,14 +1962,37 @@ fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
 fn blur_quality_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let opts = [(BlurQuality::UltraLow, "ultraLow", "Ultra low"), (BlurQuality::Low, "low", "Low"), (BlurQuality::High, "high", "High")];
     let current = blur_quality(&shell.settings);
-    let mut pills = row().gap(6.0);
+    let active_id = opts.iter().position(|(quality, _, _)| *quality == current).map(|idx| id_at("ap-bq", idx));
+    let bq_drop = droplet(ui, id("ap-bq-drop"), active_id, None, DropletStyle::accent(999.0));
+    let mut pills = row().gap(6.0).child(bq_drop.layer);
     for (idx, (quality, value, label)) in opts.into_iter().enumerate() {
         let me = id_at("ap-bq", idx);
         if ui.clicked(me) && quality != current {
             set_pref(&mut shell.settings, &["appearance", "blurQuality"], json!(value));
             *dirty = true;
         }
-        pills = pills.child(action_pill(ui, me, label, false, quality == current));
+        let active = quality == current;
+        let act_t = ui.active_t(me, active);
+        let h = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.94);
+        let bg = if active && !bq_drop.active_drawn {
+            accent()
+        } else if active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
+        };
+        pills = pills.child(
+            row()
+                .id(me)
+                .h(30.0)
+                .px(12.0)
+                .radius(999.0)
+                .center()
+                .bg(bg)
+                .scale(press)
+                .child(text(label, bold(12.0, text_color().lerp(accent_ink(), act_t)).lines(1))),
+        );
     }
     let note = match current {
         BlurQuality::UltraLow => "Lightest, for older computers",
@@ -1960,9 +2131,24 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         st.smart_tracks,
         format_bytes(st.smart_bytes),
     );
-    let choice_pill = |ui: &mut Ui, me: crate::ui::Id, label: &'static str, on: bool| {
+    let choice_pill = |ui: &mut Ui, me: crate::ui::Id, label: &'static str, on: bool, drop_drawn: bool| {
         let lit = hover(ui, me);
+        let on_t = ui.active_t(me, on);
         let press = bounce(ui, me, 1.0, 0.96);
+        let bg = if on && !drop_drawn {
+            pill_active()
+        } else if on {
+            Color::TRANSPARENT
+        } else {
+            surface().lerp(surface_hover(), lit).with_alpha(1.0 - on_t)
+        };
+        let stroke_c = if on && !drop_drawn {
+            border_glass()
+        } else if on {
+            Color::TRANSPARENT
+        } else {
+            border_subtle().with_alpha(border_subtle().a * (1.0 - on_t))
+        };
         row()
             .id(me)
             .h(30.0)
@@ -1970,10 +2156,10 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .radius(15.0)
             .center()
             .no_shrink()
-            .bg(if on { pill_active() } else { surface().lerp(surface_hover(), lit) })
-            .stroke(1.0, if on { border_glass() } else { border_subtle() })
+            .bg(bg)
+            .stroke(1.0, stroke_c)
             .scale(press)
-            .child(text(label, bold(12.0, if on { text_color() } else { text_secondary() })))
+            .child(text(label, bold(12.0, text_secondary().lerp(text_color(), on_t.max(lit * 0.5)))))
     };
 
     let mut smart_card = card_group()
@@ -1987,32 +2173,45 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(text_raw(breakdown, font(12.0, text_tertiary())));
 
     if smart_cfg.enabled {
+        let songs_active = [50, 100, 200, 500].contains(&smart_cfg.max_songs).then(|| id_at("st-smart-songs", smart_cfg.max_songs));
+        let songs_drop = droplet(ui, id("st-smart-songs-drop"), songs_active, None, DropletStyle::pill(15.0));
         let song_pills = row()
             .w_full()
             .wrap()
             .gap(8.0)
             .align_center()
-            .child(choice_pill(ui, id_at("st-smart-songs", 50), "50", smart_cfg.max_songs == 50))
-            .child(choice_pill(ui, id_at("st-smart-songs", 100), "100", smart_cfg.max_songs == 100))
-            .child(choice_pill(ui, id_at("st-smart-songs", 200), "200", smart_cfg.max_songs == 200))
-            .child(choice_pill(ui, id_at("st-smart-songs", 500), "500", smart_cfg.max_songs == 500));
+            .child(songs_drop.layer)
+            .child(choice_pill(ui, id_at("st-smart-songs", 50), "50", smart_cfg.max_songs == 50, songs_drop.active_drawn))
+            .child(choice_pill(ui, id_at("st-smart-songs", 100), "100", smart_cfg.max_songs == 100, songs_drop.active_drawn))
+            .child(choice_pill(ui, id_at("st-smart-songs", 200), "200", smart_cfg.max_songs == 200, songs_drop.active_drawn))
+            .child(choice_pill(ui, id_at("st-smart-songs", 500), "500", smart_cfg.max_songs == 500, songs_drop.active_drawn));
+        let mb_active = [512, 1024, 2048, 4096].contains(&smart_cfg.max_mb).then(|| id_at("st-smart-mb", smart_cfg.max_mb as usize));
+        let mb_drop = droplet(ui, id("st-smart-mb-drop"), mb_active, None, DropletStyle::pill(15.0));
         let mb_pills = row()
             .w_full()
             .wrap()
             .gap(8.0)
             .align_center()
-            .child(choice_pill(ui, id_at("st-smart-mb", 512), "512 MB", smart_cfg.max_mb == 512))
-            .child(choice_pill(ui, id_at("st-smart-mb", 1024), "1 GB", smart_cfg.max_mb == 1024))
-            .child(choice_pill(ui, id_at("st-smart-mb", 2048), "2 GB", smart_cfg.max_mb == 2048))
-            .child(choice_pill(ui, id_at("st-smart-mb", 4096), "4 GB", smart_cfg.max_mb == 4096));
+            .child(mb_drop.layer)
+            .child(choice_pill(ui, id_at("st-smart-mb", 512), "512 MB", smart_cfg.max_mb == 512, mb_drop.active_drawn))
+            .child(choice_pill(ui, id_at("st-smart-mb", 1024), "1 GB", smart_cfg.max_mb == 1024, mb_drop.active_drawn))
+            .child(choice_pill(ui, id_at("st-smart-mb", 2048), "2 GB", smart_cfg.max_mb == 2048, mb_drop.active_drawn))
+            .child(choice_pill(ui, id_at("st-smart-mb", 4096), "4 GB", smart_cfg.max_mb == 4096, mb_drop.active_drawn));
+        let src_idx = match smart_cfg.source {
+            natki_core::offline::SmartSource::Both => 0,
+            natki_core::offline::SmartSource::RecentOnly => 1,
+            natki_core::offline::SmartSource::LikedOnly => 2,
+        };
+        let src_drop = droplet(ui, id("st-smart-src-drop"), Some(id_at("st-smart-src", src_idx)), None, DropletStyle::pill(15.0));
         let src_pills = row()
             .w_full()
             .wrap()
             .gap(8.0)
             .align_center()
-            .child(choice_pill(ui, id_at("st-smart-src", 0), "Recent & Liked", smart_cfg.source == natki_core::offline::SmartSource::Both))
-            .child(choice_pill(ui, id_at("st-smart-src", 1), "Recently played", smart_cfg.source == natki_core::offline::SmartSource::RecentOnly))
-            .child(choice_pill(ui, id_at("st-smart-src", 2), "Liked songs", smart_cfg.source == natki_core::offline::SmartSource::LikedOnly));
+            .child(src_drop.layer)
+            .child(choice_pill(ui, id_at("st-smart-src", 0), "Recent & Liked", src_idx == 0, src_drop.active_drawn))
+            .child(choice_pill(ui, id_at("st-smart-src", 1), "Recently played", src_idx == 1, src_drop.active_drawn))
+            .child(choice_pill(ui, id_at("st-smart-src", 2), "Liked songs", src_idx == 2, src_drop.active_drawn));
         smart_card = smart_card
             .child(col().gap(6.0).child(text("Song limit", bold(12.5, text_color()))).child(song_pills))
             .child(col().gap(6.0).child(text("Storage cap", bold(12.5, text_color()))).child(mb_pills))

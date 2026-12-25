@@ -70,8 +70,8 @@ const FRAME_STALL: Duration = Duration::from_millis(250);
 const CAPPED_FRAME: Duration = Duration::from_millis(33);
 
 // smooth rise-from-bottom entrance and return-to-corner exit for the floating miniplayer
-const MINI_OPEN_SECS: f32 = 0.28;
-const MINI_CLOSE_SECS: f32 = 0.22;
+const MINI_OPEN_SECS: f32 = 0.38;
+const MINI_CLOSE_SECS: f32 = 0.30;
 
 // the resize edge under the pointer on a frameless window, and when and where the top strip was last pressed
 const RESIZE_EDGE: f32 = 6.0;
@@ -1542,8 +1542,17 @@ impl Running {
             }
             (shell::WindowRequest::ResizeMiniPlayer { width, height }, _) => {
                 if let Some(mini) = self.mini.as_mut() {
-                    let _ = mini.window.request_inner_size(LogicalSize::new(width as f32, height as f32));
+                    if let Some(new_size) = mini.window.request_inner_size(LogicalSize::new(width as f32, height as f32)) {
+                        if new_size.width > 0 && new_size.height > 0 {
+                            let scale = mini.window.scale_factor() as f32;
+                            self.shell.remember_mini_size(new_size.width as f32 / scale, new_size.height as f32 / scale);
+                            mini.config.width = new_size.width.max(1);
+                            mini.config.height = new_size.height.max(1);
+                            configure_surface(&mini.surface, &self.gpu.device, &mini.config);
+                        }
+                    }
                     mini.dirty = true;
+                    mini.queue_redraw();
                 }
             }
             // the rest come from buttons drawn on the main window, so there's always one to act on
@@ -2015,6 +2024,11 @@ impl Running {
             self.mini = Some(mini);
             self.sync_background_state();
             return;
+        }
+        if size.width != mini.config.width || size.height != mini.config.height {
+            mini.config.width = size.width.max(1);
+            mini.config.height = size.height.max(1);
+            configure_surface(&mini.surface, &self.gpu.device, &mini.config);
         }
         let (frame, suboptimal) = match mini.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => (t, false),

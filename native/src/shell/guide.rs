@@ -323,10 +323,15 @@ pub(super) fn draw(
     let searching = !shell.guide.search.trim().is_empty();
     let cards = matching_cards(shell.guide.topic, &shell.guide.search);
 
+    let active_topic_id = (!searching)
+        .then(|| GuideTopic::ALL.iter().position(|t| *t == shell.guide.topic))
+        .flatten()
+        .map(|i| id_at("guide-topic", i));
+    let topic_drop = crate::ui::droplet(ui, id("guide-topic-drop"), active_topic_id, None, crate::ui::DropletStyle::subtle(10.0));
     let mut topic_list = if narrow {
-        row().w_full().wrap().gap(6.0)
+        row().w_full().wrap().gap(6.0).child(topic_drop.layer)
     } else {
-        col().w(184.0).no_shrink().gap(4.0)
+        col().w(184.0).no_shrink().gap(4.0).child(topic_drop.layer)
     };
     for (i, topic) in GuideTopic::ALL.iter().enumerate() {
         let tid = id_at("guide-topic", i);
@@ -335,9 +340,17 @@ pub(super) fn draw(
             shell.guide.search.clear();
         }
         let active = !searching && shell.guide.topic == *topic;
+        let on_t = ui.active_t(tid, active);
         let lit = hover(ui, tid);
         let p = bounce(ui, tid, 1.0, 0.96);
-        let fg = if active { text_color() } else { text_secondary().lerp(text_color(), lit) };
+        let fg = text_secondary().lerp(text_color(), on_t.max(lit));
+        let bg = if active && !topic_drop.active_drawn {
+            pill_active()
+        } else if active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha(lit * 0.7 * (1.0 - on_t))
+        };
         let item = row()
             .id(tid)
             .h(34.0)
@@ -345,7 +358,7 @@ pub(super) fn draw(
             .gap(8.0)
             .radius(10.0)
             .align_center()
-            .bg(if active { pill_active() } else { surface_hover().with_alpha(lit * 0.7) })
+            .bg(bg)
             .scale(p)
             .child(icon(topic.icon_name(), 14.0, fg))
             .child(text(topic.label(), bold(13.0, fg).lines(1)));

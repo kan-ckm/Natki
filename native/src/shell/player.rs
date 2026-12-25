@@ -484,15 +484,15 @@ pub(super) fn wash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, w: f32, h:
 // round frosted glass disc over full-player backdrop
 fn top_disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, active: bool, glass_on: bool) -> El<'a> {
     let lit = hover(ui, me);
+    let act_t = ui.active_t(me, active);
     let press = bounce(ui, me, 1.0, 0.92);
-    let bg = if active {
-        accent()
-    } else if glass_on {
+    let idle_bg = if glass_on {
         glass_tint().lerp(Color::WHITE, 0.08 * lit)
     } else {
         surface().lerp(surface_hover(), lit)
     };
-    let fg = if active { accent_ink() } else { text_color() };
+    let bg = idle_bg.lerp(accent(), act_t);
+    let fg = text_color().lerp(accent_ink(), act_t);
     let mut disc = row()
         .id(me)
         .size(36.0, 36.0)
@@ -500,10 +500,10 @@ fn top_disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, active: bool, glass_on
         .center()
         .no_shrink()
         .bg(bg)
-        .stroke(1.0, if active { Color::TRANSPARENT } else { border_glass() })
+        .stroke(1.0, border_glass().with_alpha(border_glass().a * (1.0 - act_t)))
         .scale(press)
         .child(icon(glyph, 15.0, fg));
-    if glass_on && !active {
+    if glass_on && act_t < 0.99 {
         disc = disc.glass(GLASS_BLUR, GLASS_SATURATION);
     }
     disc
@@ -673,14 +673,14 @@ fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>, glass
     let source = id("fp-lyrics-src");
     let disc = |ui: &mut Ui, me, name: &'static str, on: bool| {
         let lit = hover(ui, me);
+        let on_t = ui.active_t(me, on);
         let press = bounce(ui, me, 1.0, 0.92);
-        let bg = if on {
-            accent()
-        } else if glass_on {
+        let idle_bg = if glass_on {
             glass_tint().lerp(Color::WHITE, 0.08 * lit)
         } else {
             surface().lerp(surface_hover(), lit)
         };
+        let bg = idle_bg.lerp(accent(), on_t);
         let mut el = row()
             .id(me)
             .size(36.0, 36.0)
@@ -688,10 +688,10 @@ fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>, glass
             .center()
             .no_shrink()
             .bg(bg)
-            .stroke(1.0, if on { Color::TRANSPARENT } else { border_glass() })
+            .stroke(1.0, border_glass().with_alpha(border_glass().a * (1.0 - on_t)))
             .scale(press)
-            .child(icon(name, 15.0, if on { accent_ink() } else { text_color() }));
-        if glass_on && !on {
+            .child(icon(name, 15.0, text_color().lerp(accent_ink(), on_t)));
+        if glass_on && on_t < 0.99 {
             el = el.glass(GLASS_BLUR, GLASS_SATURATION);
         }
         el

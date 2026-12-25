@@ -7,7 +7,7 @@ use crate::backend::{AppleMusicNews, Backend, SpotifyNews, YouTubeMusicNews};
 use crate::gfx::{Color, Rect};
 use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::transport::play_glyph;
-use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, El, Painter, Ui};
+use crate::ui::{col, div, droplet, icon, id, id_at, image, paint, row, text, DropletStyle, El, Painter, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::integrations::apple_music::LIBRARY_SONGS_COLLECTION_ID;
 use natki_core::integrations::spotify::{SpotifyTrack, LIKED_COLLECTION_ID};
@@ -191,15 +191,15 @@ fn cover_thumb<'a>(
     }
 }
 
-fn check_box<'a>(checked: bool) -> El<'a> {
+fn check_box<'a>(act_t: f32) -> El<'a> {
     row()
         .size(20.0, 20.0)
         .no_shrink()
         .radius(6.0)
         .center()
-        .bg(if checked { Color::WHITE } else { Color::WHITE.with_alpha(0.06) })
-        .stroke(1.0, if checked { Color::WHITE } else { Color::WHITE.with_alpha(0.24) })
-        .child_if(checked, || icon("check", 12.0, Color::BLACK))
+        .bg(surface().lerp(accent(), act_t))
+        .stroke(1.0, border_glass().lerp(accent(), act_t))
+        .child_if(act_t > 0.01, || icon("check", 12.0, accent_ink().with_alpha(act_t)))
 }
 
 fn sync_cta_label(primary_selected: bool, primary_title: &str, selected_playlists: usize) -> String {
@@ -353,14 +353,16 @@ fn sync_picker_card<'a>(
     } else {
         crate::i18n::tr_str("Saved library").to_string()
     };
-    let primary_h = hover(ui, id(spec.primary_row_id));
+    let primary_row_id = id(spec.primary_row_id);
+    let primary_h = hover(ui, primary_row_id);
+    let primary_t = ui.active_t(primary_row_id, sync_primary);
     let primary_art = row()
         .size(44.0, 44.0)
         .no_shrink()
         .radius(10.0)
         .center()
-        .bg(Color::WHITE.with_alpha(if sync_primary { 0.14 } else { 0.08 }))
-        .child(icon("heart", 18.0, if sync_primary { Color::WHITE } else { text_secondary() }));
+        .bg(surface().lerp(pill_active(), 0.65 * primary_t).lerp(surface_hover(), 0.25 * primary_h))
+        .child(icon("heart", 18.0, text_secondary().lerp(accent(), primary_t)));
     list_box = list_box.child(
         row()
             .w_full()
@@ -369,17 +371,17 @@ fn sync_picker_card<'a>(
             .gap(10.0)
             .radius(12.0)
             .align_center()
-            .bg(Color::WHITE.with_alpha((if sync_primary { 0.06 } else { 0.02 }) + 0.04 * primary_h))
-            .stroke(1.0, Color::WHITE.with_alpha(if sync_primary { 0.16 } else { 0.06 }))
+            .bg(surface().lerp(pill_active(), 0.45 * primary_t).lerp(surface_hover(), 0.35 * primary_h))
+            .stroke(1.0, border_subtle().lerp(accent().with_alpha(0.35), primary_t))
             .child(
                 // clicking anywhere on the left zone toggles selection; the Tracks button sits as a sibling
                 row()
-                    .id(id(spec.primary_row_id))
+                    .id(primary_row_id)
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(10.0)
                     .align_center()
-                    .child(check_box(sync_primary))
+                    .child(check_box(primary_t))
                     .child(primary_art)
                     .child(
                         col()
@@ -445,6 +447,8 @@ fn sync_picker_card<'a>(
             } else {
                 crate::i18n::tr(format!("{} songs", pl.tracks_total).into()).into_owned()
             };
+            let pl_row_id = id_at(spec.pl_row_prefix, i);
+            let sel_t = ui.active_t(pl_row_id, selected);
             let art = cover_thumb(images, backend, pl.cover_url.as_deref(), 44.0, 10.0, spec.placeholder_icon);
             list_box = list_box.child(
                 row()
@@ -454,16 +458,16 @@ fn sync_picker_card<'a>(
                     .gap(10.0)
                     .radius(12.0)
                     .align_center()
-                    .bg(Color::WHITE.with_alpha((if selected { 0.06 } else { 0.02 }) + 0.04 * row_h))
-                    .stroke(1.0, Color::WHITE.with_alpha(if selected { 0.16 } else { 0.06 }))
+                    .bg(surface().lerp(pill_active(), 0.45 * sel_t).lerp(surface_hover(), 0.35 * row_h))
+                    .stroke(1.0, border_subtle().lerp(accent().with_alpha(0.35), sel_t))
                     .child(
                         row()
-                            .id(id_at(spec.pl_row_prefix, i))
+                            .id(pl_row_id)
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(10.0)
                             .align_center()
-                            .child(check_box(selected))
+                            .child(check_box(sel_t))
                             .child(art)
                             .child(
                                 col()
@@ -579,27 +583,29 @@ fn sync_track_drawer<'a>(
             toggle_track_excluded(excluded_tracks, &tr.source_id);
             changed = true;
         }
+        let tr_id = id_at(spec.track_row_prefix, j);
         let checked = !excluded_tracks.iter().any(|x| x == &tr.source_id);
-        let row_h = hover(ui, id_at(spec.track_row_prefix, j));
+        let check_t = ui.active_t(tr_id, checked);
+        let row_h = hover(ui, tr_id);
         let dur = if tr.duration_ms > 0 { clock(tr.duration_ms as f64 / 1000.0) } else { String::new() };
         let art = cover_thumb(images, backend, tr.cover_url.as_deref(), 32.0, 6.0, "music");
         rows_box = rows_box.child(
             row()
-                .id(id_at(spec.track_row_prefix, j))
+                .id(tr_id)
                 .w_full()
                 .no_shrink()
                 .pad(5.0, 6.0, 5.0, 6.0)
                 .radius(8.0)
                 .gap(8.0)
                 .align_center()
-                .bg(Color::WHITE.with_alpha(0.04 * row_h))
-                .child(check_box(checked))
+                .bg(surface_hover().with_alpha(0.35 * row_h))
+                .child(check_box(check_t))
                 .child(art)
                 .child(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(text(tr.title.clone(), font(12.5, if checked { text_color() } else { text_tertiary() }).lines(1)))
+                        .child(text(tr.title.clone(), font(12.5, text_tertiary().lerp(text_color(), check_t)).lines(1)))
                         .child(text(tr.artist.clone(), font(11.0, text_secondary()).lines(1))),
                 )
                 .child_if(!dur.is_empty(), || text(dur, font(11.0, text_tertiary()))),
@@ -800,9 +806,9 @@ fn primary_cta_pill<'a>(ui: &mut Ui, me: crate::ui::Id, label: String, enabled: 
         .px(18.0)
         .radius(22.0)
         .center()
-        .bg(if enabled { Color::WHITE.with_alpha(0.94 + 0.06 * h) } else { Color::WHITE.with_alpha(0.08) })
-        .stroke(1.0, Color::WHITE.with_alpha(if enabled { 0.0 } else { 0.10 }))
-        .child(text(label, bold(13.5, if enabled { Color::BLACK } else { text_tertiary() }).lines(1)))
+        .bg(if enabled { accent().with_alpha(0.92 + 0.08 * h) } else { surface_hover().with_alpha(0.6) })
+        .stroke(1.0, if enabled { Color::TRANSPARENT } else { border_subtle() })
+        .child(text(label, bold(13.5, if enabled { accent_ink() } else { text_tertiary() }).lines(1)))
 }
 
 fn sync_service_tabs<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
@@ -812,13 +818,15 @@ fn sync_service_tabs<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         }
     }
     let active = shell.settings_ui.integrations.sync_service;
+    let svc_drop = droplet(ui, id("sync-svc-drop"), Some(id(active.tab_id())), None, DropletStyle::accent(10.0));
     let mut bar = row()
         .w_full()
         .p(4.0)
         .gap(4.0)
         .radius(14.0)
-        .bg(Color::WHITE.with_alpha(0.05))
-        .stroke(1.0, Color::WHITE.with_alpha(0.10));
+        .bg(surface())
+        .stroke(1.0, border_subtle())
+        .child(svc_drop.layer);
 
     for svc in SyncService::ALL {
         let is_active = svc == active;
@@ -828,10 +836,17 @@ fn sync_service_tabs<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             SyncService::YouTubeMusic => shell.ytmusic.connected || shell.ytmusic_progress.is_some(),
         };
         let me = id(svc.tab_id());
+        let act_t = ui.active_t(me, is_active);
         let h = hover(ui, me);
-        let bg = if is_active { Color::WHITE } else { surface_hover().with_alpha(h) };
-        let fg = if is_active { Color::BLACK } else { text_secondary().lerp(text_color(), h) };
-        let dot_color = if is_active { Color::BLACK.with_alpha(0.65) } else { Color::WHITE.with_alpha(0.85) };
+        let bg = if is_active && !svc_drop.active_drawn {
+            accent()
+        } else if is_active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha(h * (1.0 - act_t))
+        };
+        let fg = text_secondary().lerp(text_color(), h).lerp(accent_ink(), act_t);
+        let dot_color = accent().lerp(accent_ink().with_alpha(0.65), act_t);
         bar = bar.child(
             row()
                 .id(me)
@@ -1463,8 +1478,8 @@ fn sync_progress_card<'a>(ui: &mut Ui, prog: &super::SpotifyProgress) -> El<'a> 
         .child(row().justify_between().align_center().child(text(prog.stage.clone(), bold(13.5, text_color()).lines(1))).child(text(detail, font(12.0, text_secondary()))))
         .child(
             paint(move |p: &mut Painter<'_>, r: Rect| {
-                p.scene.fill(Rect::new(r.x, r.y, r.w, 4.0), 2.0, Color::WHITE.with_alpha(0.14));
-                p.scene.fill(Rect::new(r.x, r.y, r.w * frac, 4.0), 2.0, Color::WHITE);
+                p.scene.fill(Rect::new(r.x, r.y, r.w, 4.0), 2.0, surface_hover());
+                p.scene.fill(Rect::new(r.x, r.y, r.w * frac, 4.0), 2.0, accent());
             })
             .w_full()
             .h(4.0),

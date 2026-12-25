@@ -3,8 +3,8 @@
 use super::settings::{action_pill, card_group, page_title, row_divider, section_title};
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::{bold, font, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id, id_at, id_pair, row, text, El, Ui};
+use crate::theme::{accent, accent_ink, bold, border_subtle, font, pill_active, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, droplet, icon, id, id_at, id_pair, row, text, DropletStyle, El, Ui};
 use crate::widgets::{hover, text_field, toggle_switch, TextFieldOpts};
 use natki_core::modules::Module;
 
@@ -75,7 +75,14 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
     }
     let lit = hover(ui, me);
     let letter: String = m.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    let badge = row().size(40.0, 40.0).radius(12.0).center().no_shrink().bg(Color::WHITE).child(text(letter, bold(17.0, Color::BLACK)));
+    let badge = row()
+        .size(40.0, 40.0)
+        .radius(12.0)
+        .center()
+        .no_shrink()
+        .bg(pill_active().lerp(accent(), 0.14))
+        .stroke(1.0, border_subtle())
+        .child(text(letter, bold(17.0, accent())));
     let mut chips = row().gap(6.0).wrap();
     for (on, label, active) in [
         (m.plays_songs(), "Songs", true),
@@ -139,15 +146,33 @@ fn setting_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, s: &natki_core::m
     let title = text(s.label.clone(), bold(13.0, text_color()));
     match s.kind.as_str() {
         "select" => {
-            let mut chips = row().gap(6.0).wrap();
+            let active_opt_id = s.options.iter().position(|opt| *opt == value).map(|o| id_pair("mod-opt", i * 64 + k, o));
+            let opt_drop = droplet(ui, id_pair("mod-opt-drop", i, k), active_opt_id, None, DropletStyle::accent(999.0));
+            let mut chips = row().gap(6.0).wrap().child(opt_drop.layer);
             for (o, option) in s.options.iter().enumerate() {
                 let me = id_pair("mod-opt", i * 64 + k, o);
                 if ui.clicked(me) && *option != value {
                     save(shell, option.clone());
                 }
                 let on = *option == value;
+                let act_t = ui.active_t(me, on);
                 let lit = hover(ui, me);
-                chips = chips.child(row().id(me).px(12.0).py(6.0).radius(999.0).bg(if on { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit) }).child(text(option.clone(), bold(12.0, if on { Color::BLACK } else { text_color() }))));
+                let bg = if on && !opt_drop.active_drawn {
+                    accent()
+                } else if on {
+                    Color::TRANSPARENT
+                } else {
+                    surface_hover().with_alpha((0.75 + 0.25 * lit) * (1.0 - act_t))
+                };
+                chips = chips.child(
+                    row()
+                        .id(me)
+                        .px(12.0)
+                        .py(6.0)
+                        .radius(999.0)
+                        .bg(bg)
+                        .child(text(option.clone(), bold(12.0, text_color().lerp(accent_ink(), act_t)))),
+                );
             }
             col().gap(6.0).child(title).child(chips)
         }

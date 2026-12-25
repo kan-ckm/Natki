@@ -4,9 +4,9 @@ use super::player::{self, clock, mode_pill_button, round_button, WARP_SHADE};
 use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
 use super::{cover_fade, lyrics, lyrics_menu, pane, queue, LyricsState, Shell};
 use crate::gfx::{Color, Fill, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, surface, text_color, text_secondary};
+use crate::theme::{accent, accent_ink, bold, font, surface, text_color, text_secondary};
 use crate::transport::{play_glyph, skip_glyph};
-use crate::ui::{col, div, icon, id, image, row, sub, text, text_raw, Curve, El, Id, Ui};
+use crate::ui::{col, div, droplet, icon, id, image, row, sub, text, text_raw, Curve, DropletStyle, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
 // the seek bar with the transport under it, shared by every view, and the row of buttons below that
@@ -314,40 +314,59 @@ fn bottom_row<'a>(shell: &mut Shell, ui: &mut Ui, peek: f32) -> El<'a> {
         row().h(40.0).px(12.0).gap(6.0).radius(20.0).align_center().no_shrink().bg(Color::WHITE.with_alpha(0.14)).child(icon("clock", 13.0, Color::WHITE)).child(text(badge, bold(12.5, Color::WHITE)))
     });
     let words_on = shell.lyrics_open && !shell.queue_open;
+    let active_seg = if words_on {
+        Some(id("fpp-lyrics"))
+    } else if shell.queue_open {
+        Some(id("fp-queue"))
+    } else {
+        None
+    };
+    let seg_drop = droplet(ui, id("fpp-seg-drop"), active_seg, None, DropletStyle::accent(17.0));
     let switch = row()
         .p(3.0)
         .gap(2.0)
         .radius(22.0)
         .no_shrink()
         .bg(Color::WHITE.with_alpha(0.1))
-        .child(segment(ui, id("fpp-lyrics"), "lyrics", words_on))
-        .child(segment(ui, id("fp-queue"), "queue", shell.queue_open));
+        .child(seg_drop.layer)
+        .child(segment(ui, id("fpp-lyrics"), "lyrics", words_on, seg_drop.active_drawn))
+        .child(segment(ui, id("fp-queue"), "queue", shell.queue_open, seg_drop.active_drawn));
     row().w_full().h_full().gap(10.0).align_center().child_opt(sleep).child(line).child(switch)
 }
 
-fn segment<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
+fn segment<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool, drop_drawn: bool) -> El<'a> {
     let lit = hover(ui, me);
+    let on_t = ui.active_t(me, on);
     let press = bounce(ui, me, 1.0, 0.9);
+    let bg = if on && !drop_drawn {
+        accent()
+    } else if on {
+        Color::TRANSPARENT
+    } else {
+        Color::WHITE.with_alpha(0.08 * lit * (1.0 - on_t))
+    };
     row()
         .id(me)
         .size(46.0, 34.0)
         .radius(17.0)
         .center()
-        .bg(if on { Color::WHITE.with_alpha(0.92) } else { Color::WHITE.with_alpha(0.08 * lit) })
+        .bg(bg)
         .scale(press)
-        .child(icon(glyph, 16.0, if on { Color::BLACK } else { Color::WHITE }))
+        .child(icon(glyph, 16.0, Color::WHITE.lerp(accent_ink(), on_t)))
 }
 
 fn disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
     let lit = hover(ui, me);
+    let on_t = ui.active_t(me, on);
     let press = bounce(ui, me, 1.0, 0.9);
+    let bg = Color::WHITE.with_alpha(0.14 + 0.08 * lit).lerp(accent(), on_t);
     row()
         .id(me)
         .size(36.0, 36.0)
         .radius(18.0)
         .center()
         .no_shrink()
-        .bg(if on { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.14 + 0.08 * lit) })
+        .bg(bg)
         .scale(press)
-        .child(icon(glyph, 16.0, if on { Color::BLACK } else { Color::WHITE }))
+        .child(icon(glyph, 16.0, Color::WHITE.lerp(accent_ink(), on_t)))
 }

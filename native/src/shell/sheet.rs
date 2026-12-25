@@ -5,7 +5,7 @@ use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
-use crate::theme::{bold, font, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel as theme_panel, surface, surface_hover, text_color, text_secondary};
+use crate::theme::{accent, accent_ink, bold, border_glass, font, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel as theme_panel, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::SavedCollectionKind;
@@ -878,8 +878,8 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
                 .py(3.0)
                 .radius(999.0)
                 .no_shrink()
-                .bg(if active { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.1) })
-                .child(text(label, bold(11.0, if active { Color::BLACK } else { text_secondary() }))),
+                .bg(if active { accent() } else { surface_hover() })
+                .child(text(label, bold(11.0, if active { accent_ink() } else { text_secondary() }))),
         );
     }
     line

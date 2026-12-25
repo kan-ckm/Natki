@@ -5,6 +5,7 @@
 
 mod anim;
 mod drag;
+pub mod droplet;
 mod icons;
 mod input;
 mod layout;
@@ -12,6 +13,7 @@ mod layout;
 #[allow(unused_imports)]
 pub use anim::{damped_step, Curve, Spring};
 pub use drag::{HoldReorderOpts, Reorder};
+pub use droplet::{droplet, DropletStyle};
 pub use icons::Icons;
 pub use input::{Input, TextOp};
 #[allow(unused_imports)]
@@ -145,6 +147,7 @@ pub struct Ui {
     time: f32,
     dt: f32,
     moving: bool,
+    pub animations: bool,
 }
 
 impl Default for Ui {
@@ -183,6 +186,7 @@ impl Ui {
             time: 0.0,
             dt: 1.0 / 60.0,
             moving: false,
+            animations: true,
         }
     }
 
@@ -593,6 +597,11 @@ impl Ui {
     // 0 to 1 and back as on flips, on the ios curve
     pub fn flag(&mut self, id: Id, on: bool, duration: f32) -> f32 {
         self.anim(id, if on { 1.0 } else { 0.0 }, duration, Curve::Ios)
+    }
+
+    // smooth active-state fade synced with droplet travel time, respecting the animations setting
+    pub fn active_t(&mut self, id: Id, on: bool) -> f32 {
+        self.flag(sub(id, 30), on, if self.animations { 0.26 } else { 0.0 })
     }
 
     // scroll views drawn until this is cleared get room to scroll their end above whatever floats below y

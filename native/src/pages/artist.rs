@@ -385,17 +385,18 @@ fn pill<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, label: &'static 
 fn shuffle_round<'a>(ui: &mut Ui, me: &'static str, active: bool) -> El<'a> {
     let me = id(me);
     let lit = hover(ui, me);
+    let act_t = ui.active_t(me, active);
     let press = bounce(ui, me, 1.0, 0.94);
     div()
         .id(me)
         .size(36.0, 36.0)
         .radius(18.0)
         .center()
-        .bg(if active { pill_active() } else { surface().lerp(surface_hover(), lit) })
-        .stroke(1.0, if active { border_glass() } else { border_subtle() })
+        .bg(surface().lerp(surface_hover(), lit).lerp(pill_active(), act_t))
+        .stroke(1.0, border_subtle().lerp(border_glass(), act_t))
         .scale(press)
         .child(icon("shuffle", 15.0, text_color()))
-        .child_if(active, || div().absolute(None, None, Some(4.0), None).size(3.5, 3.5).radius(2.0).bg(accent()))
+        .child_if(act_t > 0.01, || div().absolute(None, None, Some(4.0), None).size(3.5, 3.5).radius(2.0).bg(accent().with_alpha(act_t)))
 }
 
 fn round<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str) -> El<'a> {

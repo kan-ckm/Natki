@@ -3,8 +3,8 @@
 use super::sheet::{head};
 use super::Shell;
 use crate::gfx::{Align, Color};
-use crate::theme::{bold, font, surface, surface_hover, text_color, text_secondary};
-use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
+use crate::theme::{accent, accent_ink, bold, border_subtle, font, pill_active, surface, surface_hover, text_color, text_secondary};
+use crate::ui::{col, div, droplet, icon, id, id_at, row, text, DropletStyle, El, Id, Ui};
 use crate::widgets::{bounce, hover, text_field, toggle_switch, TextFieldOpts};
 use std::time::{Duration, Instant};
 
@@ -254,7 +254,15 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
             .px(4.0)
             .gap(10.0)
             .align_center()
-            .child(row().size(30.0, 30.0).radius(15.0).center().bg(Color::WHITE).child(icon("clock", 14.0, Color::BLACK)))
+            .child(
+                row()
+                    .size(30.0, 30.0)
+                    .radius(15.0)
+                    .center()
+                    .bg(pill_active().lerp(accent(), 0.14))
+                    .stroke(1.0, border_subtle())
+                    .child(icon("clock", 14.0, accent())),
+            )
             .child(text("Sleep timer", bold(14.5, text_color())))
     };
 
@@ -262,9 +270,9 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
         .w_full()
         .h(5.0)
         .radius(2.5)
-        .bg(Color::WHITE.with_alpha(0.14))
+        .bg(surface_hover())
         .clip()
-        .child(div().h_full().w_pct(frac).radius(2.5).bg(Color::WHITE));
+        .child(div().h_full().w_pct(frac).radius(2.5).bg(accent()));
 
     let main_id = id("st-main");
     let main_lit = hover(ui, main_id);
@@ -283,9 +291,9 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
                 .px(22.0)
                 .radius(19.0)
                 .center()
-                .bg(Color::WHITE.with_alpha(0.92 + 0.08 * main_lit))
+                .bg(accent().with_alpha(0.92 + 0.08 * main_lit))
                 .scale(main_press)
-                .child(text(main_label, bold(13.5, Color::BLACK))),
+                .child(text(main_label, bold(13.5, accent_ink()))),
         )
         .child(step_pill(ui, id("st-plus"), "+1m"));
 
@@ -301,7 +309,9 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
         .child(text(crate::i18n::tr(status_label.into()), font(11.5, text_secondary()).align(Align::Center)).w_full())
         .child(controls);
 
-    let mut quick_card = col().w_full().pad(10.0, 12.0, 10.0, 12.0).gap(6.0).radius(16.0).bg(surface()).child(text("Quick set", bold(11.5, text_secondary())));
+    let active_preset_id = active_preset.and_then(|m| PRESETS.iter().position(|&p| p == m)).map(|idx| id_at("st-preset", idx));
+    let preset_drop = droplet(ui, id("st-preset-drop"), active_preset_id, None, DropletStyle::accent(10.0));
+    let mut quick_grid = col().w_full().gap(6.0).child(preset_drop.layer);
     for (r_idx, slice) in PRESETS.chunks(4).enumerate() {
         let mut r = row().w_full().gap(6.0);
         for (c_idx, &mins) in slice.iter().enumerate() {
@@ -309,6 +319,14 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
             let me = id_at("st-preset", idx);
             let lit = hover(ui, me);
             let picked = active_preset == Some(mins);
+            let act_t = ui.active_t(me, picked);
+            let bg = if picked && !preset_drop.active_drawn {
+                accent()
+            } else if picked {
+                Color::TRANSPARENT
+            } else {
+                surface_hover().with_alpha((0.65 + 0.35 * lit) * (1.0 - act_t))
+            };
             let label = if mins < 60 { format!("{mins}m") } else { "1h".into() };
             r = r.child(
                 row()
@@ -317,12 +335,20 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
                     .h(32.0)
                     .radius(10.0)
                     .center()
-                    .bg(if picked { Color::WHITE } else { Color::hex(0x232323).lerp(surface_hover(), lit) })
-                    .child(text(label, bold(12.0, if picked { Color::BLACK } else { text_color() }))),
+                    .bg(bg)
+                    .child(text(label, bold(12.0, text_color().lerp(accent_ink(), act_t)))),
             );
         }
-        quick_card = quick_card.child(r);
+        quick_grid = quick_grid.child(r);
     }
+    let quick_card = col()
+        .w_full()
+        .pad(10.0, 12.0, 10.0, 12.0)
+        .gap(6.0)
+        .radius(16.0)
+        .bg(surface())
+        .child(text("Quick set", bold(11.5, text_secondary())))
+        .child(quick_grid);
 
     let set_id = id("st-set-custom");
     let can_set = custom_total > 0;
@@ -360,8 +386,8 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
                 .h(34.0)
                 .radius(12.0)
                 .center()
-                .bg(if can_set { Color::WHITE.with_alpha(0.9 + 0.1 * set_lit) } else { Color::WHITE.with_alpha(0.08) })
-                .child(text(set_label, bold(12.5, if can_set { Color::BLACK } else { text_secondary() }))),
+                .bg(if can_set { accent().with_alpha(0.92 + 0.08 * set_lit) } else { surface_hover().with_alpha(0.6) })
+                .child(text(set_label, bold(12.5, if can_set { accent_ink() } else { text_secondary() }))),
         );
 
     let eos_id = id("st-eos");

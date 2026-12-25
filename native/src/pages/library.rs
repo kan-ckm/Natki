@@ -1,6 +1,7 @@
 // the library tab, the phone's and the tv's together, filter chips, a listening stats card, category cards with covers peeking out, pinned playlists and the chosen list, with covers picked per playlist
 
 use super::artwork::{self, Art, CoverChoice, CoverStyle, Shape};
+use super::filter_bar::{self, SongSort, SortMenuSpec};
 use super::shelves::Frame;
 use super::{
     play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive,
@@ -127,6 +128,7 @@ pub enum PlaylistFilter {
     Yours,
     Pinned,
     Saved,
+    Albums,
     Devices,
 }
 
@@ -137,7 +139,44 @@ impl PlaylistFilter {
             Self::Yours => "Yours",
             Self::Pinned => "Pinned",
             Self::Saved => "Saved",
+            Self::Albums => "Albums",
             Self::Devices => "From devices",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LikedSongFilter {
+    #[default]
+    All,
+    Downloaded,
+    NotDownloaded,
+}
+
+impl LikedSongFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Downloaded => "Downloaded",
+            Self::NotDownloaded => "Not downloaded",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OfflineSongFilter {
+    #[default]
+    All,
+    Manual,
+    Smart,
+}
+
+impl OfflineSongFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Manual => "Manual",
+            Self::Smart => "Smart",
         }
     }
 }
@@ -176,7 +215,19 @@ pub struct LibraryPage {
     playlist_query: String,
     playlist_filter: PlaylistFilter,
     playlist_sort: PlaylistSort,
+    playlist_sort_desc: bool,
     playlist_sort_menu_open: bool,
+    liked_query: String,
+    liked_filter: LikedSongFilter,
+    liked_sort: SongSort,
+    liked_sort_desc: bool,
+    liked_sort_menu_open: bool,
+    offline_query: String,
+    offline_filter: OfflineSongFilter,
+    offline_sort: SongSort,
+    offline_sort_desc: bool,
+    offline_sort_menu_open: bool,
+    history_query: String,
     // a delete/remove waiting for its second press
     delete_armed: Option<String>,
 }
@@ -365,9 +416,13 @@ impl LibraryPage {
         }
     }
 
+    fn liked_is_filtered_or_sorted(&self) -> bool {
+        !self.liked_query.trim().is_empty() || self.liked_filter != LikedSongFilter::All || self.liked_sort != SongSort::Custom || self.liked_sort_desc
+    }
+
     // reads hold-or-grip drag for Liked Songs tab and moves the song immediately on drop
     pub fn reorder_liked(&mut self, ui: &mut Ui, animations: bool) -> (Reorder, Option<(String, String)>) {
-        if self.filter != 2 || self.picker.is_some() || self.playlist_sort_menu_open {
+        if self.filter != 2 || self.picker.is_some() || self.playlist_sort_menu_open || self.liked_sort_menu_open || self.liked_is_filtered_or_sorted() {
             return (Reorder::default(), None);
         }
         let count = self.snapshot.as_ref().map_or(0, |s| s.liked_songs.len().min(LIKED_MAX));
@@ -431,35 +486,72 @@ impl LibraryPage {
             };
         }
         let has_in_mine_devices = self.snapshot.as_ref().is_some_and(|s| s.device_playlists.iter().any(|p| p.in_my_playlists));
-        let playlist_filter_options: Vec<PlaylistFilter> = if has_in_mine_devices {
-            vec![PlaylistFilter::All, PlaylistFilter::Yours, PlaylistFilter::Pinned, PlaylistFilter::Saved, PlaylistFilter::Devices]
-        } else {
-            vec![PlaylistFilter::All, PlaylistFilter::Yours, PlaylistFilter::Pinned, PlaylistFilter::Saved]
-        };
+        let has_pinned = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.playlists.iter().any(|p| p.is_pinned) || s.saved_collections.iter().any(|c| c.is_pinned));
+        let has_saved = self.snapshot.as_ref().is_some_and(|s| !s.saved_collections.is_empty());
+        let has_albums = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.saved_collections.iter().any(|c| c.kind == SavedCollectionKind::Album));
+        let mut playlist_filter_options = vec![PlaylistFilter::All, PlaylistFilter::Yours];
+        if has_pinned {
+            playlist_filter_options.push(PlaylistFilter::Pinned);
+        }
+        if has_saved {
+            playlist_filter_options.push(PlaylistFilter::Saved);
+        }
+        if has_albums {
+            playlist_filter_options.push(PlaylistFilter::Albums);
+        }
+        if has_in_mine_devices {
+            playlist_filter_options.push(PlaylistFilter::Devices);
+        }
+
         let mut playlist_search_el = None;
+        let mut liked_search_el = None;
+        let mut liked_filter_opts: Vec<LikedSongFilter> = Vec::new();
+        let mut offline_search_el = None;
+        let mut offline_filter_opts: Vec<OfflineSongFilter> = Vec::new();
+        let mut history_search_el = None;
+
         if self.filter == 1 {
+            self.liked_sort_menu_open = false;
+            self.offline_sort_menu_open = false;
             for (k, &opt) in playlist_filter_options.iter().enumerate() {
                 if ui.clicked(id_at("lib-pl-filter", k)) {
-                    self.playlist_filter = opt;
+                    self.playlist_filter = if self.playlist_filter == opt { PlaylistFilter::All } else { opt };
                 }
             }
-            if !has_in_mine_devices && self.playlist_filter == PlaylistFilter::Devices {
+            if !playlist_filter_options.contains(&self.playlist_filter) {
                 self.playlist_filter = PlaylistFilter::All;
             }
             if ui.clicked(id("lib-pl-sort")) {
                 self.playlist_sort_menu_open = !self.playlist_sort_menu_open;
             } else if self.playlist_sort_menu_open {
-                if let Some(k) = (0..PlaylistSort::ALL.len()).find(|&k| ui.clicked(id_at("lib-pl-sort-opt", k))) {
-                    self.playlist_sort = PlaylistSort::ALL[k];
-                    self.playlist_sort_menu_open = false;
+                if ui.clicked(id("lib-pl-sort-asc")) {
+                    self.playlist_sort_desc = false;
+                } else if ui.clicked(id("lib-pl-sort-desc")) {
+                    self.playlist_sort_desc = true;
+                } else if let Some(k) = (0..PlaylistSort::ALL.len()).find(|&k| ui.clicked(id_at("lib-pl-sort-opt", k))) {
+                    let picked = PlaylistSort::ALL[k];
+                    if picked == self.playlist_sort {
+                        self.playlist_sort_desc = !self.playlist_sort_desc;
+                    } else {
+                        self.playlist_sort = picked;
+                        self.playlist_sort_desc = false;
+                        self.playlist_sort_menu_open = false;
+                    }
                 } else if ui.input.escape || (ui.input.pressed && !ui.pointer_in(id("lib-pl-sort-menu")) && !ui.pointer_in(id("lib-pl-sort"))) {
                     self.playlist_sort_menu_open = false;
                 }
             }
-            if ui.clicked(id("lib-pl-clear")) {
+            if ui.clicked(id("lib-pl-empty-reset")) {
                 self.playlist_query.clear();
                 self.playlist_filter = PlaylistFilter::All;
                 self.playlist_sort = PlaylistSort::Recent;
+                self.playlist_sort_desc = false;
                 self.playlist_sort_menu_open = false;
             }
             let (field, _, _) = text_field(
@@ -469,18 +561,172 @@ impl LibraryPage {
                 TextFieldOpts {
                     placeholder: "Filter playlists...",
                     max_len: 80,
-                    height: 34.0,
-                    radius: 17.0,
+                    height: 32.0,
+                    radius: 16.0,
                     px: 12.0,
                     icon_size: 13.0,
                     icon: Some("search"),
-                    clearable: true,
+                    clearable: false,
                     ..TextFieldOpts::default()
                 },
             );
-            playlist_search_el = Some(field.w(220.0).no_shrink());
+            playlist_search_el = Some(field.w(210.0).no_shrink());
+        } else if self.filter == 2 {
+            self.playlist_sort_menu_open = false;
+            self.offline_sort_menu_open = false;
+            let liked_total = self.snapshot.as_ref().map_or(0, |s| s.liked_songs.len());
+            if liked_total > 1 {
+                let dl_count = self.snapshot.as_ref().map_or(0, |s| s.liked_songs.iter().filter(|t| t.source.is_none() && offline_ids.contains(&t.id)).count());
+                let downloadable_liked = self.snapshot.as_ref().map_or(0, |s| s.liked_songs.iter().filter(|t| t.source.is_none()).count());
+                liked_filter_opts.push(LikedSongFilter::All);
+                if downloadable_liked > 0 {
+                    liked_filter_opts.push(LikedSongFilter::Downloaded);
+                    if dl_count > 0 && dl_count < downloadable_liked {
+                        liked_filter_opts.push(LikedSongFilter::NotDownloaded);
+                    }
+                }
+                for (k, &opt) in liked_filter_opts.iter().enumerate() {
+                    if ui.clicked(id_at("lib-liked-filter-chip", k)) {
+                        self.liked_filter = if self.liked_filter == opt { LikedSongFilter::All } else { opt };
+                    }
+                }
+                if !liked_filter_opts.contains(&self.liked_filter) {
+                    self.liked_filter = LikedSongFilter::All;
+                }
+                if ui.clicked(id("lib-liked-sort")) {
+                    self.liked_sort_menu_open = !self.liked_sort_menu_open;
+                } else if self.liked_sort_menu_open {
+                    if ui.clicked(id("lib-liked-sort-asc")) {
+                        self.liked_sort_desc = false;
+                    } else if ui.clicked(id("lib-liked-sort-desc")) {
+                        self.liked_sort_desc = true;
+                    } else if let Some(k) = (0..SongSort::ALL.len()).find(|&k| ui.clicked(id_at("lib-liked-sort-opt", k))) {
+                        let picked = SongSort::ALL[k];
+                        if picked == self.liked_sort {
+                            self.liked_sort_desc = !self.liked_sort_desc;
+                        } else {
+                            self.liked_sort = picked;
+                            self.liked_sort_desc = false;
+                            self.liked_sort_menu_open = false;
+                        }
+                    } else if ui.input.escape || (ui.input.pressed && !ui.pointer_in(id("lib-liked-sort-menu")) && !ui.pointer_in(id("lib-liked-sort"))) {
+                        self.liked_sort_menu_open = false;
+                    }
+                }
+                if ui.clicked(id("lib-liked-empty-reset")) {
+                    self.liked_query.clear();
+                    self.liked_filter = LikedSongFilter::All;
+                    self.liked_sort = SongSort::Custom;
+                    self.liked_sort_desc = false;
+                    self.liked_sort_menu_open = false;
+                }
+                let (field, _, _) = text_field(
+                    ui,
+                    id("lib-liked-search"),
+                    &mut self.liked_query,
+                    TextFieldOpts {
+                        placeholder: "Search liked songs...",
+                        max_len: 80,
+                        height: 32.0,
+                        radius: 16.0,
+                        px: 12.0,
+                        icon_size: 13.0,
+                        icon: Some("search"),
+                        clearable: false,
+                        ..TextFieldOpts::default()
+                    },
+                );
+                liked_search_el = Some(field.w(210.0).no_shrink());
+            }
+        } else if self.filter == 3 {
+            self.playlist_sort_menu_open = false;
+            self.liked_sort_menu_open = false;
+            if self.offline_songs.len() > 1 {
+                offline_filter_opts.push(OfflineSongFilter::All);
+                if !self.smart_offline_ids.is_empty() {
+                    offline_filter_opts.push(OfflineSongFilter::Manual);
+                    offline_filter_opts.push(OfflineSongFilter::Smart);
+                }
+                for (k, &opt) in offline_filter_opts.iter().enumerate() {
+                    if ui.clicked(id_at("lib-off-filter-chip", k)) {
+                        self.offline_filter = if self.offline_filter == opt { OfflineSongFilter::All } else { opt };
+                    }
+                }
+                if !offline_filter_opts.contains(&self.offline_filter) {
+                    self.offline_filter = OfflineSongFilter::All;
+                }
+                if ui.clicked(id("lib-off-sort")) {
+                    self.offline_sort_menu_open = !self.offline_sort_menu_open;
+                } else if self.offline_sort_menu_open {
+                    if ui.clicked(id("lib-off-sort-asc")) {
+                        self.offline_sort_desc = false;
+                    } else if ui.clicked(id("lib-off-sort-desc")) {
+                        self.offline_sort_desc = true;
+                    } else if let Some(k) = (0..SongSort::ALL.len()).find(|&k| ui.clicked(id_at("lib-off-sort-opt", k))) {
+                        let picked = SongSort::ALL[k];
+                        if picked == self.offline_sort {
+                            self.offline_sort_desc = !self.offline_sort_desc;
+                        } else {
+                            self.offline_sort = picked;
+                            self.offline_sort_desc = false;
+                            self.offline_sort_menu_open = false;
+                        }
+                    } else if ui.input.escape || (ui.input.pressed && !ui.pointer_in(id("lib-off-sort-menu")) && !ui.pointer_in(id("lib-off-sort"))) {
+                        self.offline_sort_menu_open = false;
+                    }
+                }
+                if ui.clicked(id("lib-off-empty-reset")) {
+                    self.offline_query.clear();
+                    self.offline_filter = OfflineSongFilter::All;
+                    self.offline_sort = SongSort::Custom;
+                    self.offline_sort_desc = false;
+                    self.offline_sort_menu_open = false;
+                }
+                let (field, _, _) = text_field(
+                    ui,
+                    id("lib-off-search"),
+                    &mut self.offline_query,
+                    TextFieldOpts {
+                        placeholder: "Search downloads...",
+                        max_len: 80,
+                        height: 32.0,
+                        radius: 16.0,
+                        px: 12.0,
+                        icon_size: 13.0,
+                        icon: Some("search"),
+                        clearable: false,
+                        ..TextFieldOpts::default()
+                    },
+                );
+                offline_search_el = Some(field.w(210.0).no_shrink());
+            }
+        } else if self.filter == 4 {
+            self.playlist_sort_menu_open = false;
+            self.liked_sort_menu_open = false;
+            self.offline_sort_menu_open = false;
+            if self.snapshot.as_ref().is_some_and(|s| s.recent_songs.len() > 1) {
+                let (field, _, _) = text_field(
+                    ui,
+                    id("lib-hist-search"),
+                    &mut self.history_query,
+                    TextFieldOpts {
+                        placeholder: "Search history...",
+                        max_len: 80,
+                        height: 32.0,
+                        radius: 16.0,
+                        px: 12.0,
+                        icon_size: 13.0,
+                        icon: Some("search"),
+                        clearable: false,
+                        ..TextFieldOpts::default()
+                    },
+                );
+                history_search_el = Some(field.w(220.0).no_shrink());
+            }
         } else {
             self.playlist_sort_menu_open = false;
+            self.liked_sort_menu_open = false;
+            self.offline_sort_menu_open = false;
         }
         if let Some(h) = ui.rect(id("lib-toolbar-box")).map(|r| r.h).filter(|&h| h >= 30.0) {
             *ui.memory::<f32>(id("lib-toolbar-h")) = h;
@@ -508,6 +754,7 @@ impl LibraryPage {
         };
         let dl_all_id = id("lib-download-all");
         let dl_all_lit = hover(ui, dl_all_id);
+        let dl_all_t = ui.active_t(dl_all_id, downloading_count > 0);
         let dl_all_press = bounce(ui, dl_all_id, 1.0, 0.96);
         let dl_all_btn = row()
             .id(dl_all_id)
@@ -517,10 +764,10 @@ impl LibraryPage {
             .radius(19.0)
             .align_center()
             .no_shrink()
-            .bg(if downloading_count > 0 { pill_active() } else { surface().lerp(surface_hover(), dl_all_lit) })
+            .bg(surface().lerp(surface_hover(), dl_all_lit).lerp(pill_active(), dl_all_t))
             .stroke(1.0, border_subtle())
             .scale(dl_all_press)
-            .child(icon(if downloading_count > 0 { "close" } else { "download" }, 13.0, if downloading_count > 0 { accent() } else { text_color() }))
+            .child(icon(if downloading_count > 0 { "close" } else { "download" }, 13.0, text_color().lerp(accent(), dl_all_t)))
             .child(text(
                 if downloading_count > 0 {
                     crate::i18n::tr(format!("Cancel downloads ({downloading_count})").into()).into_owned()
@@ -599,72 +846,48 @@ impl LibraryPage {
                     page = page.child(heading("Saved")).child(tiles);
                 }
                 if !snap.recent_songs.is_empty() {
-                    page = page.child(heading("Played lately")).child(song_list(ui, covers, &snap.recent_songs, SongListOpts { max: 8, width, key: "lib-recent", more_key: "lib-recent-more", smart_ids: None }, &mut action));
+                    let recent_idx: Vec<usize> = (0..snap.recent_songs.len().min(8)).collect();
+                    page = page.child(heading("Played lately")).child(song_list_indexed(ui, covers, &snap.recent_songs, &recent_idx, SongListOpts { max: 8, width, key: "lib-recent", more_key: "lib-recent-more", smart_ids: None }, &mut action));
                 }
             }
             1 => {
                 let query_folded = fold_phrase(&this.playlist_query);
-                let is_filtering = !query_folded.is_empty() || this.playlist_filter != PlaylistFilter::All || this.playlist_sort != PlaylistSort::Recent;
+                let (pl_indices, dev_indices, saved_indices) = filter_and_sort_playlists(
+                    &snap.playlists,
+                    &snap.device_playlists,
+                    &snap.saved_collections,
+                    &query_folded,
+                    this.playlist_filter,
+                    this.playlist_sort,
+                    this.playlist_sort_desc,
+                );
+                let total_pl = snap.playlists.len()
+                    + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()
+                    + snap.saved_collections.len();
+                let shown_pl = pl_indices.len() + dev_indices.len() + saved_indices.len();
                 if let Some(search) = playlist_search_el {
-                    let mut bar = row().w_full().wrap().align_center().gap(8.0).child(search);
-                    for (k, &opt) in playlist_filter_options.iter().enumerate() {
-                        let chip_id = id_at("lib-pl-filter", k);
-                        let on = this.playlist_filter == opt;
-                        let lit = hover(ui, chip_id);
-                        let press = bounce(ui, chip_id, 1.0, 0.96);
-                        bar = bar.child(
-                            row()
-                                .id(chip_id)
-                                .h(30.0)
-                                .px(12.0)
-                                .radius(15.0)
-                                .center()
-                                .no_shrink()
-                                .bg(if on { pill_active() } else { surface().lerp(surface_hover(), lit) })
-                                .stroke(1.0, border_subtle())
-                                .scale(press)
-                                .child(text(opt.label(), bold(12.5, if on { text_color() } else { text_secondary() }))),
-                        );
-                    }
-                    let sort_id = id("lib-pl-sort");
-                    let sort_on = this.playlist_sort != PlaylistSort::Recent || this.playlist_sort_menu_open;
-                    let sort_lit = hover(ui, sort_id);
-                    let sort_press = bounce(ui, sort_id, 1.0, 0.96);
-                    bar = bar.child(
-                        row()
-                            .id(sort_id)
-                            .h(30.0)
-                            .px(12.0)
-                            .gap(6.0)
-                            .radius(15.0)
-                            .center()
-                            .no_shrink()
-                            .bg(if sort_on { pill_active() } else { surface().lerp(surface_hover(), sort_lit) })
-                            .stroke(1.0, border_subtle())
-                            .scale(sort_press)
-                            .child(text(this.playlist_sort.label(), bold(12.0, if sort_on { text_color() } else { text_secondary() })))
-                            .child(icon("list", 13.0, if sort_on { text_color() } else { text_secondary() })),
+                    let chip_labels: Vec<&'static str> = playlist_filter_options.iter().map(|o| o.label()).collect();
+                    let active_chip = playlist_filter_options.iter().position(|&opt| opt == this.playlist_filter);
+                    let chips = filter_bar::filter_chips(ui, id("lib-pl-filter-drop"), "lib-pl-filter", &chip_labels, active_chip);
+                    let count = filter_bar::count_badge(ui, id("lib-pl-count"), shown_pl, total_pl);
+                    let sort_pill = filter_bar::sort_pill(
+                        ui,
+                        id("lib-pl-sort"),
+                        this.playlist_sort.label(),
+                        this.playlist_sort != PlaylistSort::Recent || this.playlist_sort_desc,
+                        this.playlist_sort_desc,
+                        this.playlist_sort_menu_open,
                     );
-                    if is_filtering {
-                        let clear_id = id("lib-pl-clear");
-                        let clear_lit = hover(ui, clear_id);
-                        let clear_press = bounce(ui, clear_id, 1.0, 0.96);
-                        bar = bar.child(
-                            row()
-                                .id(clear_id)
-                                .h(30.0)
-                                .px(10.0)
-                                .gap(4.0)
-                                .radius(15.0)
-                                .center()
-                                .no_shrink()
-                                .bg(surface().lerp(surface_hover(), clear_lit))
-                                .stroke(1.0, border_subtle())
-                                .scale(clear_press)
-                                .child(icon("close", 10.5, text_secondary()))
-                                .child(text("Clear filter", font(12.0, text_secondary()))),
-                        );
-                    }
+                    let bar = row()
+                        .w_full()
+                        .wrap()
+                        .align_center()
+                        .gap(8.0)
+                        .child(search)
+                        .child(chips)
+                        .child(div().grow(1.0))
+                        .child_opt(count)
+                        .child(sort_pill);
                     if pl_bar_sticky {
                         page = page.child(div().w_full().h(cached_pl_bar_h).no_shrink().margin(14.0, 0.0, 0.0, 0.0));
                         sticky_pl_bar = Some(bar);
@@ -673,14 +896,6 @@ impl LibraryPage {
                     }
                 }
 
-                let (pl_indices, dev_indices, saved_indices) = filter_and_sort_playlists(
-                    &snap.playlists,
-                    &snap.device_playlists,
-                    &snap.saved_collections,
-                    &query_folded,
-                    this.playlist_filter,
-                    this.playlist_sort,
-                );
                 let show_liked = this.playlist_filter == PlaylistFilter::All && query_folded.is_empty();
                 let show_new = matches!(this.playlist_filter, PlaylistFilter::All | PlaylistFilter::Yours) && query_folded.is_empty();
                 let has_main_tiles = show_liked || show_new || !pl_indices.is_empty() || !dev_indices.is_empty();
@@ -714,7 +929,7 @@ impl LibraryPage {
                     }
                 }
                 if !has_main_tiles && saved_indices_empty_check(&snap.saved_collections, &query_folded, this.playlist_filter) {
-                    let empty_clear_id = id("lib-pl-clear");
+                    let empty_clear_id = id("lib-pl-empty-reset");
                     let empty_clear_lit = hover(ui, empty_clear_id);
                     page = page.child(
                         row()
@@ -725,29 +940,40 @@ impl LibraryPage {
                             .child(
                                 row()
                                     .id(empty_clear_id)
-                                    .h(30.0)
+                                    .h(28.0)
                                     .px(12.0)
-                                    .radius(15.0)
+                                    .radius(14.0)
                                     .center()
                                     .no_shrink()
                                     .bg(surface().lerp(surface_hover(), empty_clear_lit))
                                     .stroke(1.0, border_subtle())
-                                    .child(text("Clear filter", bold(12.5, text_color()))),
+                                    .child(text("Show all", bold(12.0, text_color()))),
                             ),
                     );
                 }
             }
             2 => {
-                let mine = playback.playing_id.is_some_and(|pid| snap.liked_songs.iter().any(|s| s.id == pid));
+                let query_folded = fold_phrase(&this.liked_query);
+                let liked_filtered = this.liked_is_filtered_or_sorted();
+                let visible_liked_idx = filter_and_sort_liked(&snap.liked_songs, &query_folded, this.liked_filter, this.liked_sort, this.liked_sort_desc, offline_ids);
+                let mine = playback.playing_id.is_some_and(|pid| visible_liked_idx.iter().any(|&i| snap.liked_songs[i].id == pid));
                 let sounding_here = mine && playback.sounding;
                 let shuffle_here = mine && playback.shuffle;
-                if (ui.clicked(id("lib-liked-play")) || ui.clicked(id("lib-sticky-liked-play"))) && !snap.liked_songs.is_empty() {
-                    action = if mine { LibraryAction::TogglePlay } else { LibraryAction::Play(snap.liked_songs.clone(), 0) };
+                if (ui.clicked(id("lib-liked-play")) || ui.clicked(id("lib-sticky-liked-play"))) && !visible_liked_idx.is_empty() {
+                    action = if mine {
+                        LibraryAction::TogglePlay
+                    } else {
+                        LibraryAction::Play(visible_liked_idx.iter().map(|&i| snap.liked_songs[i].clone()).collect(), 0)
+                    };
                 }
-                if (ui.clicked(id("lib-liked-shuffle")) || ui.clicked(id("lib-sticky-liked-shuffle"))) && !snap.liked_songs.is_empty() {
-                    action = if mine { LibraryAction::ToggleShuffle } else { LibraryAction::Shuffle(snap.liked_songs.clone()) };
+                if (ui.clicked(id("lib-liked-shuffle")) || ui.clicked(id("lib-sticky-liked-shuffle"))) && !visible_liked_idx.is_empty() {
+                    action = if mine {
+                        LibraryAction::ToggleShuffle
+                    } else {
+                        LibraryAction::Shuffle(visible_liked_idx.iter().map(|&i| snap.liked_songs[i].clone()).collect())
+                    };
                 }
-                if !snap.liked_songs.is_empty() {
+                if !visible_liked_idx.is_empty() {
                     sticky_compact_controls = Some((
                         play_pause_pill_interactive(ui, interactive_compact.then(|| id("lib-sticky-liked-play")), sounding_here, if mine { "Play" } else { "Play all" }, 30.0),
                         shuffle_pill_interactive(ui, interactive_compact.then(|| id("lib-sticky-liked-shuffle")), shuffle_here, 30.0),
@@ -776,6 +1002,7 @@ impl LibraryPage {
                 } else {
                     ("download", crate::i18n::tr_str("Download all").to_string())
                 };
+                let dl_on_t = ui.active_t(dl_id, all_done || active > 0);
                 let dl_liked = row()
                     .id(dl_id)
                     .h(34.0)
@@ -783,10 +1010,10 @@ impl LibraryPage {
                     .gap(6.0)
                     .radius(17.0)
                     .align_center()
-                    .bg(if all_done || active > 0 { pill_active() } else { surface().lerp(surface_hover(), dl_lit) })
+                    .bg(surface().lerp(surface_hover(), dl_lit).lerp(pill_active(), dl_on_t))
                     .stroke(1.0, border_subtle())
                     .scale(dl_press)
-                    .child(icon(dl_icon, 12.0, if all_done || active > 0 { accent() } else { text_color() }))
+                    .child(icon(dl_icon, 12.0, text_color().lerp(accent(), dl_on_t)))
                     .child(text(dl_label, bold(13.0, text_color())));
                 let controls = row()
                     .self_start()
@@ -796,24 +1023,86 @@ impl LibraryPage {
                     .child(play)
                     .child(shuffle)
                     .child_if(downloadable > 0, || dl_liked);
-                page = page
-                    .child_if(!snap.liked_songs.is_empty(), || controls)
-                    .child(liked_song_list(ui, covers, &snap.liked_songs, LikedListOpts { max: LIKED_MAX, width, drag: liked_drag, animations }, &mut action));
+                page = page.child_if(!snap.liked_songs.is_empty(), || controls);
+                if let Some(search) = liked_search_el {
+                    let chip_labels: Vec<&'static str> = liked_filter_opts.iter().map(|o| o.label()).collect();
+                    let active_chip = liked_filter_opts.iter().position(|&opt| opt == this.liked_filter);
+                    let chips = (chip_labels.len() > 1).then(|| filter_bar::filter_chips(ui, id("lib-liked-filter-drop"), "lib-liked-filter-chip", &chip_labels, active_chip));
+                    let count = filter_bar::count_badge(ui, id("lib-liked-count"), visible_liked_idx.len(), snap.liked_songs.len());
+                    let sort_pill = filter_bar::sort_pill(
+                        ui,
+                        id("lib-liked-sort"),
+                        this.liked_sort.label(),
+                        this.liked_sort != SongSort::Custom || this.liked_sort_desc,
+                        this.liked_sort_desc,
+                        this.liked_sort_menu_open,
+                    );
+                    page = page.child(
+                        row()
+                            .w_full()
+                            .wrap()
+                            .align_center()
+                            .gap(8.0)
+                            .margin(0.0, 0.0, 10.0, 0.0)
+                            .child(search)
+                            .child_opt(chips)
+                            .child(div().grow(1.0))
+                            .child_opt(count)
+                            .child(sort_pill),
+                    );
+                }
+                if !liked_filtered {
+                    page = page.child(liked_song_list(ui, covers, &snap.liked_songs, LikedListOpts { max: LIKED_MAX, width, drag: liked_drag, animations }, &mut action));
+                } else if visible_liked_idx.is_empty() {
+                    let empty_reset = id("lib-liked-empty-reset");
+                    let er_lit = hover(ui, empty_reset);
+                    page = page.child(
+                        row()
+                            .gap(10.0)
+                            .align_center()
+                            .margin(14.0, 0.0, 0.0, 4.0)
+                            .child(text("No songs match your filter.", font(14.0, text_tertiary())))
+                            .child(
+                                row()
+                                    .id(empty_reset)
+                                    .h(28.0)
+                                    .px(12.0)
+                                    .radius(14.0)
+                                    .center()
+                                    .no_shrink()
+                                    .bg(surface().lerp(surface_hover(), er_lit))
+                                    .stroke(1.0, border_subtle())
+                                    .child(text("Show all", bold(12.0, text_color()))),
+                            ),
+                    );
+                } else {
+                    page = page.child(song_list_indexed(ui, covers, &snap.liked_songs, &visible_liked_idx, SongListOpts { max: LIKED_MAX, width, key: "lib-liked-filtered", more_key: "lib-liked-fmore", smart_ids: Some(&this.smart_offline_ids) }, &mut action));
+                }
                 if snap.liked_songs.is_empty() {
                     page = page.child(text("Songs you like show up here.", font(14.0, text_tertiary())).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
             3 => {
-                let mine = playback.playing_id.is_some_and(|pid| this.offline_songs.iter().any(|s| s.id == pid));
+                let query_folded = fold_phrase(&this.offline_query);
+                let visible_off_idx = filter_and_sort_offline(&this.offline_songs, &this.smart_offline_ids, &query_folded, this.offline_filter, this.offline_sort, this.offline_sort_desc);
+                let mine = playback.playing_id.is_some_and(|pid| visible_off_idx.iter().any(|&i| this.offline_songs[i].id == pid));
                 let sounding_here = mine && playback.sounding;
                 let shuffle_here = mine && playback.shuffle;
-                if (ui.clicked(id("lib-offline-play")) || ui.clicked(id("lib-sticky-offline-play"))) && !this.offline_songs.is_empty() {
-                    action = if mine { LibraryAction::TogglePlay } else { LibraryAction::Play(this.offline_songs.clone(), 0) };
+                if (ui.clicked(id("lib-offline-play")) || ui.clicked(id("lib-sticky-offline-play"))) && !visible_off_idx.is_empty() {
+                    action = if mine {
+                        LibraryAction::TogglePlay
+                    } else {
+                        LibraryAction::Play(visible_off_idx.iter().map(|&i| this.offline_songs[i].clone()).collect(), 0)
+                    };
                 }
-                if (ui.clicked(id("lib-offline-shuffle")) || ui.clicked(id("lib-sticky-offline-shuffle"))) && !this.offline_songs.is_empty() {
-                    action = if mine { LibraryAction::ToggleShuffle } else { LibraryAction::Shuffle(this.offline_songs.clone()) };
+                if (ui.clicked(id("lib-offline-shuffle")) || ui.clicked(id("lib-sticky-offline-shuffle"))) && !visible_off_idx.is_empty() {
+                    action = if mine {
+                        LibraryAction::ToggleShuffle
+                    } else {
+                        LibraryAction::Shuffle(visible_off_idx.iter().map(|&i| this.offline_songs[i].clone()).collect())
+                    };
                 }
-                if !this.offline_songs.is_empty() {
+                if !visible_off_idx.is_empty() {
                     sticky_compact_controls = Some((
                         play_pause_pill_interactive(ui, interactive_compact.then(|| id("lib-sticky-offline-play")), sounding_here, if mine { "Play" } else { "Play all" }, 30.0),
                         shuffle_pill_interactive(ui, interactive_compact.then(|| id("lib-sticky-offline-shuffle")), shuffle_here, 30.0),
@@ -845,18 +1134,93 @@ impl LibraryPage {
                     .gap(8.0)
                     .align_center()
                     .margin(18.0, 0.0, 12.0, 0.0)
-                    .child_if(!this.offline_songs.is_empty(), || play)
-                    .child_if(!this.offline_songs.is_empty(), || shuffle)
+                    .child_if(!visible_off_idx.is_empty(), || play)
+                    .child_if(!visible_off_idx.is_empty(), || shuffle)
                     .child_if(downloading_count > 0, || cancel);
-                page = page
-                    .child_if(has_controls, || controls)
-                    .child(song_list(ui, covers, &this.offline_songs, SongListOpts { max: 1000, width, key: "lib-offline-row", more_key: "lib-offline-more", smart_ids: Some(&this.smart_offline_ids) }, &mut action));
+                page = page.child_if(has_controls, || controls);
+                if let Some(search) = offline_search_el {
+                    let chip_labels: Vec<&'static str> = offline_filter_opts.iter().map(|o| o.label()).collect();
+                    let active_chip = offline_filter_opts.iter().position(|&opt| opt == this.offline_filter);
+                    let chips = (chip_labels.len() > 1).then(|| filter_bar::filter_chips(ui, id("lib-off-filter-drop"), "lib-off-filter-chip", &chip_labels, active_chip));
+                    let count = filter_bar::count_badge(ui, id("lib-off-count"), visible_off_idx.len(), this.offline_songs.len());
+                    let sort_pill = filter_bar::sort_pill(
+                        ui,
+                        id("lib-off-sort"),
+                        this.offline_sort.label_with_default("Recent"),
+                        this.offline_sort != SongSort::Custom || this.offline_sort_desc,
+                        this.offline_sort_desc,
+                        this.offline_sort_menu_open,
+                    );
+                    page = page.child(
+                        row()
+                            .w_full()
+                            .wrap()
+                            .align_center()
+                            .gap(8.0)
+                            .margin(0.0, 0.0, 10.0, 0.0)
+                            .child(search)
+                            .child_opt(chips)
+                            .child(div().grow(1.0))
+                            .child_opt(count)
+                            .child(sort_pill),
+                    );
+                }
+                if !this.offline_songs.is_empty() && visible_off_idx.is_empty() {
+                    let empty_reset = id("lib-off-empty-reset");
+                    let er_lit = hover(ui, empty_reset);
+                    page = page.child(
+                        row()
+                            .gap(10.0)
+                            .align_center()
+                            .margin(14.0, 0.0, 0.0, 4.0)
+                            .child(text("No songs match your filter.", font(14.0, text_tertiary())))
+                            .child(
+                                row()
+                                    .id(empty_reset)
+                                    .h(28.0)
+                                    .px(12.0)
+                                    .radius(14.0)
+                                    .center()
+                                    .no_shrink()
+                                    .bg(surface().lerp(surface_hover(), er_lit))
+                                    .stroke(1.0, border_subtle())
+                                    .child(text("Show all", bold(12.0, text_color()))),
+                            ),
+                    );
+                } else {
+                    page = page.child(song_list_indexed(ui, covers, &this.offline_songs, &visible_off_idx, SongListOpts { max: 1000, width, key: "lib-offline-row", more_key: "lib-offline-more", smart_ids: Some(&this.smart_offline_ids) }, &mut action));
+                }
                 if this.offline_songs.is_empty() && downloading_count == 0 {
                     page = page.child(text("Downloaded songs show up here for offline playback. Click the download button on the player bar or any song menu.", font(14.0, text_tertiary())).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
             4 => {
-                page = page.child(song_list(ui, covers, &snap.recent_songs, SongListOpts { max: 200, width, key: "lib-history", more_key: "lib-history-more", smart_ids: None }, &mut action).margin(18.0, 0.0, 0.0, 0.0));
+                let query_folded = fold_phrase(&this.history_query);
+                let visible_hist_idx: Vec<usize> = snap
+                    .recent_songs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| filter_bar::song_matches_query(s, &query_folded))
+                    .map(|(i, _)| i)
+                    .collect();
+                if let Some(search) = history_search_el {
+                    let count = filter_bar::count_badge(ui, id("lib-hist-count"), visible_hist_idx.len(), snap.recent_songs.len());
+                    page = page.child(
+                        row()
+                            .w_full()
+                            .align_center()
+                            .gap(8.0)
+                            .margin(16.0, 0.0, 10.0, 0.0)
+                            .child(search)
+                            .child(div().grow(1.0))
+                            .child_opt(count),
+                    );
+                }
+                if !snap.recent_songs.is_empty() && visible_hist_idx.is_empty() {
+                    page = page.child(text("No songs match your filter.", font(14.0, text_tertiary())).margin(14.0, 0.0, 0.0, 4.0));
+                } else {
+                    page = page.child(song_list_indexed(ui, covers, &snap.recent_songs, &visible_hist_idx, SongListOpts { max: 200, width, key: "lib-history", more_key: "lib-history-more", smart_ids: None }, &mut action).margin(if query_folded.is_empty() && snap.recent_songs.len() <= 1 { 18.0 } else { 0.0 }, 0.0, 0.0, 0.0));
+                }
                 if snap.recent_songs.is_empty() {
                     page = page.child(text("What you play shows up here.", font(14.0, text_tertiary())).margin(18.0, 0.0, 0.0, 4.0));
                 }
@@ -874,7 +1238,7 @@ impl LibraryPage {
             }
         }
 
-        let liked_drag_overlay = if this.filter == 2 {
+        let liked_drag_overlay = if this.filter == 2 && !this.liked_is_filtered_or_sorted() {
             build_liked_drag_overlay(ui, covers, &snap.liked_songs, DragOverlayArgs { frame, area, width, drag: liked_drag, animations, glass })
         } else {
             let pocket = ui.memory::<LikedPocketAnim>(id("lib-liked-pocket-y"));
@@ -882,53 +1246,78 @@ impl LibraryPage {
             None
         };
 
-        let menu_t = ui.flag(id("lib-pl-sort-menu-open"), this.filter == 1 && this.playlist_sort_menu_open, if animations { 0.16 } else { 0.0 });
-        let pl_sort_menu = (menu_t > 0.005).then(|| {
-            let trigger_rect = ui.rect(id("lib-pl-sort"));
-            let (menu_top, menu_left) = match trigger_rect {
-                Some(r) => (
-                    (r.bottom() - area.y + 6.0).clamp(8.0, (area.h - 170.0).max(8.0)),
-                    (r.right() - area.x - SORT_MENU_W).clamp(8.0, (area.w - SORT_MENU_W - 8.0).max(8.0)),
-                ),
-                None => (frame.top + 140.0, (frame.content_x + 220.0).min((area.w - SORT_MENU_W - 8.0).max(8.0))),
-            };
-            let mut menu = col()
-                .id(id("lib-pl-sort-menu"))
-                .absolute(Some(menu_top), None, None, Some(menu_left))
-                .w(SORT_MENU_W)
-                .p(6.0)
-                .gap(2.0)
-                .radius(12.0)
-                .bg(if glass { glass_tint() } else { panel() })
-                .stroke(1.0, border_glass())
-                .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.5 * menu_t))
-                .opacity(menu_t)
-                .scale(0.95 + 0.05 * menu_t)
-                .offset(0.0, -6.0 * (1.0 - menu_t))
-                .child(text("Sort by", bold(11.0, text_tertiary())).px(10.0).py(6.0));
-            for (k, &opt) in PlaylistSort::ALL.iter().enumerate() {
-                let opt_id = id_at("lib-pl-sort-opt", k);
-                let active = this.playlist_sort == opt;
-                let lit = hover(ui, opt_id);
-                menu = menu.child(
-                    row()
-                        .id(opt_id)
-                        .w_full()
-                        .h(34.0)
-                        .px(10.0)
-                        .radius(8.0)
-                        .justify_between()
-                        .align_center()
-                        .bg(surface_hover().with_alpha(lit))
-                        .child(text(opt.label(), if active { bold(13.0, accent()) } else { font(13.0, text_color()) }))
-                        .child_if(active, || icon("check", 13.0, accent())),
-                );
-            }
-            if glass {
-                menu = menu.glass(GLASS_BLUR, GLASS_SATURATION);
-            }
-            menu
-        });
+        let pl_sort_labels: Vec<&'static str> = PlaylistSort::ALL.iter().map(|o| o.label()).collect();
+        let pl_sort_idx = PlaylistSort::ALL.iter().position(|&o| o == this.playlist_sort).unwrap_or(0);
+        let pl_sort_menu = filter_bar::sort_popover(
+            ui,
+            SortMenuSpec {
+                menu_id: id("lib-pl-sort-menu"),
+                trigger_id: id("lib-pl-sort"),
+                open_flag_id: id("lib-pl-sort-menu-open"),
+                drop_id: id("lib-pl-sort-drop"),
+                dir_drop_id: id("lib-pl-sort-dir-drop"),
+                opt_prefix: "lib-pl-sort-opt",
+                asc_id: id("lib-pl-sort-asc"),
+                desc_id: id("lib-pl-sort-desc"),
+                options: &pl_sort_labels,
+                active_idx: pl_sort_idx,
+                desc: this.playlist_sort_desc,
+                open: this.filter == 1 && this.playlist_sort_menu_open,
+                width: SORT_MENU_W,
+                area,
+                fallback_pos: (frame.top + 140.0, (frame.content_x + 220.0).min((area.w - SORT_MENU_W - 8.0).max(8.0))),
+                animations,
+                glass,
+            },
+        );
+        let liked_sort_labels: Vec<&'static str> = SongSort::ALL.iter().map(|o| o.label()).collect();
+        let liked_sort_idx = SongSort::ALL.iter().position(|&o| o == this.liked_sort).unwrap_or(0);
+        let liked_sort_menu = filter_bar::sort_popover(
+            ui,
+            SortMenuSpec {
+                menu_id: id("lib-liked-sort-menu"),
+                trigger_id: id("lib-liked-sort"),
+                open_flag_id: id("lib-liked-sort-menu-open"),
+                drop_id: id("lib-liked-sort-drop"),
+                dir_drop_id: id("lib-liked-sort-dir-drop"),
+                opt_prefix: "lib-liked-sort-opt",
+                asc_id: id("lib-liked-sort-asc"),
+                desc_id: id("lib-liked-sort-desc"),
+                options: &liked_sort_labels,
+                active_idx: liked_sort_idx,
+                desc: this.liked_sort_desc,
+                open: this.filter == 2 && this.liked_sort_menu_open,
+                width: 196.0,
+                area,
+                fallback_pos: (frame.top + 140.0, (area.w - frame.gutter - 196.0).max(8.0)),
+                animations,
+                glass,
+            },
+        );
+        let off_sort_labels: Vec<&'static str> = SongSort::ALL.iter().map(|o| o.label_with_default("Recent")).collect();
+        let off_sort_idx = SongSort::ALL.iter().position(|&o| o == this.offline_sort).unwrap_or(0);
+        let offline_sort_menu = filter_bar::sort_popover(
+            ui,
+            SortMenuSpec {
+                menu_id: id("lib-off-sort-menu"),
+                trigger_id: id("lib-off-sort"),
+                open_flag_id: id("lib-off-sort-menu-open"),
+                drop_id: id("lib-off-sort-drop"),
+                dir_drop_id: id("lib-off-sort-dir-drop"),
+                opt_prefix: "lib-off-sort-opt",
+                asc_id: id("lib-off-sort-asc"),
+                desc_id: id("lib-off-sort-desc"),
+                options: &off_sort_labels,
+                active_idx: off_sort_idx,
+                desc: this.offline_sort_desc,
+                open: this.filter == 3 && this.offline_sort_menu_open,
+                width: 196.0,
+                area,
+                fallback_pos: (frame.top + 140.0, (area.w - frame.gutter - 196.0).max(8.0)),
+                animations,
+                glass,
+            },
+        );
 
         let sticky_overlay = (reveal_t > 0.005).then(|| {
             let mut compact_bg = div()
@@ -1010,7 +1399,20 @@ impl LibraryPage {
             let is_armed = armed == Some(item.id);
             cover_picker(ui, covers, CoverPickerArgs { frame, item, choice, open: open.max(0.01), delete_armed: is_armed }, &mut action)
         });
-        (div().w_full().h_full().clip().child(page).child_opt(sticky_overlay).child_opt(liked_drag_overlay).child_opt(pl_sort_menu).child_opt(overlay), action)
+        (
+            div()
+                .w_full()
+                .h_full()
+                .clip()
+                .child(page)
+                .child_opt(sticky_overlay)
+                .child_opt(liked_drag_overlay)
+                .child_opt(pl_sort_menu)
+                .child_opt(liked_sort_menu)
+                .child_opt(offline_sort_menu)
+                .child_opt(overlay),
+            action,
+        )
     }
 
     fn tile<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, i: usize, action: &mut LibraryAction) -> El<'a> {
@@ -1402,10 +1804,11 @@ fn build_liked_drag_overlay<'a>(
     )
 }
 
-fn song_list<'a>(
+fn song_list_indexed<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     songs: &'a [SongItem],
+    indices: &[usize],
     opts: SongListOpts<'_>,
     action: &mut LibraryAction,
 ) -> El<'a> {
@@ -1413,13 +1816,15 @@ fn song_list<'a>(
     let show_album = width >= 720.0;
     let album_w = (width * 0.24).clamp(130.0, 220.0);
     let mut list = col().w_full().gap(2.0);
-    for (i, song) in songs.iter().enumerate().take(max) {
-        let me = id_at(key, i);
-        let more = id_at(more_key, i);
+    for (pos, &orig_idx) in indices.iter().enumerate().take(max) {
+        let song = &songs[orig_idx];
+        let me = id_at(key, pos);
+        let more = id_at(more_key, pos);
         let lit = hover(ui, me).max(hover(ui, more));
         let m_lit = hover(ui, more);
         if ui.clicked(me) {
-            *action = LibraryAction::Play(songs.to_vec(), i);
+            let queue: Vec<SongItem> = indices.iter().map(|&i| songs[i].clone()).collect();
+            *action = LibraryAction::Play(queue, pos);
         }
         if ui.context_clicked(me) || ui.clicked(more) {
             *action = LibraryAction::Menu(YTItem::Song(song.clone()));
@@ -1441,7 +1846,7 @@ fn song_list<'a>(
                 .radius(10.0)
                 .align_center()
                 .bg(surface_hover().with_alpha(lit))
-                .child(row().w(26.0).no_shrink().justify_center().child(text((i + 1).to_string(), font(11.5, text_tertiary()))))
+                .child(row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, text_tertiary()))))
                 .child(art)
                 .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(song.title.as_str(), font(13.5, text_color()).lines(1))).child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))))
                 .child_if(show_album, || {
@@ -1860,9 +2265,10 @@ fn cover_picker<'a>(
                 cover: Some(style.key().to_string()),
             };
         }
+        let sel_t = ui.active_t(preview_id, selected);
         let art = Art::Generated { style, title: item.title, seed: item.id, artwork: item.top_art };
         let preview = artwork::artwork(covers, art, Shape::Rounded(12.0), PREVIEW_SIZE, PREVIEW_SIZE)
-            .stroke(if selected { 2.0 } else { 0.75 }, if selected { accent() } else { Color::WHITE.with_alpha(0.08) });
+            .stroke(0.75 + 1.25 * sel_t, border_subtle().lerp(accent(), sel_t));
         grid = grid.child(
             col()
                 .id(preview_id)
@@ -1870,7 +2276,7 @@ fn cover_picker<'a>(
                 .gap(5.0)
                 .scale(press)
                 .child(preview)
-                .child(text(style_label(style), font(11.5, if selected { text_color() } else { text_secondary() }).lines(1))),
+                .child(text(style_label(style), font(11.5, text_secondary().lerp(text_color(), sel_t)).lines(1))),
         );
     }
 
@@ -1918,16 +2324,17 @@ fn cover_picker<'a>(
 
 fn picker_row<'a>(ui: &mut Ui, me: crate::ui::Id, glyph: &'static str, label: &'static str, active: bool) -> El<'a> {
     let lit = hover(ui, me);
+    let act_t = ui.active_t(me, active);
     row()
         .id(me)
         .h(PICKER_ROW_H)
         .px(12.0)
         .gap(10.0)
         .align_center()
-        .bg(if active { pill_active() } else { surface_hover().with_alpha(lit) })
-        .child(icon(glyph, 16.0, if active { text_color() } else { Color::WHITE.with_alpha(0.85) }))
+        .bg(surface_hover().with_alpha(lit).lerp(pill_active(), act_t))
+        .child(icon(glyph, 16.0, text_secondary().lerp(text_color(), act_t.max(lit))))
         .child(text(label, font(13.5, text_color())).grow(1.0).min_w(0.0))
-        .child_if(active, || icon("check", 14.0, accent()))
+        .child_if(act_t > 0.01, || icon("check", 14.0, accent().with_alpha(act_t)))
 }
 
 fn skeleton_grid<'a>() -> El<'a> {
@@ -2007,8 +2414,58 @@ fn saved_matches_query(s: &SavedCollection, query_folded: &str) -> bool {
 }
 
 fn saved_indices_empty_check(saved: &[SavedCollection], query_folded: &str, filter: PlaylistFilter) -> bool {
-    let (_, _, saved_idx) = filter_and_sort_playlists(&[], &[], saved, query_folded, filter, PlaylistSort::Recent);
+    let (_, _, saved_idx) = filter_and_sort_playlists(&[], &[], saved, query_folded, filter, PlaylistSort::Recent, false);
     saved_idx.is_empty()
+}
+
+fn filter_and_sort_liked(
+    songs: &[SongItem],
+    query_folded: &str,
+    filter: LikedSongFilter,
+    sort: SongSort,
+    desc: bool,
+    offline_ids: &HashSet<String>,
+) -> Vec<usize> {
+    let mut indices: Vec<usize> = songs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            filter_bar::song_matches_query(s, query_folded)
+                && match filter {
+                    LikedSongFilter::All => true,
+                    LikedSongFilter::Downloaded => offline_ids.contains(&s.id),
+                    LikedSongFilter::NotDownloaded => s.source.is_none() && !offline_ids.contains(&s.id),
+                }
+        })
+        .map(|(i, _)| i)
+        .collect();
+    filter_bar::sort_song_indices(songs, &mut indices, sort, desc);
+    indices
+}
+
+fn filter_and_sort_offline(
+    songs: &[SongItem],
+    smart_ids: &HashSet<String>,
+    query_folded: &str,
+    filter: OfflineSongFilter,
+    sort: SongSort,
+    desc: bool,
+) -> Vec<usize> {
+    let mut indices: Vec<usize> = songs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            filter_bar::song_matches_query(s, query_folded)
+                && match filter {
+                    OfflineSongFilter::All => true,
+                    OfflineSongFilter::Manual => !smart_ids.contains(&s.id),
+                    OfflineSongFilter::Smart => smart_ids.contains(&s.id),
+                }
+        })
+        .map(|(i, _)| i)
+        .collect();
+    filter_bar::sort_song_indices(songs, &mut indices, sort, desc);
+    indices
 }
 
 fn filter_and_sort_playlists(
@@ -2018,32 +2475,44 @@ fn filter_and_sort_playlists(
     query_folded: &str,
     filter: PlaylistFilter,
     sort: PlaylistSort,
+    desc: bool,
 ) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
     let mut pl_idx: Vec<usize> = match filter {
         PlaylistFilter::All | PlaylistFilter::Yours => playlists.iter().enumerate().filter(|(_, p)| playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
         PlaylistFilter::Pinned => playlists.iter().enumerate().filter(|(_, p)| p.is_pinned && playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
-        PlaylistFilter::Saved | PlaylistFilter::Devices => Vec::new(),
+        PlaylistFilter::Saved | PlaylistFilter::Albums | PlaylistFilter::Devices => Vec::new(),
     };
     let mut dev_idx: Vec<usize> = match filter {
         PlaylistFilter::All | PlaylistFilter::Devices => device_playlists.iter().enumerate().filter(|(_, p)| p.in_my_playlists && playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
-        PlaylistFilter::Yours | PlaylistFilter::Pinned | PlaylistFilter::Saved => Vec::new(),
+        PlaylistFilter::Yours | PlaylistFilter::Pinned | PlaylistFilter::Saved | PlaylistFilter::Albums => Vec::new(),
     };
     let mut saved_idx: Vec<usize> = match filter {
         PlaylistFilter::All | PlaylistFilter::Saved => saved_collections.iter().enumerate().filter(|(_, c)| saved_matches_query(c, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::Albums => saved_collections
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.kind == SavedCollectionKind::Album && saved_matches_query(c, query_folded))
+            .map(|(i, _)| i)
+            .collect(),
         PlaylistFilter::Pinned => saved_collections.iter().enumerate().filter(|(_, c)| c.is_pinned && saved_matches_query(c, query_folded)).map(|(i, _)| i).collect(),
         PlaylistFilter::Yours | PlaylistFilter::Devices => Vec::new(),
     };
 
-    let sort_summaries = |indices: &mut Vec<usize>, list: &[PlaylistSummary]| match sort {
-        PlaylistSort::Recent => indices.sort_by(|&a, &b| list[b].created_at.cmp(&list[a].created_at)),
-        PlaylistSort::Name => indices.sort_by(|&a, &b| fold_phrase(&list[a].name).cmp(&fold_phrase(&list[b].name))),
-        PlaylistSort::MostSongs => indices.sort_by(|&a, &b| {
-            list[b]
-                .song_ids
-                .len()
-                .cmp(&list[a].song_ids.len())
-                .then_with(|| fold_phrase(&list[a].name).cmp(&fold_phrase(&list[b].name)))
-        }),
+    let sort_summaries = |indices: &mut Vec<usize>, list: &[PlaylistSummary]| {
+        match sort {
+            PlaylistSort::Recent => indices.sort_by(|&a, &b| list[b].created_at.cmp(&list[a].created_at)),
+            PlaylistSort::Name => indices.sort_by(|&a, &b| fold_phrase(&list[a].name).cmp(&fold_phrase(&list[b].name))),
+            PlaylistSort::MostSongs => indices.sort_by(|&a, &b| {
+                list[b]
+                    .song_ids
+                    .len()
+                    .cmp(&list[a].song_ids.len())
+                    .then_with(|| fold_phrase(&list[a].name).cmp(&fold_phrase(&list[b].name)))
+            }),
+        }
+        if desc {
+            indices.reverse();
+        }
     };
     sort_summaries(&mut pl_idx, playlists);
     sort_summaries(&mut dev_idx, device_playlists);
@@ -2053,6 +2522,9 @@ fn filter_and_sort_playlists(
         PlaylistSort::Name | PlaylistSort::MostSongs => {
             saved_idx.sort_by(|&a, &b| fold_phrase(&saved_collections[a].title).cmp(&fold_phrase(&saved_collections[b].title)))
         }
+    }
+    if desc {
+        saved_idx.reverse();
     }
 
     (pl_idx, dev_idx, saved_idx)
@@ -2117,32 +2589,64 @@ mod tests {
         ];
 
         // diacritic-insensitive search across all sources
-        let (pl, dev, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, &fold_phrase("dem"), PlaylistFilter::All, PlaylistSort::Recent);
+        let (pl, dev, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, &fold_phrase("dem"), PlaylistFilter::All, PlaylistSort::Recent, false);
         assert_eq!(pl, vec![0]);
         assert!(dev.is_empty());
         assert_eq!(sv, vec![1]);
 
         // source filters
-        let (pl, dev, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::Pinned, PlaylistSort::Recent);
+        let (pl, dev, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::Pinned, PlaylistSort::Recent, false);
         assert_eq!(pl, vec![0]);
         assert!(dev.is_empty());
         assert_eq!(sv, vec![0]);
 
-        let (pl, dev, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::Devices, PlaylistSort::Recent);
-        assert!(pl.is_empty());
+        let (pl, dev, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::Devices, PlaylistSort::Recent, false);
+        assert_eq!(pl, Vec::<usize>::new());
         assert_eq!(dev, vec![0]); // d2 excluded because in_my_playlists = false
         assert!(sv.is_empty());
 
-        // sorts preserve original indices
-        let (pl, _, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::All, PlaylistSort::Recent);
+        let mut saved_with_album = saved.clone();
+        saved_with_album.push(SavedCollection { kind: SavedCollectionKind::Album, ..make_saved("alb1", "Midnights", 300, false, None) });
+        let (pl, dev, sv) = filter_and_sort_playlists(&playlists, &devices, &saved_with_album, "", PlaylistFilter::Albums, PlaylistSort::Recent, false);
+        assert!(pl.is_empty() && dev.is_empty());
+        assert_eq!(sv, vec![2]);
+
+        // sorts preserve original indices and reverse cleanly when desc = true
+        let (pl, _, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::All, PlaylistSort::Recent, false);
+        assert_eq!(pl, vec![1, 2, 0]);
+        assert_eq!(sv, vec![1, 0]);
+        let (pl_rev, _, sv_rev) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::All, PlaylistSort::Recent, true);
+        assert_eq!(pl_rev, vec![0, 2, 1]);
+        assert_eq!(sv_rev, vec![0, 1]);
+
+        let (pl, _, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::All, PlaylistSort::Name, false);
         assert_eq!(pl, vec![1, 2, 0]);
         assert_eq!(sv, vec![1, 0]);
 
-        let (pl, _, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::All, PlaylistSort::Name);
+        let (pl, _, _) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::All, PlaylistSort::MostSongs, false);
         assert_eq!(pl, vec![1, 2, 0]);
-        assert_eq!(sv, vec![1, 0]);
+    }
 
-        let (pl, _, _) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::All, PlaylistSort::MostSongs);
-        assert_eq!(pl, vec![1, 2, 0]);
+    #[test]
+    fn liked_and_offline_filters_separate_manual_smart_and_not_downloaded() {
+        let mk = |id: &str, title: &str| SongItem {
+            id: id.into(),
+            title: title.into(),
+            artists: Vec::new(),
+            album: None,
+            duration: Some(180),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        let songs = vec![mk("a", "One"), mk("b", "Two"), mk("c", "Three")];
+        let offline: HashSet<String> = ["a".into(), "c".into()].into();
+        let smart: HashSet<String> = ["c".into()].into();
+
+        assert_eq!(filter_and_sort_liked(&songs, "", LikedSongFilter::Downloaded, SongSort::Custom, false, &offline), vec![0, 2]);
+        assert_eq!(filter_and_sort_liked(&songs, "", LikedSongFilter::NotDownloaded, SongSort::Custom, false, &offline), vec![1]);
+        assert_eq!(filter_and_sort_offline(&songs, &smart, "", OfflineSongFilter::Manual, SongSort::Custom, false), vec![0, 1]);
+        assert_eq!(filter_and_sort_offline(&songs, &smart, "", OfflineSongFilter::Smart, SongSort::Custom, false), vec![2]);
     }
 }

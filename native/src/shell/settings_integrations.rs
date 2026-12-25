@@ -6,8 +6,8 @@ use super::settings_prefs::{pref_bool, pref_f32, pref_str, set_pref};
 use super::Shell;
 use crate::backend::Backend;
 use crate::gfx::{Color, Rect};
-use crate::theme::{bold, font, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, El, Painter, Ui};
+use crate::theme::{accent, accent_ink, bold, font, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, droplet, icon, id, id_at, image, paint, row, text, DropletStyle, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use natki_core::integrations::discord::DiscordStatus;
 use natki_core::integrations::spotify::SpotifyTrack;
@@ -350,7 +350,14 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
             *dirty = true;
         }
     }
-    let kinds = ["Listening", "Playing"].iter().enumerate().fold(row().gap(7.0), |r, (i, label)| r.child(chip(ui, id_at("dc-kind", i), label, (i == 0) == listening)));
+    let active_kind_id = Some(id_at("dc-kind", if listening { 0 } else { 1 }));
+    let kind_drop = droplet(ui, id("dc-kind-drop"), active_kind_id, None, DropletStyle::accent(999.0));
+    let kinds = ["Listening", "Playing"]
+        .iter()
+        .enumerate()
+        .fold(row().gap(7.0).child(kind_drop.layer), |r, (i, label)| {
+            r.child(chip(ui, id_at("dc-kind", i), label, (i == 0) == listening, kind_drop.active_drawn))
+        });
 
     let fields = [
         ("dc-details", "Top line", "details", 0usize),
@@ -404,15 +411,23 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         .child(card_group().pad(14.0, 14.0, 14.0, 14.0).child(id_field))
 }
 
-fn chip<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str, active: bool) -> El<'a> {
+fn chip<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str, active: bool, drop_drawn: bool) -> El<'a> {
     let h = hover(ui, me);
+    let act_t = ui.active_t(me, active);
+    let bg = if active && !drop_drawn {
+        accent()
+    } else if active {
+        Color::TRANSPARENT
+    } else {
+        surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
+    };
     row()
         .id(me)
         .px(14.0)
         .py(8.0)
         .radius(999.0)
-        .bg(if active { Color::WHITE } else { Color::WHITE.with_alpha(0.09 + 0.07 * h) })
-        .child(text(label, bold(13.0, if active { Color::BLACK } else { text_color() })))
+        .bg(bg)
+        .child(text(label, bold(13.0, text_color().lerp(accent_ink(), act_t))))
 }
 
 // what friends see in discord, the playing song or a stand-in, built from the same activity discord is sent

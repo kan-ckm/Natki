@@ -5,7 +5,7 @@ use super::sheet::{panel, place, scrim};
 use super::{LyricsState, Shell};
 use crate::backend::{LyricsPick, LyricsSource};
 use crate::gfx::{Color, Scene, TextSystem};
-use crate::theme::{bold, font, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{accent, accent_ink, bold, font, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::lyrics::models::LyricsProvider;
@@ -174,6 +174,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let step_btn = |ui: &mut Ui, btn_id: Id, label: &'static str, active: bool| -> El<'static> {
         let lit = hover(ui, btn_id);
+        let act_t = ui.active_t(btn_id, active);
         let press = bounce(ui, btn_id, 1.03, 0.94);
         row()
             .id(btn_id)
@@ -181,13 +182,14 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             .h(32.0)
             .radius(999.0)
             .center()
-            .bg(if active { Color::WHITE.with_alpha(0.92) } else { Color::WHITE.with_alpha(0.08 + 0.08 * lit) })
+            .bg(surface_hover().with_alpha(0.55 + 0.45 * lit).lerp(accent(), act_t))
             .scale(press)
-            .child(text(label, bold(11.5, if active { Color::BLACK } else { text_color() })))
+            .child(text(label, bold(11.5, text_color().lerp(accent_ink(), act_t))))
     };
 
     let reset_id = id("lm-off-reset");
     let reset_lit = hover(ui, reset_id);
+    let reset_t = ui.active_t(reset_id, song_offset != 0);
     let reset_press = bounce(ui, reset_id, 1.03, 0.94);
     let value_label = if shell.settings.lyrics_offset_ms != 0 && song_offset != 0 {
         format!("{} ({})", format_offset(song_offset), format_offset(total_offset))
@@ -213,13 +215,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                         .px(9.0)
                         .py(3.0)
                         .radius(999.0)
-                        .bg(if song_offset != 0 {
-                            Color::WHITE.with_alpha(0.92)
-                        } else {
-                            Color::WHITE.with_alpha(0.08 + 0.06 * reset_lit)
-                        })
+                        .bg(surface_hover().with_alpha(0.55 + 0.45 * reset_lit).lerp(accent(), reset_t))
                         .scale(reset_press)
-                        .child(text(value_label, bold(11.5, if song_offset != 0 { Color::BLACK } else { text_secondary() }))),
+                        .child(text(value_label, bold(11.5, text_secondary().lerp(accent_ink(), reset_t)))),
                 ),
         )
         .child(

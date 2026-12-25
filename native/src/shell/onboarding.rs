@@ -1,6 +1,6 @@
 // the first run onboarding, a splash, the phone sync modal, the importer, the profile creator and the welcome swipe
 
-use super::profiles::{id_card, load_avatar_file, IdCardProps};
+use super::profiles::{id_card, load_avatar_textures, IdCardProps};
 use super::settings_prefs::{
     animations_enabled, ensure_profile_card_meta, profile_avatar_path, profile_card_number, profile_joined_label, profile_name, set_pref,
 };
@@ -81,7 +81,10 @@ pub(crate) struct OnboardingUi {
     username_seeded: bool,
     avatar_path: Option<String>,
     avatar_tex: Option<ImageId>,
+    avatar_blur_tex: Option<ImageId>,
+    avatar_tint: Option<Color>,
     stale_avatar_tex: Option<ImageId>,
+    stale_avatar_blur_tex: Option<ImageId>,
     avatar_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     // phone sync tracking
     sync_started_at: Option<f32>,
@@ -118,7 +121,10 @@ impl Default for OnboardingUi {
             username_seeded: false,
             avatar_path: None,
             avatar_tex: None,
+            avatar_blur_tex: None,
+            avatar_tint: None,
             stale_avatar_tex: None,
+            stale_avatar_blur_tex: None,
             avatar_rx: None,
             sync_started_at: None,
             sync_finished: false,
@@ -191,12 +197,22 @@ impl OnboardingUi {
             if let Some(av) = self.avatar_tex.take() {
                 renderer.remove_image(av);
             }
+            if let Some(av) = self.avatar_blur_tex.take() {
+                renderer.remove_image(av);
+            }
             if let Some(av) = self.stale_avatar_tex.take() {
                 renderer.remove_image(av);
             }
+            if let Some(av) = self.stale_avatar_blur_tex.take() {
+                renderer.remove_image(av);
+            }
+            self.avatar_tint = None;
             return;
         }
         if let Some(stale) = self.stale_avatar_tex.take() {
+            renderer.remove_image(stale);
+        }
+        if let Some(stale) = self.stale_avatar_blur_tex.take() {
             renderer.remove_image(stale);
         }
         if self.swipe_art.is_none() {
@@ -211,14 +227,25 @@ impl OnboardingUi {
                     if let Some(old) = self.avatar_tex.take() {
                         renderer.remove_image(old);
                     }
-                    self.avatar_tex = load_avatar_file(gpu, renderer, &path);
+                    if let Some(old) = self.avatar_blur_tex.take() {
+                        renderer.remove_image(old);
+                    }
+                    if let Some(tex) = load_avatar_textures(gpu, renderer, &path) {
+                        self.avatar_tex = Some(tex.sharp);
+                        self.avatar_blur_tex = Some(tex.blurred);
+                        self.avatar_tint = Some(tex.tint);
+                    }
                     self.avatar_path = Some(s);
                 }
             }
         }
         if self.avatar_tex.is_none() {
             if let Some(path) = self.avatar_path.as_deref() {
-                self.avatar_tex = load_avatar_file(gpu, renderer, Path::new(path));
+                if let Some(tex) = load_avatar_textures(gpu, renderer, Path::new(path)) {
+                    self.avatar_tex = Some(tex.sharp);
+                    self.avatar_blur_tex = Some(tex.blurred);
+                    self.avatar_tint = Some(tex.tint);
+                }
             }
         }
     }
@@ -235,6 +262,10 @@ impl OnboardingUi {
             if let Some(old) = self.avatar_tex.take() {
                 self.stale_avatar_tex = Some(old);
             }
+            if let Some(old) = self.avatar_blur_tex.take() {
+                self.stale_avatar_blur_tex = Some(old);
+            }
+            self.avatar_tint = None;
         }
     }
 
@@ -1282,21 +1313,23 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
 
     let card_number = profile_card_number(&shell.settings);
     let joined_label = profile_joined_label(&shell.settings);
-    let marquee = shell.profiles.marquee_for(&display_name, true);
     let (profile_card, _) = id_card(
         ui,
         IdCardProps {
+            card_id: id("ob-spatial-card"),
             name: display_name.clone(),
             card_number,
             joined_label,
             avatar: shell.onboarding.avatar_tex,
+            avatar_blur: shell.onboarding.avatar_blur_tex,
+            avatar_tint: shell.onboarding.avatar_tint,
             avatar_click_id: None,
-            marquee,
+            stats: None,
+            locked: false,
             silver: true,
             show_edit_hint: false,
             edit_name: None,
             width: 432.0,
-            time,
             anim,
         },
     );

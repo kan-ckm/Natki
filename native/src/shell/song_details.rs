@@ -7,7 +7,7 @@ use crate::audio::AudioStats;
 use crate::backend::{format_bytes, CollectionId, StreamMeta};
 use crate::gfx::{Align, Color};
 use crate::pages::{Covers, Opened};
-use crate::theme::{bold, font, surface, surface_hover, text_color, text_secondary};
+use crate::theme::{accent, accent_ink, bold, border_subtle, font, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::song_about::{AboutSource, SongAbout, StoreKind};
@@ -492,6 +492,7 @@ fn build_about_source<'a>(ui: &mut Ui, about: &SongAbout, selected: AboutSource)
             AboutSource::Musixmatch => ("M", Color::hex(0xff6050), Color::WHITE),
             AboutSource::YouTube => ("YT", Color::hex(0xff0033), Color::WHITE),
         };
+        let act_t = ui.active_t(me, picked);
         list = list.child(
             row()
                 .id(me)
@@ -515,8 +516,9 @@ fn build_about_source<'a>(ui: &mut Ui, about: &SongAbout, selected: AboutSource)
                         .radius(9.0)
                         .center()
                         .no_shrink()
-                        .bg(if picked { Color::WHITE } else { Color::TRANSPARENT })
-                        .child_if(picked, || icon("check", 11.0, Color::BLACK)),
+                        .bg(accent().with_alpha(act_t))
+                        .stroke(1.0, border_subtle().lerp(accent(), act_t))
+                        .child_if(act_t > 0.01, || icon("check", 11.0, accent_ink().with_alpha(act_t))),
                 ),
         );
     }

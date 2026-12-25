@@ -29,7 +29,7 @@ pub use runtime::{RuntimeShader, ShaderEffect};
 pub use scene::{Backdrop, BackdropBlur, Edge, Fill, Glow, GlowMode, GlyphAt, GlyphLook, Layer, Mask, Scene};
 #[allow(unused_imports)]
 pub use text::{Align, TextStyle, TextSystem, Weight};
-pub(crate) use text::{Laid, INTER_BOLD};
+pub(crate) use text::Laid;
 
 #[cfg(test)]
 pub(crate) fn agsl_check(source: &str) -> Result<(), String> {

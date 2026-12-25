@@ -7,6 +7,7 @@ mod devices;
 mod download_bar;
 mod guide;
 mod integrations;
+mod launch_splash;
 mod lyrics;
 mod lyrics_anim;
 mod lyrics_menu;
@@ -200,6 +201,8 @@ pub struct Shell {
     pub mini_open: bool,
     pub mini_pinned: bool,
     pub mini_lyrics_open: bool,
+    pub mini_queue_open: bool,
+    pub(crate) mini_last_tab: mini_player::MiniTab,
     pub wayland: bool,
     pub main_transparent: bool,
     mini_last_size: (f32, f32),
@@ -272,6 +275,7 @@ pub struct Shell {
     pub(crate) settings_ui: settings::SettingsUi,
     pub(crate) guide: guide::GuideUi,
     pub(crate) onboarding: onboarding::OnboardingUi,
+    pub(crate) launch_splash: launch_splash::LaunchSplash,
     settings_loaded: bool,
     library_empty: Option<bool>,
     quick_guide_forced: bool,
@@ -439,6 +443,8 @@ impl Shell {
             mini_open: false,
             mini_pinned: true,
             mini_lyrics_open: false,
+            mini_queue_open: false,
+            mini_last_tab: mini_player::MiniTab::Lyrics,
             wayland: false,
             main_transparent: false,
             mini_last_size: settings_prefs::MINI_DEFAULT_BAR,
@@ -488,6 +494,7 @@ impl Shell {
             settings_ui: settings::SettingsUi::default(),
             guide: guide::GuideUi::default(),
             onboarding: onboarding::OnboardingUi::default(),
+            launch_splash: launch_splash::LaunchSplash::new(),
             settings_loaded: false,
             library_empty: None,
             quick_guide_forced: false,
@@ -616,6 +623,10 @@ impl Shell {
             }
             self.mini_pinned = settings_prefs::mini_player_pinned(&self.settings);
             self.mini_lyrics_open = settings_prefs::mini_player_lyrics(&self.settings);
+            if self.mini_lyrics_open {
+                self.mini_queue_open = false;
+                self.mini_last_tab = mini_player::MiniTab::Lyrics;
+            }
         }
     }
 
@@ -730,6 +741,7 @@ impl Shell {
         let cur = mini_player::clamp_size(cur_w, cur_h);
         let (next_w, next_h) = if mini_player::is_square(cur.0, cur.1) {
             self.mini_last_square_size = cur;
+            self.mini_queue_open = false;
             self.mini_last_bar_size
         } else {
             self.mini_last_bar_size = cur;
@@ -747,6 +759,10 @@ impl Shell {
 
     pub fn toggle_mini_lyrics(&mut self, cur_w: f32, cur_h: f32) {
         self.mini_lyrics_open = !self.mini_lyrics_open;
+        if self.mini_lyrics_open {
+            self.mini_queue_open = false;
+            self.mini_last_tab = mini_player::MiniTab::Lyrics;
+        }
         settings_prefs::set_mini_player_lyrics(&mut self.settings, self.mini_lyrics_open);
         if self.mini_lyrics_open && !mini_player::is_square(cur_w, cur_h) {
             self.mini_last_bar_size = mini_player::clamp_size(cur_w, cur_h);
@@ -759,6 +775,26 @@ impl Shell {
             });
         }
         self.backend.update_settings(self.settings.clone());
+    }
+
+    pub fn toggle_mini_queue(&mut self, cur_w: f32, cur_h: f32) {
+        self.mini_queue_open = !self.mini_queue_open;
+        if self.mini_queue_open {
+            self.mini_lyrics_open = false;
+            settings_prefs::set_mini_player_lyrics(&mut self.settings, false);
+            self.mini_last_tab = mini_player::MiniTab::Queue;
+            if !mini_player::is_square(cur_w, cur_h) {
+                self.mini_last_bar_size = mini_player::clamp_size(cur_w, cur_h);
+                let target = mini_player::clamp_size(self.mini_last_square_size.0.max(300.0), self.mini_last_square_size.1.max(320.0));
+                self.mini_last_size = target;
+                settings_prefs::set_mini_player_size(&mut self.settings, target.0, target.1);
+                self.window_request = Some(WindowRequest::ResizeMiniPlayer {
+                    width: target.0.round() as u32,
+                    height: target.1.round() as u32,
+                });
+            }
+            self.backend.update_settings(self.settings.clone());
+        }
     }
 
     pub fn remember_mini_size(&mut self, w: f32, h: f32) {
@@ -824,27 +860,7 @@ impl Shell {
             renderer.remove_image(id);
         }
         self.onboarding.sync_resources(gpu, renderer);
-        let marquee_wanted = if self.onboarding.open && self.onboarding.step == onboarding::Step::Welcome {
-            let n = if self.onboarding.username.trim().is_empty() {
-                settings_prefs::profile_name(&self.settings)
-            } else {
-                self.onboarding.username.trim().to_string()
-            };
-            Some((n, true))
-        } else if self.settings_ui.open && self.settings_ui.category == settings_prefs::Category::Profiles {
-            let n = {
-                let s = settings_prefs::profile_name(&self.settings);
-                if !s.is_empty() {
-                    s
-                } else {
-                    self.profiles.active().map(|p| p.name.clone()).unwrap_or_default()
-                }
-            };
-            Some((n, false))
-        } else {
-            None
-        };
-        self.profiles.sync_resources(gpu, renderer, &self.settings, marquee_wanted);
+        self.profiles.sync_resources(gpu, renderer, &self.settings);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.poll_mpris();
         #[cfg(any(target_os = "linux", windows))]
@@ -1767,6 +1783,7 @@ impl Shell {
     }
 
     pub fn frame_mini(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32, transparent: bool) {
+        ui.animations = self.animations_enabled();
         self.tick_theme(ui, time);
         self.tick_playback(time);
         self.tick_clock(time);
@@ -1793,6 +1810,7 @@ impl Shell {
     }
 
     pub fn frame(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32) {
+        ui.animations = self.animations_enabled();
         self.tick_theme(ui, time);
         let m = Metrics::new(scene.width(), scene.height(), self.mac, self.phone, self.insets);
         self.tick_playback(time);
@@ -1930,6 +1948,13 @@ impl Shell {
         let toast_bounds = if m.phone { main } else { Rect::new(0.0, 0.0, m.width, m.height) };
         toast::draw(self, ui, scene, text, toast_bounds, toast_at, time);
         profiles::draw_gate(self, ui, scene, text, m.width, m.height);
+        let fallback_logo = if m.phone {
+            Rect::new(18.0, 18.0, 22.0, 22.0)
+        } else {
+            let top_pad = if self.mac { 36.0 } else { 12.0 };
+            Rect::new(rail_rect.x + (rail_rect.w - 22.0) * 0.5, rail_rect.y + top_pad + 5.0, 22.0, 22.0)
+        };
+        launch_splash::draw(self, ui, scene, text, m.width, m.height, time, fallback_logo);
         window_controls::draw(self, ui, scene, text, m.width);
         self.push_player_mirror(false);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
