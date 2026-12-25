@@ -372,6 +372,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         });
         // every line fills the column, so a long line wraps at its edge and a side alignment has room to work
         let content = col().w_full().child(main_body).child_opt(sub_reading).child_opt(backing_el);
+        let edge = effective_edge_alpha(edge, wave_amp, hold_sharp);
         let mut row = div().id(me).w_full().scale(scale).pivot(pivot_x, 0.5).offset(0.0, y_shift).opacity(alpha * edge).child(content);
         if blur > 0.05 {
             row = row.layer(Layer::new(Rect::default()).blur(blur));
@@ -394,6 +395,15 @@ fn edge_alpha(ui: &Ui, look: &LyricsLook, me: Id, near: bool) -> f32 {
     let y = (row.y + row.h * 0.5 - view.y) / view.h.max(1.0);
     let ease = |t: f32| t * t * (3.0 - 2.0 * t);
     (ease((y / EDGE_TOP).clamp(0.0, 1.0)) * ease(((1.0 - y) / EDGE_BOTTOM).clamp(0.0, 1.0))).max(EDGE_FLOOR)
+}
+
+// never fade out the actively sung line at the start/end of a song while auto-following; ease smoothly on wave_amp
+fn effective_edge_alpha(raw_edge: f32, wave_amp: f32, hold_sharp: bool) -> f32 {
+    if hold_sharp {
+        raw_edge
+    } else {
+        raw_edge + (1.0 - raw_edge) * wave_amp.clamp(0.0, 1.0)
+    }
 }
 
 // each line split once per set of lyrics rather than every frame, and whether the song reads right to left
@@ -920,5 +930,13 @@ mod tests {
         assert!(far <= 3.5);
         assert_eq!(far, MAX_FAR_BLUR);
         assert_eq!(inactive_blurs(10.0, false), (0.0, 0.0));
+    }
+
+    #[test]
+    fn active_line_ignores_edge_fade_while_auto_following() {
+        assert_eq!(effective_edge_alpha(0.25, 1.0, false), 1.0);
+        assert_eq!(effective_edge_alpha(0.25, 0.0, false), 0.25);
+        assert!((effective_edge_alpha(0.2, 0.5, false) - 0.6).abs() < 0.001);
+        assert_eq!(effective_edge_alpha(0.25, 1.0, true), 0.25);
     }
 }

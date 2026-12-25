@@ -600,11 +600,14 @@ fn draw_square(
 
         let drawer_body = match shell.mini_last_tab {
             MiniTab::Lyrics => {
+                let size = (w * 0.052).clamp(15.0, 19.5);
+                let pad_right = (size * 1.15).max(20.0);
+                let pad_bottom = (h * 0.32).clamp(48.0, 110.0);
                 let look = lyrics::LyricsLook {
                     view: id("mini-lyrics-scroll"),
-                    size: (w * 0.052).clamp(15.0, 19.5),
+                    size,
                     gap: 9.0,
-                    pad: (12.0, 14.0, 16.0, 14.0),
+                    pad: (16.0, pad_right, pad_bottom, 14.0),
                     follow_at: 0.36,
                     blur_step: 0.9,
                     blur_enabled: element_blur_enabled(&shell.settings),
