@@ -633,7 +633,6 @@ impl Backend {
 
                     // send initial settings and link state right away
                     let initial_settings = library.get_settings().await;
-                    innertube.set_prefer_ipv4(prefer_ipv4_from_settings(&initial_settings)).await;
                     let downloads_dir = downloads_dir_from_settings(&initial_settings);
                     let offline = OfflineStore::open(&library.data_dir(), downloads_dir);
                     let download_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
@@ -1276,10 +1275,6 @@ impl Backend {
                                 Request::UpdateSettings(settings) => {
                                     let prev = library.get_settings().await;
                                     let saved = library.update_settings(settings).await;
-                                    let next_ipv4 = prefer_ipv4_from_settings(&saved);
-                                    if next_ipv4 != prefer_ipv4_from_settings(&prev) {
-                                        innertube.set_prefer_ipv4(next_ipv4).await;
-                                    }
                                     // a phone this computer steers takes the change too, without holding up the save
                                     let hub = link.clone();
                                     tokio::spawn(async move { hub.follow_settings().await });
@@ -3722,6 +3717,7 @@ async fn match_sync_tracks(
             match spotify::match_track_uncached(&svc.innertube, &track).await {
                 Ok(Some(m)) => {
                     error_streak = 0;
+                    let low_conf = !m.pinned && m.confidence < spotify::LOW_CONFIDENCE_THRESHOLD;
                     store.put_match_deferred(track.source_id.clone(), m.clone());
                     dirty_matches += 1;
                     if dirty_matches >= SYNC_FLUSH_EVERY {
@@ -3730,6 +3726,19 @@ async fn match_sync_tracks(
                     }
                     matched_count += 1;
                     matched.push(m.song);
+                    if low_conf {
+                        unmatched_count += 1;
+                        unmatched.push(UnmatchedTrack {
+                            source_id: track.source_id.clone(),
+                            title: track.title.clone(),
+                            artist: track.artist.clone(),
+                            album: track.album.clone(),
+                            duration_ms: track.duration_ms,
+                            reason: "Low confidence match — verify version".into(),
+                            target_playlist_id: target_playlist_id.clone(),
+                            cover_url: track.cover_url.clone(),
+                        });
+                    }
                     done += 1;
                     if done < total {
                         tokio::time::sleep(sync_pacing_delay(done)).await;
@@ -5690,14 +5699,6 @@ fn start_module_stream(innertube: &Arc<InnerTube>, song_id: &str, found: modules
     Playable { buffer, duration: None, loudness_db: None, meta }
 }
 
-fn prefer_ipv4_from_settings(settings: &AppSettings) -> bool {
-    settings
-        .prefs
-        .pointer("/playback/preferIpv4")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
 fn extract_wait_secs(reason: &str) -> Option<u64> {
     let idx = reason.find("Wait ")?;
     let rest = &reason[idx + 5..];
@@ -5777,20 +5778,7 @@ fn strip_decorative_brackets(title: &str) -> String {
 }
 
 fn pick_fallback_candidates(original: &SongItem, items: &[YTItem]) -> Vec<String> {
-    use natki_core::youtube::search::fold_phrase;
-
-    const VARIANT_WORDS: &[&str] = &[
-        "remix",
-        "sped up",
-        "slowed",
-        "reverb",
-        "nightcore",
-        "karaoke",
-        "instrumental",
-        "8d",
-        "cover",
-        "live",
-    ];
+    use natki_core::youtube::search::{fold_phrase, has_whole_word, SYNC_VERSION_WORDS};
 
     let orig_title = fold_phrase(&strip_decorative_brackets(&original.title));
     if orig_title.is_empty() {
@@ -5816,7 +5804,7 @@ fn pick_fallback_candidates(original: &SongItem, items: &[YTItem]) -> Vec<String
             continue;
         }
         // reject altered versions unless the original title already asked for them
-        if VARIANT_WORDS.iter().any(|w| cand_title_raw.contains(w) && !orig_title_full.contains(w)) {
+        if SYNC_VERSION_WORDS.iter().any(|w| has_whole_word(&cand_title_raw, w) && !has_whole_word(&orig_title_full, w)) {
             continue;
         }
 

@@ -1137,7 +1137,6 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     let keep_shuffle = pref_bool(&shell.settings, &["playback", "persistentShuffle"], false);
     let skip_silence = pref_bool(&shell.settings, &["playback", "skipSilence"], false);
     let no_auto_skip = pref_bool(&shell.settings, &["playback", "disableAutoSkip"], false);
-    let prefer_ipv4 = pref_bool(&shell.settings, &["playback", "preferIpv4"], false);
     let timeout = pref_f32(&shell.settings, &["playback", "skipTimeoutSecs"], 12.0);
 
     let (r_norm, f_norm) = toggle_row(ui, id("pb-norm"), Some("volume"), "Even out songs", shell.settings.normalize_volume);
@@ -1146,7 +1145,6 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     let (r_shuf, f_shuf) = toggle_row(ui, id("pb-shuf"), Some("shuffle"), "Keep shuffle on", keep_shuffle);
     let (r_sil, f_sil) = toggle_row(ui, id("pb-sil"), Some("next"), "Skip silence", skip_silence);
     let (r_fail, f_fail) = toggle_row(ui, id("pb-fail"), Some("pause"), "Don't skip on failure", no_auto_skip);
-    let (r_ipv4, f_ipv4) = toggle_row(ui, id("pb-ipv4"), Some("swap"), "Prefer IPv4 for YouTube", prefer_ipv4);
     let (r_to, to_changed) = slider_row(ui, id("pb-timeout"), "Skip timeout", format!("{}s", timeout as i32), timeout, 5.0, 30.0, 1.0);
     let autoplay = autoplay_enabled(&shell.settings);
     let (r_auto, f_auto) = toggle_row(ui, id("pb-autoplay"), Some("radio"), "Autoplay", autoplay);
@@ -1180,10 +1178,6 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         set_pref(&mut shell.settings, &["playback", "disableAutoSkip"], json!(!no_auto_skip));
         *dirty = true;
     }
-    if f_ipv4 {
-        set_pref(&mut shell.settings, &["playback", "preferIpv4"], json!(!prefer_ipv4));
-        *dirty = true;
-    }
     if let Some(v) = to_changed {
         set_pref(&mut shell.settings, &["playback", "skipTimeoutSecs"], json!(v));
         *dirty = true;
@@ -1196,14 +1190,7 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         .child(section_title("Transition"))
         .child(transition)
         .child(section_title("Skipping & Recovery"))
-        .child(card_group().child(r_sil).child(row_divider()).child(r_fail).child(row_divider()).child(r_ipv4).child(row_divider()).child(r_to))
-        .child(
-            text(
-                "Helps bypass ISP IPv6 bot checks. Natki also retries over IPv4 automatically if IPv6 is blocked.",
-                font(12.0, TEXT_SECONDARY),
-            )
-            .margin(8.0, 8.0, 0.0, 8.0),
-        )
+        .child(card_group().child(r_sil).child(row_divider()).child(r_fail).child(row_divider()).child(r_to))
 }
 
 // gapless or crossfade, each a card with the phone's picture of how the songs meet, and the fade's length under it

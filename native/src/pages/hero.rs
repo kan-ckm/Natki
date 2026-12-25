@@ -297,16 +297,27 @@ impl Hero {
             }
         }
 
-        // pager dot clicks
+        // pager dot & arrow clicks
+        if ui.clicked(id("hero-prev")) {
+            self.step(-1, now);
+        }
+        if ui.clicked(id("hero-next")) {
+            self.step(1, now);
+        }
         for i in 0..self.cards.len() {
             if ui.clicked(id_at("hero-dot", i)) {
                 self.go_to(i, now);
             }
         }
 
-        // cta pill or gacha reel click
+        // cta pill, gacha reel, headline, or right artwork click
         let current_card = self.cards.get(self.index).cloned();
-        if ui.clicked(id("hero-cta")) || (current_card.as_ref().is_some_and(|c| c.kind == CardKind::Gacha) && ui.clicked(id("hero-gacha-reel"))) {
+        let body_clicked = current_card.as_ref().is_some_and(|c| c.kind != CardKind::Gacha)
+            && (ui.clicked(id("hero-title-hit")) || ui.clicked(id("hero-art-hit")));
+        if ui.clicked(id("hero-cta"))
+            || body_clicked
+            || (current_card.as_ref().is_some_and(|c| c.kind == CardKind::Gacha) && ui.clicked(id("hero-gacha-reel")))
+        {
             if let Some(card) = current_card {
                 match card.kind {
                     CardKind::Gacha => {
@@ -674,7 +685,9 @@ impl Hero {
                     .h_full(),
                 )
         } else if usable >= 520.0 {
-            div().w((art_w * 0.62).max(120.0)).h(1.0).no_shrink()
+            let can_open_art = card.open.is_some() || card.song.is_some();
+            let art_hit = div().w((art_w * 0.62).max(120.0)).h_full().no_shrink();
+            if can_open_art { art_hit.id(id("hero-art-hit")) } else { art_hit }
         } else {
             div().w(0.0).h(0.0).no_shrink()
         };
@@ -759,10 +772,17 @@ impl Hero {
 
         let title_str = if is_greeting { crate::i18n::tr(title.into()).into_owned() } else { title };
         let title_el = text(title_str, bold(title_size, TEXT).line_height(1.12).lines(2));
-        let top_block = if is_greeting {
+        let top_raw = if is_greeting {
             col().min_w(0.0).gap(6.0).child(title_el).child(eyebrow)
         } else {
             col().min_w(0.0).gap(6.0).child(eyebrow).child(title_el)
+        };
+        let top_clickable = !is_gacha && (card.open.is_some() || card.song.is_some());
+        let top_block = if top_clickable {
+            let th = hover(ui, id("hero-title-hit"));
+            top_raw.id(id("hero-title-hit")).opacity(0.92 + 0.08 * th)
+        } else {
+            top_raw
         };
 
         let opens_page = !is_gacha && card.song.is_none();
@@ -825,16 +845,52 @@ impl Hero {
         }
 
         if self.cards.len() > 1 {
-            let mut dots = row().gap(5.0).align_center().no_shrink().margin(0.0, 0.0, 0.0, 8.0);
+            let prev_id = id("hero-prev");
+            let prev_h = hover(ui, prev_id);
+            let prev_p = bounce(ui, prev_id, 1.0, 0.90);
+            let next_id = id("hero-next");
+            let next_h = hover(ui, next_id);
+            let next_p = bounce(ui, next_id, 1.0, 0.90);
+
+            let mut dots = row().gap(2.0).align_center().no_shrink();
             for i in 0..self.cards.len() {
                 let dot_id = id_at("hero-dot", i);
                 let active = i == self.index;
                 let w = ui.anim(id_at("hero-dot-w", i), if active { 18.0 } else { 6.0 }, 0.30, Curve::Ios);
                 let h = hover(ui, dot_id);
-                let alpha = if active { 0.94 } else { 0.32 + 0.3 * h };
-                dots = dots.child(div().id(dot_id).size(w, 6.0).radius(3.0).bg(Color::WHITE.with_alpha(alpha)));
+                let alpha = if active { 0.94 } else { 0.34 + 0.36 * h };
+                // taller hit box around the sleek visual pill so clicking dots is effortless
+                dots = dots.child(
+                    div()
+                        .id(dot_id)
+                        .h(26.0)
+                        .px(3.0)
+                        .center()
+                        .child(div().size(w, 6.0).radius(3.0).bg(Color::WHITE.with_alpha(alpha))),
+                );
             }
-            actions = actions.child(dots);
+            let nav_btn = |bid, glyph, h: f32, p: f32| {
+                row()
+                    .id(bid)
+                    .size(28.0, 28.0)
+                    .radius(14.0)
+                    .center()
+                    .no_shrink()
+                    .bg(Color::rgba(24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0, 0.62 + 0.24 * h))
+                    .stroke(1.0, Color::WHITE.with_alpha(0.10 + 0.10 * h))
+                    .scale(p)
+                    .child(icon(glyph, 12.0, TEXT_SECONDARY.lerp(TEXT, h)))
+            };
+            actions = actions.child(
+                row()
+                    .gap(4.0)
+                    .align_center()
+                    .no_shrink()
+                    .margin(0.0, 0.0, 0.0, 6.0)
+                    .child(nav_btn(prev_id, "arrowLeft", prev_h, prev_p))
+                    .child(dots)
+                    .child(nav_btn(next_id, "arrowRight", next_h, next_p)),
+            );
         }
 
         col().grow(1.0).min_w(0.0).h_full().justify_between().child(top_block).child(actions)
@@ -1372,5 +1428,31 @@ mod tests {
         let red = banner_ambient_tint([0.9, 0.2, 0.2]);
         assert!(red.r.is_finite() && red.g.is_finite() && red.b.is_finite());
         assert!(red.r > red.g * 1.4 && red.r <= 0.62, "expected rich clamped red tint, got {red:?}");
+    }
+
+    #[test]
+    fn hero_step_and_go_to_wrap_cleanly() {
+        let mut hero = Hero::new("Hello".into());
+        hero.cards = (0..3)
+            .map(|i| HeroCard {
+                id: format!("c{i}"),
+                kind: CardKind::Regular,
+                title: format!("Card {i}"),
+                reason: String::new(),
+                subject: None,
+                label_cover: None,
+                round_label_cover: false,
+                thumbnail: None,
+                song: None,
+                open: None,
+            })
+            .collect();
+        hero.index = 0;
+        hero.step(-1, 1.0);
+        assert_eq!(hero.index, 2);
+        hero.step(1, 2.0);
+        assert_eq!(hero.index, 0);
+        hero.go_to(1, 3.0);
+        assert_eq!(hero.index, 1);
     }
 }

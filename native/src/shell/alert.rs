@@ -14,6 +14,7 @@ const WIDTH: f32 = 380.0;
 pub(crate) enum AlertAction {
     Retry,
     Skip,
+    Help,
     Dismiss,
 }
 
@@ -22,6 +23,7 @@ impl AlertAction {
         match self {
             Self::Retry => "Try again",
             Self::Skip => "Next song",
+            Self::Help => "Help",
             Self::Dismiss => "OK",
         }
     }

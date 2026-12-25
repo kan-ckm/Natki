@@ -4,6 +4,7 @@ mod alert;
 mod cover_fade;
 mod devices;
 mod download_bar;
+mod guide;
 mod integrations;
 mod lyrics;
 mod lyrics_anim;
@@ -225,6 +226,7 @@ pub struct Shell {
     pub storage: StorageStats,
     pub link_state: Option<LinkStateView>,
     pub(crate) settings_ui: settings::SettingsUi,
+    pub(crate) guide: guide::GuideUi,
     pub(crate) onboarding: onboarding::OnboardingUi,
     settings_loaded: bool,
     library_empty: Option<bool>,
@@ -428,6 +430,7 @@ impl Shell {
             storage: StorageStats::default(),
             link_state: None,
             settings_ui: settings::SettingsUi::default(),
+            guide: guide::GuideUi::default(),
             onboarding: onboarding::OnboardingUi::default(),
             settings_loaded: false,
             library_empty: None,
@@ -1575,6 +1578,8 @@ impl Shell {
                 settings::draw(self, ui, scene, text, m.width, m.height);
             }
         }
+        let guide_action = guide::draw(self, ui, scene, text, m.width, m.height);
+        self.apply_guide_action(guide_action);
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
         update::draw_sheet(self, ui, scene, text, m.width, m.height);
         alert::draw(self, ui, scene, text, m.width, m.height);
@@ -1669,6 +1674,8 @@ impl Shell {
                 }
             }
         } else if self.update.step_back() {
+        } else if self.guide.open {
+            self.guide.close();
         } else if self.settings_ui.open && self.phone && self.settings_ui.phone_page {
             self.settings_ui.phone_page = false;
         } else if self.settings_ui.open {
@@ -1800,16 +1807,8 @@ impl Shell {
             }
         }
         if ui.clicked(id("rail-guide")) {
-            let showing_here = self.tab == Tab::Home && self.route.is_none() && self.artist.is_none() && !self.settings_ui.open && self.quick_guide_forced;
-            if showing_here {
-                self.quick_guide_forced = false;
-            } else {
-                self.settings_ui.close(&self.backend);
-                self.tab = Tab::Home;
-                self.close_route();
-                self.close_artist();
-                self.quick_guide_forced = true;
-            }
+            self.settings_ui.close(&self.backend);
+            self.guide.toggle();
         }
         if ui.clicked(id("rail-settings")) {
             self.open_settings(None, None);
@@ -1894,6 +1893,9 @@ impl Shell {
                 self.play_list_shuffled(songs);
             }
         }
+        if ui.clicked(id("home-guide-full")) {
+            self.guide.open_topic(guide::GuideTopic::QuickStart);
+        }
         if ui.clicked(id("home-guide-dismiss")) {
             self.quick_guide_forced = false;
             settings_prefs::set_pref(&mut self.settings, &["guide", "dismissed"], serde_json::json!(true));
@@ -1929,6 +1931,57 @@ impl Shell {
 
     fn toggle_pane(&mut self, tab: PaneTab) {
         self.pane = if self.pane == Some(tab) { None } else { Some(tab) };
+    }
+
+    fn apply_guide_action(&mut self, action: guide::GuideAction) {
+        use guide::GuideAction;
+        match action {
+            GuideAction::None => {}
+            GuideAction::OpenSearch => {
+                self.settings_ui.close(&self.backend);
+                self.tab = Tab::Search;
+                self.focus_search = true;
+                self.close_route();
+                self.close_artist();
+            }
+            GuideAction::OpenLibrary => {
+                self.settings_ui.close(&self.backend);
+                self.tab = Tab::Library;
+                self.close_route();
+                self.close_artist();
+            }
+            GuideAction::OpenDownloaded => {
+                self.settings_ui.close(&self.backend);
+                self.tab = Tab::Library;
+                self.close_route();
+                self.close_artist();
+                let _ = self.library.handle(LibraryAction::Filter(3), &self.backend);
+            }
+            GuideAction::OpenLocal => {
+                self.settings_ui.close(&self.backend);
+                self.tab = Tab::Local;
+                self.close_route();
+                self.close_artist();
+            }
+            GuideAction::OpenSync => self.open_settings(Some("integrations"), Some("sync")),
+            GuideAction::OpenSmartDownloads => self.open_settings(Some("storage"), None),
+            GuideAction::OpenLyrics => {
+                self.settings_ui.close(&self.backend);
+                if self.current.is_some() {
+                    self.pane = Some(PaneTab::Lyrics);
+                } else {
+                    self.tab = Tab::Search;
+                    self.focus_search = true;
+                    self.close_route();
+                    self.close_artist();
+                    self.toast("Play any song first, then click Lyrics on the bottom bar.".into());
+                }
+            }
+            GuideAction::ReplayOnboarding => {
+                self.settings_ui.close(&self.backend);
+                self.onboarding.launch(&self.settings);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

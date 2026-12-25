@@ -110,7 +110,6 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Save last state", keywords: "remember queue restart", cat: Category::Playback, sub: None },
     SearchEntry { title: "Keep shuffle on", keywords: "persistent shuffle", cat: Category::Playback, sub: None },
     SearchEntry { title: "Skip silence", keywords: "trim quiet", cat: Category::Playback, sub: None },
-    SearchEntry { title: "Prefer IPv4 for YouTube", keywords: "ipv4 ipv6 network bot youtube", cat: Category::Playback, sub: None },
     SearchEntry { title: "Autoplay", keywords: "endless radio infinite continue", cat: Category::Playback, sub: None },
     SearchEntry { title: "Crossfade", keywords: "transition gapless fade blend mix audio lab", cat: Category::AudioLab, sub: Some("transition") },
     SearchEntry { title: "Lyrics source", keywords: "provider auto apple musixmatch lrclib", cat: Category::NowPlaying, sub: None },

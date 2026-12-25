@@ -338,6 +338,9 @@ impl Home {
 
 // compact 4-card quick start guide shown for new users or when toggled from the sidebar
 fn quick_start_card<'a>(ui: &mut Ui, frame: &Frame, has_song: bool) -> El<'a> {
+    let full_id = id("home-guide-full");
+    let full_lit = hover(ui, full_id);
+    let full_press = bounce(ui, full_id, 1.0, 0.95);
     let dismiss_id = id("home-guide-dismiss");
     let dismiss_lit = hover(ui, dismiss_id);
     let dismiss_press = bounce(ui, dismiss_id, 1.0, 0.90);
@@ -356,14 +359,34 @@ fn quick_start_card<'a>(ui: &mut Ui, frame: &Frame, has_song: bool) -> El<'a> {
         )
         .child(
             row()
-                .id(dismiss_id)
-                .size(28.0, 28.0)
-                .radius(8.0)
-                .center()
+                .gap(6.0)
+                .align_center()
                 .no_shrink()
-                .bg(SURFACE_HOVER.with_alpha(dismiss_lit))
-                .scale(dismiss_press)
-                .child(icon("close", 13.0, TEXT_SECONDARY.lerp(TEXT, dismiss_lit))),
+                .child(
+                    row()
+                        .id(full_id)
+                        .h(28.0)
+                        .px(10.0)
+                        .gap(5.0)
+                        .radius(14.0)
+                        .align_center()
+                        .bg(SURFACE_HOVER.with_alpha(0.55 + 0.45 * full_lit))
+                        .stroke(1.0, BORDER_SUBTLE)
+                        .scale(full_press)
+                        .child(text("Full guide", bold(12.0, TEXT)))
+                        .child(icon("arrowRight", 11.0, TEXT_SECONDARY.lerp(TEXT, full_lit))),
+                )
+                .child(
+                    row()
+                        .id(dismiss_id)
+                        .size(28.0, 28.0)
+                        .radius(8.0)
+                        .center()
+                        .no_shrink()
+                        .bg(SURFACE_HOVER.with_alpha(dismiss_lit))
+                        .scale(dismiss_press)
+                        .child(icon("close", 13.0, TEXT_SECONDARY.lerp(TEXT, dismiss_lit))),
+                ),
         );
 
     let tiles = row()

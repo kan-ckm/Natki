@@ -9,15 +9,37 @@ use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
 const BOT_COOLDOWN_SECS: [u64; 3] = [45, 90, 180];
 const PARTIAL_STREAM_COOLDOWN_SECS: u64 = 60;
-const IPV4_FALLBACK_RETRY_SECS: u64 = 300;
+const IP_FLIP_COOLDOWN_SECS: u64 = 300;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IpFamily {
+    Auto,
+    V4,
+    V6,
+}
+
+struct IpFamilyState {
+    active: IpFamily,
+    last_player_family: Option<IpFamily>,
+    flip_cooldown_until: Option<std::time::Instant>,
+}
+
+impl Default for IpFamilyState {
+    fn default() -> Self {
+        Self {
+            active: IpFamily::Auto,
+            last_player_family: None,
+            flip_cooldown_until: None,
+        }
+    }
+}
 
 #[derive(Default)]
 struct BotCooldown {
@@ -30,10 +52,7 @@ pub struct InnerTube {
     stream_http: std::sync::RwLock<Client>,
     // playback's own connections, swapped for new ones when songs keep failing, the way reopening the app would
     playback: std::sync::RwLock<Client>,
-    prefer_ipv4: AtomicBool,
-    ipv4_auto_fallback: AtomicBool,
-    last_play_used_ipv6: AtomicBool,
-    ipv4_fallback_cooldown_until: std::sync::Mutex<Option<std::time::Instant>>,
+    ip_family: std::sync::Mutex<IpFamilyState>,
     visitor_data: RwLock<Option<String>>,
     own_visitor_ids: RwLock<HashMap<&'static str, String>>,
     visitor_mint_lock: tokio::sync::Mutex<()>,
@@ -52,16 +71,13 @@ impl InnerTube {
             .pool_max_idle_per_host(4)
             .build()
             .expect("Failed to create HTTP client");
-        let stream_http = Self::stream_client(false).expect("Failed to create stream HTTP client");
-        let playback = Self::playback_client(false).expect("Failed to create playback HTTP client");
+        let stream_http = Self::stream_client(IpFamily::Auto).expect("Failed to create stream HTTP client");
+        let playback = Self::playback_client(IpFamily::Auto).expect("Failed to create playback HTTP client");
         Arc::new(Self {
             http,
             stream_http: std::sync::RwLock::new(stream_http),
             playback: std::sync::RwLock::new(playback),
-            prefer_ipv4: AtomicBool::new(false),
-            ipv4_auto_fallback: AtomicBool::new(false),
-            last_play_used_ipv6: AtomicBool::new(false),
-            ipv4_fallback_cooldown_until: std::sync::Mutex::new(None),
+            ip_family: std::sync::Mutex::new(IpFamilyState::default()),
             visitor_data: RwLock::new(None),
             own_visitor_ids: RwLock::new(HashMap::new()),
             visitor_mint_lock: tokio::sync::Mutex::new(()),
@@ -143,81 +159,73 @@ impl InnerTube {
     }
 
     // fresh client used only when playback recovery needs brand new sockets without interrupting lyrics, covers or browsing
-    fn playback_client(ipv4_only: bool) -> reqwest::Result<Client> {
+    fn playback_client(family: IpFamily) -> reqwest::Result<Client> {
         let mut builder = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(2);
-        if ipv4_only {
-            builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        match family {
+            IpFamily::Auto => {}
+            IpFamily::V4 => builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            IpFamily::V6 => builder = builder.local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
         }
         builder.build()
     }
 
-    fn stream_client(ipv4_only: bool) -> reqwest::Result<Client> {
+    fn stream_client(family: IpFamily) -> reqwest::Result<Client> {
         let mut builder = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(2);
-        if ipv4_only {
-            builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        match family {
+            IpFamily::Auto => {}
+            IpFamily::V4 => builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            IpFamily::V6 => builder = builder.local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
         }
         builder.build()
     }
 
-    pub fn ipv4_active(&self) -> bool {
-        self.prefer_ipv4.load(Ordering::Relaxed) || self.ipv4_auto_fallback.load(Ordering::Relaxed)
+    fn active_ip_family(&self) -> IpFamily {
+        self.ip_family.lock().map(|g| g.active).unwrap_or(IpFamily::Auto)
     }
 
-    fn rebuild_playback_clients(&self, ipv4_only: bool) {
-        if let Ok(fresh) = Self::playback_client(ipv4_only) {
+    fn rebuild_playback_clients(&self, family: IpFamily) {
+        if let Ok(fresh) = Self::playback_client(family) {
             if let Ok(mut client) = self.playback.write() {
                 *client = fresh;
             }
         }
-        if let Ok(fresh_stream) = Self::stream_client(ipv4_only) {
+        if let Ok(fresh_stream) = Self::stream_client(family) {
             if let Ok(mut client) = self.stream_http.write() {
                 *client = fresh_stream;
             }
         }
     }
 
-    pub async fn set_prefer_ipv4(&self, enabled: bool) {
-        let prev_active = self.ipv4_active();
-        self.prefer_ipv4.store(enabled, Ordering::Relaxed);
-        if !enabled {
-            self.ipv4_auto_fallback.store(false, Ordering::Relaxed);
-        }
-        let next_active = self.ipv4_active();
-        if next_active != prev_active {
-            self.rebuild_playback_clients(next_active);
-            self.reset_visitor_data().await;
-            self.own_visitor_ids.write().await.clear();
-            self.stream_cache.write().await.clear();
-            self.clear_bot_cooldown();
-            if let Ok(mut guard) = self.partial_stream_cooldowns.lock() {
-                guard.clear();
-            }
-            if let Ok(mut guard) = self.ipv4_fallback_cooldown_until.lock() {
-                *guard = None;
-            }
-        }
-    }
-
-    fn can_try_ipv4_auto_fallback(&self) -> bool {
-        if self.ipv4_active() || !self.last_play_used_ipv6.load(Ordering::Relaxed) {
-            return false;
-        }
+    fn next_alternate_family(&self) -> Option<IpFamily> {
         let now = std::time::Instant::now();
-        self.ipv4_fallback_cooldown_until
-            .lock()
-            .ok()
-            .is_none_or(|guard| guard.is_none_or(|until| until <= now))
+        let guard = self.ip_family.lock().ok()?;
+        if guard.flip_cooldown_until.is_some_and(|until| until > now) {
+            return None;
+        }
+        let current = guard.last_player_family.or(match guard.active {
+            IpFamily::V4 => Some(IpFamily::V4),
+            IpFamily::V6 => Some(IpFamily::V6),
+            IpFamily::Auto => None,
+        })?;
+        Some(match current {
+            IpFamily::V6 => IpFamily::V4,
+            IpFamily::V4 => IpFamily::V6,
+            IpFamily::Auto => return None,
+        })
     }
 
-    async fn switch_auto_ipv4(&self, enabled: bool) {
-        self.ipv4_auto_fallback.store(enabled, Ordering::Relaxed);
-        self.rebuild_playback_clients(self.ipv4_active());
+    async fn switch_ip_family(&self, family: IpFamily) {
+        if let Ok(mut guard) = self.ip_family.lock() {
+            guard.active = family;
+            guard.last_player_family = None;
+        }
+        self.rebuild_playback_clients(family);
         self.reset_visitor_data().await;
         self.own_visitor_ids.write().await.clear();
         self.stream_cache.write().await.clear();
@@ -240,7 +248,7 @@ impl InnerTube {
 
     // what reopening the app gives playback, new connections, a new visitor id and no remembered song links
     pub async fn recover(&self) {
-        self.rebuild_playback_clients(self.ipv4_active());
+        self.rebuild_playback_clients(self.active_ip_family());
         self.reset_visitor_data().await;
         self.own_visitor_ids.write().await.clear();
         self.stream_cache.write().await.clear();
@@ -390,8 +398,11 @@ impl InnerTube {
             .map_err(|e| format!("Network error: {}", e))?;
 
         if endpoint == "player" {
-            self.last_play_used_ipv6
-                .store(resp.remote_addr().is_some_and(|a| a.is_ipv6()), Ordering::Relaxed);
+            if let Some(addr) = resp.remote_addr() {
+                if let Ok(mut guard) = self.ip_family.lock() {
+                    guard.last_player_family = Some(if addr.is_ipv6() { IpFamily::V6 } else { IpFamily::V4 });
+                }
+            }
         }
 
         let status = resp.status();
@@ -1385,32 +1396,37 @@ impl InnerTube {
         {
             Ok(info) => Ok(info),
             Err((err, partial_hits, reason_count)) => {
-                if Self::is_bot_check_error(&err) && self.can_try_ipv4_auto_fallback() {
-                    self.switch_auto_ipv4(true).await;
-                    match self
-                        .try_stream_clients(video_id, prefer_high_quality, quality, port, now_unix)
-                        .await
-                    {
-                        Ok(info) => return Ok(info),
-                        Err((ipv4_err, ipv4_partial, ipv4_reasons)) => {
-                            if let Ok(mut guard) = self.ipv4_fallback_cooldown_until.lock() {
-                                *guard = Some(
-                                    std::time::Instant::now()
-                                        + Duration::from_secs(IPV4_FALLBACK_RETRY_SECS),
-                                );
-                            }
-                            // revert so IPv6-only networks aren't left pinned to an unreachable family
-                            self.switch_auto_ipv4(false).await;
-                            if Self::is_bot_check_error(&ipv4_err) {
+                if Self::is_bot_check_error(&err) {
+                    if let Some(alt) = self.next_alternate_family() {
+                        let prev = self.active_ip_family();
+                        self.switch_ip_family(alt).await;
+                        match self
+                            .try_stream_clients(video_id, prefer_high_quality, quality, port, now_unix)
+                            .await
+                        {
+                            Ok(info) => return Ok(info),
+                            Err((alt_err, alt_partial, alt_reasons)) => {
+                                if let Ok(mut guard) = self.ip_family.lock() {
+                                    guard.flip_cooldown_until = Some(
+                                        std::time::Instant::now()
+                                            + Duration::from_secs(IP_FLIP_COOLDOWN_SECS),
+                                    );
+                                }
+                                // revert so single-stack networks stay on their working family
+                                self.switch_ip_family(prev).await;
+                                if Self::is_bot_check_error(&alt_err) {
+                                    self.record_bot_check();
+                                    return Err(alt_err);
+                                } else if alt_partial > 0 && alt_partial == alt_reasons {
+                                    self.record_partial_stream(video_id);
+                                    return Err(alt_err);
+                                }
+                                // preserve the original bot-check error when the alternate stack is unreachable
                                 self.record_bot_check();
-                            } else if ipv4_partial > 0 && ipv4_partial == ipv4_reasons {
-                                self.record_partial_stream(video_id);
+                                return Err(err);
                             }
-                            return Err(ipv4_err);
                         }
                     }
-                }
-                if Self::is_bot_check_error(&err) {
                     self.record_bot_check();
                 } else if partial_hits > 0 && partial_hits == reason_count {
                     self.record_partial_stream(video_id);
@@ -1751,33 +1767,7 @@ impl InnerTube {
             return None;
         }
         let found = self.search(&format!("{} {}", song.title, artist), "videos").await.ok()?;
-        let want_title = fold_match(&song.title);
-        let want_artists: Vec<String> = split_artists(&artist);
-        let matches_song = |cand: &SongItem| {
-            let ct = fold_match(&cand.title);
-            let title_ok = !want_title.is_empty() && !ct.is_empty() && (ct.contains(&want_title) || want_title.contains(&ct));
-            if !title_ok {
-                return false;
-            }
-            let cand_artists: Vec<String> = cand.artists.iter().flat_map(|a| split_artists(&a.name)).collect();
-            want_artists.iter().any(|wa| {
-                cand_artists.iter().any(|ca| ca.contains(wa.as_str()) || wa.contains(ca.as_str()))
-            })
-        };
-        let omv = found
-            .items
-            .iter()
-            .filter_map(YTItem::song)
-            .find(|c| c.music_video_type.as_deref() == Some("MUSIC_VIDEO_TYPE_OMV") && matches_song(c));
-        if let Some(m) = omv {
-            return Some(m.id.clone());
-        }
-        found
-            .items
-            .iter()
-            .filter_map(YTItem::song)
-            .find(|c| matches_song(c))
-            .map(|c| c.id.clone())
+        pick_best_music_video_id(song, &found.items)
     }
 
     // resolves an adaptive h.264 mp4 video stream for pure rust playback in the player cover
@@ -2278,6 +2268,174 @@ fn fold_match(raw: &str) -> String {
         .join(" ")
 }
 
+fn clean_channel_name(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    for suffix in [" - topic", "vevo", " official"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_string();
+        }
+    }
+    fold_match(&s)
+}
+
+fn title_token_overlap(a: &str, b: &str) -> f32 {
+    let fa = fold_match(a);
+    let fb = fold_match(b);
+    if fa.is_empty() || fb.is_empty() {
+        return 0.0;
+    }
+    if fa == fb {
+        return 1.0;
+    }
+    let ta: HashSet<&str> = fa.split_whitespace().collect();
+    let tb: HashSet<&str> = fb.split_whitespace().collect();
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let inter = ta.intersection(&tb).count() as f32;
+    let union = ta.union(&tb).count() as f32;
+    inter / union
+}
+
+pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Option<String> {
+    const MV_REJECT_WORDS: &[&str] = &[
+        "live",
+        "remix",
+        "cover",
+        "karaoke",
+        "reaction",
+        "lyric",
+        "lyrics",
+        "vietsub",
+        "engsub",
+        "teaser",
+        "trailer",
+        "behind the scenes",
+        "making of",
+        "sped up",
+        "slowed",
+        "nightcore",
+        "8d",
+        "amv",
+        "mmv",
+        "concert",
+        "fancam",
+        "dance practice",
+        "audio only",
+    ];
+
+    let want_title = fold_match(&song.title);
+    if want_title.is_empty() {
+        return None;
+    }
+    let artist = song.artist_names();
+    let want_artists: Vec<String> = split_artists(&artist);
+    let primary_artist = want_artists.first().map(String::as_str).unwrap_or("");
+    let want_title_words: HashSet<&str> = want_title.split_whitespace().collect();
+
+    let mut best: Option<(f32, String)> = None;
+    for cand in items.iter().filter_map(YTItem::song) {
+        if cand.id.is_empty() {
+            continue;
+        }
+        // check "Artist - Title" / "Artist — Title" format used by VEVO & label channels
+        let (title_part, channel_hint) = cand
+            .title
+            .split_once(" - ")
+            .or_else(|| cand.title.split_once(" — "))
+            .map(|(l, r)| (r, Some(l)))
+            .unwrap_or((cand.title.as_str(), None));
+        let clean_cand_title = strip_mv_noise_tags(title_part);
+        let title_sim = title_token_overlap(&song.title, &clean_cand_title)
+            .max(title_token_overlap(&song.title, &cand.title));
+        let whole_phrase_in = !want_title_words.is_empty()
+            && search::has_whole_word(&clean_cand_title, &song.title);
+        let title_score = if whole_phrase_in { title_sim.max(0.88) } else { title_sim };
+        if title_score < 0.50 {
+            continue;
+        }
+
+        let cand_artists: Vec<String> = cand
+            .artists
+            .iter()
+            .flat_map(|a| {
+                let mut v = split_artists(&a.name);
+                let cleaned = clean_channel_name(&a.name);
+                if !cleaned.is_empty() {
+                    v.push(cleaned);
+                }
+                v
+            })
+            .collect();
+        let artist_hit = |target: &str| {
+            !target.is_empty()
+                && (cand_artists.iter().any(|ca| ca == target || (ca.len() >= 4 && target.len() >= 4 && (ca.contains(target) || target.contains(ca.as_str()))))
+                    || channel_hint.is_some_and(|ch| search::has_whole_word(ch, target)))
+        };
+        let primary_ok = artist_hit(primary_artist);
+        let any_ok = primary_ok || want_artists.iter().any(|wa| artist_hit(wa));
+        if !want_artists.is_empty() && !any_ok {
+            continue;
+        }
+
+        // reject teasers & 1-hour loops cleanly when duration is known
+        let mut dur_score = 0.0f32;
+        if let (Some(want_d), Some(got_d)) = (song.duration.filter(|&d| d > 0), cand.duration.filter(|&d| d > 0)) {
+            let ratio = got_d as f32 / want_d as f32;
+            if !(0.50..=2.20).contains(&ratio) {
+                continue;
+            }
+            let diff = (got_d - want_d).abs();
+            dur_score = if diff <= 20 {
+                0.15
+            } else if diff <= 45 {
+                0.0
+            } else {
+                -0.25
+            };
+        }
+
+        let mut variant_penalty = 0.0f32;
+        for w in MV_REJECT_WORDS {
+            if search::has_whole_word(&cand.title, w) && !search::has_whole_word(&song.title, w) {
+                variant_penalty += 0.35;
+            }
+        }
+
+        let mut score = 0.55 * title_score + if primary_ok { 0.25 } else { 0.12 } + dur_score - variant_penalty;
+        match cand.music_video_type.as_deref() {
+            Some("MUSIC_VIDEO_TYPE_OMV") => score += 0.22,
+            Some("MUSIC_VIDEO_TYPE_UGC") => score -= 0.12,
+            _ => {}
+        }
+        let lower = cand.title.to_ascii_lowercase();
+        if lower.contains("official music video") || lower.contains("official mv") {
+            score += 0.12;
+        }
+
+        if best.as_ref().is_none_or(|(prev, _)| score > *prev) {
+            best = Some((score, cand.id.clone()));
+        }
+    }
+
+    best.filter(|(score, _)| *score >= 0.55).map(|(_, id)| id)
+}
+
+fn strip_mv_noise_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut depth = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '(' | '[' | '【' => depth += 1,
+            ')' | ']' | '】' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let cleaned = out.trim();
+    if cleaned.is_empty() { raw.trim().to_string() } else { cleaned.to_string() }
+}
+
 fn split_artists(raw: &str) -> Vec<String> {
     let lower = raw
         .to_lowercase()
@@ -2409,42 +2567,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prefer_ipv4_toggles_active_state_and_clears_cooldowns() {
+    async fn ip_family_flips_bidirectionally_and_respects_cooldown() {
         let it = InnerTube::new();
-        assert!(!it.ipv4_active());
-        it.record_bot_check();
-        it.record_partial_stream("8SpA_EOgi9E");
+        assert_eq!(it.active_ip_family(), IpFamily::Auto);
+        assert_eq!(it.next_alternate_family(), None);
 
-        it.set_prefer_ipv4(true).await;
-        assert!(it.ipv4_active());
-        assert!(it.bot_cooldown_remaining().is_none());
-        assert!(it.partial_stream_cooldown_remaining("8SpA_EOgi9E").is_none());
+        if let Ok(mut guard) = it.ip_family.lock() {
+            guard.last_player_family = Some(IpFamily::V6);
+        }
+        assert_eq!(it.next_alternate_family(), Some(IpFamily::V4));
+
+        it.switch_ip_family(IpFamily::V4).await;
+        assert_eq!(it.active_ip_family(), IpFamily::V4);
+        assert_eq!(it.next_alternate_family(), Some(IpFamily::V6));
 
         it.recover().await;
-        assert!(it.ipv4_active());
+        assert_eq!(it.active_ip_family(), IpFamily::V4);
 
-        it.set_prefer_ipv4(false).await;
-        assert!(!it.ipv4_active());
+        if let Ok(mut guard) = it.ip_family.lock() {
+            guard.flip_cooldown_until = Some(std::time::Instant::now() + Duration::from_secs(60));
+        }
+        assert_eq!(it.next_alternate_family(), None);
+
+        if let Ok(mut guard) = it.ip_family.lock() {
+            guard.flip_cooldown_until = None;
+        }
+        assert_eq!(it.next_alternate_family(), Some(IpFamily::V6));
     }
 
-    #[tokio::test]
-    async fn ipv4_auto_fallback_triggers_only_after_ipv6_request_and_respects_cooldown() {
-        let it = InnerTube::new();
-        assert!(!it.can_try_ipv4_auto_fallback());
+    #[test]
+    fn pick_best_music_video_id_prefers_omv_and_rejects_noise() {
+        let mk = |id: &str, title: &str, artist: &str, dur: i64, mvt: Option<&str>| SongItem {
+            id: id.into(),
+            title: title.into(),
+            artists: vec![ArtistRef { name: artist.into(), id: None }],
+            album: None,
+            duration: Some(dur),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: mvt.map(str::to_string),
+            source: None,
+        };
+        let song = mk("atv1", "Blinding Lights", "The Weeknd", 200, Some("MUSIC_VIDEO_TYPE_ATV"));
+        let items = vec![
+            YTItem::Song(mk("teaser1", "Blinding Lights (Official Teaser)", "The Weeknd", 35, Some("MUSIC_VIDEO_TYPE_OMV"))),
+            YTItem::Song(mk("lyric1", "Blinding Lights (Official Lyric Video)", "The Weeknd", 200, Some("MUSIC_VIDEO_TYPE_UGC"))),
+            YTItem::Song(mk("live1", "Blinding Lights (Live)", "The Weeknd", 210, Some("MUSIC_VIDEO_TYPE_OMV"))),
+            YTItem::Song(mk("wrong1", "Blinding Lights", "Random Cover Band", 200, Some("MUSIC_VIDEO_TYPE_OMV"))),
+            YTItem::Song(mk("mv1", "The Weeknd - Blinding Lights (Official Music Video)", "TheWeekndVEVO", 208, Some("MUSIC_VIDEO_TYPE_OMV"))),
+        ];
+        assert_eq!(pick_best_music_video_id(&song, &items).as_deref(), Some("mv1"));
 
-        it.last_play_used_ipv6.store(true, Ordering::Relaxed);
-        assert!(it.can_try_ipv4_auto_fallback());
-
-        if let Ok(mut guard) = it.ipv4_fallback_cooldown_until.lock() {
-            *guard = Some(std::time::Instant::now() + Duration::from_secs(60));
-        }
-        assert!(!it.can_try_ipv4_auto_fallback());
-
-        if let Ok(mut guard) = it.ipv4_fallback_cooldown_until.lock() {
-            *guard = None;
-        }
-        it.set_prefer_ipv4(true).await;
-        assert!(!it.can_try_ipv4_auto_fallback());
+        let only_noise = vec![
+            YTItem::Song(mk("react1", "Blinding Lights (Reaction)", "Some Reactor", 600, Some("MUSIC_VIDEO_TYPE_UGC"))),
+            YTItem::Song(mk("cover1", "Blinding Lights (Cover)", "The Weeknd", 200, Some("MUSIC_VIDEO_TYPE_UGC"))),
+        ];
+        assert!(pick_best_music_video_id(&song, &only_noise).is_none());
     }
 
     // a real song's link before and after playback starts fresh, the second asked anew and served over the new connections
@@ -2464,5 +2642,27 @@ mod tests {
         }
         let answer = first_bytes.send().await.expect("the song's first bytes");
         assert_eq!(answer.status().as_u16(), 206);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_stream_auto_flips_ip_family_on_bot_check() {
+        let innertube = InnerTube::new();
+        let id = std::env::var("NATKI_LIVE_VIDEO_ID").unwrap_or_else(|_| "398aoauysgk".to_string());
+        let before = innertube.active_ip_family();
+        let info = innertube.stream(&id, false).await.expect("stream after auto ip flip");
+        let after = innertube.active_ip_family();
+        let mut req = innertube.stream_http().get(&info.url).header("Range", "bytes=0-1023");
+        for (k, v) in &info.headers {
+            req = req.header(k, v);
+        }
+        let resp = req.send().await.expect("first bytes");
+        println!(
+            "video={id} before={before:?} after={after:?} remote={:?} codec={} status={}",
+            resp.remote_addr(),
+            info.codec,
+            resp.status().as_u16()
+        );
+        assert_eq!(resp.status().as_u16(), 206);
     }
 }

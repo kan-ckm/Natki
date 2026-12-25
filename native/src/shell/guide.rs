@@ -1,0 +1,484 @@
+// interactive guide & help center: searchable monochrome glass overlay jumping straight to app screens and settings
+
+use super::settings_prefs::{animations_enabled, blur_enabled};
+use super::Shell;
+use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::theme::{
+    bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION,
+    GLASS_TINT, PANEL_RADIUS, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY,
+};
+use crate::ui::{col, div, icon, id, id_at, row, text, Ui};
+use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum GuideTopic {
+    #[default]
+    QuickStart,
+    Library,
+    OfflineSmart,
+    MusicSync,
+    Lyrics,
+    Troubleshooting,
+}
+
+impl GuideTopic {
+    pub(crate) const ALL: &'static [GuideTopic] = &[
+        Self::QuickStart,
+        Self::Library,
+        Self::OfflineSmart,
+        Self::MusicSync,
+        Self::Lyrics,
+        Self::Troubleshooting,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::QuickStart => "Quick start",
+            Self::Library => "Library & queue",
+            Self::OfflineSmart => "Offline & Smart",
+            Self::MusicSync => "Music Sync",
+            Self::Lyrics => "Lyrics",
+            Self::Troubleshooting => "Troubleshooting",
+        }
+    }
+
+    fn icon_name(self) -> &'static str {
+        match self {
+            Self::QuickStart => "sparkles",
+            Self::Library => "library",
+            Self::OfflineSmart => "download",
+            Self::MusicSync => "update",
+            Self::Lyrics => "lyrics",
+            Self::Troubleshooting => "info",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GuideAction {
+    None,
+    OpenSearch,
+    OpenLibrary,
+    OpenDownloaded,
+    OpenLocal,
+    OpenSync,
+    OpenSmartDownloads,
+    OpenLyrics,
+    ReplayOnboarding,
+}
+
+#[derive(Default)]
+pub(crate) struct GuideUi {
+    pub open: bool,
+    pub topic: GuideTopic,
+    pub search: String,
+}
+
+impl GuideUi {
+    pub(crate) fn open_topic(&mut self, topic: GuideTopic) {
+        self.open = true;
+        self.topic = topic;
+        self.search.clear();
+    }
+
+    pub(crate) fn toggle(&mut self) {
+        if self.open {
+            self.open = false;
+        } else {
+            self.open = true;
+        }
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+    }
+}
+
+struct GuideCard {
+    topic: GuideTopic,
+    glyph: &'static str,
+    title: &'static str,
+    body: &'static str,
+    keywords: &'static str,
+    cta: Option<(&'static str, GuideAction)>,
+}
+
+const CARDS: &[GuideCard] = &[
+    GuideCard {
+        topic: GuideTopic::QuickStart,
+        glyph: "search",
+        title: "Play any song instantly",
+        body: "Search is built in with YouTube Music — no account needed. Click any song to play, or paste a YouTube link directly into Search.",
+        keywords: "search play youtube link quick start",
+        cta: Some(("Open Search", GuideAction::OpenSearch)),
+    },
+    GuideCard {
+        topic: GuideTopic::QuickStart,
+        glyph: "play",
+        title: "Player bar, Full Player & shortcuts",
+        body: "Click the cover to open Full Player. Useful shortcuts: Space (Play/Pause), Cmd/Ctrl+F (Search), Cmd/Ctrl+L (Lyrics), Cmd/Ctrl+P (Full Player), Esc (Step back).",
+        keywords: "shortcut keyboard space full player seek bar",
+        cta: None,
+    },
+    GuideCard {
+        topic: GuideTopic::Library,
+        glyph: "library",
+        title: "Organize playlists & Liked songs",
+        body: "Save external albums or playlists into Library, pin favorites, filter or sort by title/artist/duration, and hold-to-drag rows to reorder.",
+        keywords: "playlist liked pin sort filter drag reorder library",
+        cta: Some(("Open Library", GuideAction::OpenLibrary)),
+    },
+    GuideCard {
+        topic: GuideTopic::Library,
+        glyph: "folder",
+        title: "Play local audio files",
+        body: "Add music folders or individual files from your computer to play offline alongside your library with zero network requests.",
+        keywords: "local files folder mp3 flac opus offline",
+        cta: Some(("Open Local", GuideAction::OpenLocal)),
+    },
+    GuideCard {
+        topic: GuideTopic::OfflineSmart,
+        glyph: "download",
+        title: "Manual offline downloads",
+        body: "Click the download icon next to the heart on the player bar, or use Download all inside playlists and Library to keep tracks permanently.",
+        keywords: "offline download all save manual",
+        cta: Some(("Open Downloads", GuideAction::OpenDownloaded)),
+    },
+    GuideCard {
+        topic: GuideTopic::OfflineSmart,
+        glyph: "sparkles",
+        title: "Smart Downloads (automatic cache)",
+        body: "Turn on Smart Downloads in Settings -> Storage to quietly cache recent and liked tracks within your song/GB cap. Promote any song with Keep permanently.",
+        keywords: "smart downloads cache lru auto storage limit",
+        cta: Some(("Open Storage", GuideAction::OpenSmartDownloads)),
+    },
+    GuideCard {
+        topic: GuideTopic::MusicSync,
+        glyph: "update",
+        title: "Sync Spotify, Apple Music & YouTube Music",
+        body: "Open Music Sync from the sidebar to sign in, paste a public playlist link, or import CSV/JSON/XML. Playlist covers sync automatically without replacing custom art.",
+        keywords: "sync spotify apple music youtube music csv import",
+        cta: Some(("Open Music Sync", GuideAction::OpenSync)),
+    },
+    GuideCard {
+        topic: GuideTopic::MusicSync,
+        glyph: "check",
+        title: "Review unmatched or low-confidence tracks",
+        body: "Songs without a high-confidence match appear under Needs review with cover art, inline audio preview, and 1-click pinning so you pick the exact version.",
+        keywords: "needs review unmatched low confidence preview pin",
+        cta: Some(("Open Music Sync", GuideAction::OpenSync)),
+    },
+    GuideCard {
+        topic: GuideTopic::Lyrics,
+        glyph: "lyrics",
+        title: "Synced lyrics & manual .lrc import",
+        body: "Open the Lyrics pane from the bottom bar for word-by-word synced lyrics. Use the source menu to switch providers or import your own .lrc / .txt file.",
+        keywords: "lyrics lrc txt import synced romanize provider",
+        cta: Some(("Open Lyrics", GuideAction::OpenLyrics)),
+    },
+    GuideCard {
+        topic: GuideTopic::Troubleshooting,
+        glyph: "swap",
+        title: "Fix YouTube bot-check errors (IPv6 / IPv4)",
+        body: "Some ISP IPv6 or IPv4 ranges trigger YouTube bot checks. Natki automatically switches between IPv6 and IPv4 when blocked — if both are flagged, wait briefly or use a VPN/WARP.",
+        keywords: "bot check ipv4 ipv6 network vpn warp error 403 429",
+        cta: Some(("Open Local", GuideAction::OpenLocal)),
+    },
+    GuideCard {
+        topic: GuideTopic::Troubleshooting,
+        glyph: "download",
+        title: "Listen while YouTube is cooling down",
+        body: "When YouTube pauses requests (45s -> 90s -> 180s), avoid retrying repeatedly. You can switch straight to downloaded tracks or local music while waiting.",
+        keywords: "cooldown wait offline local bot retry blocked",
+        cta: Some(("Open Downloads", GuideAction::OpenDownloaded)),
+    },
+];
+
+fn matching_cards(topic: GuideTopic, query: &str) -> Vec<&'static GuideCard> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return CARDS.iter().filter(|c| c.topic == topic).collect();
+    }
+    CARDS
+        .iter()
+        .filter(|c| {
+            let title_tr = crate::i18n::tr(c.title.into()).to_lowercase();
+            let body_tr = crate::i18n::tr(c.body.into()).to_lowercase();
+            let topic_tr = crate::i18n::tr(c.topic.label().into()).to_lowercase();
+            c.title.to_lowercase().contains(&q)
+                || c.body.to_lowercase().contains(&q)
+                || c.keywords.contains(&q)
+                || title_tr.contains(&q)
+                || body_tr.contains(&q)
+                || topic_tr.contains(&q)
+        })
+        .collect()
+}
+
+pub(super) fn draw(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    scene: &mut Scene,
+    text_system: &mut TextSystem,
+    w: f32,
+    h: f32,
+) -> GuideAction {
+    let anim = animations_enabled(&shell.settings);
+    let dur = if !anim {
+        0.0
+    } else if shell.guide.open {
+        0.32
+    } else {
+        0.24
+    };
+    let open = ui.flag(id("guide-sheet"), shell.guide.open, dur);
+    if open < 0.001 {
+        return GuideAction::None;
+    }
+
+    let mut action = GuideAction::None;
+    if shell.guide.open && (ui.clicked(id("guide-scrim")) || ui.clicked(id("guide-close"))) {
+        shell.guide.close();
+    }
+    if shell.guide.open && ui.clicked(id("guide-replay")) {
+        shell.guide.close();
+        action = GuideAction::ReplayOnboarding;
+    }
+
+    let full = Rect::new(0.0, 0.0, w, h);
+    scene.fill(full, 0.0, Color::BLACK.with_alpha(0.56 * open));
+    ui.render(scene, text_system, div().id(id("guide-scrim")).w_full().h_full(), full);
+
+    let panel_w = (w - 48.0).clamp(320.0, 820.0);
+    let panel_h = (h - 72.0).clamp(360.0, 580.0);
+    let narrow = panel_w < 660.0;
+    let glass = blur_enabled(&shell.settings);
+
+    let replay_id = id("guide-replay");
+    let replay_h = hover(ui, replay_id);
+    let replay_p = bounce(ui, replay_id, 1.0, 0.95);
+    let close_id = id("guide-close");
+    let close_h = hover(ui, close_id);
+    let close_p = bounce(ui, close_id, 1.0, 0.92);
+
+    let header = row()
+        .w_full()
+        .justify_between()
+        .align_center()
+        .gap(12.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text("Guide & Help", bold(20.0, TEXT).tracking(-0.02)))
+                .child(text("Shortcuts, offline playback, sync, and troubleshooting", font(12.5, TEXT_SECONDARY))),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .align_center()
+                .no_shrink()
+                .child(
+                    row()
+                        .id(replay_id)
+                        .h(32.0)
+                        .px(12.0)
+                        .gap(6.0)
+                        .radius(16.0)
+                        .align_center()
+                        .bg(SURFACE.lerp(SURFACE_HOVER, replay_h))
+                        .stroke(1.0, BORDER_SUBTLE)
+                        .scale(replay_p)
+                        .child(icon("update", 13.0, TEXT))
+                        .child(text("Replay tour", bold(12.5, TEXT))),
+                )
+                .child(
+                    row()
+                        .id(close_id)
+                        .size(32.0, 32.0)
+                        .radius(16.0)
+                        .center()
+                        .bg(SURFACE.lerp(SURFACE_HOVER, close_h))
+                        .stroke(1.0, BORDER_SUBTLE)
+                        .scale(close_p)
+                        .child(icon("close", 14.0, TEXT)),
+                ),
+        );
+
+    let (search_el, _, _) = text_field(
+        ui,
+        id("guide-search"),
+        &mut shell.guide.search,
+        TextFieldOpts {
+            placeholder: "Search help topics...",
+            icon: Some("search"),
+            clearable: true,
+            height: 36.0,
+            radius: 18.0,
+            ..TextFieldOpts::default()
+        },
+    );
+
+    let searching = !shell.guide.search.trim().is_empty();
+    let cards = matching_cards(shell.guide.topic, &shell.guide.search);
+
+    let mut topic_list = if narrow {
+        row().w_full().wrap().gap(6.0)
+    } else {
+        col().w(184.0).no_shrink().gap(4.0)
+    };
+    for (i, topic) in GuideTopic::ALL.iter().enumerate() {
+        let tid = id_at("guide-topic", i);
+        if shell.guide.open && ui.clicked(tid) {
+            shell.guide.topic = *topic;
+            shell.guide.search.clear();
+        }
+        let active = !searching && shell.guide.topic == *topic;
+        let lit = hover(ui, tid);
+        let p = bounce(ui, tid, 1.0, 0.96);
+        let fg = if active { TEXT } else { TEXT_SECONDARY.lerp(TEXT, lit) };
+        let item = row()
+            .id(tid)
+            .h(34.0)
+            .px(12.0)
+            .gap(8.0)
+            .radius(10.0)
+            .align_center()
+            .bg(if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(lit * 0.7) })
+            .scale(p)
+            .child(icon(topic.icon_name(), 14.0, fg))
+            .child(text(topic.label(), bold(13.0, fg).lines(1)));
+        topic_list = topic_list.child(if narrow { item } else { item.w_full() });
+    }
+
+    let mut list_col = col().w_full().gap(10.0).pad(0.0, 4.0, 4.0, 0.0);
+    if cards.is_empty() {
+        list_col = list_col.child(
+            col()
+                .w_full()
+                .p(24.0)
+                .radius(14.0)
+                .bg(SURFACE)
+                .stroke(1.0, BORDER_SUBTLE)
+                .align_center()
+                .gap(6.0)
+                .child(icon("search", 20.0, TEXT_SECONDARY))
+                .child(text("No help topics match that.", bold(13.5, TEXT))),
+        );
+    } else {
+        for (i, card) in cards.iter().enumerate() {
+            let mut body_col = col()
+                .w_full()
+                .p(16.0)
+                .gap(8.0)
+                .radius(14.0)
+                .bg(SURFACE)
+                .stroke(1.0, BORDER_SUBTLE)
+                .no_shrink()
+                .child(
+                    row()
+                        .w_full()
+                        .align_center()
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .size(30.0, 30.0)
+                                .radius(15.0)
+                                .center()
+                                .no_shrink()
+                                .bg(Color::WHITE.with_alpha(0.08))
+                                .child(icon(card.glyph, 14.0, TEXT)),
+                        )
+                        .child(text(card.title, bold(14.5, TEXT)).grow(1.0).min_w(0.0)),
+                )
+                .child(text(card.body, font(13.0, TEXT_SECONDARY).line_height(1.42)));
+
+            if let Some((cta_label, cta_action)) = card.cta {
+                let bid = id_at("guide-cta", i);
+                if shell.guide.open && ui.clicked(bid) {
+                    shell.guide.close();
+                    action = cta_action;
+                }
+                let bh = hover(ui, bid);
+                let bp = bounce(ui, bid, 1.0, 0.95);
+                body_col = body_col.child(
+                    row().w_full().margin(4.0, 0.0, 0.0, 0.0).child(
+                        row()
+                            .id(bid)
+                            .h(30.0)
+                            .px(13.0)
+                            .gap(6.0)
+                            .radius(15.0)
+                            .align_center()
+                            .bg(ACCENT.with_alpha(0.9 + 0.1 * bh))
+                            .scale(bp)
+                            .child(text(cta_label, bold(12.5, ACCENT_INK)))
+                            .child(icon("arrowRight", 12.0, ACCENT_INK)),
+                    ),
+                );
+            }
+            list_col = list_col.child(body_col);
+        }
+    }
+
+    let scroll_area = div()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .h_full()
+        .scroll_y(id("guide-scroll"))
+        .child(list_col);
+
+    let body = if narrow {
+        col().grow(1.0).min_h(0.0).w_full().gap(12.0).child(topic_list).child(scroll_area)
+    } else {
+        row().grow(1.0).min_h(0.0).w_full().gap(16.0).child(topic_list).child(scroll_area)
+    };
+
+    let mut panel = col()
+        .id(id("guide-panel"))
+        .w(panel_w)
+        .h(panel_h)
+        .p(20.0)
+        .gap(14.0)
+        .radius(PANEL_RADIUS)
+        .bg(if glass { GLASS_TINT } else { Color::hex(0x161618) })
+        .stroke(1.0, BORDER_GLASS)
+        .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open))
+        .opacity(open)
+        .scale(0.95 + 0.05 * open)
+        .offset(0.0, 12.0 * (1.0 - open))
+        .child(header)
+        .child(search_el)
+        .child(body);
+    if glass {
+        panel = panel.glass(GLASS_BLUR, GLASS_SATURATION);
+    }
+
+    ui.render(scene, text_system, row().w_full().h_full().center().child(panel), full);
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matching_cards_filters_by_topic_and_search_keywords() {
+        let qs = matching_cards(GuideTopic::QuickStart, "");
+        assert!(qs.iter().all(|c| c.topic == GuideTopic::QuickStart));
+        assert!(!qs.is_empty());
+
+        let ipv4 = matching_cards(GuideTopic::QuickStart, "ipv4");
+        assert!(ipv4.iter().any(|c| c.topic == GuideTopic::Troubleshooting));
+
+        let smart = matching_cards(GuideTopic::QuickStart, "smart");
+        assert!(smart.iter().any(|c| c.topic == GuideTopic::OfflineSmart));
+
+        let lyrics = matching_cards(GuideTopic::QuickStart, "lrc");
+        assert!(lyrics.iter().any(|c| c.topic == GuideTopic::Lyrics));
+
+        assert!(matching_cards(GuideTopic::QuickStart, "zzzz-no-match").is_empty());
+    }
+}

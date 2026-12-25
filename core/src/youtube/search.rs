@@ -22,7 +22,7 @@ pub struct Candidate {
 }
 
 // edition and noise words penalized unless the listener typed them in the query
-const VARIANT_WORDS: &[&str] = &[
+pub const VARIANT_WORDS: &[&str] = &[
     "video",
     "mv",
     "official",
@@ -62,6 +62,69 @@ const VARIANT_WORDS: &[&str] = &[
     "demo",
     "unplugged",
 ];
+
+// shared version/noise phrases checked on whole words across track sync and music video scoring
+pub const SYNC_VERSION_WORDS: &[&str] = &[
+    "remix",
+    "live",
+    "instrumental",
+    "inst",
+    "acoustic",
+    "karaoke",
+    "cover",
+    "sped up",
+    "slowed",
+    "nightcore",
+    "reverb",
+    "8d",
+    "stage",
+    "concert",
+    "extended",
+    "japanese",
+    "korean",
+    "english",
+    "chinese",
+    "stripped",
+    "orchestral",
+    "unplugged",
+    "a cappella",
+    "acapella",
+    "mashup",
+    "bootleg",
+    "edit",
+    "vip",
+    "dub",
+    "lofi",
+    "lo fi",
+    "8 bit",
+    "piano version",
+    "guitar version",
+    "reaction",
+    "vietsub",
+    "engsub",
+    "teaser",
+    "trailer",
+    "behind the scenes",
+    "making of",
+    "amv",
+    "mmv",
+    "lyric",
+    "lyrics",
+    "fancam",
+    "dance practice",
+];
+
+// matches whole words/phrases after folding accents so "live" never matches "alive" or "deliver"
+pub fn has_whole_word(haystack: &str, phrase: &str) -> bool {
+    let hay = fold_phrase(haystack);
+    let needle = fold_phrase(phrase);
+    if hay.is_empty() || needle.is_empty() {
+        return false;
+    }
+    let padded_hay = format!(" {hay} ");
+    let padded_needle = format!(" {needle} ");
+    padded_hay.contains(&padded_needle)
+}
 
 // words that mean the listener specifically asked for a music video rather than studio audio
 const VIDEO_INTENT_WORDS: &[&str] = &["video", "mv", "live", "concert", "tour", "performance", "clip", "session", "tiny", "desk", "colors", "vevo", "mmv", "amv", "reaction"];

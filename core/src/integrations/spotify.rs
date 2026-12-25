@@ -3,7 +3,7 @@
 
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::models::{SearchResult, SongItem, YTItem};
-use crate::youtube::search::fold_phrase;
+use crate::youtube::search::{fold_phrase, has_whole_word, SYNC_VERSION_WORDS};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use regex::Regex;
@@ -30,51 +30,14 @@ const SCOPES: &str = "user-read-private user-library-read playlist-read-private 
 pub const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const MIN_TITLE_SIM: f32 = 0.45;
-const ACCEPT_SONGS_PRIMARY: f32 = 0.62;
-const ACCEPT_ISRC: f32 = 0.50;
-const ACCEPT_VIDEOS: f32 = 0.70;
-const ACCEPT_FALLBACK_BEST: f32 = 0.50;
+const ACCEPT_SONGS_PRIMARY: f32 = 0.66;
+const ACCEPT_ISRC: f32 = 0.55;
+const ACCEPT_VIDEOS: f32 = 0.75;
+const ACCEPT_FALLBACK_BEST: f32 = 0.58;
+pub const LOW_CONFIDENCE_THRESHOLD: f32 = 0.74;
 const TIER_FALLBACK_PACING: Duration = Duration::from_millis(220);
 const VERSION_PENALTY: f32 = 0.30;
 const ARTIST_MISMATCH_PENALTY: f32 = 0.45;
-
-// checked on whole words so "live" never matches "alive" or "deliver"
-const VERSION_WORDS: &[&str] = &[
-    "remix",
-    "live",
-    "instrumental",
-    "inst",
-    "acoustic",
-    "karaoke",
-    "cover",
-    "sped up",
-    "slowed",
-    "nightcore",
-    "reverb",
-    "8d",
-    "stage",
-    "concert",
-    "extended",
-    "japanese",
-    "korean",
-    "english",
-    "chinese",
-    "stripped",
-    "orchestral",
-    "unplugged",
-    "a cappella",
-    "acapella",
-    "mashup",
-    "bootleg",
-    "edit",
-    "vip",
-    "dub",
-    "lofi",
-    "lo fi",
-    "8 bit",
-    "piano version",
-    "guitar version",
-];
 
 const LIVE_ALBUM_WORDS: &[&str] = &["live", "concert", "tour", "unplugged", "sessions", "mtv"];
 
@@ -2278,17 +2241,6 @@ fn cjk_char_similarity(a: &str, b: &str) -> f32 {
     }
 }
 
-fn has_whole_word(haystack: &str, phrase: &str) -> bool {
-    let hay = fold_phrase(haystack);
-    let needle = fold_phrase(phrase);
-    if hay.is_empty() || needle.is_empty() {
-        return false;
-    }
-    let padded_hay = format!(" {hay} ");
-    let padded_needle = format!(" {needle} ");
-    padded_hay.contains(&padded_needle)
-}
-
 fn token_similarity(a: &str, b: &str) -> f32 {
     let fa = fold_phrase(a);
     let fb = fold_phrase(b);
@@ -2309,8 +2261,12 @@ fn token_similarity(a: &str, b: &str) -> f32 {
     let min_len = ta.len().min(tb.len()) as f32;
     let containment = inter / min_len;
     let mut score = 0.65 * jaccard + 0.35 * containment;
-    if fa.contains(&fb) || fb.contains(&fa) {
-        score = score.max(0.75);
+    let short_chars = fa.chars().count().min(fb.chars().count());
+    let short_len = fa.len().min(fb.len());
+    let long_len = fa.len().max(fb.len()).max(1);
+    // guard containment boost so short titles like "Run" never match "Runaway"
+    if short_chars >= 5 && short_len * 100 / long_len >= 60 && (fa.contains(&fb) || fb.contains(&fa)) {
+        score = score.max(0.72);
     }
     if fa.chars().any(is_cjk_char) || fb.chars().any(is_cjk_char) {
         score = score.max(cjk_char_similarity(&fa, &fb));
@@ -2343,13 +2299,18 @@ pub fn score_candidate(track: &SpotifyTrack, candidate: &SongItem) -> f32 {
     let mut artist_sim = if sp_artists.is_empty() {
         0.5
     } else {
-        let mut best = 0.0f32;
-        for sp in &sp_artists {
+        // weight primary artist strongly so matching only a featured guest cannot pass off another song
+        let primary_sim = yt_artists
+            .iter()
+            .map(|yt| token_similarity(sp_artists[0], yt))
+            .fold(0.0f32, f32::max);
+        let mut any_sim = primary_sim;
+        for sp in &sp_artists[1..] {
             for yt in &yt_artists {
-                best = best.max(token_similarity(sp, yt));
+                any_sim = any_sim.max(token_similarity(sp, yt));
             }
         }
-        best
+        0.75 * primary_sim + 0.25 * any_sim
     };
 
     // video titles frequently encode "Artist - Title" while the uploader channel differs
@@ -2368,9 +2329,13 @@ pub fn score_candidate(track: &SpotifyTrack, candidate: &SongItem) -> f32 {
         return 0.0;
     }
 
-    let duration_score = match candidate.duration.filter(|d| *d > 0) {
-        Some(secs) if track.duration_ms > 0 => {
-            let diff_ms = (track.duration_ms - secs * 1000).abs();
+    let duration_diff_ms = candidate
+        .duration
+        .filter(|d| *d > 0)
+        .filter(|_| track.duration_ms > 0)
+        .map(|secs| (track.duration_ms - secs * 1000).abs());
+    let duration_score = match duration_diff_ms {
+        Some(diff_ms) => {
             if diff_ms <= 3_000 {
                 1.0
             } else if diff_ms <= 8_000 {
@@ -2383,7 +2348,7 @@ pub fn score_candidate(track: &SpotifyTrack, candidate: &SongItem) -> f32 {
                 -1.0
             }
         }
-        _ => 0.5,
+        None => 0.15,
     };
 
     let cand_album = candidate.album.as_ref().map(|a| a.name.as_str()).unwrap_or("");
@@ -2400,17 +2365,24 @@ pub fn score_candidate(track: &SpotifyTrack, candidate: &SongItem) -> f32 {
         album_score -= 0.30;
     }
 
-    let upload_score = match candidate.music_video_type.as_deref() {
+    let mut upload_score = match candidate.music_video_type.as_deref() {
         Some("MUSIC_VIDEO_TYPE_ATV") => 0.05,
-        Some("MUSIC_VIDEO_TYPE_UGC") => -0.08,
+        Some("MUSIC_VIDEO_TYPE_UGC") => -0.14,
         None if !candidate.is_video() => 0.05,
         _ => 0.0,
     };
+    if candidate.is_video() && duration_diff_ms.is_some_and(|d| d > 12_000) {
+        upload_score -= 0.12;
+    }
+    let has_cjk_brackets = |s: &str| s.contains('【') || s.contains('「');
+    if has_cjk_brackets(&candidate.title) && !has_cjk_brackets(&track.title) {
+        upload_score -= 0.10;
+    }
 
     let both_slowed = (has_whole_word(&track.title, "slowed") || has_whole_word(&track.album, "slowed"))
         && has_whole_word(&cand_meta, "slowed");
     let mut version_penalty = 0.0f32;
-    for word in VERSION_WORDS {
+    for word in SYNC_VERSION_WORDS {
         // avoid rejecting "want u - slowed + reverb" when YouTube labels it simply "(slowed)"
         if both_slowed && *word == "reverb" {
             continue;
@@ -2422,7 +2394,7 @@ pub fn score_candidate(track: &SpotifyTrack, candidate: &SongItem) -> f32 {
         }
     }
 
-    let artist_mismatch = if !sp_artists.is_empty() && artist_sim < 0.20 { ARTIST_MISMATCH_PENALTY } else { 0.0 };
+    let artist_mismatch = if !sp_artists.is_empty() && artist_sim < 0.25 { ARTIST_MISMATCH_PENALTY } else { 0.0 };
 
     0.50 * title_sim + 0.25 * artist_sim + 0.25 * duration_score + album_score + upload_score - version_penalty - artist_mismatch
 }
@@ -3018,5 +2990,53 @@ spotify:track:2222222222222222222222,Đom Đóm,Jack,Single,245000,\r\n";
         };
         let yt_slowed = sample_song("yt2", "want u (slowed)", "noevdv", None, 160, Some("MUSIC_VIDEO_TYPE_ATV"));
         assert!(score_candidate(&slowed, &yt_slowed) >= ACCEPT_SONGS_PRIMARY);
+    }
+
+    #[test]
+    fn scorer_rejects_short_substrings_wrong_primary_artist_and_variants() {
+        let short_track = SpotifyTrack {
+            source_id: "r1".into(),
+            title: "Run".into(),
+            artist: "Joji".into(),
+            album: String::new(),
+            duration_ms: 195_000,
+            added_at_ms: None,
+            isrc: None,
+            cover_url: None,
+        };
+        let wrong_long = sample_song("yt_runaway", "Runaway", "Joji", None, 195, Some("MUSIC_VIDEO_TYPE_ATV"));
+        assert!(score_candidate(&short_track, &wrong_long) < ACCEPT_SONGS_PRIMARY);
+
+        let guest_mismatch = SpotifyTrack {
+            source_id: "g1".into(),
+            title: "Midnight".into(),
+            artist: "Artist A, Guest B".into(),
+            album: String::new(),
+            duration_ms: 200_000,
+            added_at_ms: None,
+            isrc: None,
+            cover_url: None,
+        };
+        let only_guest = sample_song("yt_guest", "Midnight", "Guest B", None, 200, Some("MUSIC_VIDEO_TYPE_ATV"));
+        let right_primary = sample_song("yt_prim", "Midnight", "Artist A", None, 200, Some("MUSIC_VIDEO_TYPE_ATV"));
+        assert!(score_candidate(&guest_mismatch, &right_primary) > score_candidate(&guest_mismatch, &only_guest) + 0.10);
+
+        for variant_title in [
+            "Run (Vietsub)",
+            "Run (Reaction)",
+            "Run (Cover)",
+            "Run (Live)",
+            "Run (Remix)",
+            "Run (Teaser)",
+        ] {
+            let cand = sample_song("yt_v", variant_title, "Joji", None, 195, Some("MUSIC_VIDEO_TYPE_ATV"));
+            assert!(
+                score_candidate(&short_track, &cand) < ACCEPT_SONGS_PRIMARY,
+                "expected {variant_title} to be rejected"
+            );
+        }
+
+        let ugc_bad_dur = sample_song("yt_ugc", "Run", "Joji", None, 230, Some("MUSIC_VIDEO_TYPE_UGC"));
+        assert!(score_candidate(&short_track, &ugc_bad_dur) < ACCEPT_VIDEOS);
     }
 }

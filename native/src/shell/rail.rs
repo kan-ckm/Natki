@@ -119,7 +119,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let guide = id("rail-guide");
     let guide_lit = hover(ui, guide);
     let guide_press = bounce(ui, guide, 1.0, 0.95);
-    let guide_on = shell.tab == Tab::Home && shell.route.is_none() && shell.artist.is_none() && !shell.settings_ui.open && shell.show_quick_guide();
+    let guide_on = shell.guide.open || (shell.tab == Tab::Home && shell.route.is_none() && shell.artist.is_none() && !shell.settings_ui.open && shell.show_quick_guide());
     let guide_btn = footer_row(
         guide,
         expanded,

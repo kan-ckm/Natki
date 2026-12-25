@@ -660,7 +660,7 @@ impl Shell {
     }
 
     pub(crate) fn duration(&self) -> f64 {
-        if self.restored_at().is_some() {
+        if !self.player.has_song() && self.steered().is_none() {
             return self.current.as_ref().and_then(|s| s.duration).map_or(0.0, |d| d as f64);
         }
         self.steered().map_or_else(|| self.player.duration(), |r| r.duration)
@@ -678,11 +678,18 @@ impl Shell {
 
     // moves this computer's own player, kept inside the song, and tells mpris so its clock jumps too
     pub(crate) fn seek_here(&mut self, to: f64) {
-        let dur = self.player.duration();
+        let dur = self.duration();
         let target = if dur > 0.0 { to.clamp(0.0, dur) } else { to.max(0.0) };
-        if self.player.has_song() {
-            self.record_pending_seek(target);
+        if !self.player.has_song() {
+            // when a restored song is paused and not loaded yet, update seek_on_load directly so the bar never snaps back
+            if let Some(song_id) = self.current.as_ref().map(|s| s.id.clone()) {
+                set_unloaded_seek(&mut self.play.seek_on_load, &mut self.pending_seek, &song_id, target);
+                self.play.saved = None;
+                self.push_player_mirror(true);
+            }
+            return;
         }
+        self.record_pending_seek(target);
         self.player.seek(target);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.note_mpris_seek(target);
@@ -720,7 +727,10 @@ impl Shell {
                     self.player.load(song.buffer, duration, loudness);
                     // a song restored from last time carries on from the second it was left at
                     if let Some((_, at)) = self.play.seek_on_load.take_if(|(id, _)| *id == song_id) {
-                        self.player.seek(at);
+                        if at > 0.0 {
+                            self.record_pending_seek(at);
+                            self.player.seek(at);
+                        }
                     }
                     // the stall clock starts over now the song is here, so the wait for its link isn't counted twice
                     self.play.stall = None;
@@ -1023,6 +1033,12 @@ impl Shell {
         let in_a_row = self.play.failures >= FAILURES_BEFORE_STOP;
         let auto_skip = should_auto_skip(self.play.failures, pref_bool(&self.settings, &["playback", "disableAutoSkip"], false), &message);
         self.alert_song = Some(self.index);
+        // the last one is the main button, drawn white
+        let actions = if bot_check {
+            vec![AlertAction::Help, AlertAction::Skip, AlertAction::Retry]
+        } else {
+            vec![AlertAction::Skip, AlertAction::Retry]
+        };
         if auto_skip && self.index + 1 < self.queue.len() {
             let failed = self.index;
             self.play_index(failed + 1);
@@ -1030,7 +1046,7 @@ impl Shell {
             self.alert_song = Some(failed);
         } else {
             let message = if in_a_row { format!("{message} The last few songs didn't play either, so playback stopped here instead of skipping on.") } else { message };
-            self.alert = Some(Alert::problem(format!("Couldn't play \u{201c}{title}\u{201d}"), message, vec![AlertAction::Skip, AlertAction::Retry]));
+            self.alert = Some(Alert::problem(format!("Couldn't play \u{201c}{title}\u{201d}"), message, actions));
         }
     }
 
@@ -1058,6 +1074,7 @@ impl Shell {
                 }
             }
             AlertAction::Skip => self.next(),
+            AlertAction::Help => self.guide.open_topic(super::guide::GuideTopic::Troubleshooting),
             AlertAction::Dismiss => {}
         }
     }
@@ -1124,6 +1141,11 @@ pub(super) struct PendingSeek {
 
 const PENDING_SEEK_HOLD_SECS: f32 = 0.75;
 const PENDING_SEEK_MATCH_SECS: f64 = 0.35;
+
+fn set_unloaded_seek(seek_on_load: &mut Option<(String, f64)>, pending_seek: &mut Option<PendingSeek>, song_id: &str, target: f64) {
+    *seek_on_load = Some((song_id.to_string(), target.max(0.0)));
+    *pending_seek = None;
+}
 
 fn resolve_pending_seek(state: &mut Option<PendingSeek>, song_id: Option<&str>, duration: f64, actual_pos: f64, now: f32) {
     let Some(pending) = state.as_ref() else { return };
@@ -1234,6 +1256,20 @@ mod tests {
         assert_eq!(advance_seek_drag(&mut drag, Some("song-2"), 180.0, 0.0, Some((sid, Some(30.0))), None, None), None);
         assert_eq!(advance_seek_drag(&mut drag, Some("song-2"), 0.0, 0.0, None, Some(30.0), None), None);
         assert!(drag.is_none());
+    }
+
+    #[test]
+    fn unloaded_restored_seek_updates_target_without_pending_snap_back() {
+        let mut seek_on_load = Some(("song-1".to_string(), 120.0));
+        let mut pending = Some(PendingSeek { at: 120.0, song_id: Some("song-1".to_string()), since: 1.0 });
+
+        set_unloaded_seek(&mut seek_on_load, &mut pending, "song-1", 30.0);
+        assert_eq!(seek_on_load, Some(("song-1".to_string(), 30.0)));
+        assert!(pending.is_none());
+
+        set_unloaded_seek(&mut seek_on_load, &mut pending, "song-1", 0.0);
+        assert_eq!(seek_on_load, Some(("song-1".to_string(), 0.0)));
+        assert!(pending.is_none());
     }
 
     #[test]
