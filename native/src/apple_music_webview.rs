@@ -6,24 +6,12 @@ pub const LOGIN_FLAG: &str = "--apple-music-login";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
+    use crate::webview_login::desktop::{run_webview_login, WebviewLoginSpec};
     use natki_core::integrations::apple_music::AppleSessionCapture;
     use serde_json::Value;
-    use std::fs;
-    use std::path::Path;
     use std::time::{Duration, Instant};
-    use tao::dpi::LogicalSize;
-    use tao::event::{Event, WindowEvent};
-    use tao::event_loop::{ControlFlow, EventLoopBuilder};
-    use tao::window::WindowBuilder;
-    use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
     const START_URL: &str = "https://music.apple.com/login";
-
-    #[derive(Debug)]
-    enum WebEvent {
-        Ipc(String),
-        Tick,
-    }
 
     // hooks only music.apple.com so idmsa.apple.com sign-in and 2FA remain completely untouched
     const HOOK_JS: &str = r#"
@@ -201,139 +189,43 @@ mod desktop {
         host == "apple.com" || host.ends_with(".apple.com") || host == "icloud.com" || host.ends_with(".icloud.com")
     }
 
-    fn write_handoff(path: &str, capture: &AppleSessionCapture) {
-        let p = Path::new(path);
-        if let Some(parent) = p.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let Ok(bytes) = serde_json::to_vec(capture) else { return };
-        let tmp = p.with_extension("json.tmp");
-        if fs::write(&tmp, bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-            }
-            let _ = fs::rename(&tmp, p);
-        }
-    }
 
     pub fn run_cli(handoff_path: &str) {
-        let event_loop = EventLoopBuilder::<WebEvent>::with_user_event().build();
-        let proxy = event_loop.create_proxy();
-
-        let window = match WindowBuilder::new()
-            .with_title("Sign in to Apple Music — Natki")
-            .with_inner_size(LogicalSize::new(520.0, 760.0))
-            .build(&event_loop)
-        {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("apple music webview window failed: {e}");
-                return;
-            }
-        };
-
-        let web_data_dir = std::env::temp_dir().join(format!("natki-am-wv-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&web_data_dir);
-        let _ = fs::create_dir_all(&web_data_dir);
-        let mut web_context = WebContext::new(Some(web_data_dir.clone()));
-
-        let ipc_proxy = proxy.clone();
-        let builder = WebViewBuilder::new_with_web_context(&mut web_context)
-            .with_url(START_URL)
-            .with_initialization_script(HOOK_JS)
-            .with_new_window_req_handler(|url, _features| {
-                if is_allowed_popup_url(&url) {
-                    NewWindowResponse::Allow
-                } else {
-                    NewWindowResponse::Deny
-                }
-            })
-            .with_ipc_handler(move |req| {
-                let _ = ipc_proxy.send_event(WebEvent::Ipc(req.body().to_string()));
-            });
-
-        #[cfg(target_os = "linux")]
-        let webview_res = {
-            use tao::platform::unix::WindowExtUnix;
-            use wry::WebViewBuilderExtUnix;
-            match window.default_vbox() {
-                Some(vbox) => builder.build_gtk(vbox).map_err(|e| e.to_string()),
-                None => Err("Missing GTK vbox".to_string()),
-            }
-        };
-        #[cfg(not(target_os = "linux"))]
-        let webview_res = builder.build(&window).map_err(|e| e.to_string());
-
-        let webview = match webview_res {
-            Ok(wv) => wv,
-            Err(e) => {
-                eprintln!("apple music webview init failed: {e}");
-                return;
-            }
-        };
-
-        let tick_proxy = proxy.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(500));
-            if tick_proxy.send_event(WebEvent::Tick).is_err() {
-                break;
-            }
-        });
-
-        let out_path = handoff_path.to_string();
-        let mut state = CaptureState::default();
-        let mut finished = false;
-
-        event_loop.run(move |event, _, control_flow| {
-            let _keep_ctx = &web_context;
-            *control_flow = ControlFlow::Wait;
-            match event {
-                Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                    let _ = fs::remove_dir_all(&web_data_dir);
-                    *control_flow = ControlFlow::Exit;
-                }
-                Event::UserEvent(WebEvent::Ipc(msg)) => {
-                    state.ingest_ipc(&msg);
-                    if !finished && state.is_ready_to_finish() {
-                        finished = true;
-                        write_handoff(&out_path, &state.capture);
-                        let _ = fs::remove_dir_all(&web_data_dir);
-                        *control_flow = ControlFlow::Exit;
-                    }
-                }
-                Event::UserEvent(WebEvent::Tick) => {
-                    if finished {
-                        let _ = fs::remove_dir_all(&web_data_dir);
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                    if state.capture.music_user_token.is_none() {
-                        for origin in ["https://music.apple.com", "https://amp-api.music.apple.com"] {
-                            if let Ok(cookies) = webview.cookies_for_url(origin) {
-                                for c in cookies {
-                                    if c.name() == "media-user-token" && c.value().len() >= 16 {
-                                        state.record_user_token(c.value().to_string());
-                                        break;
-                                    }
+        run_webview_login(
+            handoff_path,
+            WebviewLoginSpec {
+                title: "Sign in to Apple Music — Natki",
+                log_name: "apple music",
+                temp_prefix: "natki-am-wv",
+                start_url: START_URL,
+                hook_js: HOOK_JS,
+                user_agent: None,
+                allow_popup: Some(is_allowed_popup_url),
+            },
+            CaptureState::default(),
+            |state, _webview, msg| {
+                state.ingest_ipc(msg);
+                state.is_ready_to_finish().then(|| serde_json::to_value(&state.capture).ok()).flatten()
+            },
+            |state, webview| {
+                if state.capture.music_user_token.is_none() {
+                    for origin in ["https://music.apple.com", "https://amp-api.music.apple.com"] {
+                        if let Ok(cookies) = webview.cookies_for_url(origin) {
+                            for c in cookies {
+                                if c.name() == "media-user-token" && c.value().len() >= 16 {
+                                    state.record_user_token(c.value().to_string());
+                                    break;
                                 }
                             }
-                            if state.capture.music_user_token.is_some() {
-                                break;
-                            }
+                        }
+                        if state.capture.music_user_token.is_some() {
+                            break;
                         }
                     }
-                    if state.is_ready_to_finish() {
-                        finished = true;
-                        write_handoff(&out_path, &state.capture);
-                        let _ = fs::remove_dir_all(&web_data_dir);
-                        *control_flow = ControlFlow::Exit;
-                    }
                 }
-                _ => {}
-            }
-        });
+                state.is_ready_to_finish().then(|| serde_json::to_value(&state.capture).ok()).flatten()
+            },
+        );
     }
 }
 

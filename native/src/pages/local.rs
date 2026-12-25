@@ -54,6 +54,43 @@ pub struct LocalPage {
     content_fresh: bool,
 }
 
+pub struct LocalViewArgs<'a> {
+    pub frame: &'a Frame,
+    pub folders: &'a [String],
+    pub files: &'a [String],
+    pub playback: PagePlayback<'a>,
+    pub animations: bool,
+    pub glass: bool,
+}
+
+struct TrackListOpts<'a> {
+    indices: &'a [usize],
+    playing_id: Option<&'a str>,
+    usable: f32,
+    key: &'static str,
+    more_key: &'static str,
+}
+
+struct DetailViewArgs<'a> {
+    name: &'a str,
+    playback: PagePlayback<'a>,
+    usable: f32,
+    sticky_on: bool,
+    sticky_t: f32,
+    frame: &'a Frame,
+    glass: bool,
+}
+
+struct StickyBarOpts<'a> {
+    back_label: &'static str,
+    title: &'a str,
+    sounding: bool,
+    shuffle: bool,
+    alpha: f32,
+    frame: &'a Frame,
+    glass: bool,
+}
+
 impl LocalPage {
     pub fn new() -> Self {
         Self::default()
@@ -93,18 +130,13 @@ impl LocalPage {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         &'a mut self,
         ui: &mut Ui,
         covers: &mut Covers<'_>,
-        frame: &Frame,
-        folders: &[String],
-        files: &[String],
-        playback: PagePlayback<'_>,
-        animations: bool,
-        glass: bool,
+        args: LocalViewArgs<'_>,
     ) -> (El<'a>, LocalAction) {
+        let LocalViewArgs { frame, folders, files, playback, animations, glass } = args;
         let playing_id = playback.playing_id;
         let mut action = LocalAction::None;
 
@@ -426,12 +458,12 @@ impl LocalPage {
                             .margin(24.0, 0.0, 0.0, 4.0)
                             .child(text(format!("No local songs match \"{}\".", self.search.trim()), font(14.0, TEXT_TERTIARY)))
                     } else {
-                        track_list(ui, covers, tracks, &filtered_indices, playing_id, usable, "local-song", "local-song-more", &mut action)
+                        track_list(ui, covers, tracks, TrackListOpts { indices: &filtered_indices, playing_id, usable, key: "local-song", more_key: "local-song-more" }, &mut action)
                     }
                 }
                 1 => {
                     if let Some(album_name) = selected_album.as_deref() {
-                        let (el, detail_bar) = album_detail(ui, covers, tracks, album_name, playback, usable, detail_sticky_on, detail_t, frame, glass, &mut action);
+                        let (el, detail_bar) = album_detail(ui, covers, tracks, DetailViewArgs { name: album_name, playback, usable, sticky_on: detail_sticky_on, sticky_t: detail_t, frame, glass }, &mut action);
                         sticky_overlay = detail_bar;
                         el
                     } else {
@@ -440,7 +472,7 @@ impl LocalPage {
                 }
                 _ => {
                     if let Some(artist_name) = selected_artist.as_deref() {
-                        let (el, detail_bar) = artist_detail(ui, covers, tracks, artist_name, playback, usable, detail_sticky_on, detail_t, frame, glass, &mut action);
+                        let (el, detail_bar) = artist_detail(ui, covers, tracks, DetailViewArgs { name: artist_name, playback, usable, sticky_on: detail_sticky_on, sticky_t: detail_t, frame, glass }, &mut action);
                         sticky_overlay = detail_bar;
                         el
                     } else {
@@ -616,18 +648,14 @@ fn empty_state<'a>(ui: &mut Ui, scanning: bool) -> El<'a> {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn track_list<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     tracks: &[LocalTrack],
-    indices: &[usize],
-    playing_id: Option<&str>,
-    usable: f32,
-    key: &'static str,
-    more_key: &'static str,
+    opts: TrackListOpts<'_>,
     action: &mut LocalAction,
 ) -> El<'a> {
+    let TrackListOpts { indices, playing_id, usable, key, more_key } = opts;
     let show_album = usable >= 720.0;
     let album_w = (usable * 0.22).clamp(120.0, 210.0);
     let mut list = col().w_full().gap(2.0);
@@ -801,20 +829,14 @@ fn albums_grid<'a>(
     tiles
 }
 
-#[allow(clippy::too_many_arguments)]
 fn album_detail<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     tracks: &[LocalTrack],
-    album_name: &str,
-    playback: PagePlayback<'_>,
-    usable: f32,
-    sticky_on: bool,
-    sticky_t: f32,
-    frame: &Frame,
-    glass: bool,
+    args: DetailViewArgs<'_>,
     action: &mut LocalAction,
 ) -> (El<'a>, Option<El<'a>>) {
+    let DetailViewArgs { name: album_name, playback, usable, sticky_on, sticky_t, frame, glass } = args;
     let mut members: Vec<usize> = tracks
         .iter()
         .enumerate()
@@ -858,7 +880,7 @@ fn album_detail<'a>(
     };
     let artist = members.first().map(|&i| artist_label(&tracks[i])).unwrap_or("Unknown Artist");
 
-    let sticky = sticky_on.then(|| detail_sticky_bar(ui, "Albums", album_name, sounding_here, shuffle_here, sticky_t, frame, glass));
+    let sticky = sticky_on.then(|| detail_sticky_bar(ui, StickyBarOpts { back_label: "Albums", title: album_name, sounding: sounding_here, shuffle: shuffle_here, alpha: sticky_t, frame, glass }));
     let body = col()
         .w_full()
         .gap(16.0)
@@ -879,7 +901,7 @@ fn album_detail<'a>(
                         .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
                 ),
         )
-        .child(track_list(ui, covers, tracks, &members, playback.playing_id, usable, "local-album-song", "local-album-more", action));
+        .child(track_list(ui, covers, tracks, TrackListOpts { indices: &members, playing_id: playback.playing_id, usable, key: "local-album-song", more_key: "local-album-more" }, action));
     (body, sticky)
 }
 
@@ -944,20 +966,14 @@ fn artists_list<'a>(
     list
 }
 
-#[allow(clippy::too_many_arguments)]
 fn artist_detail<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     tracks: &[LocalTrack],
-    artist_name: &str,
-    playback: PagePlayback<'_>,
-    usable: f32,
-    sticky_on: bool,
-    sticky_t: f32,
-    frame: &Frame,
-    glass: bool,
+    args: DetailViewArgs<'_>,
     action: &mut LocalAction,
 ) -> (El<'a>, Option<El<'a>>) {
+    let DetailViewArgs { name: artist_name, playback, usable, sticky_on, sticky_t, frame, glass } = args;
     let members: Vec<usize> = tracks
         .iter()
         .enumerate()
@@ -986,7 +1002,7 @@ fn artist_detail<'a>(
         }
     }
 
-    let sticky = sticky_on.then(|| detail_sticky_bar(ui, "Artists", artist_name, sounding_here, shuffle_here, sticky_t, frame, glass));
+    let sticky = sticky_on.then(|| detail_sticky_bar(ui, StickyBarOpts { back_label: "Artists", title: artist_name, sounding: sounding_here, shuffle: shuffle_here, alpha: sticky_t, frame, glass }));
     let body = col()
         .w_full()
         .gap(16.0)
@@ -998,7 +1014,7 @@ fn artist_detail<'a>(
                 .child(text(song_count(members.len()), font(13.0, TEXT_SECONDARY)))
                 .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
         )
-        .child(track_list(ui, covers, tracks, &members, playback.playing_id, usable, "local-artist-song", "local-artist-more", action));
+        .child(track_list(ui, covers, tracks, TrackListOpts { indices: &members, playing_id: playback.playing_id, usable, key: "local-artist-song", more_key: "local-artist-more" }, action));
     (body, sticky)
 }
 
@@ -1178,8 +1194,8 @@ fn detail_actions<'a>(ui: &mut Ui, sounding: bool, shuffle: bool) -> El<'a> {
         .child(shuffle_pill(ui, id("local-detail-shuffle"), shuffle, 34.0))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn detail_sticky_bar<'a>(ui: &mut Ui, back_label: &'static str, title: &str, sounding: bool, shuffle: bool, alpha: f32, frame: &Frame, glass: bool) -> El<'a> {
+fn detail_sticky_bar<'a>(ui: &mut Ui, opts: StickyBarOpts<'_>) -> El<'a> {
+    let StickyBarOpts { back_label, title, sounding, shuffle, alpha, frame, glass } = opts;
     let interactive = alpha >= 0.35;
     let sback_id = id("local-sticky-back");
     let lit = if interactive { hover(ui, sback_id) } else { 0.0 };

@@ -12,6 +12,7 @@ mod lyrics_menu;
 mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris_bridge;
+mod music_sync;
 mod onboarding;
 mod pane;
 mod phone;
@@ -2218,7 +2219,20 @@ impl Shell {
                 let playing_id = self.current.as_ref().map(|s| s.id.clone());
                 let playback = crate::pages::PagePlayback { playing_id: playing_id.as_deref(), sounding: self.playing(), shuffle: self.shuffle };
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let (view, action) = self.library.view(ui, &mut covers, &frame, main, &liked_drag, &self.offline_ids, &self.offline_active, playback, animations, glass);
+                let (view, action) = self.library.view(
+                    ui,
+                    &mut covers,
+                    crate::pages::library::LibraryViewArgs {
+                        frame: &frame,
+                        area: main,
+                        liked_drag: &liked_drag,
+                        offline_ids: &self.offline_ids,
+                        offline_active: &self.offline_active,
+                        playback,
+                        animations,
+                        glass,
+                    },
+                );
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
                 match action {
@@ -2252,7 +2266,18 @@ impl Shell {
                 let glass = settings_prefs::blur_enabled(&self.settings);
                 let (action, picks) = {
                     let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                    let (view, action) = self.local.view(ui, &mut covers, &frame, &folders, &files, playback, animations, glass);
+                    let (view, action) = self.local.view(
+                        ui,
+                        &mut covers,
+                        crate::pages::local::LocalViewArgs {
+                            frame: &frame,
+                            folders: &folders,
+                            files: &files,
+                            playback,
+                            animations,
+                            glass,
+                        },
+                    );
                     ui.render(scene, text, view, main);
                     (action, covers.take())
                 };

@@ -1987,8 +1987,9 @@ impl InnerTube {
                 continue;
             };
             let url = if base_url.contains("fmt=") {
-                let re = Regex::new(r"fmt=[^&]+").unwrap();
-                re.replace(&base_url, "fmt=json3").to_string()
+                static FMT_RE: std::sync::LazyLock<Regex> =
+                    std::sync::LazyLock::new(|| Regex::new(r"fmt=[^&]+").unwrap());
+                FMT_RE.replace(&base_url, "fmt=json3").to_string()
             } else {
                 format!("{}&fmt=json3", base_url)
             };
@@ -2020,8 +2021,10 @@ impl InnerTube {
     fn timed_text_to_lrc(json: &Json) -> Option<String> {
         let mut lines = Vec::new();
         let mut previous: Option<String> = None;
-        let bracket_re = Regex::new(r"\[[^\]]*\]").unwrap();
-        let ws_re = Regex::new(r"\s+").unwrap();
+        static BRACKET_RE: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r"\[[^\]]*\]").unwrap());
+        static WS_RE: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
         for event in json.get("events").array() {
             let Some(start) = event.get("tStartMs").int() else {
@@ -2033,9 +2036,9 @@ impl InnerTube {
                 .into_iter()
                 .filter_map(|s| s.get("utf8").string())
                 .collect();
-            let step1 = bracket_re.replace_all(&joined, " ");
+            let step1 = BRACKET_RE.replace_all(&joined, " ");
             let step2 = step1.replace('♪', " ");
-            let text = ws_re.replace_all(&step2, " ").trim().to_string();
+            let text = WS_RE.replace_all(&step2, " ").trim().to_string();
             if text.is_empty() || previous.as_deref() == Some(text.as_str()) {
                 continue;
             }

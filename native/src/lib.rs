@@ -20,6 +20,7 @@ mod shell;
 mod smtc;
 pub mod apple_music_webview;
 pub mod spotify_webview;
+mod webview_login;
 pub mod ytmusic_webview;
 mod system;
 mod theme;

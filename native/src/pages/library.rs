@@ -184,6 +184,69 @@ pub struct LibraryPage {
     delete_armed: Option<String>,
 }
 
+pub struct LibraryViewArgs<'a> {
+    pub frame: &'a Frame,
+    pub area: Rect,
+    pub liked_drag: &'a Reorder,
+    pub offline_ids: &'a HashSet<String>,
+    pub offline_active: &'a HashMap<String, f32>,
+    pub playback: PagePlayback<'a>,
+    pub animations: bool,
+    pub glass: bool,
+}
+
+struct SavedTileSpec<'a> {
+    saved: &'a SavedCollection,
+    index: usize,
+    id_prefix: &'static str,
+    more_prefix: &'static str,
+}
+
+struct SavedTileRender<'a> {
+    spec: SavedTileSpec<'a>,
+    choice: Option<&'a CoverChoice>,
+    picker_here: bool,
+}
+
+struct SongListOpts<'a> {
+    max: usize,
+    width: f32,
+    key: &'static str,
+    more_key: &'static str,
+    smart_ids: Option<&'a HashSet<String>>,
+}
+
+struct LikedListOpts<'a> {
+    max: usize,
+    width: f32,
+    drag: &'a Reorder,
+    animations: bool,
+}
+
+struct DragOverlayArgs<'a> {
+    frame: &'a Frame,
+    area: Rect,
+    width: f32,
+    drag: &'a Reorder,
+    animations: bool,
+    glass: bool,
+}
+
+struct PlaylistTileArgs<'a> {
+    playlist: &'a PlaylistSummary,
+    choice: Option<&'a CoverChoice>,
+    index: usize,
+    picker_here: bool,
+}
+
+struct CoverPickerArgs<'a> {
+    frame: &'a Frame,
+    item: PickerItem<'a>,
+    choice: Option<&'a CoverChoice>,
+    open: f32,
+    delete_armed: bool,
+}
+
 impl LibraryPage {
     pub fn new() -> Self {
         Self::default()
@@ -345,20 +408,13 @@ impl LibraryPage {
         (drag, Some(moved))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         &'a mut self,
         ui: &mut Ui,
         covers: &mut Covers<'_>,
-        frame: &Frame,
-        area: Rect,
-        liked_drag: &Reorder,
-        offline_ids: &HashSet<String>,
-        offline_active: &HashMap<String, f32>,
-        playback: PagePlayback<'_>,
-        animations: bool,
-        glass: bool,
+        args: LibraryViewArgs<'a>,
     ) -> (El<'a>, LibraryAction) {
+        let LibraryViewArgs { frame, area, liked_drag, offline_ids, offline_active, playback, animations, glass } = args;
         let mut action = LibraryAction::None;
         for i in 0..FILTERS.len() {
             if ui.clicked(id_at("lib-chip", i)) {
@@ -533,7 +589,7 @@ impl LibraryPage {
                         tiles = tiles.child(this.tile(ui, covers, p, i, &mut action));
                     }
                     for (i, saved) in pinned_saved.into_iter().take(12) {
-                        tiles = tiles.child(this.saved_tile(ui, covers, saved, i, "lib-saved-pin", "lib-saved-pin-more", &mut action));
+                        tiles = tiles.child(this.saved_tile(ui, covers, SavedTileSpec { saved, index: i, id_prefix: "lib-saved-pin", more_prefix: "lib-saved-pin-more" }, &mut action));
                     }
                     page = page.child(heading("Pinned")).child(tiles);
                 }
@@ -541,12 +597,12 @@ impl LibraryPage {
                 if !unpinned_saved.is_empty() {
                     let mut tiles = row().wrap().align_start().gap(TILE_GAP);
                     for (i, saved) in unpinned_saved {
-                        tiles = tiles.child(this.saved_tile(ui, covers, saved, i, "lib-saved-all", "lib-saved-all-more", &mut action));
+                        tiles = tiles.child(this.saved_tile(ui, covers, SavedTileSpec { saved, index: i, id_prefix: "lib-saved-all", more_prefix: "lib-saved-all-more" }, &mut action));
                     }
                     page = page.child(heading("Saved")).child(tiles);
                 }
                 if !snap.recent_songs.is_empty() {
-                    page = page.child(heading("Played lately")).child(song_list(ui, covers, &snap.recent_songs, 8, width, "lib-recent", "lib-recent-more", None, &mut action));
+                    page = page.child(heading("Played lately")).child(song_list(ui, covers, &snap.recent_songs, SongListOpts { max: 8, width, key: "lib-recent", more_key: "lib-recent-more", smart_ids: None }, &mut action));
                 }
             }
             1 => {
@@ -652,7 +708,7 @@ impl LibraryPage {
                 if !saved_indices.is_empty() {
                     let mut saved_tiles = row().wrap().align_start().gap(TILE_GAP);
                     for i in saved_indices {
-                        saved_tiles = saved_tiles.child(this.saved_tile(ui, covers, &snap.saved_collections[i], i, "lib-saved", "lib-saved-more", &mut action));
+                        saved_tiles = saved_tiles.child(this.saved_tile(ui, covers, SavedTileSpec { saved: &snap.saved_collections[i], index: i, id_prefix: "lib-saved", more_prefix: "lib-saved-more" }, &mut action));
                     }
                     if has_main_tiles {
                         page = page.child(heading("Saved")).child(saved_tiles);
@@ -745,7 +801,7 @@ impl LibraryPage {
                     .child_if(downloadable > 0, || dl_liked);
                 page = page
                     .child_if(!snap.liked_songs.is_empty(), || controls)
-                    .child(liked_song_list(ui, covers, &snap.liked_songs, LIKED_MAX, width, liked_drag, animations, &mut action));
+                    .child(liked_song_list(ui, covers, &snap.liked_songs, LikedListOpts { max: LIKED_MAX, width, drag: liked_drag, animations }, &mut action));
                 if snap.liked_songs.is_empty() {
                     page = page.child(text("Songs you like show up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
@@ -797,13 +853,13 @@ impl LibraryPage {
                     .child_if(downloading_count > 0, || cancel);
                 page = page
                     .child_if(has_controls, || controls)
-                    .child(song_list(ui, covers, &this.offline_songs, 1000, width, "lib-offline-row", "lib-offline-more", Some(&this.smart_offline_ids), &mut action));
+                    .child(song_list(ui, covers, &this.offline_songs, SongListOpts { max: 1000, width, key: "lib-offline-row", more_key: "lib-offline-more", smart_ids: Some(&this.smart_offline_ids) }, &mut action));
                 if this.offline_songs.is_empty() && downloading_count == 0 {
                     page = page.child(text("Downloaded songs show up here for offline playback. Click the download button on the player bar or any song menu.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
             4 => {
-                page = page.child(song_list(ui, covers, &snap.recent_songs, 200, width, "lib-history", "lib-history-more", None, &mut action).margin(18.0, 0.0, 0.0, 0.0));
+                page = page.child(song_list(ui, covers, &snap.recent_songs, SongListOpts { max: 200, width, key: "lib-history", more_key: "lib-history-more", smart_ids: None }, &mut action).margin(18.0, 0.0, 0.0, 0.0));
                 if snap.recent_songs.is_empty() {
                     page = page.child(text("What you play shows up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
@@ -822,7 +878,7 @@ impl LibraryPage {
         }
 
         let liked_drag_overlay = if this.filter == 2 {
-            build_liked_drag_overlay(ui, covers, &snap.liked_songs, frame, area, width, liked_drag, animations, glass)
+            build_liked_drag_overlay(ui, covers, &snap.liked_songs, DragOverlayArgs { frame, area, width, drag: liked_drag, animations, glass })
         } else {
             let pocket = ui.memory::<LikedPocketAnim>(id("lib-liked-pocket-y"));
             pocket.was_dragging = false;
@@ -955,7 +1011,7 @@ impl LibraryPage {
         let armed = this.delete_armed.as_deref();
         let overlay = active.map(|(item, choice)| {
             let is_armed = armed == Some(item.id);
-            cover_picker(ui, covers, frame, item, choice, open.max(0.01), is_armed, &mut action)
+            cover_picker(ui, covers, CoverPickerArgs { frame, item, choice, open: open.max(0.01), delete_armed: is_armed }, &mut action)
         });
         (div().w_full().h_full().clip().child(page).child_opt(sticky_overlay).child_opt(liked_drag_overlay).child_opt(pl_sort_menu).child_opt(overlay), action)
     }
@@ -963,26 +1019,22 @@ impl LibraryPage {
     fn tile<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, i: usize, action: &mut LibraryAction) -> El<'a> {
         let choice = self.choices.get(i).and_then(Option::as_ref);
         let open_here = matches!(&self.picker, Some(PickerTarget::Playlist { id }) if id == &playlist.id);
-        playlist_tile(ui, covers, playlist, choice, i, open_here, action)
+        playlist_tile(ui, covers, PlaylistTileArgs { playlist, choice, index: i, picker_here: open_here }, action)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn saved_tile<'a>(
         &'a self,
         ui: &mut Ui,
         covers: &mut Covers<'_>,
-        saved: &'a SavedCollection,
-        i: usize,
-        id_prefix: &'static str,
-        more_prefix: &'static str,
+        spec: SavedTileSpec<'a>,
         action: &mut LibraryAction,
     ) -> El<'a> {
-        let choice = self.saved_choices.get(i).and_then(Option::as_ref);
+        let choice = self.saved_choices.get(spec.index).and_then(Option::as_ref);
         let open_here = matches!(
             &self.picker,
-            Some(PickerTarget::Saved { id, kind, .. }) if id == &saved.id && kind == &saved.kind
+            Some(PickerTarget::Saved { id, kind, .. }) if id == &spec.saved.id && kind == &spec.saved.kind
         );
-        saved_tile(ui, covers, saved, choice, id_prefix, more_prefix, i, open_here, action)
+        saved_tile(ui, covers, SavedTileRender { spec, choice, picker_here: open_here }, action)
     }
 
     fn active_picker(&self) -> Option<(PickerItem<'_>, Option<&CoverChoice>)> {
@@ -1109,17 +1161,14 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut Libra
 }
 
 // unified 48px track table rows with optional album column on wide viewports and ••• menu
-#[allow(clippy::too_many_arguments)]
 fn liked_song_list<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     songs: &'a [SongItem],
-    max: usize,
-    width: f32,
-    drag: &Reorder,
-    animations: bool,
+    opts: LikedListOpts<'_>,
     action: &mut LibraryAction,
 ) -> El<'a> {
+    let LikedListOpts { max, width, drag, animations } = opts;
     let show_album = width >= 720.0;
     let album_w = (width * 0.24).clamp(130.0, 220.0);
     let lift_t = ui.flag(id("lib-liked-drag-lift"), drag.dragging.is_some(), if animations { 0.22 } else { 0.0 });
@@ -1225,18 +1274,13 @@ fn liked_song_list<'a>(
     list
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_liked_drag_overlay<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     songs: &'a [SongItem],
-    frame: &Frame,
-    area: Rect,
-    width: f32,
-    drag: &Reorder,
-    animations: bool,
-    glass: bool,
+    args: DragOverlayArgs<'_>,
 ) -> Option<El<'a>> {
+    let DragOverlayArgs { frame, area, width, drag, animations, glass } = args;
     let Some((from, to, _)) = drag.dragging else {
         let pocket = ui.memory::<LikedPocketAnim>(id("lib-liked-pocket-y"));
         pocket.was_dragging = false;
@@ -1361,18 +1405,14 @@ fn build_liked_drag_overlay<'a>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn song_list<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     songs: &'a [SongItem],
-    max: usize,
-    width: f32,
-    key: &'static str,
-    more_key: &'static str,
-    smart_ids: Option<&HashSet<String>>,
+    opts: SongListOpts<'_>,
     action: &mut LibraryAction,
 ) -> El<'a> {
+    let SongListOpts { max, width, key, more_key, smart_ids } = opts;
     let show_album = width >= 720.0;
     let album_w = (width * 0.24).clamp(130.0, 220.0);
     let mut list = col().w_full().gap(2.0);
@@ -1540,18 +1580,13 @@ pub(crate) fn saved_item(saved: &SavedCollection) -> YTItem {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn saved_tile<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
-    saved: &'a SavedCollection,
-    choice: Option<&'a CoverChoice>,
-    id_prefix: &'static str,
-    more_prefix: &'static str,
-    index: usize,
-    picker_here: bool,
+    render: SavedTileRender<'a>,
     action: &mut LibraryAction,
 ) -> El<'a> {
+    let SavedTileRender { spec: SavedTileSpec { saved, index, id_prefix, more_prefix }, choice, picker_here } = render;
     let me = id_at(id_prefix, index);
     let more = id_at(more_prefix, index);
     let over = ui.pointer_in(me) || picker_here;
@@ -1636,16 +1671,13 @@ fn saved_tile<'a>(
         .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(saved.title.as_str(), font(13.0, TEXT).lines(1))).child(sub_row))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn playlist_tile<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
-    playlist: &'a PlaylistSummary,
-    choice: Option<&'a CoverChoice>,
-    index: usize,
-    picker_here: bool,
+    args: PlaylistTileArgs<'a>,
     action: &mut LibraryAction,
 ) -> El<'a> {
+    let PlaylistTileArgs { playlist, choice, index, picker_here } = args;
     let me = id_at("lib-playlist", index);
     let more = id_at("lib-more", index);
     // pointer_in keeps the tile lit while the cursor moves onto its corner menu button
@@ -1749,17 +1781,13 @@ fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistS
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn cover_picker<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
-    frame: &Frame,
-    item: PickerItem<'a>,
-    choice: Option<&'a CoverChoice>,
-    open: f32,
-    delete_armed: bool,
+    args: CoverPickerArgs<'a>,
     action: &mut LibraryAction,
 ) -> El<'a> {
+    let CoverPickerArgs { frame, item, choice, open, delete_armed } = args;
     let pin = id("cover-picker-pin");
     let delete = id("cover-picker-delete");
     if ui.clicked(pin) {

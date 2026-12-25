@@ -6,26 +6,14 @@ pub const LOGIN_FLAG: &str = "--ytmusic-login";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
+    use crate::webview_login::desktop::{run_webview_login, WebviewLoginSpec};
     use natki_core::integrations::youtube_music::{extract_sapisid, YtMusicSessionCapture};
     use natki_core::youtube::client::YouTubeClient;
     use serde_json::Value;
-    use std::fs;
-    use std::path::Path;
     use std::time::{Duration, Instant};
-    use tao::dpi::LogicalSize;
-    use tao::event::{Event, WindowEvent};
-    use tao::event_loop::{ControlFlow, EventLoopBuilder};
-    use tao::window::WindowBuilder;
-    use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
     const START_URL: &str =
         "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F";
-
-    #[derive(Debug)]
-    enum WebEvent {
-        Ipc(String),
-        Tick,
-    }
 
     // Runs strictly on music.youtube.com so accounts.google.com sign-in and 2FA remain untouched.
     const HOOK_JS: &str = r#"
@@ -187,134 +175,42 @@ mod desktop {
         has_sid && extract_sapisid(cookie_header).is_some()
     }
 
-    fn write_handoff(path: &str, capture: &YtMusicSessionCapture) {
-        let p = Path::new(path);
-        if let Some(parent) = p.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let Ok(bytes) = serde_json::to_vec(capture) else { return };
-        let tmp = p.with_extension("json.tmp");
-        if fs::write(&tmp, bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-            }
-            let _ = fs::rename(&tmp, p);
-        }
-    }
-
     pub fn run_cli(handoff_path: &str) {
-        let event_loop = EventLoopBuilder::<WebEvent>::with_user_event().build();
-        let proxy = event_loop.create_proxy();
-
-        let window = match WindowBuilder::new()
-            .with_title("Sign in to YouTube Music — Natki")
-            .with_inner_size(LogicalSize::new(520.0, 760.0))
-            .build(&event_loop)
-        {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("ytmusic webview window failed: {e}");
-                return;
-            }
-        };
-
-        let web_data_dir = std::env::temp_dir().join(format!("natki-ytm-wv-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&web_data_dir);
-        let _ = fs::create_dir_all(&web_data_dir);
-        let mut web_context = WebContext::new(Some(web_data_dir.clone()));
-
-        let ipc_proxy = proxy.clone();
-        let builder = WebViewBuilder::new_with_web_context(&mut web_context)
-            .with_user_agent(YouTubeClient::WEB_USER_AGENT)
-            .with_url(START_URL)
-            .with_initialization_script(HOOK_JS)
-            .with_new_window_req_handler(|url, _features| {
-                if is_allowed_popup_url(&url) {
-                    NewWindowResponse::Allow
-                } else {
-                    NewWindowResponse::Deny
-                }
-            })
-            .with_ipc_handler(move |req| {
-                let _ = ipc_proxy.send_event(WebEvent::Ipc(req.body().to_string()));
-            });
-
-        #[cfg(target_os = "linux")]
-        let webview_res = {
-            use tao::platform::unix::WindowExtUnix;
-            use wry::WebViewBuilderExtUnix;
-            match window.default_vbox() {
-                Some(vbox) => builder.build_gtk(vbox).map_err(|e| e.to_string()),
-                None => Err("Missing GTK vbox".to_string()),
-            }
-        };
-        #[cfg(not(target_os = "linux"))]
-        let webview_res = builder.build(&window).map_err(|e| e.to_string());
-
-        let webview = match webview_res {
-            Ok(wv) => wv,
-            Err(e) => {
-                eprintln!("ytmusic webview init failed: {e}");
-                return;
-            }
-        };
-
-        let tick_proxy = proxy.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(500));
-            if tick_proxy.send_event(WebEvent::Tick).is_err() {
-                break;
-            }
-        });
-
-        let out_path = handoff_path.to_string();
-        let mut state = CaptureState::default();
-        let mut finished = false;
-
-        event_loop.run(move |event, _, control_flow| {
-            let _keep_ctx = &web_context;
-            *control_flow = ControlFlow::Wait;
-            match event {
-                Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                    let _ = fs::remove_dir_all(&web_data_dir);
-                    *control_flow = ControlFlow::Exit;
-                }
-                Event::UserEvent(WebEvent::Ipc(msg)) => {
-                    state.ingest_ipc(&msg);
-                }
-                Event::UserEvent(WebEvent::Tick) => {
-                    if finished {
-                        let _ = fs::remove_dir_all(&web_data_dir);
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                    if state.on_music_home || state.ytcfg_logged_in {
-                        if let Ok(cookies) = webview.cookies_for_url("https://music.youtube.com") {
-                            let header = cookies
-                                .iter()
-                                .map(|c| format!("{}={}", c.name(), c.value()))
-                                .collect::<Vec<_>>()
-                                .join("; ");
-                            if has_session_cookie(&header) {
-                                state.capture.cookie = Some(header);
-                                if state.cookie_captured_at.is_none() {
-                                    state.cookie_captured_at = Some(Instant::now());
-                                }
+        run_webview_login(
+            handoff_path,
+            WebviewLoginSpec {
+                title: "Sign in to YouTube Music — Natki",
+                log_name: "ytmusic",
+                temp_prefix: "natki-ytm-wv",
+                start_url: START_URL,
+                hook_js: HOOK_JS,
+                user_agent: Some(YouTubeClient::WEB_USER_AGENT),
+                allow_popup: Some(is_allowed_popup_url),
+            },
+            CaptureState::default(),
+            |state, _webview, msg| {
+                state.ingest_ipc(msg);
+                None
+            },
+            |state, webview| {
+                if state.on_music_home || state.ytcfg_logged_in {
+                    if let Ok(cookies) = webview.cookies_for_url("https://music.youtube.com") {
+                        let header = cookies
+                            .iter()
+                            .map(|c| format!("{}={}", c.name(), c.value()))
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        if has_session_cookie(&header) {
+                            state.capture.cookie = Some(header);
+                            if state.cookie_captured_at.is_none() {
+                                state.cookie_captured_at = Some(Instant::now());
                             }
                         }
                     }
-                    if !finished && state.is_complete() {
-                        finished = true;
-                        write_handoff(&out_path, &state.capture);
-                        let _ = fs::remove_dir_all(&web_data_dir);
-                        *control_flow = ControlFlow::Exit;
-                    }
                 }
-                _ => {}
-            }
-        });
+                state.is_complete().then(|| serde_json::to_value(&state.capture).ok()).flatten()
+            },
+        );
     }
 }
 

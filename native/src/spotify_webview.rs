@@ -6,26 +6,14 @@ pub const LOGIN_FLAG: &str = "--spotify-login";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
+    use crate::webview_login::desktop::{run_webview_login, WebviewLoginSpec};
     use natki_core::integrations::spotify::{SavedPathfinderQuery, WebSessionCapture};
     use serde_json::Value;
     use std::collections::HashSet;
-    use std::fs;
-    use std::path::Path;
     use std::time::{Duration, Instant};
-    use tao::dpi::LogicalSize;
-    use tao::event::{Event, WindowEvent};
-    use tao::event_loop::{ControlFlow, EventLoopBuilder};
-    use tao::window::WindowBuilder;
-    use wry::{WebContext, WebViewBuilder};
 
     const START_URL: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
     const LIKED_URL: &str = "https://open.spotify.com/collection/tracks";
-
-    #[derive(Debug)]
-    enum WebEvent {
-        Ipc(String),
-        Tick,
-    }
 
     // adapted from realidkroo/Mochy-Music CaptureWebView.kt: intercepts headers, tokens, inline scripts, and Pathfinder hashes
     const HOOK_JS: &str = r#"
@@ -402,142 +390,59 @@ mod desktop {
         }
     }
 
-    fn write_handoff(path: &str, capture: &WebSessionCapture) {
-        let p = Path::new(path);
-        if let Some(parent) = p.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let Ok(bytes) = serde_json::to_vec(capture) else { return };
-        let tmp = p.with_extension("json.tmp");
-        if fs::write(&tmp, bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-            }
-            let _ = fs::rename(&tmp, p);
-        }
-    }
 
     pub fn run_cli(handoff_path: &str) {
-        let event_loop = EventLoopBuilder::<WebEvent>::with_user_event().build();
-        let proxy = event_loop.create_proxy();
-
-        let window = match WindowBuilder::new()
-            .with_title("Sign in to Spotify — Natki")
-            .with_inner_size(LogicalSize::new(520.0, 760.0))
-            .build(&event_loop)
-        {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("spotify webview window failed: {e}");
-                return;
-            }
-        };
-
-        let web_data_dir = std::env::temp_dir().join(format!("natki-sp-wv-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&web_data_dir);
-        let _ = fs::create_dir_all(&web_data_dir);
-        let mut web_context = WebContext::new(Some(web_data_dir.clone()));
-
-        let ipc_proxy = proxy.clone();
-        let builder = WebViewBuilder::new_with_web_context(&mut web_context)
-            .with_url(START_URL)
-            .with_initialization_script(HOOK_JS)
-            .with_ipc_handler(move |req| {
-                let _ = ipc_proxy.send_event(WebEvent::Ipc(req.body().to_string()));
-            });
-
-        #[cfg(target_os = "linux")]
-        let webview_res = {
-            use tao::platform::unix::WindowExtUnix;
-            use wry::WebViewBuilderExtUnix;
-            match window.default_vbox() {
-                Some(vbox) => builder.build_gtk(vbox).map_err(|e| e.to_string()),
-                None => Err("Missing GTK vbox".to_string()),
-            }
-        };
-        #[cfg(not(target_os = "linux"))]
-        let webview_res = builder.build(&window).map_err(|e| e.to_string());
-
-        let webview = match webview_res {
-            Ok(wv) => wv,
-            Err(e) => {
-                eprintln!("spotify webview init failed: {e}");
-                return;
-            }
-        };
-
-        let tick_proxy = proxy.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(500));
-            if tick_proxy.send_event(WebEvent::Tick).is_err() {
-                break;
-            }
-        });
-
-        let out_path = handoff_path.to_string();
-        let mut state = CaptureState::default();
-        let mut finished = false;
-
-        event_loop.run(move |event, _, control_flow| {
-            let _keep_ctx = &web_context;
-            *control_flow = ControlFlow::Wait;
-            match event {
-                Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                    let _ = fs::remove_dir_all(&web_data_dir);
-                    *control_flow = ControlFlow::Exit;
+        run_webview_login(
+            handoff_path,
+            WebviewLoginSpec {
+                title: "Sign in to Spotify — Natki",
+                log_name: "spotify",
+                temp_prefix: "natki-sp-wv",
+                start_url: START_URL,
+                hook_js: HOOK_JS,
+                user_agent: None,
+                allow_popup: None,
+            },
+            CaptureState::default(),
+            |state, _webview, msg| {
+                state.ingest_ipc(msg);
+                if state.is_logged_in() && state.logged_in_at.is_none() {
+                    state.logged_in_at = Some(Instant::now());
                 }
-                Event::UserEvent(WebEvent::Ipc(msg)) => {
-                    state.ingest_ipc(&msg);
-                    if state.is_logged_in() && state.logged_in_at.is_none() {
-                        state.logged_in_at = Some(Instant::now());
-                    }
-                    if !finished && state.is_complete() {
-                        finished = true;
-                        write_handoff(&out_path, &state.capture);
-                        let _ = fs::remove_dir_all(&web_data_dir);
-                        *control_flow = ControlFlow::Exit;
-                    }
-                }
-                Event::UserEvent(WebEvent::Tick) => {
-                    if finished {
-                        let _ = fs::remove_dir_all(&web_data_dir);
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                    // pull HttpOnly sp_dc cookie directly from WebView cookie store
-                    if state.capture.sp_dc.is_none() {
-                        if let Ok(cookies) = webview.cookies_for_url("https://open.spotify.com") {
-                            for c in cookies {
-                                if c.name() == "sp_dc" && c.value().len() >= 16 {
-                                    state.capture.sp_dc = Some(c.value().to_string());
-                                    break;
-                                }
+                state.is_complete().then(|| serde_json::to_value(&state.capture).ok()).flatten()
+            },
+            |state, webview| {
+                // pull HttpOnly sp_dc cookie directly from WebView cookie store
+                if state.capture.sp_dc.is_none() {
+                    if let Ok(cookies) = webview.cookies_for_url("https://open.spotify.com") {
+                        for c in cookies {
+                            if c.name() == "sp_dc" && c.value().len() >= 16 {
+                                state.capture.sp_dc = Some(c.value().to_string());
+                                break;
                             }
                         }
                     }
-                    if state.is_logged_in() && state.logged_in_at.is_none() {
-                        state.logged_in_at = Some(Instant::now());
+                }
+                if state.is_logged_in() && state.logged_in_at.is_none() {
+                    state.logged_in_at = Some(Instant::now());
+                }
+                if let Some(since) = state.logged_in_at {
+                    let elapsed = since.elapsed();
+                    // give bundle scanning time first; only visit /collection/tracks if fetchLibraryTracks is still missing
+                    if !state.loaded_liked && !state.has_liked_query() && elapsed >= Duration::from_millis(4500) {
+                        state.loaded_liked = true;
+                        let _ = webview.load_url(LIKED_URL);
                     }
-                    if let Some(since) = state.logged_in_at {
-                        let elapsed = since.elapsed();
-                        // give bundle scanning time first; only visit /collection/tracks if fetchLibraryTracks is still missing
-                        if !state.loaded_liked && !state.has_liked_query() && elapsed >= Duration::from_millis(4500) {
-                            state.loaded_liked = true;
-                            let _ = webview.load_url(LIKED_URL);
-                        }
-                        if state.is_complete() || (elapsed >= Duration::from_secs(12) && (state.capture.sp_dc.is_some() || state.capture.access_token.is_some())) {
-                            finished = true;
-                            write_handoff(&out_path, &state.capture);
-                            let _ = fs::remove_dir_all(&web_data_dir);
-                            *control_flow = ControlFlow::Exit;
-                        }
+                    if state.is_complete()
+                        || (elapsed >= Duration::from_secs(12)
+                            && (state.capture.sp_dc.is_some() || state.capture.access_token.is_some()))
+                    {
+                        return serde_json::to_value(&state.capture).ok();
                     }
                 }
-                _ => {}
-            }
-        });
+                None
+            },
+        );
     }
 }
 
