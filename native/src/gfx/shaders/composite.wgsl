@@ -111,5 +111,6 @@ fn fs_present(in: VOut) -> @location(0) vec4<f32> {
     if (params.adjust.z > 0.5) {
         rgb = to_linear(rgb);
     }
-    return vec4(rgb, 1.0);
+    let a = select(1.0, clamp(c.a, 0.0, 1.0), params.adjust.w > 0.5);
+    return vec4(rgb, a);
 }

@@ -192,6 +192,7 @@ pub struct Renderer {
     input_binds: HashMap<[Tex; MAX_INPUTS], wgpu::BindGroup>,
     input_binds_gen: u64,
     root: Option<OwnedTex>,
+    root_spare: Option<OwnedTex>,
     glyph_mask: OwnedTex,
     glyph_color: OwnedTex,
     blank: OwnedTex,
@@ -225,6 +226,7 @@ impl Renderer {
             input_binds: HashMap::new(),
             input_binds_gen: 0,
             root: None,
+            root_spare: None,
             glyph_mask,
             glyph_color,
             blank,
@@ -308,11 +310,22 @@ impl Renderer {
         retire_metal_work(gpu, true);
     }
 
+    // drops the cached spare root target when the second window closes so its VRAM is returned right away
+    pub fn drop_spare_root(&mut self) {
+        if let Some(old) = self.root_spare.take() {
+            old.texture.destroy();
+        }
+        self.input_binds.retain(|k, _| !k.contains(&Tex::Root));
+    }
+
     // frees offscreen targets, glyph atlases and staging buffers while hidden so metal, dx12 and vulkan return ram right away
     // call alongside text.trim_background() so the glyph cache resets to match the shrunk placeholder atlases
     pub fn trim_background(&mut self, gpu: &Gpu) {
         self.pool.clear();
         if let Some(old) = self.root.take() {
+            old.texture.destroy();
+        }
+        if let Some(old) = self.root_spare.take() {
             old.texture.destroy();
         }
         if let Some(old) = self.quad_buffer.take() {
@@ -397,7 +410,8 @@ impl Renderer {
         self.flush_glyphs(gpu, text);
         self.upload_quads(gpu, scene);
         self.plan(gpu, scene);
-        let present_params = present.map(|(_, format, color_space)| self.push_present(format, color_space));
+        let transparent = scene.background.a < 0.999;
+        let present_params = present.map(|(_, format, color_space)| self.push_present(format, color_space, transparent));
         self.arena.upload(gpu, &self.pipes.params_layout);
         self.prepare_runtime_binds(gpu);
         let t1 = std::time::Instant::now();
@@ -412,7 +426,7 @@ impl Renderer {
                 }
                 let te = std::time::Instant::now();
                 let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("present") });
-                self.encode_present(gpu, &mut encoder, view, format, params);
+                self.encode_present(gpu, &mut encoder, view, format, params, transparent);
                 let ts = std::time::Instant::now();
                 gpu.queue.submit([encoder.finish()]);
                 enc_us += (ts - te).as_micros() as u64;
@@ -423,7 +437,7 @@ impl Renderer {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
             let render_passes = self.encode(gpu, &mut encoder);
             if let (Some((view, format, _)), Some(params)) = (present, present_params) {
-                self.encode_present(gpu, &mut encoder, view, format, params);
+                self.encode_present(gpu, &mut encoder, view, format, params, transparent);
             }
             let t2 = std::time::Instant::now();
             gpu.queue.submit([encoder.finish()]);
@@ -494,9 +508,15 @@ impl Renderer {
         if self.root.as_ref().is_some_and(|r| r.width == width && r.height == height) {
             return;
         }
-        if let Some(old) = self.root.take() {
+        if self.root_spare.as_ref().is_some_and(|r| r.width == width && r.height == height) {
+            std::mem::swap(&mut self.root, &mut self.root_spare);
+            self.input_binds.retain(|k, _| !k.contains(&Tex::Root));
+            return;
+        }
+        if let Some(old) = self.root_spare.take() {
             old.texture.destroy();
         }
+        self.root_spare = self.root.take();
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         self.root = Some(owned_texture(gpu, &self.pipes, width, height, LAYER_FORMAT, usage));
         self.input_binds.clear();
@@ -1009,7 +1029,7 @@ impl Renderer {
         self.draw(target.tex, Draw::Fx { pipe, params, src: img.tex });
     }
 
-    fn push_present(&mut self, format: wgpu::TextureFormat, color_space: wgpu::SurfaceColorSpace) -> u32 {
+    fn push_present(&mut self, format: wgpu::TextureFormat, color_space: wgpu::SurfaceColorSpace, transparent: bool) -> u32 {
         let (w, h) = self.root.as_ref().map(|r| (r.width as f32, r.height as f32)).unwrap_or((1.0, 1.0));
         let params = CompositeParams {
             dst: [0.0, 0.0, w, h],
@@ -1021,8 +1041,8 @@ impl Renderer {
             tint: [0.0; 4],
             mask: [0.0; 4],
             mask_alpha: [1.0, 1.0, 0.0, 0.0],
-            // convert to linear only when the surface applies srgb encoding or expects linear scrgb
-            adjust: [1.0, 1.0, present_needs_linear(format, color_space) as u8 as f32, 0.0],
+            // convert to linear only when the surface applies srgb encoding or expects linear scrgb; preserve alpha for transparent windows
+            adjust: [1.0, 1.0, present_needs_linear(format, color_space) as u8 as f32, transparent as u8 as f32],
         };
         self.arena.push(&params)
     }
@@ -1181,18 +1201,27 @@ impl Renderer {
         schedule(&info, |t| t == Tex::Root)
     }
 
-    fn encode_present(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, format: wgpu::TextureFormat, params: u32) {
+    fn encode_present(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        params: u32,
+        transparent: bool,
+    ) {
         if self.present.as_ref().is_none_or(|(f, _)| *f != format) {
             self.present = Some((format, self.pipes.present_pipeline(gpu, format)));
         }
         let (Some((_, pipeline)), Some(params_bind), Some(root)) = (&self.present, &self.arena.bind, &self.root) else { return };
+        let clear = if transparent { wgpu::Color::TRANSPARENT } else { wgpu::Color::BLACK };
         let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("present"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
