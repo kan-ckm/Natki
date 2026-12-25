@@ -94,6 +94,17 @@ impl InnerTube {
         lower.contains("not a bot") || lower.contains("checking this isn't a bot")
     }
 
+    fn url_bound_ip_family(stream_url: &str) -> Option<IpFamily> {
+        let parsed = url::Url::parse(stream_url).ok()?;
+        let ip_str = parsed
+            .query_pairs()
+            .find_map(|(k, v)| if k == "ip" { Some(v.into_owned()) } else { None })?;
+        match ip_str.parse::<IpAddr>().ok()? {
+            IpAddr::V4(_) => Some(IpFamily::V4),
+            IpAddr::V6(_) => Some(IpFamily::V6),
+        }
+    }
+
     pub fn bot_cooldown_remaining(&self) -> Option<Duration> {
         let guard = self.bot_cooldown.lock().ok()?;
         let until = guard.until?;
@@ -1396,7 +1407,9 @@ impl InnerTube {
         {
             Ok(info) => Ok(info),
             Err((err, partial_hits, reason_count)) => {
-                if Self::is_bot_check_error(&err) {
+                let all_partial = partial_hits > 0 && partial_hits == reason_count;
+                let is_bot_check = Self::is_bot_check_error(&err);
+                if is_bot_check || all_partial {
                     if let Some(alt) = self.next_alternate_family() {
                         let prev = self.active_ip_family();
                         self.switch_ip_family(alt).await;
@@ -1421,15 +1434,37 @@ impl InnerTube {
                                     self.record_partial_stream(video_id);
                                     return Err(alt_err);
                                 }
-                                // preserve the original bot-check error when the alternate stack is unreachable
-                                self.record_bot_check();
+                                // preserve the original error when the alternate stack is unreachable
+                                if is_bot_check {
+                                    self.record_bot_check();
+                                } else {
+                                    self.record_partial_stream(video_id);
+                                }
                                 return Err(err);
                             }
                         }
                     }
-                    self.record_bot_check();
-                } else if partial_hits > 0 && partial_hits == reason_count {
-                    self.record_partial_stream(video_id);
+                    if is_bot_check {
+                        self.record_bot_check();
+                    } else if all_partial {
+                        // Single-stack network or flip on cooldown: one fresh visitor retry before cooling down
+                        self.reset_visitor_data().await;
+                        self.own_visitor_ids.write().await.clear();
+                        match self
+                            .try_stream_clients(video_id, prefer_high_quality, quality, port, now_unix)
+                            .await
+                        {
+                            Ok(info) => return Ok(info),
+                            Err((retry_err, retry_partial, retry_reasons)) => {
+                                if Self::is_bot_check_error(&retry_err) {
+                                    self.record_bot_check();
+                                } else if retry_partial > 0 && retry_partial == retry_reasons {
+                                    self.record_partial_stream(video_id);
+                                }
+                                return Err(retry_err);
+                            }
+                        }
+                    }
                 }
                 Err(err)
             }
@@ -1471,9 +1506,9 @@ impl InnerTube {
                 self.serves_whole_song(&info, size),
                 self.fetch_patched_init(&info, init_end)
             );
-            if !whole {
+            if let Err(detail) = whole {
                 partial_hits += 1;
-                reasons.push(format!("{}: only serves the start of the song", client.name));
+                reasons.push(format!("{}: only serves the start of the song ({})", client.name, detail));
                 continue;
             }
             info.patched_init = patched_init;
@@ -1573,7 +1608,19 @@ impl InnerTube {
     }
 
     // ipad links answer 403 past their first megabyte, and webkit then plays silence until the song's full length
-    async fn serves_whole_song(&self, info: &StreamInfo, size: Option<u64>) -> bool {
+    async fn serves_whole_song(&self, info: &StreamInfo, size: Option<u64>) -> Result<(), String> {
+        let active = self.active_ip_family();
+        let bound = Self::url_bound_ip_family(&info.url);
+        // Align CDN probe and subsequent streaming sockets with the IP family YouTube signed into the URL
+        if active == IpFamily::Auto {
+            if let Some(b) = bound {
+                self.rebuild_playback_clients(b);
+                if let Ok(mut guard) = self.ip_family.lock() {
+                    guard.last_player_family = Some(b);
+                }
+            }
+        }
+
         // without a size, ask well past that first megabyte, where a song shorter than that answers 416
         let (byte, size_known) = match size {
             Some(s) if s > 1 => (s - 1, true),
@@ -1588,8 +1635,15 @@ impl InnerTube {
             req = req.header(k, v);
         }
         match req.send().await {
-            Ok(resp) => resp.status().is_success() || (!size_known && resp.status().as_u16() == 416),
-            Err(_) => false,
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() || (!size_known && status.as_u16() == 416) {
+                    Ok(())
+                } else {
+                    Err(format!("HTTP {} bound={bound:?} active={active:?}", status.as_u16()))
+                }
+            }
+            Err(e) => Err(format!("net={e} bound={bound:?} active={active:?}")),
         }
     }
 
@@ -2667,5 +2721,21 @@ mod tests {
             resp.status().as_u16()
         );
         assert_eq!(resp.status().as_u16(), 206);
+    }
+
+    #[test]
+    fn url_bound_ip_family_parses_v4_v6_and_missing() {
+        assert_eq!(
+            InnerTube::url_bound_ip_family("https://rr1.googlevideo.com/videoplayback?expire=1&ip=203.0.113.5&itag=140"),
+            Some(IpFamily::V4)
+        );
+        assert_eq!(
+            InnerTube::url_bound_ip_family("https://rr1.googlevideo.com/videoplayback?ip=2405%3A4802%3A1234%3A%3A1&itag=140"),
+            Some(IpFamily::V6)
+        );
+        assert_eq!(
+            InnerTube::url_bound_ip_family("https://rr1.googlevideo.com/videoplayback?itag=140"),
+            None
+        );
     }
 }
