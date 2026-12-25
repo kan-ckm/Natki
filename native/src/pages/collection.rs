@@ -4,7 +4,7 @@ use super::shelves::Frame;
 use super::{liked_heart_cover, play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive, sticky_progress, Covers, Opened, PagePlayback};
 use crate::backend::{Collection, CollectionId};
 use crate::gfx::{Color, Fill, Rect, Scene};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::youtube::models::SongItem;
@@ -304,10 +304,10 @@ impl CollectionPage {
                         .radius(15.0)
                         .center()
                         .no_shrink()
-                        .bg(if on { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, lit) })
-                        .stroke(1.0, BORDER_SUBTLE)
+                        .bg(if on { pill_active() } else { surface().lerp(surface_hover(), lit) })
+                        .stroke(1.0, border_subtle())
                         .scale(press)
-                        .child(text(opt.label(), bold(12.5, if on { TEXT } else { TEXT_SECONDARY }))),
+                        .child(text(opt.label(), bold(12.5, if on { text_color() } else { text_secondary() }))),
                 );
             }
             bar = bar.child(div().grow(1.0));
@@ -316,7 +316,7 @@ impl CollectionPage {
                 let reset_lit = hover(ui, reset_id);
                 let reset_press = bounce(ui, reset_id, 1.0, 0.96);
                 bar = bar
-                    .child(text_raw(format!("{shown_count} / {total_count}"), font(11.5, TEXT_TERTIARY)).no_shrink())
+                    .child(text_raw(format!("{shown_count} / {total_count}"), font(11.5, text_tertiary())).no_shrink())
                     .child(
                         row()
                             .id(reset_id)
@@ -326,11 +326,11 @@ impl CollectionPage {
                             .radius(15.0)
                             .center()
                             .no_shrink()
-                            .bg(SURFACE.lerp(SURFACE_HOVER, reset_lit))
-                            .stroke(1.0, BORDER_SUBTLE)
+                            .bg(surface().lerp(surface_hover(), reset_lit))
+                            .stroke(1.0, border_subtle())
                             .scale(reset_press)
-                            .child(icon("close", 10.5, TEXT_SECONDARY))
-                            .child(text("Reset", font(12.0, TEXT_SECONDARY))),
+                            .child(icon("close", 10.5, text_secondary()))
+                            .child(text("Reset", font(12.0, text_secondary()))),
                     );
             }
             let sort_id = id("collection-sort");
@@ -346,11 +346,11 @@ impl CollectionPage {
                     .radius(15.0)
                     .center()
                     .no_shrink()
-                    .bg(if sort_on { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, sort_lit) })
-                    .stroke(1.0, BORDER_SUBTLE)
+                    .bg(if sort_on { pill_active() } else { surface().lerp(surface_hover(), sort_lit) })
+                    .stroke(1.0, border_subtle())
                     .scale(sort_press)
-                    .child(text(self.sort.label(), bold(12.0, if sort_on { TEXT } else { TEXT_SECONDARY })))
-                    .child(icon("list", 13.0, if sort_on { TEXT } else { TEXT_SECONDARY })),
+                    .child(text(self.sort.label(), bold(12.0, if sort_on { text_color() } else { text_secondary() })))
+                    .child(icon("list", 13.0, if sort_on { text_color() } else { text_secondary() })),
             )
         });
 
@@ -392,10 +392,10 @@ impl CollectionPage {
             .gap(6.0)
             .radius(16.0)
             .align_center()
-            .bg(SURFACE.lerp(SURFACE_HOVER, back_lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("arrowLeft", 13.0, TEXT))
-            .child(text("Back", bold(13.0, TEXT)));
+            .bg(surface().lerp(surface_hover(), back_lit))
+            .stroke(1.0, border_subtle())
+            .child(icon("arrowLeft", 13.0, text_color()))
+            .child(text("Back", bold(13.0, text_color())));
 
         let play = play_pause_pill(ui, id("collection-play"), sounding_here, "Play", PILL_H);
         let shuffle = shuffle_pill(ui, id("collection-shuffle"), shuffle_here, PILL_H);
@@ -411,11 +411,11 @@ impl CollectionPage {
                 .gap(6.0)
                 .radius(PILL_H * 0.5)
                 .align_center()
-                .bg(if saved { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, save_lit) })
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(if saved { pill_active() } else { surface().lerp(surface_hover(), save_lit) })
+                .stroke(1.0, border_subtle())
                 .scale(save_press)
-                .child(icon(if saved { "heartFilled" } else { "heart" }, 13.0, if saved { ACCENT } else { TEXT }))
-                .child(text(if saved { "Saved" } else { "Save" }, bold(13.0, TEXT)))
+                .child(icon(if saved { "heartFilled" } else { "heart" }, 13.0, if saved { accent() } else { text_color() }))
+                .child(text(if saved { "Saved" } else { "Save" }, bold(13.0, text_color())))
         });
 
         let dl_id = id("collection-download");
@@ -435,26 +435,26 @@ impl CollectionPage {
             .gap(6.0)
             .radius(PILL_H * 0.5)
             .align_center()
-            .bg(if all_downloaded { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, dl_lit) })
-            .stroke(1.0, BORDER_SUBTLE)
+            .bg(if all_downloaded { pill_active() } else { surface().lerp(surface_hover(), dl_lit) })
+            .stroke(1.0, border_subtle())
             .scale(dl_press)
-            .child(icon(dl_icon, 13.0, if all_downloaded || active_count > 0 { ACCENT } else { TEXT }))
-            .child(text(dl_label, bold(13.0, TEXT)));
+            .child(icon(dl_icon, 13.0, if all_downloaded || active_count > 0 { accent() } else { text_color() }))
+            .child(text(dl_label, bold(13.0, text_color())));
 
         let cover_img = self.cover().and_then(|u| covers.get(u, cover_size, cover_size));
         let cover_box = if is_liked {
             liked_heart_cover(cover_size, 12.0)
         } else {
             match cover_img {
-                Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(12.0).stroke(1.0, BORDER_SUBTLE),
+                Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(12.0).stroke(1.0, border_subtle()),
                 None => row()
                     .size(cover_size, cover_size)
                     .no_shrink()
                     .radius(12.0)
                     .center()
-                    .bg(SURFACE)
-                    .stroke(1.0, BORDER_SUBTLE)
-                    .child(icon("music", 32.0, TEXT_SECONDARY)),
+                    .bg(surface())
+                    .stroke(1.0, border_subtle())
+                    .child(icon("music", 32.0, text_secondary())),
             }
         };
 
@@ -462,15 +462,15 @@ impl CollectionPage {
             liked_heart_cover(32.0, 7.0)
         } else {
             match self.cover().and_then(|u| covers.get(u, 32.0, 32.0)) {
-                Some(tex) => image(tex).size(32.0, 32.0).no_shrink().radius(7.0).stroke(1.0, BORDER_SUBTLE),
+                Some(tex) => image(tex).size(32.0, 32.0).no_shrink().radius(7.0).stroke(1.0, border_subtle()),
                 None => row()
                     .size(32.0, 32.0)
                     .no_shrink()
                     .radius(7.0)
                     .center()
-                    .bg(SURFACE)
-                    .stroke(1.0, BORDER_SUBTLE)
-                    .child(icon("music", 14.0, TEXT_SECONDARY)),
+                    .bg(surface())
+                    .stroke(1.0, border_subtle())
+                    .child(icon("music", 14.0, text_secondary())),
             }
         };
 
@@ -478,9 +478,9 @@ impl CollectionPage {
             .grow(1.0)
             .min_w(0.0)
             .gap(6.0)
-            .child(text(eyebrow, font(12.0, TEXT_SECONDARY)))
-            .child(text_raw(title, bold(28.0, TEXT).line_height(1.1).lines(2)))
-            .child_if(!subtitle.is_empty(), || text_raw(subtitle, font(13.0, TEXT_SECONDARY).lines(1)))
+            .child(text(eyebrow, font(12.0, text_secondary())))
+            .child(text_raw(title, bold(28.0, text_color()).line_height(1.1).lines(2)))
+            .child_if(!subtitle.is_empty(), || text_raw(subtitle, font(13.0, text_secondary()).lines(1)))
             .child(
                 row()
                     .gap(8.0)
@@ -531,10 +531,10 @@ impl CollectionPage {
                 .no_shrink()
                 .radius(15.0)
                 .center()
-                .bg(SURFACE.lerp(SURFACE_HOVER, sback_lit))
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(surface().lerp(surface_hover(), sback_lit))
+                .stroke(1.0, border_subtle())
                 .scale(sback_press)
-                .child(icon("arrowLeft", 13.0, TEXT));
+                .child(icon("arrowLeft", 13.0, text_color()));
             if interactive {
                 sback = sback.id(sback_id);
             }
@@ -548,10 +548,10 @@ impl CollectionPage {
                     .no_shrink()
                     .radius(15.0)
                     .center()
-                    .bg(if all_downloaded { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, sdl_lit) })
-                    .stroke(1.0, BORDER_SUBTLE)
+                    .bg(if all_downloaded { pill_active() } else { surface().lerp(surface_hover(), sdl_lit) })
+                    .stroke(1.0, border_subtle())
                     .scale(sdl_press)
-                    .child(icon(dl_icon, 13.0, if all_downloaded || active_count > 0 { ACCENT } else { TEXT }));
+                    .child(icon(dl_icon, 13.0, if all_downloaded || active_count > 0 { accent() } else { text_color() }));
                 if interactive {
                     btn = btn.id(sdl_id);
                 }
@@ -563,7 +563,7 @@ impl CollectionPage {
 
             let mut compact_bg = div()
                 .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .bg(if glass { GLASS_TINT } else { PANEL })
+                .bg(if glass { glass_tint() } else { panel() })
                 .opacity(reveal_t);
             if glass {
                 compact_bg = compact_bg.glass(GLASS_BLUR, GLASS_SATURATION);
@@ -579,7 +579,7 @@ impl CollectionPage {
                 .offset(0.0, (1.0 - reveal_t) * 8.0)
                 .child(sback)
                 .child(mini_cover)
-                .child(text_raw(title, bold(15.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                .child(text_raw(title, bold(15.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
                 .child(splay)
                 .child(sshuffle)
                 .child_opt(sdl_btn);
@@ -589,12 +589,12 @@ impl CollectionPage {
                 .no_shrink()
                 .child(compact_bg)
                 .child(compact_row)
-                .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(reveal_t * (1.0 - table_bg_t)));
+                .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(border_subtle()).opacity(reveal_t * (1.0 - table_bg_t)));
 
             let table_section = sticky_on.then(|| {
                 let mut tbg = div()
                     .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .bg(if glass { GLASS_TINT } else { PANEL })
+                    .bg(if glass { glass_tint() } else { panel() })
                     .opacity(table_bg_t);
                 if glass {
                     tbg = tbg.glass(GLASS_BLUR, GLASS_SATURATION);
@@ -610,7 +610,7 @@ impl CollectionPage {
                     .no_shrink()
                     .child(tbg)
                     .child(table_chrome)
-                    .child(div().w_full().h(1.0).no_shrink().bg(BORDER_SUBTLE).opacity(table_bg_t))
+                    .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()).opacity(table_bg_t))
             });
 
             col()
@@ -686,7 +686,7 @@ impl CollectionPage {
             .child(table_header);
         match &self.loaded {
             None => {
-                let block = |w: f32| div().h(12.0).w(w).radius(6.0).bg(SURFACE);
+                let block = |w: f32| div().h(12.0).w(w).radius(6.0).bg(surface());
                 let skeleton = move |_| {
                     row()
                         .h(THUMB + ROW_PAD * 2.0)
@@ -694,20 +694,20 @@ impl CollectionPage {
                         .gap(NAME_GAP)
                         .align_center()
                         .child(div().w(INDEX_W).no_shrink())
-                        .child(div().size(THUMB, THUMB).radius(8.0).bg(SURFACE))
+                        .child(div().size(THUMB, THUMB).radius(8.0).bg(surface()))
                         .child(block(180.0))
                 };
                 div().w_full().h_full().child(list.children((0..10).map(skeleton)))
             }
             Some(Err(message)) => div().w_full().h_full().child(
-                list.child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, TEXT_SECONDARY)).margin(12.0, 0.0, 0.0, 0.0))
-                    .child(row().id(id("collection-retry")).self_start().h(34.0).px(16.0).radius(17.0).margin(10.0, 0.0, 0.0, 0.0).bg(ACCENT).child(text("Try again", bold(13.0, ACCENT_INK)))),
+                list.child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, text_secondary())).margin(12.0, 0.0, 0.0, 0.0))
+                    .child(row().id(id("collection-retry")).self_start().h(34.0).px(16.0).radius(17.0).margin(10.0, 0.0, 0.0, 0.0).bg(accent()).child(text("Try again", bold(13.0, accent_ink())))),
             ),
             Some(Ok(collection)) => {
                 let count = visible_indices.len();
                 if count == 0 && is_filtered_or_sorted {
                     return div().w_full().h_full().child(
-                        list.child(text("No songs match your filters.", font(13.5, TEXT_SECONDARY)).margin(16.0, 0.0, 0.0, 8.0)),
+                        list.child(text("No songs match your filters.", font(13.5, text_secondary())).margin(16.0, 0.0, 0.0, 8.0)),
                     );
                 }
                 let stride = STRIDE;
@@ -780,10 +780,10 @@ impl CollectionPage {
                         .size(THUMB, THUMB)
                         .no_shrink()
                         .radius(8.0)
-                        .bg(SURFACE)
+                        .bg(surface())
                         .clip()
                         .child_opt(thumb.map(|t| image(t).size(THUMB, THUMB)))
-                        .child_if(current, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.55)).child(icon("volume", 15.0, TEXT)));
+                        .child_if(current, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.55)).child(icon("volume", 15.0, text_color())));
                     let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("");
                     let more_button = row()
                         .id(more)
@@ -793,15 +793,15 @@ impl CollectionPage {
                         .radius(8.0)
                         .center()
                         .opacity(if lit > 0.01 { lit } else { 0.35 })
-                        .bg(SURFACE_HOVER.with_alpha(more_lit))
-                        .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, lit.max(more_lit))));
+                        .bg(surface_hover().with_alpha(more_lit))
+                        .child(icon("more", 14.0, text_secondary().lerp(text_color(), lit.max(more_lit))));
                     let hold_p = if can_reorder { drag.holding.and_then(|(idx, p)| (idx == i).then_some(p)) } else { None };
                     let row_bg = if let Some(p) = hold_p {
-                        SURFACE_HOVER.with_alpha((0.55 + 0.35 * p).min(1.0))
+                        surface_hover().with_alpha((0.55 + 0.35 * p).min(1.0))
                     } else if current {
-                        PILL_ACTIVE
+                        pill_active()
                     } else {
-                        SURFACE_HOVER.with_alpha(lit)
+                        surface_hover().with_alpha(lit)
                     };
                     let mut line = row()
                         .id(me)
@@ -813,41 +813,41 @@ impl CollectionPage {
                         .radius(10.0)
                         .align_center()
                         .bg(row_bg)
-                        .child(row().w(INDEX_W).no_shrink().justify_center().child(text((vis_pos + 1).to_string(), font(11.5, TEXT_TERTIARY))))
+                        .child(row().w(INDEX_W).no_shrink().justify_center().child(text((vis_pos + 1).to_string(), font(11.5, text_tertiary()))))
                         .child(art)
                         .child(
                             col()
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .gap(2.0)
-                                .child(text_raw(song.title.as_str(), font(13.5, TEXT).lines(1)))
-                                .child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))),
+                                .child(text_raw(song.title.as_str(), font(13.5, text_color()).lines(1)))
+                                .child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))),
                         )
-                        .child_if(show_album, || text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).w(album_w).no_shrink())
+                        .child_if(show_album, || text(album_name.to_string(), font(12.0, text_secondary()).lines(1)).w(album_w).no_shrink())
                         .child(
                             row()
                                 .w(OFFLINE_W)
                                 .no_shrink()
                                 .justify_center()
                                 .child_opt(if offline_active.contains_key(&song.id) {
-                                    Some(icon("download", 12.0, ACCENT))
+                                    Some(icon("download", 12.0, accent()))
                                 } else if offline_broken.contains(&song.id) {
                                     Some(icon("info", 12.0, Color::hex(0xff8a80)))
                                 } else if offline_ids.contains(&song.id) {
-                                    Some(icon("check", 12.0, ACCENT))
+                                    Some(icon("check", 12.0, accent()))
                                 } else {
                                     None
                                 }),
                         )
-                        .child(row().w(TIME_W).no_shrink().justify_end().child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, TEXT_TERTIARY).lines(1))))
+                        .child(row().w(TIME_W).no_shrink().justify_end().child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, text_tertiary()).lines(1))))
                         .child(more_button);
                     if let Some(p) = hold_p {
-                        line = line.stroke(1.0, BORDER_GLASS.with_alpha(0.5 * p)).scale(1.0 - 0.012 * p);
+                        line = line.stroke(1.0, border_glass().with_alpha(0.5 * p)).scale(1.0 - 0.012 * p);
                     }
                     if can_reorder {
                         let grip = id_at("collection-grip", i);
                         let grip_lit = hover(ui, grip);
-                        line = line.child(row().id(grip).w(GRIP_W).h(28.0).no_shrink().radius(8.0).center().bg(SURFACE_HOVER.with_alpha(grip_lit)).child(icon("list", 14.0, TEXT_TERTIARY.lerp(TEXT, lit.max(grip_lit)))));
+                        line = line.child(row().id(grip).w(GRIP_W).h(28.0).no_shrink().radius(8.0).center().bg(surface_hover().with_alpha(grip_lit)).child(icon("list", 14.0, text_tertiary().lerp(text_color(), lit.max(grip_lit)))));
                         let shift = ui.reorder_spring_shift(drag, i, id(&song.id), STRIDE, POCKET_EXPAND * lift_t, animations);
                         if let Some((from, to, _)) = drag.dragging {
                             let vis = if from < to && i > from && i <= to {
@@ -881,15 +881,15 @@ impl CollectionPage {
                                 .absolute(Some(rail_top), Some(0.0), None, Some(0.0))
                                 .h(2.5)
                                 .align_center()
-                                .child(div().size(7.0, 7.0).no_shrink().radius(3.5).bg(ACCENT.with_alpha(0.95 * lift_t)))
-                                .child(div().grow(1.0).h(2.5).radius(1.25).bg(ACCENT.with_alpha(0.95 * lift_t)));
+                                .child(div().size(7.0, 7.0).no_shrink().radius(3.5).bg(accent().with_alpha(0.95 * lift_t)))
+                                .child(div().grow(1.0).h(2.5).radius(1.25).bg(accent().with_alpha(0.95 * lift_t)));
                             let pocket_box = div()
                                 .absolute(Some(pocket_top), None, None, Some(row_x))
                                 .w(row_w)
                                 .h(pocket_h)
                                 .radius(12.0)
                                 .bg(Color::WHITE.with_alpha(0.04 * lift_t))
-                                .stroke(1.0, BORDER_GLASS.with_alpha(0.5 * lift_t))
+                                .stroke(1.0, border_glass().with_alpha(0.5 * lift_t))
                                 .child(rail);
 
                             let anchor_y = drag.grab_row_y.map(|y| y - area.y).unwrap_or_else(|| head_h + from as f32 * stride - scroll_y);
@@ -900,7 +900,7 @@ impl CollectionPage {
                                 .size(THUMB, THUMB)
                                 .no_shrink()
                                 .radius(8.0)
-                                .bg(SURFACE)
+                                .bg(surface())
                                 .clip()
                                 .child_opt(thumb.map(|t| image(t).size(THUMB, THUMB)));
                             let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("");
@@ -912,31 +912,31 @@ impl CollectionPage {
                                 .gap(NAME_GAP)
                                 .radius(12.0)
                                 .align_center()
-                                .bg(if glass { GLASS_TINT } else { LIFTED })
-                                .stroke(1.0, BORDER_GLASS)
+                                .bg(if glass { glass_tint() } else { LIFTED })
+                                .stroke(1.0, border_glass())
                                 .scale(1.0 + 0.015 * lift_t)
                                 .shadow(14.0 * lift_t, 32.0 * lift_t, Color::BLACK.with_alpha(0.55 * lift_t))
-                                .child(row().w(INDEX_W).no_shrink().justify_center().child(text((to + 1).to_string(), bold(11.5, ACCENT))))
+                                .child(row().w(INDEX_W).no_shrink().justify_center().child(text((to + 1).to_string(), bold(11.5, accent()))))
                                 .child(art)
                                 .child(
                                     col()
                                         .grow(1.0)
                                         .min_w(0.0)
                                         .gap(2.0)
-                                        .child(text_raw(song.title.as_str(), bold(13.5, TEXT).lines(1)))
-                                        .child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))),
+                                        .child(text_raw(song.title.as_str(), bold(13.5, text_color()).lines(1)))
+                                        .child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))),
                                 )
-                                .child_if(show_album, || text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).w(album_w).no_shrink())
+                                .child_if(show_album, || text(album_name.to_string(), font(12.0, text_secondary()).lines(1)).w(album_w).no_shrink())
                                 .child(
                                     row()
                                         .w(OFFLINE_W)
                                         .no_shrink()
                                         .justify_center()
-                                        .child_opt(offline_ids.contains(&song.id).then(|| icon("check", 12.0, ACCENT))),
+                                        .child_opt(offline_ids.contains(&song.id).then(|| icon("check", 12.0, accent()))),
                                 )
-                                .child(row().w(TIME_W).no_shrink().justify_end().child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, TEXT_TERTIARY).lines(1))))
+                                .child(row().w(TIME_W).no_shrink().justify_end().child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, text_tertiary()).lines(1))))
                                 .child(div().w(MORE_W).no_shrink())
-                                .child(row().w(GRIP_W).h(28.0).no_shrink().center().child(icon("list", 14.0, TEXT)));
+                                .child(row().w(GRIP_W).h(28.0).no_shrink().center().child(icon("list", 14.0, text_color())));
                             if glass {
                                 card = card.glass(GLASS_BLUR, GLASS_SATURATION);
                             }
@@ -954,13 +954,13 @@ impl CollectionPage {
                                     .gap(6.0)
                                     .radius(14.0)
                                     .align_center()
-                                    .bg(if glass { GLASS_TINT } else { LIFTED })
-                                    .stroke(1.0, BORDER_GLASS)
+                                    .bg(if glass { glass_tint() } else { LIFTED })
+                                    .stroke(1.0, border_glass())
                                     .shadow(8.0, 20.0, Color::BLACK.with_alpha(0.5 * lift_t))
                                     .scale(0.92 + 0.08 * lift_t)
                                     .opacity(lift_t)
-                                    .child(icon("music", 11.5, ACCENT))
-                                    .child(text_raw(label, bold(12.0, TEXT).lines(1)));
+                                    .child(icon("music", 11.5, accent()))
+                                    .child(text_raw(label, bold(12.0, text_color()).lines(1)));
                                 if glass {
                                     pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);
                                 }
@@ -997,13 +997,13 @@ impl CollectionPage {
                         .p(6.0)
                         .gap(2.0)
                         .radius(12.0)
-                        .bg(if glass { GLASS_TINT } else { PANEL })
-                        .stroke(1.0, BORDER_GLASS)
+                        .bg(if glass { glass_tint() } else { panel() })
+                        .stroke(1.0, border_glass())
                         .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.5 * menu_t))
                         .opacity(menu_t)
                         .scale(0.95 + 0.05 * menu_t)
                         .offset(0.0, -6.0 * (1.0 - menu_t))
-                        .child(text("Sort by", bold(11.0, TEXT_TERTIARY)).px(10.0).py(6.0));
+                        .child(text("Sort by", bold(11.0, text_tertiary())).px(10.0).py(6.0));
                     for (k, &opt) in SongSort::ALL.iter().enumerate() {
                         let opt_id = id_at("collection-sort-opt", k);
                         let active = self.sort == opt;
@@ -1017,9 +1017,9 @@ impl CollectionPage {
                                 .radius(8.0)
                                 .justify_between()
                                 .align_center()
-                                .bg(SURFACE_HOVER.with_alpha(lit))
-                                .child(text(opt.label(), if active { bold(13.0, ACCENT) } else { font(13.0, TEXT) }))
-                                .child_if(active, || icon("check", 13.0, ACCENT)),
+                                .bg(surface_hover().with_alpha(lit))
+                                .child(text(opt.label(), if active { bold(13.0, accent()) } else { font(13.0, text_color()) }))
+                                .child_if(active, || icon("check", 13.0, accent())),
                         );
                     }
                     if glass {
@@ -1036,7 +1036,7 @@ impl CollectionPage {
 
 // column titles aligned with the full-width track table rows
 fn header<'a>(show_album: bool, album_w: f32, editable: bool) -> El<'a> {
-    let label = |words: &'static str| text(words, font(11.5, TEXT_TERTIARY).lines(1));
+    let label = |words: &'static str| text(words, font(11.5, text_tertiary()).lines(1));
     row()
         .h(30.0)
         .no_shrink()

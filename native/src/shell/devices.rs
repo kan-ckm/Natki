@@ -4,7 +4,7 @@ use super::settings::{action_pill, back_button, card_group, light_badge, page_ti
 use super::settings_prefs::animations_enabled;
 use super::Shell;
 use crate::gfx::{Color, Rect};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, paint, row, text, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use natki_core::link::DeviceView;
@@ -127,7 +127,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .radius(28.0)
         .bg(FIELD_BG)
         .child(hero_graphic)
-        .child(text("Connect your phone here (Experimental)", bold(16.5, TEXT).align(crate::gfx::Align::Center)));
+        .child(text("Connect your phone here (Experimental)", bold(16.5, text_color()).align(crate::gfx::Align::Center)));
 
     let mut list_section = col().w_full();
     if !devices.is_empty() {
@@ -169,7 +169,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                 })
                 .child(text(
                     if steering { "Controlling" } else { "Control" },
-                    bold(12.0, if steering { Color::BLACK } else if dev.live && dev.remote_control { TEXT } else { TEXT_SECONDARY }),
+                    bold(12.0, if steering { Color::BLACK } else if dev.live && dev.remote_control { text_color() } else { text_secondary() }),
                 ));
             let row_el = row()
                 .w_full()
@@ -185,8 +185,8 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(3.0)
-                        .child(text(dev.name.clone(), bold(14.0, TEXT).lines(1)))
-                        .child(row().gap(6.0).align_center().child(dot).child(text(crate::i18n::tr(status_txt.into()), font(12.0, TEXT_SECONDARY).lines(1)))),
+                        .child(text(dev.name.clone(), bold(14.0, text_color()).lines(1)))
+                        .child(row().gap(6.0).align_center().child(dot).child(text(crate::i18n::tr(status_txt.into()), font(12.0, text_secondary()).lines(1)))),
                 )
                 .child(ctrl_btn)
                 .child(
@@ -196,7 +196,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                         .radius(15.0)
                         .center()
                         .bg(Color::WHITE.with_alpha(0.06 * dh))
-                        .child(icon("chevron", 14.0, TEXT_SECONDARY)),
+                        .child(icon("chevron", 14.0, text_secondary())),
                 );
             group = group.child(row_el);
         }
@@ -204,7 +204,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
     // once a phone has handed over its backup cloud, a line says the two keep in step through it while apart
     if let Some(cloud) = state.as_ref().and_then(|s| s.cloud.clone()) {
-        list_section = list_section.child(text(cloud, font(13.0, TEXT_SECONDARY).line_height(1.4)).margin(10.0, 0.0, 0.0, 8.0));
+        list_section = list_section.child(text(cloud, font(13.0, text_secondary()).line_height(1.4)).margin(10.0, 0.0, 0.0, 8.0));
     }
 
     let add_id = id("dev-open-add");
@@ -219,8 +219,8 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .margin(12.0, 0.0, 0.0, 0.0)
         .bg(Color::WHITE.with_alpha(0.04 + 0.06 * ah))
         .stroke(1.25, Color::WHITE.with_alpha(0.18 + 0.14 * ah))
-        .child(icon("plus", 16.0, TEXT))
-        .child(text("Add more devices here", bold(14.0, TEXT)));
+        .child(icon("plus", 16.0, text_color()))
+        .child(text("Add more devices here", bold(14.0, text_color())));
 
     // the device's name and whether it shares local files
     let (name_field, _, name_submitted) = text_field(
@@ -248,7 +248,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .py(10.0)
         .gap(10.0)
         .align_center()
-        .child(text("This computer", bold(13.5, TEXT)).w(110.0).no_shrink())
+        .child(text("This computer", bold(13.5, text_color())).w(110.0).no_shrink())
         .child(div().grow(1.0).min_w(0.0).child(name_field))
         .child_if(name_changed, || action_pill(ui, id("dev-name-save"), "Save", false, true));
 
@@ -298,8 +298,8 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .gap(8.0)
             .radius(26.0)
             .bg(FIELD_BG)
-            .child(text("Enter this code on your other device", font(12.5, TEXT_SECONDARY)))
-            .child(text(spaced, bold(38.0, TEXT).tracking(0.18)))
+            .child(text("Enter this code on your other device", font(12.5, text_secondary())))
+            .child(text(spaced, bold(38.0, text_color()).tracking(0.18)))
             .child(bars)
             .child(text(addr_caption, font(11.0, Color::WHITE.with_alpha(0.55))))
     } else {
@@ -308,7 +308,7 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .p(20.0)
             .radius(26.0)
             .bg(FIELD_BG)
-            .child(text("Opening pairing window...", font(13.5, TEXT_SECONDARY)))
+            .child(text("Opening pairing window...", font(13.5, text_secondary())))
     };
 
     // looking-for-devices banner with 3 pulsing dots matching .dev-looking & .dev-dots
@@ -333,7 +333,7 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .radius(22.0)
         .bg(FIELD_BG)
         .margin(14.0, 0.0, 10.0, 0.0)
-        .child(text("Looking for devices on your Wi-Fi", bold(13.5, TEXT)).grow(1.0).min_w(0.0))
+        .child(text("Looking for devices on your Wi-Fi", bold(13.5, text_color())).grow(1.0).min_w(0.0))
         .child(dots);
 
     // discovered nearby peers in pairing mode
@@ -374,8 +374,8 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(text(peer.name.clone(), bold(14.0, TEXT).lines(1)))
-                        .child(text(format!("{}:{}", peer.host, peer.port), font(11.5, TEXT_SECONDARY))),
+                        .child(text(peer.name.clone(), bold(14.0, text_color()).lines(1)))
+                        .child(text(format!("{}:{}", peer.host, peer.port), font(11.5, text_secondary()))),
                 )
                 .child(div().w(122.0).no_shrink().child(code_el))
                 .child(action_pill(ui, pair_btn_id, "Pair", false, true)),
@@ -457,7 +457,7 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     };
 
     let note_el = shell.settings_ui.devices.pair_note.as_ref().map(|(msg, err)| {
-        text(crate::i18n::tr(msg.clone().into()), font(12.5, if *err { RED } else { TEXT_SECONDARY })).margin(10.0, 0.0, 0.0, 4.0)
+        text(crate::i18n::tr(msg.clone().into()), font(12.5, if *err { RED } else { text_secondary() })).margin(10.0, 0.0, 0.0, 4.0)
     });
 
     col()
@@ -476,7 +476,7 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
     let state = shell.link_state.clone();
     let Some(dev): Option<DeviceView> = state.as_ref().and_then(|s| s.devices.iter().find(|d| d.id == dev_id).cloned()) else {
         shell.settings_ui.devices.reset_sub();
-        return col().child(text("Device not found.", font(13.0, TEXT_SECONDARY)));
+        return col().child(text("Device not found.", font(13.0, text_secondary())));
     };
     let steering = state.as_ref().and_then(|s| s.remote.as_ref()).is_some_and(|r| r.id == dev.id);
 
@@ -538,7 +538,7 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
             .p(14.0)
             .gap(10.0)
             .align_center()
-            .child(text(crate::i18n::tr(format!("Unlink {}?", dev.name).into()), bold(13.5, TEXT)).grow(1.0))
+            .child(text(crate::i18n::tr(format!("Unlink {}?", dev.name).into()), bold(13.5, text_color())).grow(1.0))
             .child(action_pill(ui, id("devd-unlink-cancel"), "Cancel", false, false))
             .child(action_pill(ui, id("devd-unlink-yes"), "Unlink", true, false))
     } else {
@@ -554,9 +554,9 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
                 .align_center()
                 .gap(6.0)
                 .margin(4.0, 0.0, 18.0, 0.0)
-                .child(row().size(56.0, 56.0).radius(28.0).center().bg(FIELD_BG).child(icon("swap", 24.0, TEXT)))
-                .child(text(dev.name.clone(), bold(20.0, TEXT)))
-                .child(text(crate::i18n::tr(status_line.into()), font(13.0, if dev.live { GREEN } else { TEXT_SECONDARY }))),
+                .child(row().size(56.0, 56.0).radius(28.0).center().bg(FIELD_BG).child(icon("swap", 24.0, text_color())))
+                .child(text(dev.name.clone(), bold(20.0, text_color())))
+                .child(text(crate::i18n::tr(status_line.into()), font(13.0, if dev.live { GREEN } else { text_secondary() }))),
         )
         .child(
             row()
@@ -567,7 +567,7 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
                 .child(action_pill(ui, id("devd-sync"), "Sync library", false, false))
                 .child(action_pill(ui, id("devd-sync-profile"), "Sync profile", false, false)),
         )
-        .child_opt(sync_line.map(|s| text(s, font(12.0, TEXT_SECONDARY)).margin(0.0, 0.0, 10.0, 6.0)))
+        .child_opt(sync_line.map(|s| text(s, font(12.0, text_secondary())).margin(0.0, 0.0, 10.0, 6.0)))
         .child(section_title("Permissions"))
         .child(card_group().child(r_rc).child(row_divider()).child(r_ac).child(row_divider()).child(r_ml).child(row_divider()).child(r_sl))
         .child(section_title("Danger zone"))

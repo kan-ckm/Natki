@@ -2,7 +2,7 @@
 
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::{bold, font, HOVER, SURFACE, TEXT};
+use crate::theme::{bold, font, HOVER, surface, text_color};
 use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, Curve, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -97,7 +97,7 @@ fn place_on_now(ui: &mut Ui, open: bool, list: Id, now: Id) {
 }
 
 fn heading<'a>(words: &'static str, side: Option<El<'a>>) -> El<'a> {
-    row().justify_between().align_center().h(44.0).margin(14.0, 0.0, 4.0, 0.0).child(text(words, bold(20.0, TEXT).tracking(-0.04))).child_opt(side)
+    row().justify_between().align_center().h(44.0).margin(14.0, 0.0, 4.0, 0.0).child(text(words, bold(20.0, text_color()).tracking(-0.04))).child_opt(side)
 }
 
 // one song with its cover, name and artist, the playing one sits lit and what already played sits back a little, and one still to come has a grip and a cross under the pointer
@@ -115,15 +115,15 @@ fn song_row<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, item: Shown, alpha: 
         .size(THUMB, THUMB)
         .no_shrink()
         .radius(8.0)
-        .bg(SURFACE)
+        .bg(surface())
         .clip()
         .child_opt(picture.map(|p| image(p).size(THUMB, THUMB)))
-        .child_if(playing, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.45)).child(icon("volume", 15.0, TEXT)));
+        .child_if(playing, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.45)).child(icon("volume", 15.0, text_color())));
     let words = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(text(title, bold(14.0, TEXT).lines(1)).min_w(0.0))
+        .child(text(title, bold(14.0, text_color()).lines(1)).min_w(0.0))
         .child(text(artist, font(12.5, Color::WHITE.with_alpha(0.6)).lines(1)).min_w(0.0));
     let mut r = row()
         .id(me)
@@ -163,7 +163,7 @@ fn clear_button<'a>(ui: &mut Ui) -> El<'a> {
     let me = id("fpq-clear");
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.04, 0.94);
-    row().id(me).h(30.0).px(14.0).radius(15.0).center().bg(Color::WHITE.with_alpha(0.1 + 0.08 * lit)).scale(press).child(text("Clear", bold(13.0, TEXT)))
+    row().id(me).h(30.0).px(14.0).radius(15.0).center().bg(Color::WHITE.with_alpha(0.1 + 0.08 * lit)).scale(press).child(text("Clear", bold(13.0, text_color())))
 }
 
 // a small round toggle, filled white while it's on
@@ -177,5 +177,5 @@ fn toggle<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
         .center()
         .bg(if on { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.14 + 0.1 * lit) })
         .scale(press)
-        .child(icon(glyph, 14.0, if on { Color::BLACK } else { TEXT }))
+        .child(icon(glyph, 14.0, if on { Color::BLACK } else { text_color() }))
 }

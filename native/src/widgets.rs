@@ -1,7 +1,7 @@
 // the small pieces every screen shares, like button feel, icon buttons, toggle switches, sliders and text fields
 
 use crate::gfx::Color;
-use crate::theme::{bold, font, BORDER_SUBTLE, HOVER, PILL_ACTIVE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, border_subtle, HOVER, pill_active, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id_at, row, sub, text, Curve, El, Id, Ui};
 
 // buttons grow a little under the pointer and shrink a little while held
@@ -171,11 +171,11 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
     let content = if !preedit.is_empty() {
         let composing = col()
             .no_shrink()
-            .child(text(preedit.clone(), font(opts.font_size, TEXT.with_alpha(0.9)).tracking(opts.tracking).lines(1)))
-            .child(div().w_full().h(1.5).bg(TEXT.with_alpha(0.65)));
+            .child(text(preedit.clone(), font(opts.font_size, text_color().with_alpha(0.9)).tracking(opts.tracking).lines(1)))
+            .child(div().w_full().h(1.5).bg(text_color().with_alpha(0.65)));
         let mut line = row().align_center().min_w(0.0);
         if !value.is_empty() && !selected {
-            line = line.child(text(value.clone(), font(opts.font_size, TEXT).tracking(opts.tracking).lines(1)));
+            line = line.child(text(value.clone(), font(opts.font_size, text_color()).tracking(opts.tracking).lines(1)));
         }
         line.child(composing)
     } else if value.is_empty() {
@@ -190,7 +190,7 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         };
         let content = text(
             shown,
-            font(opts.font_size, TEXT).tracking(opts.tracking).lines(1),
+            font(opts.font_size, text_color()).tracking(opts.tracking).lines(1),
         );
         if selected {
             content.bg(Color::WHITE.with_alpha(0.24)).radius(2.0)
@@ -229,16 +229,16 @@ pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static 
         .gap(4.0)
         .radius(999.0)
         .bg(Color::hex(0x151518))
-        .stroke(1.0, BORDER_SUBTLE);
+        .stroke(1.0, border_subtle());
     for (i, label) in labels.iter().enumerate() {
         let me = id_at(prefix, i);
         let on = i == active;
         let lit = hover(ui, me);
         let press = bounce(ui, me, 1.0, 0.97);
         let bg = if on {
-            PILL_ACTIVE
+            pill_active()
         } else {
-            SURFACE_HOVER.with_alpha(lit)
+            surface_hover().with_alpha(lit)
         };
         strip = strip.child(
             row()
@@ -250,7 +250,7 @@ pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static 
                 .no_shrink()
                 .bg(bg)
                 .scale(press)
-                .child(text(*label, bold(13.0, if on { TEXT } else { TEXT_SECONDARY }))),
+                .child(text(*label, bold(13.0, if on { text_color() } else { text_secondary() }))),
         );
     }
     strip

@@ -4,7 +4,7 @@ use super::player::{self, clock, mode_pill_button, round_button, WARP_SHADE};
 use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
 use super::{cover_fade, lyrics, lyrics_menu, pane, queue, LyricsState, Shell};
 use crate::gfx::{Color, Fill, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, SURFACE, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, surface, text_color, text_secondary};
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, icon, id, image, row, sub, text, text_raw, Curve, El, Id, Ui};
 use crate::widgets::{bounce, hover};
@@ -157,7 +157,7 @@ fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
     scene.push_opacity(shown);
     scene.soft(rect.translate(0.0, 16.0), 18.0, 36.0, Color::BLACK.with_alpha(0.5));
     if still.gap() > 0.001 && live.is_none() {
-        scene.fill(rect, 16.0, SURFACE);
+        scene.fill(rect, 16.0, surface());
     }
     if live_fade < 0.999 {
         still.draw(scene, rect, 16.0, 1.0);
@@ -191,7 +191,7 @@ fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(text(title, bold(22.0, TEXT).tracking(-0.03).lines(1)))
+                .child(text(title, bold(22.0, text_color()).tracking(-0.03).lines(1)))
                 .child(text(artist, font(16.0, Color::WHITE.with_alpha(0.65)).lines(1))),
         )
         .child_opt(heart);
@@ -205,7 +205,7 @@ fn header(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut T
     let cover = shell.covers(scene.scale()).get(&song.thumbnail, HEADER_H, HEADER_H);
     let art = match cover {
         Some(c) => image(c).size(HEADER_H, HEADER_H).radius(10.0),
-        None => div().size(HEADER_H, HEADER_H).no_shrink().radius(10.0).bg(SURFACE),
+        None => div().size(HEADER_H, HEADER_H).no_shrink().radius(10.0).bg(surface()),
     };
     let source = (shell.lyrics_open && !shell.queue_open).then(|| lyrics_menu::chip(ui, id("fp-lyrics-src"), pane::source_name(shell)));
     let head = row()
@@ -221,8 +221,8 @@ fn header(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut T
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(song.title.clone(), bold(16.0, TEXT).lines(1)))
-                .child(text(song.artist_names(), font(13.5, TEXT_SECONDARY).lines(1))),
+                .child(text(song.title.clone(), bold(16.0, text_color()).lines(1)))
+                .child(text(song.artist_names(), font(13.5, text_secondary()).lines(1))),
         )
         .child_opt(source);
     ui.render(scene, text_system, head, Rect::new(SIDE, y, w - SIDE * 2.0, HEADER_H));

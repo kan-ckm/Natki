@@ -6,7 +6,7 @@ use super::{play_pause_pill, play_pause_pill_interactive, shuffle_pill_interacti
 use crate::backend::ArtistData;
 use crate::canvas::{apple_art, apple_art_format, ArtistEditorial};
 use crate::gfx::{Color, Fill, ImageId, Rect};
-use crate::theme::{bold, font, ACCENT, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, accent, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, image, paint, row, sub, text, text_raw, El, Painter, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::youtube::models::{ArtistPage, SongItem, YTItem};
@@ -142,10 +142,10 @@ impl ArtistView {
                     }
                 }
                 (None, Some(v)) => draw_cover(p, v, pic, 16.0 / 9.0, live_fade),
-                (None, None) => p.scene.fill(pic, 0.0, SURFACE),
+                (None, None) => p.scene.fill(pic, 0.0, surface()),
             }
             p.scene.fill(r, 0.0, Color::BLACK.with_alpha(0.28));
-            p.scene.fill(r, 0.0, Fill::Linear { from: (0.0, r.y + r.h * 0.36), to: (0.0, r.bottom()), start: Color::TRANSPARENT, end: PANEL });
+            p.scene.fill(r, 0.0, Fill::Linear { from: (0.0, r.y + r.h * 0.36), to: (0.0, r.bottom()), start: Color::TRANSPARENT, end: panel() });
             p.scene.pop_clip();
         })
         .absolute(Some(0.0), Some(0.0), None, Some(0.0))
@@ -157,8 +157,8 @@ impl ArtistView {
         };
         let line = [subscribers, listeners].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let avatar = match photo {
-            Some(img) => image(img).size(88.0, 88.0).radius(44.0).stroke(1.5, BORDER_SUBTLE),
-            None => row().size(88.0, 88.0).radius(44.0).center().bg(SURFACE).stroke(1.0, BORDER_SUBTLE).child(icon("artist", 30.0, TEXT_SECONDARY)),
+            Some(img) => image(img).size(88.0, 88.0).radius(44.0).stroke(1.5, border_subtle()),
+            None => row().size(88.0, 88.0).radius(44.0).center().bg(surface()).stroke(1.0, border_subtle()).child(icon("artist", 30.0, text_secondary())),
         };
         let buttons = row()
             .gap(8.0)
@@ -169,7 +169,7 @@ impl ArtistView {
         let logo_fade = ui.flag(sub(id("artist-logo-fade"), id(&self.id)), logo.is_some(), 0.35);
         let heading = match logo {
             Some((img, lw, lh)) => image(img).size(lw, lh).no_shrink().opacity(logo_fade).margin(0.0, 0.0, 4.0, 0.0),
-            None => text_raw(self.name.as_str(), bold(36.0, TEXT).lines(2)),
+            None => text_raw(self.name.as_str(), bold(36.0, text_color()).lines(2)),
         };
         let name_block = col()
             .grow(1.0)
@@ -177,7 +177,7 @@ impl ArtistView {
             .gap(4.0)
             .child(avatar.margin(0.0, 0.0, 8.0, 0.0))
             .child(heading)
-            .child_if(!line.is_empty(), || text(line, font(13.5, TEXT_SECONDARY).lines(1)));
+            .child_if(!line.is_empty(), || text(line, font(13.5, text_secondary()).lines(1)));
         let hero = div()
             .w_full()
             .h(hero_h)
@@ -187,10 +187,10 @@ impl ArtistView {
 
         let mut page = col().scroll_y(id("artist")).w_full().h_full().child(hero);
         match &self.loaded {
-            None => page = page.child(text("Opening...", font(14.0, TEXT_SECONDARY)).margin(16.0, 0.0, 0.0, frame.content_x)),
+            None => page = page.child(text("Opening...", font(14.0, text_secondary())).margin(16.0, 0.0, 0.0, frame.content_x)),
             Some(Err(message)) => {
                 let retry = pill(ui, "artist-retry", "update", "Try again");
-                page = page.child(col().gap(12.0).pad(16.0, 0.0, 0.0, frame.content_x).child(text(crate::i18n::tr(message.clone().into()), font(14.0, TEXT_SECONDARY))).child(retry));
+                page = page.child(col().gap(12.0).pad(16.0, 0.0, 0.0, frame.content_x).child(text(crate::i18n::tr(message.clone().into()), font(14.0, text_secondary()))).child(retry));
             }
             Some(Ok(data)) => {
                 page = page.child(self.cards(ui, covers, data, frame, &mut action));
@@ -214,11 +214,11 @@ impl ArtistView {
                 .gap(6.0)
                 .radius(16.0)
                 .align_center()
-                .bg(SURFACE.with_alpha(0.88).lerp(SURFACE_HOVER, lit))
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(surface().with_alpha(0.88).lerp(surface_hover(), lit))
+                .stroke(1.0, border_subtle())
                 .opacity(back_alpha)
-                .child(icon("arrowLeft", 13.0, TEXT))
-                .child(text("Back", bold(13.0, TEXT)))
+                .child(icon("arrowLeft", 13.0, text_color()))
+                .child(text("Back", bold(13.0, text_color())))
                 .absolute(Some(frame.top), None, None, Some(frame.content_x));
             if back_alpha >= 0.35 {
                 btn = btn.id(back_me);
@@ -235,22 +235,22 @@ impl ArtistView {
                 .no_shrink()
                 .radius(15.0)
                 .center()
-                .bg(SURFACE.lerp(SURFACE_HOVER, sback_lit))
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(surface().lerp(surface_hover(), sback_lit))
+                .stroke(1.0, border_subtle())
                 .scale(sback_press)
-                .child(icon("arrowLeft", 13.0, TEXT));
+                .child(icon("arrowLeft", 13.0, text_color()));
             if interactive {
                 sback = sback.id(sback_id);
             }
             let mini_avatar = match thumb.as_deref().and_then(|u| covers.get(u, 30.0, 30.0)) {
-                Some(img) => image(img).size(30.0, 30.0).radius(15.0).no_shrink().stroke(1.0, BORDER_SUBTLE),
-                None => row().size(30.0, 30.0).radius(15.0).no_shrink().center().bg(SURFACE).stroke(1.0, BORDER_SUBTLE).child(icon("artist", 14.0, TEXT_SECONDARY)),
+                Some(img) => image(img).size(30.0, 30.0).radius(15.0).no_shrink().stroke(1.0, border_subtle()),
+                None => row().size(30.0, 30.0).radius(15.0).no_shrink().center().bg(surface()).stroke(1.0, border_subtle()).child(icon("artist", 14.0, text_secondary())),
             };
             let splay = play_pause_pill_interactive(ui, interactive.then(|| id("artist-sticky-play")), sounding_here, "Play", 30.0);
             let sshuffle = shuffle_pill_interactive(ui, interactive.then(|| id("artist-sticky-shuffle")), shuffle_here, 30.0);
             let mut bg = div()
                 .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .bg(if glass { GLASS_TINT } else { PANEL })
+                .bg(if glass { glass_tint() } else { panel() })
                 .opacity(sticky_t);
             if glass {
                 bg = bg.glass(GLASS_BLUR, GLASS_SATURATION);
@@ -270,11 +270,11 @@ impl ArtistView {
                         .offset(0.0, (1.0 - sticky_t) * 8.0)
                         .child(sback)
                         .child(mini_avatar)
-                        .child(text_raw(self.name.as_str(), bold(15.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                        .child(text_raw(self.name.as_str(), bold(15.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
                         .child(splay)
                         .child(sshuffle),
                 )
-                .child(div().w_full().h(1.0).no_shrink().bg(BORDER_SUBTLE).opacity(sticky_t))
+                .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()).opacity(sticky_t))
         });
         (div().w_full().h_full().child(page).child_opt(floating_back).child_opt(sticky_bar), action)
     }
@@ -293,11 +293,11 @@ impl ArtistView {
             .p(18.0)
             .gap(8.0)
             .radius(14.0)
-            .bg(SURFACE)
-            .stroke(1.0, BORDER_SUBTLE)
+            .bg(surface())
+            .stroke(1.0, border_subtle())
             .clip()
-            .child(text("About", bold(16.0, TEXT)))
-            .child(text(bio, font(13.0, TEXT_SECONDARY).line_height(1.4).lines(3)));
+            .child(text("About", bold(16.0, text_color())))
+            .child(text(bio, font(13.0, text_secondary()).line_height(1.4).lines(3)));
 
         // youtube's newest album or single when it has one since that's what can open, and apple's details fill in the rest
         let latest_item = data.page.sections.iter().filter(|s| s.items.iter().any(|i| matches!(i, YTItem::Album(_)))).flat_map(|s| s.items.iter()).find(|i| matches!(i, YTItem::Album(_)));
@@ -321,7 +321,7 @@ impl ArtistView {
         };
         let art = match cover.as_deref().and_then(|u| covers.get(u, 72.0, 72.0)) {
             Some(img) => image(img).size(72.0, 72.0).radius(10.0).no_shrink(),
-            None => div().size(72.0, 72.0).radius(10.0).bg(SURFACE_HOVER).no_shrink(),
+            None => div().size(72.0, 72.0).radius(10.0).bg(surface_hover()).no_shrink(),
         };
         let latest = col()
             .id(me)
@@ -332,11 +332,11 @@ impl ArtistView {
             .p(18.0)
             .gap(10.0)
             .radius(14.0)
-            .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-            .stroke(1.0, BORDER_SUBTLE)
+            .bg(surface().lerp(surface_hover(), lit))
+            .stroke(1.0, border_subtle())
             .scale(press)
-            .child(text("Latest Release", bold(16.0, TEXT)))
-            .child(row().gap(12.0).align_center().child(art).child(col().grow(1.0).min_w(0.0).gap(3.0).child(text(name, font(14.0, TEXT).lines(2))).child(text(detail, font(12.0, TEXT_SECONDARY).lines(1)))));
+            .child(text("Latest Release", bold(16.0, text_color())))
+            .child(row().gap(12.0).align_center().child(art).child(col().grow(1.0).min_w(0.0).gap(3.0).child(text(name, font(14.0, text_color()).lines(2))).child(text(detail, font(12.0, text_secondary()).lines(1)))));
         row().w_full().no_shrink().gap(16.0).pad(12.0, frame.gutter, 12.0, frame.content_x).child(about).child(latest)
     }
 }
@@ -376,10 +376,10 @@ fn pill<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, label: &'static 
         .gap(7.0)
         .radius(18.0)
         .center()
-        .bg(ACCENT.with_alpha(0.92 + 0.08 * lit))
+        .bg(accent().with_alpha(0.92 + 0.08 * lit))
         .scale(press)
-        .child(icon(glyph, 13.0, crate::theme::ACCENT_INK))
-        .child(text(label, bold(13.0, crate::theme::ACCENT_INK)))
+        .child(icon(glyph, 13.0, crate::theme::accent_ink()))
+        .child(text(label, bold(13.0, crate::theme::accent_ink())))
 }
 
 fn shuffle_round<'a>(ui: &mut Ui, me: &'static str, active: bool) -> El<'a> {
@@ -391,11 +391,11 @@ fn shuffle_round<'a>(ui: &mut Ui, me: &'static str, active: bool) -> El<'a> {
         .size(36.0, 36.0)
         .radius(18.0)
         .center()
-        .bg(if active { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, lit) })
-        .stroke(1.0, if active { BORDER_GLASS } else { BORDER_SUBTLE })
+        .bg(if active { pill_active() } else { surface().lerp(surface_hover(), lit) })
+        .stroke(1.0, if active { border_glass() } else { border_subtle() })
         .scale(press)
-        .child(icon("shuffle", 15.0, TEXT))
-        .child_if(active, || div().absolute(None, None, Some(4.0), None).size(3.5, 3.5).radius(2.0).bg(ACCENT))
+        .child(icon("shuffle", 15.0, text_color()))
+        .child_if(active, || div().absolute(None, None, Some(4.0), None).size(3.5, 3.5).radius(2.0).bg(accent()))
 }
 
 fn round<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str) -> El<'a> {
@@ -407,8 +407,8 @@ fn round<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str) -> El<'a> {
         .size(36.0, 36.0)
         .radius(18.0)
         .center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface().lerp(surface_hover(), lit))
+        .stroke(1.0, border_subtle())
         .scale(press)
-        .child(icon(glyph, 15.0, TEXT))
+        .child(icon(glyph, 15.0, text_color()))
 }

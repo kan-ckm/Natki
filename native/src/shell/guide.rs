@@ -4,8 +4,8 @@ use super::settings_prefs::{animations_enabled, blur_enabled};
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION,
-    GLASS_TINT, PANEL_RADIUS, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY,
+    bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION,
+    glass_tint, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary,
 };
 use crate::ui::{col, div, icon, id, id_at, row, text, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
@@ -271,8 +271,8 @@ pub(super) fn draw(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text("Guide & Help", bold(20.0, TEXT).tracking(-0.02)))
-                .child(text("Shortcuts, offline playback, sync, and troubleshooting", font(12.5, TEXT_SECONDARY))),
+                .child(text("Guide & Help", bold(20.0, text_color()).tracking(-0.02)))
+                .child(text("Shortcuts, offline playback, sync, and troubleshooting", font(12.5, text_secondary()))),
         )
         .child(
             row()
@@ -287,11 +287,11 @@ pub(super) fn draw(
                         .gap(6.0)
                         .radius(16.0)
                         .align_center()
-                        .bg(SURFACE.lerp(SURFACE_HOVER, replay_h))
-                        .stroke(1.0, BORDER_SUBTLE)
+                        .bg(surface().lerp(surface_hover(), replay_h))
+                        .stroke(1.0, border_subtle())
                         .scale(replay_p)
-                        .child(icon("update", 13.0, TEXT))
-                        .child(text("Replay tour", bold(12.5, TEXT))),
+                        .child(icon("update", 13.0, text_color()))
+                        .child(text("Replay tour", bold(12.5, text_color()))),
                 )
                 .child(
                     row()
@@ -299,10 +299,10 @@ pub(super) fn draw(
                         .size(32.0, 32.0)
                         .radius(16.0)
                         .center()
-                        .bg(SURFACE.lerp(SURFACE_HOVER, close_h))
-                        .stroke(1.0, BORDER_SUBTLE)
+                        .bg(surface().lerp(surface_hover(), close_h))
+                        .stroke(1.0, border_subtle())
                         .scale(close_p)
-                        .child(icon("close", 14.0, TEXT)),
+                        .child(icon("close", 14.0, text_color())),
                 ),
         );
 
@@ -337,7 +337,7 @@ pub(super) fn draw(
         let active = !searching && shell.guide.topic == *topic;
         let lit = hover(ui, tid);
         let p = bounce(ui, tid, 1.0, 0.96);
-        let fg = if active { TEXT } else { TEXT_SECONDARY.lerp(TEXT, lit) };
+        let fg = if active { text_color() } else { text_secondary().lerp(text_color(), lit) };
         let item = row()
             .id(tid)
             .h(34.0)
@@ -345,7 +345,7 @@ pub(super) fn draw(
             .gap(8.0)
             .radius(10.0)
             .align_center()
-            .bg(if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(lit * 0.7) })
+            .bg(if active { pill_active() } else { surface_hover().with_alpha(lit * 0.7) })
             .scale(p)
             .child(icon(topic.icon_name(), 14.0, fg))
             .child(text(topic.label(), bold(13.0, fg).lines(1)));
@@ -359,12 +359,12 @@ pub(super) fn draw(
                 .w_full()
                 .p(24.0)
                 .radius(14.0)
-                .bg(SURFACE)
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(surface())
+                .stroke(1.0, border_subtle())
                 .align_center()
                 .gap(6.0)
-                .child(icon("search", 20.0, TEXT_SECONDARY))
-                .child(text("No help topics match that.", bold(13.5, TEXT))),
+                .child(icon("search", 20.0, text_secondary()))
+                .child(text("No help topics match that.", bold(13.5, text_color()))),
         );
     } else {
         for (i, card) in cards.iter().enumerate() {
@@ -373,8 +373,8 @@ pub(super) fn draw(
                 .p(16.0)
                 .gap(8.0)
                 .radius(14.0)
-                .bg(SURFACE)
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(surface())
+                .stroke(1.0, border_subtle())
                 .no_shrink()
                 .child(
                     row()
@@ -388,11 +388,11 @@ pub(super) fn draw(
                                 .center()
                                 .no_shrink()
                                 .bg(Color::WHITE.with_alpha(0.08))
-                                .child(icon(card.glyph, 14.0, TEXT)),
+                                .child(icon(card.glyph, 14.0, text_color())),
                         )
-                        .child(text(card.title, bold(14.5, TEXT)).grow(1.0).min_w(0.0)),
+                        .child(text(card.title, bold(14.5, text_color())).grow(1.0).min_w(0.0)),
                 )
-                .child(text(card.body, font(13.0, TEXT_SECONDARY).line_height(1.42)));
+                .child(text(card.body, font(13.0, text_secondary()).line_height(1.42)));
 
             if let Some((cta_label, cta_action)) = card.cta {
                 let bid = id_at("guide-cta", i);
@@ -411,10 +411,10 @@ pub(super) fn draw(
                             .gap(6.0)
                             .radius(15.0)
                             .align_center()
-                            .bg(ACCENT.with_alpha(0.9 + 0.1 * bh))
+                            .bg(accent().with_alpha(0.9 + 0.1 * bh))
                             .scale(bp)
-                            .child(text(cta_label, bold(12.5, ACCENT_INK)))
-                            .child(icon("arrowRight", 12.0, ACCENT_INK)),
+                            .child(text(cta_label, bold(12.5, accent_ink())))
+                            .child(icon("arrowRight", 12.0, accent_ink())),
                     ),
                 );
             }
@@ -442,9 +442,9 @@ pub(super) fn draw(
         .h(panel_h)
         .p(20.0)
         .gap(14.0)
-        .radius(PANEL_RADIUS)
-        .bg(if glass { GLASS_TINT } else { Color::hex(0x161618) })
-        .stroke(1.0, BORDER_GLASS)
+        .radius(panel_radius())
+        .bg(if glass { glass_tint() } else { Color::hex(0x161618) })
+        .stroke(1.0, border_glass())
         .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open))
         .opacity(open)
         .scale(0.95 + 0.05 * open)

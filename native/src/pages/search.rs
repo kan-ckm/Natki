@@ -6,7 +6,7 @@ use super::shelves::Frame;
 use super::Covers;
 use crate::backend::{SearchOutcome, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Fill, Rect};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, accent, accent_ink, border_subtle, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, paint, row, sub, text, text_raw, Curve, El, Painter, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
@@ -237,7 +237,7 @@ impl SearchPage {
                 icon_size: 16.0,
                 border: true,
                 font_size: 14.5,
-                bg: Some(SURFACE),
+                bg: Some(surface()),
                 ..TextFieldOpts::default()
             },
         );
@@ -306,7 +306,7 @@ impl SearchPage {
 
         let this: &'a Self = self;
         let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
-        let title = text("Search", bold(26.0, TEXT));
+        let title = text("Search", bold(26.0, text_color()));
         let search_bar = div().w_full().max_w(560.0).child(field);
         let mut body = col().w_full().gap(16.0).child(title).child(search_bar);
         let mode_fade = fade_progress(ui, this.mode_at, 0.22);
@@ -449,7 +449,7 @@ impl SearchPage {
                 }
                 if let Some((_, sug)) = &self.suggestions {
                     if !sug.items.is_empty() {
-                        list = list.child(text("Instant matches", bold(16.0, TEXT_SECONDARY)).margin(8.0, 0.0, 4.0, 2.0));
+                        list = list.child(text("Instant matches", bold(16.0, text_secondary())).margin(8.0, 0.0, 4.0, 2.0));
                         for (i, item) in sug.items.iter().take(5).enumerate() {
                             list = list.child(result_row(ui, covers, item, id_at("search-instant", i), id_at("search-instant-more", i), library, actions));
                         }
@@ -458,7 +458,7 @@ impl SearchPage {
                 let pulse = 0.55 + 0.35 * (ui.time() * 3.2).sin().abs();
                 ui.keep_moving();
                 return list
-                    .child(text("Searching...", font(13.5, TEXT_SECONDARY)).opacity(pulse).margin(8.0, 0.0, 0.0, 2.0))
+                    .child(text("Searching...", font(13.5, text_secondary())).opacity(pulse).margin(8.0, 0.0, 0.0, 2.0))
                     .opacity(mode_fade)
                     .offset(0.0, 6.0 * (1.0 - mode_fade));
             }
@@ -468,7 +468,7 @@ impl SearchPage {
                 }
                 let alpha = mode_fade * arrive;
                 return list
-                    .child(text(crate::i18n::tr(message.clone().into()), font(13.5, TEXT_SECONDARY)).margin(8.0, 0.0, 0.0, 2.0))
+                    .child(text(crate::i18n::tr(message.clone().into()), font(13.5, text_secondary())).margin(8.0, 0.0, 0.0, 2.0))
                     .opacity(alpha)
                     .offset(0.0, 6.0 * (1.0 - alpha));
             }
@@ -489,7 +489,7 @@ impl SearchPage {
                         .w(0.0)
                         .min_w(250.0)
                         .gap(8.0)
-                        .child(text("Top result", bold(16.0, TEXT_SECONDARY)))
+                        .child(text("Top result", bold(16.0, text_secondary())))
                         .child(top_card(ui, covers, top, library, actions));
                     let mut right = col()
                         .grow(62.0)
@@ -527,7 +527,7 @@ impl SearchPage {
                     list = list.child(load_more_button(ui, self.loading_more).margin(12.0, 0.0, 0.0, 0.0));
                 }
                 if index == 0 && found.top.is_none() && self.library_hits.is_empty() {
-                    list = list.child(text("Nothing came up. Try other words.", font(14.0, TEXT_SECONDARY)));
+                    list = list.child(text("Nothing came up. Try other words.", font(14.0, text_secondary())));
                 }
             }
         }
@@ -556,8 +556,8 @@ impl SearchPage {
                 .gap(7.0)
                 .align_center()
                 .margin(6.0, 0.0, 4.0, 4.0)
-                .child(icon("library", 14.0, TEXT_SECONDARY))
-                .child(text("From your library", bold(16.0, TEXT_SECONDARY))),
+                .child(icon("library", 14.0, text_secondary()))
+                .child(text("From your library", bold(16.0, text_secondary()))),
         );
         for (i, item) in items.enumerate() {
             block = block.child(result_row(ui, covers, item, id_at("search-lib", i), id_at("search-lib-more", i), library, actions));
@@ -569,7 +569,7 @@ impl SearchPage {
     fn categories<'a>(&self, ui: &mut Ui, covers: &mut Covers<'_>, usable: f32, actions: &mut Vec<SearchAction>) -> El<'a> {
         let Some(Ok(sections)) = &self.moods else {
             let line = if matches!(self.moods, Some(Err(_))) { "Couldn't load the categories." } else { "" };
-            return col().child(text(line, font(14.0, TEXT_SECONDARY)));
+            return col().child(text(line, font(14.0, text_secondary())));
         };
         let cols = if usable >= 920.0 { 4 } else if usable >= 640.0 { 3 } else { 2 };
         let card_w = (usable - 12.0 * (cols as f32 - 1.0)) / cols as f32;
@@ -579,13 +579,13 @@ impl SearchPage {
         let mut grid = col().w_full().gap(22.0);
         let mut n = 0usize;
         for section in sections.iter().take(3) {
-            let mut rows = col().w_full().gap(10.0).child(text(section.title.clone(), bold(16.0, TEXT_SECONDARY)));
+            let mut rows = col().w_full().gap(10.0).child(text(section.title.clone(), bold(16.0, text_secondary())));
             for chunk in section.items.chunks(cols) {
                 let mut r = row().w_full().gap(12.0);
                 for item in chunk {
                     let me = id_at("search-mood", n);
                     n += 1;
-                    let raw = item.stripe_color.map(|c| Color::hex((c & 0xff_ffff) as u32)).unwrap_or(SURFACE_HOVER);
+                    let raw = item.stripe_color.map(|c| Color::hex((c & 0xff_ffff) as u32)).unwrap_or(surface_hover());
                     let muted = desaturate_dark(raw);
                     if ui.clicked(me) {
                         actions.push(SearchAction::OpenCategory {
@@ -615,13 +615,13 @@ impl SearchPage {
                         .min_w(0.0)
                         .h(84.0)
                         .radius(14.0)
-                        .stroke(1.0, BORDER_SUBTLE)
+                        .stroke(1.0, border_subtle())
                         .clip()
                         .scale(press)
                         .child(
                             paint(move |p: &mut Painter<'_>, rect: Rect| {
-                                let start = muted.lerp(SURFACE_HOVER, 0.25 * lit);
-                                let end = SURFACE.lerp(SURFACE_HOVER, 0.35 * lit);
+                                let start = muted.lerp(surface_hover(), 0.25 * lit);
+                                let end = surface().lerp(surface_hover(), 0.35 * lit);
                                 p.scene.fill(
                                     rect,
                                     14.0,
@@ -653,7 +653,7 @@ impl SearchPage {
                             })
                             .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
                         )
-                        .child(text(item.title.clone(), bold(14.5, TEXT).lines(2)).max_w(title_max_w).absolute(Some(14.0), Some(right_pad), None, Some(16.0)));
+                        .child(text(item.title.clone(), bold(14.5, text_color()).lines(2)).max_w(title_max_w).absolute(Some(14.0), Some(right_pad), None, Some(16.0)));
                     r = r.child(card);
                 }
                 for _ in chunk.len()..cols {
@@ -685,14 +685,14 @@ impl SearchPage {
             .gap(6.0)
             .radius(16.0)
             .align_center()
-            .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("arrowLeft", 14.0, TEXT))
-            .child(text("Search", bold(13.0, TEXT)));
-        let mut body = col().w_full().gap(16.0).child(back).child(text(cat.title.clone(), bold(28.0, TEXT)));
+            .bg(surface().lerp(surface_hover(), lit))
+            .stroke(1.0, border_subtle())
+            .child(icon("arrowLeft", 14.0, text_color()))
+            .child(text("Search", bold(13.0, text_color())));
+        let mut body = col().w_full().gap(16.0).child(back).child(text(cat.title.clone(), bold(28.0, text_color())));
         match &cat.items {
-            None => body = body.child(text("Opening...", font(14.0, TEXT_SECONDARY))),
-            Some(Err(message)) => body = body.child(text(crate::i18n::tr(message.clone().into()), font(14.0, TEXT_SECONDARY))),
+            None => body = body.child(text("Opening...", font(14.0, text_secondary()))),
+            Some(Err(message)) => body = body.child(text(crate::i18n::tr(message.clone().into()), font(14.0, text_secondary()))),
             Some(Ok(items)) => {
                 let usable = (frame.width - frame.content_x - frame.gutter).max(200.0);
                 let per_row = ((usable + 14.0) / (156.0 + 14.0)).floor().max(2.0) as usize;
@@ -747,7 +747,7 @@ fn section_header<'a>(ui: &mut Ui, title: &str, has_more: bool) -> El<'a> {
         .w_full()
         .align_center()
         .margin(14.0, 0.0, 4.0, 4.0)
-        .child(text(title.to_string(), bold(17.0, TEXT_SECONDARY)).grow(1.0).min_w(0.0));
+        .child(text(title.to_string(), bold(17.0, text_secondary())).grow(1.0).min_w(0.0));
     if let Some(chip_idx) = chip {
         let me = id_at("search-see-all", chip_idx);
         let lit = hover(ui, me);
@@ -761,8 +761,8 @@ fn section_header<'a>(ui: &mut Ui, title: &str, has_more: bool) -> El<'a> {
                 .radius(999.0)
                 .align_center()
                 .bg(Color::WHITE.with_alpha(0.08 * lit))
-                .child(text(label, bold(12.5, TEXT_SECONDARY.lerp(TEXT, lit))))
-                .child(icon("chevron", 11.0, TEXT_SECONDARY.lerp(TEXT, lit))),
+                .child(text(label, bold(12.5, text_secondary().lerp(text_color(), lit))))
+                .child(icon("chevron", 11.0, text_secondary().lerp(text_color(), lit))),
         );
     }
     header
@@ -782,7 +782,7 @@ fn correction_banner<'a>(ui: &mut Ui, query: &str, found: &SearchOutcome) -> Opt
         row()
             .gap(8.0)
             .align_center()
-            .child(text(prefix, font(13.5, TEXT_SECONDARY)))
+            .child(text(prefix, font(13.5, text_secondary())))
             .child(
                 row()
                     .id(me)
@@ -790,7 +790,7 @@ fn correction_banner<'a>(ui: &mut Ui, query: &str, found: &SearchOutcome) -> Opt
                     .py(5.0)
                     .radius(999.0)
                     .bg(Color::WHITE.with_alpha(0.1 + 0.08 * lit))
-                    .child(text(target.to_string(), bold(13.5, TEXT))),
+                    .child(text(target.to_string(), bold(13.5, text_color()))),
             ),
     )
 }
@@ -806,11 +806,11 @@ fn load_more_button<'a>(ui: &mut Ui, loading: bool) -> El<'a> {
         .px(16.0)
         .radius(17.0)
         .center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface().lerp(surface_hover(), lit))
+        .stroke(1.0, border_subtle())
         .scale(press)
         .opacity(if loading { 0.6 } else { 1.0 })
-        .child(text(if loading { "Loading more..." } else { "Load more" }, bold(13.0, TEXT)))
+        .child(text(if loading { "Loading more..." } else { "Load more" }, bold(13.0, text_color())))
 }
 
 fn suggestion_chips<'a>(ui: &mut Ui, suggestions: &'a Option<(String, SearchSuggestions)>) -> Option<El<'a>> {
@@ -831,11 +831,11 @@ fn suggestion_chips<'a>(ui: &mut Ui, suggestions: &'a Option<(String, SearchSugg
                 .gap(6.0)
                 .radius(15.0)
                 .align_center()
-                .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(surface().lerp(surface_hover(), lit))
+                .stroke(1.0, border_subtle())
                 .scale(press)
-                .child(icon("search", 12.0, TEXT_SECONDARY))
-                .child(text_raw(q.as_str(), font(12.5, TEXT).lines(1))),
+                .child(icon("search", 12.0, text_secondary()))
+                .child(text_raw(q.as_str(), font(12.5, text_color()).lines(1))),
         );
     }
     Some(chips)
@@ -855,15 +855,15 @@ fn history_chips<'a>(ui: &mut Ui, history: &'a [String]) -> El<'a> {
                 .gap(6.0)
                 .radius(16.0)
                 .align_center()
-                .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(surface().lerp(surface_hover(), lit))
+                .stroke(1.0, border_subtle())
                 .child(
                     row()
                         .id(me)
                         .gap(6.0)
                         .align_center()
-                        .child(icon("clock", 12.0, TEXT_SECONDARY))
-                        .child(text_raw(item.as_str(), font(12.5, TEXT).lines(1))),
+                        .child(icon("clock", 12.0, text_secondary()))
+                        .child(text_raw(item.as_str(), font(12.5, text_color()).lines(1))),
                 )
                 .child(
                     row()
@@ -871,12 +871,12 @@ fn history_chips<'a>(ui: &mut Ui, history: &'a [String]) -> El<'a> {
                         .size(20.0, 20.0)
                         .radius(10.0)
                         .center()
-                        .bg(SURFACE_HOVER.with_alpha(f_lit))
-                        .child(icon("close", 10.0, TEXT_SECONDARY.lerp(TEXT, f_lit))),
+                        .bg(surface_hover().with_alpha(f_lit))
+                        .child(icon("close", 10.0, text_secondary().lerp(text_color(), f_lit))),
                 ),
         );
     }
-    col().w_full().gap(8.0).child(text("Recent searches", bold(13.5, TEXT_SECONDARY))).child(wrap)
+    col().w_full().gap(8.0).child(text("Recent searches", bold(13.5, text_secondary()))).child(wrap)
 }
 
 fn desaturate_dark(c: Color) -> Color {
@@ -991,10 +991,10 @@ fn top_card<'a>(
             .radius(17.0)
             .center()
             .no_shrink()
-            .bg(if saved { Color::WHITE.with_alpha(0.14 + 0.06 * s_lit) } else { SURFACE_HOVER.with_alpha(s_lit) })
-            .stroke(1.0, BORDER_SUBTLE)
+            .bg(if saved { Color::WHITE.with_alpha(0.14 + 0.06 * s_lit) } else { surface_hover().with_alpha(s_lit) })
+            .stroke(1.0, border_subtle())
             .scale(s_press)
-            .child(icon(if saved { "heartFilled" } else { "heart" }, 15.0, if saved { ACCENT } else { TEXT_SECONDARY.lerp(TEXT, s_lit) }))
+            .child(icon(if saved { "heartFilled" } else { "heart" }, 15.0, if saved { accent() } else { text_secondary().lerp(text_color(), s_lit) }))
     });
     let round = matches!(item, YTItem::Artist(_));
     let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, 12.0), 88.0, 88.0);
@@ -1004,14 +1004,14 @@ fn top_card<'a>(
     let meta = row()
         .gap(6.0)
         .align_center()
-        .child(row().px(8.0).py(2.0).radius(999.0).no_shrink().bg(BADGE_BG).child(text(kind, bold(11.0, TEXT))))
+        .child(row().px(8.0).py(2.0).radius(999.0).no_shrink().bg(BADGE_BG).child(text(kind, bold(11.0, text_color()))))
         .child_if(explicit, explicit_badge)
-        .child(text(sub_line, font(12.5, TEXT_SECONDARY).lines(1)).min_w(0.0));
+        .child(text(sub_line, font(12.5, text_secondary()).lines(1)).min_w(0.0));
     let words = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(5.0)
-        .child(text(item_title(item), bold(20.0, TEXT).lines(2)))
+        .child(text(item_title(item), bold(20.0, text_color()).lines(2)))
         .child(meta);
     let plays = !round;
     let play_lit = hover(ui, play);
@@ -1022,8 +1022,8 @@ fn top_card<'a>(
         .gap(12.0)
         .radius(16.0)
         .align_center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface().lerp(surface_hover(), lit))
+        .stroke(1.0, border_subtle())
         .child(art)
         .child(words)
         .child_opt(save_btn)
@@ -1034,8 +1034,8 @@ fn top_card<'a>(
                 .radius(20.0)
                 .center()
                 .no_shrink()
-                .bg(ACCENT.with_alpha(0.92 + 0.08 * play_lit))
-                .child(icon("play", 15.0, ACCENT_INK).margin(0.0, 0.0, 0.0, 2.0))
+                .bg(accent().with_alpha(0.92 + 0.08 * play_lit))
+                .child(icon("play", 15.0, accent_ink()).margin(0.0, 0.0, 0.0, 2.0))
         })
 }
 
@@ -1072,12 +1072,12 @@ fn result_row<'a>(
                 .center()
                 .no_shrink()
                 .opacity(if saved { 1.0 } else { lit })
-                .bg(SURFACE_HOVER.with_alpha(save_lit))
+                .bg(surface_hover().with_alpha(save_lit))
                 .scale(s_press)
                 .child(icon(
                     if saved { "heartFilled" } else { "heart" },
                     14.0,
-                    if saved { ACCENT } else { TEXT_SECONDARY.lerp(TEXT, save_lit) },
+                    if saved { accent() } else { text_secondary().lerp(text_color(), save_lit) },
                 ))
         })
     });
@@ -1088,7 +1088,7 @@ fn result_row<'a>(
         .gap(6.0)
         .align_center()
         .child_if(explicit, explicit_badge)
-        .child(text(item_subtitle(item), font(12.0, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0));
+        .child(text(item_subtitle(item), font(12.0, text_secondary()).lines(1)).grow(1.0).min_w(0.0));
     row()
         .id(me)
         .w_full()
@@ -1097,10 +1097,10 @@ fn result_row<'a>(
         .gap(10.0)
         .radius(10.0)
         .align_center()
-        .bg(SURFACE_HOVER.with_alpha(lit))
+        .bg(surface_hover().with_alpha(lit))
         .child(art)
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(item_title(item), font(13.5, TEXT).lines(1))).child(sub_row))
-        .child_opt(duration.map(|d| text(d, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink()))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(item_title(item), font(13.5, text_color()).lines(1))).child(sub_row))
+        .child_opt(duration.map(|d| text(d, font(11.0, text_tertiary()).lines(1)).no_shrink()))
         .child_opt(save_btn)
         .child_if(lit > 0.01, || {
             row()
@@ -1110,8 +1110,8 @@ fn result_row<'a>(
                 .center()
                 .no_shrink()
                 .opacity(lit)
-                .bg(SURFACE_HOVER.with_alpha(m_lit))
-                .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, m_lit)))
+                .bg(surface_hover().with_alpha(m_lit))
+                .child(icon("more", 14.0, text_secondary().lerp(text_color(), m_lit)))
         })
 }
 
@@ -1122,7 +1122,7 @@ fn explicit_badge<'a>() -> El<'a> {
         .center()
         .no_shrink()
         .bg(BADGE_BG)
-        .child(text("E", bold(10.0, TEXT_SECONDARY)))
+        .child(text("E", bold(10.0, text_secondary())))
 }
 
 // a card in a category grid with cover on top and title underneath
@@ -1144,11 +1144,11 @@ fn grid_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, index: 
         .p(6.0)
         .gap(8.0)
         .radius(12.0)
-        .bg(SURFACE_HOVER.with_alpha(lit))
+        .bg(surface_hover().with_alpha(lit))
         .scale(press)
         .child(art)
-        .child(text(item_title(item), font(13.0, TEXT).lines(2)))
-        .child(text(item_subtitle(item), font(11.5, TEXT_SECONDARY).lines(1)))
+        .child(text(item_title(item), font(13.0, text_color()).lines(2)))
+        .child(text(item_subtitle(item), font(11.5, text_secondary()).lines(1)))
 }
 
 fn item_kind(item: &YTItem) -> &'static str {

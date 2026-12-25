@@ -640,7 +640,7 @@ impl Shell {
     pub(crate) fn handle_seek_drag(&mut self, ui: &mut crate::ui::Ui) {
         let song_id = self.current.as_ref().map(|s| s.id.as_str());
         let duration = self.duration();
-        let seek_ids = [crate::ui::id("fp-seek"), crate::ui::id("pill-seek")];
+        let seek_ids = [crate::ui::id("fp-seek"), crate::ui::id("pill-seek"), crate::ui::id("mini-seek")];
         let pos_at = |seek_id| -> Option<f64> {
             let (r, (x, _)) = (ui.rect(seek_id)?, ui.input.pointer?);
             Some(((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64 * duration)
@@ -1237,6 +1237,17 @@ mod tests {
 
         // a second tick after release must not commit again
         assert_eq!(advance_seek_drag(&mut drag, Some("song-1"), 200.0, 10.0, None, None, None), None);
+    }
+
+    #[test]
+    fn mini_seek_drag_previews_and_commits_once_on_release() {
+        let sid = crate::ui::id("mini-seek");
+        let mut drag = None;
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-mini"), 180.0, 0.0, Some((sid, Some(30.0))), None, None), None);
+        assert_eq!(drag.as_ref().map(|d| d.id), Some(sid));
+        assert_eq!(drag.as_ref().map(|d| d.at), Some(30.0));
+        assert_eq!(advance_seek_drag(&mut drag, Some("song-mini"), 180.0, 0.0, None, Some(90.0), None), Some(90.0));
+        assert!(drag.is_none());
     }
 
     #[test]

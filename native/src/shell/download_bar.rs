@@ -5,8 +5,8 @@ use super::Shell;
 use crate::backend::format_bytes;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PANEL_RADIUS, SURFACE_HOVER, TEXT,
-    TEXT_SECONDARY, TEXT_TERTIARY,
+    bold, font, accent, accent_ink, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, panel_radius, surface_hover, text_color,
+    text_secondary, text_tertiary,
 };
 use crate::ui::{col, div, icon, id, id_at, row, text, text_raw, Curve, El, Ui};
 use crate::widgets::{hover, icon_button};
@@ -232,8 +232,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             .radius(10.0)
             .center()
             .no_shrink()
-            .bg(ACCENT)
-            .child(icon("download", 11.0, ACCENT_INK))
+            .bg(accent())
+            .child(icon("download", 11.0, accent_ink()))
     } else if completed == 0 && failed > 0 {
         row()
             .size(20.0, 20.0)
@@ -241,7 +241,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             .center()
             .no_shrink()
             .bg(FAIL_RED)
-            .child(icon("close", 11.0, TEXT))
+            .child(icon("close", 11.0, text_color()))
     } else if failed > 0 {
         row()
             .size(20.0, 20.0)
@@ -291,11 +291,11 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .gap(8.0)
         .align_center()
         .child(badge)
-        .child(text(heading, bold(12.5, TEXT).lines(1)).grow(1.0).min_w(0.0));
+        .child(text(heading, bold(12.5, text_color()).lines(1)).grow(1.0).min_w(0.0));
 
     if is_active {
         let pct = (smooth_overall * 100.0).round() as i32;
-        header = header.child(text(format!("{pct}%"), bold(11.5, TEXT_SECONDARY)).no_shrink());
+        header = header.child(text(format!("{pct}%"), bold(11.5, text_secondary())).no_shrink());
     }
     if is_active && sorted.len() > 1 {
         let toggle_id = id("dl-bar-toggle");
@@ -307,8 +307,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .radius(12.0)
                 .center()
                 .no_shrink()
-                .bg(SURFACE_HOVER.with_alpha(t_lit))
-                .child(icon("chevron", 11.0, TEXT_SECONDARY.lerp(TEXT, t_lit))),
+                .bg(surface_hover().with_alpha(t_lit))
+                .child(icon("chevron", 11.0, text_secondary().lerp(text_color(), t_lit))),
         );
     }
     header = header.child(icon_button(ui, id("dl-bar-cancel"), "close", (11.0, 11.0), 24.0, 0.75));
@@ -317,9 +317,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .w(card_w)
         .pad(10.0, 12.0, 12.0, 12.0)
         .gap(8.0)
-        .radius(PANEL_RADIUS)
-        .bg(if glass_on { GLASS_TINT } else { PANEL })
-        .stroke(1.0, BORDER_GLASS)
+        .radius(panel_radius())
+        .bg(if glass_on { glass_tint() } else { panel() })
+        .stroke(1.0, border_glass())
         .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.45))
         .opacity(open)
         .offset(0.0, 14.0 * (1.0 - open))
@@ -346,8 +346,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .w_full()
                 .gap(8.0)
                 .align_center()
-                .child(text_raw(item.title.clone(), bold(12.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
-                .child(text(status_label, font(10.5, if item.started { TEXT_SECONDARY } else { TEXT_TERTIARY }).lines(1)).no_shrink());
+                .child(text_raw(item.title.clone(), bold(12.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
+                .child(text(status_label, font(10.5, if item.started { text_secondary() } else { text_tertiary() }).lines(1)).no_shrink());
             if expanded {
                 top = top.child(icon_button(ui, id_at("dl-bar-x", idx), "close", (10.0, 10.0), 20.0, 0.65));
             }
@@ -356,19 +356,19 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .w(inner_w)
                 .h(3.5)
                 .radius(2.0)
-                .bg(SURFACE_HOVER)
+                .bg(surface_hover())
                 .clip()
-                .child(div().w(bar_fill).h(3.5).radius(2.0).bg(if item.started { ACCENT } else { TEXT_TERTIARY.with_alpha(0.35) }));
+                .child(div().w(bar_fill).h(3.5).radius(2.0).bg(if item.started { accent() } else { text_tertiary().with_alpha(0.35) }));
             let item_col = col()
                 .w_full()
                 .gap(3.0)
                 .child(top)
-                .child_if(!item.artist.is_empty(), || text_raw(item.artist.clone(), font(11.0, TEXT_SECONDARY).lines(1)))
+                .child_if(!item.artist.is_empty(), || text_raw(item.artist.clone(), font(11.0, text_secondary()).lines(1)))
                 .child(track);
             card = card.child(item_col);
         }
         if remaining > 0 {
-            card = card.child(text(crate::i18n::tr(format!("+{remaining} more in queue").into()), font(11.0, TEXT_TERTIARY).lines(1)));
+            card = card.child(text(crate::i18n::tr(format!("+{remaining} more in queue").into()), font(11.0, text_tertiary()).lines(1)));
         }
         if batch_total > 1 {
             let overall_fill = (inner_w * smooth_overall).clamp(0.0, inner_w);
@@ -376,9 +376,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .w(inner_w)
                 .h(3.0)
                 .radius(1.5)
-                .bg(SURFACE_HOVER)
+                .bg(surface_hover())
                 .clip()
-                .child(div().w(overall_fill).h(3.0).radius(1.5).bg(ACCENT.with_alpha(0.85)));
+                .child(div().w(overall_fill).h(3.0).radius(1.5).bg(accent().with_alpha(0.85)));
             card = card.child(overall_track);
         }
     } else {
@@ -389,7 +389,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         } else {
             crate::i18n::tr_str("Ready for offline playback").to_string()
         };
-        card = card.child(text_raw(subtitle, font(12.0, TEXT_SECONDARY).lines(1)));
+        card = card.child(text_raw(subtitle, font(12.0, text_secondary()).lines(1)));
     }
 
     let extra = (if remaining > 0 { 22.0 } else { 0.0 }) + (if batch_total > 1 && is_active { 12.0 } else { 0.0 });

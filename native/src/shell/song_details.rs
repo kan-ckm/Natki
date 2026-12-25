@@ -1,13 +1,13 @@
 // song details, about song, about source and stream info pages rendered inside the shared anchored sheet panel
 
 use super::settings_prefs::{pref_str, set_pref};
-use super::sheet::{head, Page, TILE, TILE_LIT};
+use super::sheet::{head, Page};
 use super::Shell;
 use crate::audio::AudioStats;
 use crate::backend::{format_bytes, CollectionId, StreamMeta};
 use crate::gfx::{Align, Color};
 use crate::pages::{Covers, Opened};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::song_about::{AboutSource, SongAbout, StoreKind};
@@ -182,12 +182,12 @@ fn steered_stream(shell: &Shell, song: &SongItem) -> Option<(String, serde_json:
 fn song_header<'a>(covers: &mut Covers<'_>, song: &SongItem) -> El<'a> {
     let cover_el = match covers.get(&song.thumbnail, 88.0, 88.0) {
         Some(img) => image(img).size(42.0, 42.0).radius(10.0),
-        None => row().size(42.0, 42.0).radius(10.0).center().bg(TILE).child(icon("music", 18.0, MUTED)),
+        None => row().size(42.0, 42.0).radius(10.0).center().bg(surface()).child(icon("music", 18.0, MUTED)),
     };
     let artists = song.artist_names();
-    let mut info = col().grow(1.0).min_w(0.0).gap(2.0).child(text(song.title.clone(), bold(14.5, TEXT).lines(1)));
+    let mut info = col().grow(1.0).min_w(0.0).gap(2.0).child(text(song.title.clone(), bold(14.5, text_color()).lines(1)));
     if !artists.is_empty() {
-        info = info.child(text(artists, font(12.0, TEXT_SECONDARY).lines(1)));
+        info = info.child(text(artists, font(12.0, text_secondary()).lines(1)));
     }
     row().w_full().px(4.0).py(2.0).gap(11.0).align_center().child(cover_el).child(info)
 }
@@ -211,7 +211,7 @@ fn build_details<'a>(
     if !preview_done {
         preview_body = preview_body.child(loading_bar(210.0, 10.0)).child(loading_bar(168.0, 10.0)).child(loading_bar(188.0, 10.0));
     } else if let Some(words) = preview_text {
-        preview_body = preview_body.child(text(words.to_string(), font(13.0, TEXT).line_height(1.38).lines(4)));
+        preview_body = preview_body.child(text(words.to_string(), font(13.0, text_color()).line_height(1.38).lines(4)));
     } else {
         preview_body = preview_body.child(text(crate::i18n::tr(format!("{} doesn't have anything about this song yet.", preview_src.label()).into()), font(12.5, MUTED).line_height(1.38).lines(3)));
     }
@@ -221,12 +221,12 @@ fn build_details<'a>(
         .pad(11.0, 13.0, 10.0, 13.0)
         .gap(6.0)
         .radius(16.0)
-        .bg(TILE.lerp(TILE_LIT, p_lit))
+        .bg(surface().lerp(surface_hover(), p_lit))
         .child(preview_body)
         .child(text(crate::i18n::tr(format!("provided by {}", preview_src.label().to_lowercase()).into()), font(11.0, MUTED).align(Align::Right)).w_full());
 
     // artists and album grouped in one tile list like the rest of the player menu
-    let mut nav_group = col().w_full().radius(16.0).bg(TILE).clip();
+    let mut nav_group = col().w_full().radius(16.0).bg(surface()).clip();
     let mut nav_rows = 0usize;
     let credited: Vec<_> = song.artists.iter().filter(|a| a.id.as_deref().is_some_and(|i| !i.is_empty())).collect();
     for (i, artist) in credited.iter().enumerate() {
@@ -248,10 +248,10 @@ fn build_details<'a>(
     let info_group = col()
         .w_full()
         .radius(16.0)
-        .bg(TILE)
+        .bg(surface())
         .clip()
-        .child(menu_detail_row(ui, id("sd-about-row"), "About song".into(), true, icon("info", 16.0, TEXT.with_alpha(0.88)), true))
-        .child(menu_detail_row(ui, id("sd-stream-row"), "Stream info".into(), has_stream, icon("graphicEq", 16.0, TEXT.with_alpha(0.88)), true));
+        .child(menu_detail_row(ui, id("sd-about-row"), "About song".into(), true, icon("info", 16.0, text_color().with_alpha(0.88)), true))
+        .child(menu_detail_row(ui, id("sd-stream-row"), "Stream info".into(), has_stream, icon("graphicEq", 16.0, text_color().with_alpha(0.88)), true));
 
     let mut body = Vec::new();
     let mut est = 20.0;
@@ -281,11 +281,11 @@ fn menu_detail_row<'a>(ui: &mut Ui, me: Id, label: String, enabled: bool, leadin
         .px(13.0)
         .gap(11.0)
         .align_center()
-        .bg(TILE_LIT.with_alpha(lit))
+        .bg(surface_hover().with_alpha(lit))
         .opacity(if enabled { 1.0 } else { 0.4 })
         .child(div().size(26.0, 26.0).center().no_shrink().child(leading))
-        .child(text(label, font(13.5, TEXT).lines(1)).grow(1.0).min_w(0.0))
-        .child_if(chevron, || icon("chevron", 12.0, TEXT_SECONDARY))
+        .child(text(label, font(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0))
+        .child_if(chevron, || icon("chevron", 12.0, text_secondary()))
 }
 
 fn detail_image<'a>(covers: &mut Covers<'_>, url: Option<&str>, radius: f32, placeholder: &'static str) -> El<'a> {
@@ -298,7 +298,7 @@ fn detail_image<'a>(covers: &mut Covers<'_>, url: Option<&str>, radius: f32, pla
             .center()
             .no_shrink()
             .bg(Color::WHITE.with_alpha(0.12))
-            .child(icon(placeholder, 14.0, TEXT.with_alpha(0.8))),
+            .child(icon(placeholder, 14.0, text_color().with_alpha(0.8))),
     }
 }
 
@@ -314,7 +314,7 @@ fn info_bullet<'a>(label: &'static str, value: &str) -> El<'a> {
         .align_start()
         .child(div().size(6.0, 6.0).radius(3.0).margin(6.0, 0.0, 0.0, 0.0).no_shrink().bg(MUTED))
         .child(text(label, font(12.5, MUTED)).no_shrink())
-        .child(text(value.to_string(), font(12.5, TEXT).line_height(1.32)).grow(1.0).min_w(0.0))
+        .child(text(value.to_string(), font(12.5, text_color()).line_height(1.32)).grow(1.0).min_w(0.0))
 }
 
 fn loading_bullet<'a>(label: &'static str) -> El<'a> {
@@ -330,7 +330,7 @@ fn loading_bullet<'a>(label: &'static str) -> El<'a> {
 
 fn build_about<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &SongItem, about: &SongAbout, source: AboutSource) -> (Vec<El<'a>>, f32) {
     let waiting = !about.facts_done();
-    let mut facts = col().w_full().pad(12.0, 14.0, 12.0, 14.0).gap(2.0).radius(16.0).bg(TILE).child(text("General Information", bold(13.5, TEXT)).margin(0.0, 0.0, 6.0, 0.0));
+    let mut facts = col().w_full().pad(12.0, 14.0, 12.0, 14.0).gap(2.0).radius(16.0).bg(surface()).child(text("General Information", bold(13.5, text_color())).margin(0.0, 0.0, 6.0, 0.0));
     if let Some(g) = &about.genre {
         facts = facts.child(info_bullet("Genre", g));
     } else if waiting {
@@ -371,19 +371,19 @@ fn build_about<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &SongItem, about:
         .radius(12.0)
         .align_center()
         .bg(Color::WHITE.with_alpha(0.08 + 0.08 * chip_lit))
-        .child(text(source.label(), font(11.5, TEXT)))
-        .child(icon("swap", 11.0, TEXT_SECONDARY));
+        .child(text(source.label(), font(11.5, text_color())))
+        .child(icon("swap", 11.0, text_secondary()));
 
     let done = about.done_for(source);
     let body_text = about.text_for(source);
     let mut card_inner = col()
         .w_full()
         .gap(8.0)
-        .child(row().w_full().justify_between().align_center().child(text("About", bold(13.5, TEXT))).child(source_chip));
+        .child(row().w_full().justify_between().align_center().child(text("About", bold(13.5, text_color()))).child(source_chip));
     if !done {
         card_inner = card_inner.child(loading_bar(240.0, 10.0)).child(loading_bar(190.0, 10.0)).child(loading_bar(210.0, 10.0));
     } else if let Some(words) = body_text {
-        card_inner = card_inner.child(text(words.to_string(), font(13.0, TEXT).line_height(1.42)));
+        card_inner = card_inner.child(text(words.to_string(), font(13.0, text_color()).line_height(1.42)));
     } else {
         card_inner = card_inner.child(text(crate::i18n::tr(format!("{} doesn't have anything about this song yet.", source.label()).into()), font(12.5, MUTED).line_height(1.38)));
         if let Some(other) = about.first_other_with_text(source) {
@@ -398,18 +398,18 @@ fn build_about<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &SongItem, about:
                     .radius(14.0)
                     .center()
                     .bg(Color::WHITE.with_alpha(0.18 + 0.1 * sw_lit))
-                    .child(text(crate::i18n::tr(format!("Read it on {}", other.label()).into()), bold(11.5, TEXT))),
+                    .child(text(crate::i18n::tr(format!("Read it on {}", other.label()).into()), bold(11.5, text_color()))),
             );
         }
     }
     let credit_id = id("sd-about-credit");
     let credit_lit = if about.url_for(source).is_some() { hover(ui, credit_id) } else { 0.0 };
-    let credit = text(crate::i18n::tr(format!("provided by {}", source.label().to_lowercase()).into()), font(11.5, MUTED.lerp(TEXT, credit_lit * 0.6)).align(Align::Right))
+    let credit = text(crate::i18n::tr(format!("provided by {}", source.label().to_lowercase()).into()), font(11.5, MUTED.lerp(text_color(), credit_lit * 0.6)).align(Align::Right))
         .id(credit_id)
         .w_full()
         .margin(6.0, 0.0, 0.0, 0.0);
 
-    let about_card = col().w_full().pad(12.0, 14.0, 11.0, 14.0).radius(16.0).bg(TILE).child(card_inner).child(credit);
+    let about_card = col().w_full().pad(12.0, 14.0, 11.0, 14.0).radius(16.0).bg(surface()).child(card_inner).child(credit);
 
     let mut body = vec![head(ui, "About song"), song_header(covers, song), facts, about_card];
 
@@ -421,7 +421,7 @@ fn build_about<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &SongItem, about:
             let lit = if clickable { hover(ui, me) } else { 0.0 };
             let avatar = match artist.image_url.as_deref().and_then(|u| covers.get(u, 112.0, 112.0)) {
                 Some(img) => image(img).size(56.0, 56.0).radius(28.0),
-                None => row().size(56.0, 56.0).radius(28.0).center().bg(TILE_LIT.with_alpha(0.7 + 0.3 * lit)).child(icon("artist", 22.0, MUTED)),
+                None => row().size(56.0, 56.0).radius(28.0).center().bg(surface_hover().with_alpha(0.7 + 0.3 * lit)).child(icon("artist", 22.0, MUTED)),
             };
             strip = strip.child(
                 col()
@@ -431,10 +431,10 @@ fn build_about<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &SongItem, about:
                     .align_center()
                     .scale(1.0 + 0.03 * lit)
                     .child(avatar)
-                    .child(text(artist.name.clone(), font(11.5, TEXT).align(Align::Center).lines(2)).w_full()),
+                    .child(text(artist.name.clone(), font(11.5, text_color()).align(Align::Center).lines(2)).w_full()),
             );
         }
-        body.push(col().w_full().pad(12.0, 14.0, 12.0, 14.0).gap(10.0).radius(16.0).bg(TILE).child(text("By", bold(13.5, TEXT))).child(strip));
+        body.push(col().w_full().pad(12.0, 14.0, 12.0, 14.0).gap(10.0).radius(16.0).bg(surface()).child(text("By", bold(13.5, text_color()))).child(strip));
     }
 
     if !about.links.is_empty() {
@@ -453,10 +453,10 @@ fn build_about<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &SongItem, about:
                     .align_center()
                     .scale(press)
                     .child(row().w_full().h(44.0).radius(12.0).center().bg(bg.lerp(Color::WHITE, 0.08 * lit)).child(text(mark, bold(15.0, fg))))
-                    .child(text(link.kind.label(), font(10.5, TEXT_SECONDARY).align(Align::Center).lines(1)).w_full()),
+                    .child(text(link.kind.label(), font(10.5, text_secondary()).align(Align::Center).lines(1)).w_full()),
             );
         }
-        body.push(col().w_full().pad(12.0, 14.0, 11.0, 14.0).gap(10.0).radius(16.0).bg(TILE).child(text("Also available on", bold(13.5, TEXT))).child(stores));
+        body.push(col().w_full().pad(12.0, 14.0, 11.0, 14.0).gap(10.0).radius(16.0).bg(surface()).child(text("Also available on", bold(13.5, text_color()))).child(stores));
     }
 
     (body, 540.0)
@@ -472,7 +472,7 @@ fn store_style(kind: StoreKind) -> (Color, Color, &'static str) {
 }
 
 fn build_about_source<'a>(ui: &mut Ui, about: &SongAbout, selected: AboutSource) -> (Vec<El<'a>>, f32) {
-    let mut list = col().w_full().radius(16.0).bg(TILE).clip();
+    let mut list = col().w_full().radius(16.0).bg(surface()).clip();
     for (i, src) in AboutSource::ALL.into_iter().enumerate() {
         let me = id_at("sd-src-opt", i);
         let lit = hover(ui, me);
@@ -499,14 +499,14 @@ fn build_about_source<'a>(ui: &mut Ui, about: &SongAbout, selected: AboutSource)
                 .pad(10.0, 13.0, 10.0, 13.0)
                 .gap(11.0)
                 .align_center()
-                .bg(TILE_LIT.with_alpha(lit))
+                .bg(surface_hover().with_alpha(lit))
                 .child(row().size(32.0, 32.0).radius(9.0).center().no_shrink().bg(bg).child(text(mark, bold(13.0, fg))))
                 .child(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(text(src.label(), bold(13.5, TEXT)))
+                        .child(text(src.label(), bold(13.5, text_color())))
                         .child(text(preview, font(11.5, MUTED).line_height(1.28).lines(2))),
                 )
                 .child(
@@ -561,7 +561,7 @@ fn build_stream<'a>(
         .pad(11.0, 13.0, 11.0, 13.0)
         .gap(12.0)
         .radius(16.0)
-        .bg(TILE)
+        .bg(surface())
         .align_center()
         .child(row().size(42.0, 42.0).radius(12.0).center().no_shrink().bg(prov_mark.1).child(text(prov_mark.0, bold(15.0, prov_mark.2))))
         .child(
@@ -569,7 +569,7 @@ fn build_stream<'a>(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(provider_name.to_string(), bold(14.5, TEXT)))
+                .child(text(provider_name.to_string(), bold(14.5, text_color())))
                 .child(text(quality_sub, font(12.0, MUTED))),
         );
 
@@ -617,15 +617,15 @@ fn card_stack<'a>(cards: Vec<(String, Vec<(String, String)>)>) -> El<'a> {
     let mut stack = col().w_full();
     for (idx, (title, lines)) in cards.into_iter().enumerate() {
         if idx > 0 {
-            stack = stack.child(row().w_full().justify_center().child(div().size(3.0, 12.0).bg(TILE)));
+            stack = stack.child(row().w_full().justify_center().child(div().size(3.0, 12.0).bg(surface())));
         }
         let mut card = col()
             .w_full()
             .pad(12.0, 14.0, 12.0, 14.0)
             .gap(3.0)
             .radius(16.0)
-            .bg(TILE)
-            .child(text(title, bold(15.5, TEXT)).margin(0.0, 0.0, 4.0, 0.0));
+            .bg(surface())
+            .child(text(title, bold(15.5, text_color())).margin(0.0, 0.0, 4.0, 0.0));
         for (label, val) in lines {
             card = card.child(
                 row()
@@ -634,7 +634,7 @@ fn card_stack<'a>(cards: Vec<(String, Vec<(String, String)>)>) -> El<'a> {
                     .py(1.5)
                     .align_start()
                     .child(text(label, font(12.0, MUTED)).w_pct(0.40).no_shrink())
-                    .child(text(val, font(12.0, TEXT).line_height(1.3)).grow(1.0).min_w(0.0)),
+                    .child(text(val, font(12.0, text_color()).line_height(1.3)).grow(1.0).min_w(0.0)),
             );
         }
         stack = stack.child(card);

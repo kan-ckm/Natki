@@ -7,7 +7,7 @@ use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
 use crate::gfx::{Color, Rect, Scene};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, BORDER_SUBTLE, PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, accent, accent_ink, bg, border_subtle, panel, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, row, text, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary};
@@ -281,8 +281,8 @@ impl Home {
         match &self.feed {
             Feed::Loading => {
                 let hero_h = Hero::height(viewport_h);
-                let base_bg = if crate::system::MOBILE { BG } else { PANEL };
-                page.child(div().w_full().h(hero_h).no_shrink().bg_vertical(SURFACE, base_bg))
+                let base_bg = if crate::system::MOBILE { bg() } else { panel() };
+                page.child(div().w_full().h(hero_h).no_shrink().bg_vertical(surface(), base_bg))
                     .children((0..3).map(|i| skeleton_shelf(i, frame)))
             }
             Feed::Failed => {
@@ -354,8 +354,8 @@ fn quick_start_card<'a>(ui: &mut Ui, frame: &Frame, has_song: bool) -> El<'a> {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text("Quick start", bold(16.5, TEXT)))
-                .child(text("Four essentials to get the most out of Natki", font(12.5, TEXT_SECONDARY))),
+                .child(text("Quick start", bold(16.5, text_color())))
+                .child(text("Four essentials to get the most out of Natki", font(12.5, text_secondary()))),
         )
         .child(
             row()
@@ -370,11 +370,11 @@ fn quick_start_card<'a>(ui: &mut Ui, frame: &Frame, has_song: bool) -> El<'a> {
                         .gap(5.0)
                         .radius(14.0)
                         .align_center()
-                        .bg(SURFACE_HOVER.with_alpha(0.55 + 0.45 * full_lit))
-                        .stroke(1.0, BORDER_SUBTLE)
+                        .bg(surface_hover().with_alpha(0.55 + 0.45 * full_lit))
+                        .stroke(1.0, border_subtle())
                         .scale(full_press)
-                        .child(text("Full guide", bold(12.0, TEXT)))
-                        .child(icon("arrowRight", 11.0, TEXT_SECONDARY.lerp(TEXT, full_lit))),
+                        .child(text("Full guide", bold(12.0, text_color())))
+                        .child(icon("arrowRight", 11.0, text_secondary().lerp(text_color(), full_lit))),
                 )
                 .child(
                     row()
@@ -383,9 +383,9 @@ fn quick_start_card<'a>(ui: &mut Ui, frame: &Frame, has_song: bool) -> El<'a> {
                         .radius(8.0)
                         .center()
                         .no_shrink()
-                        .bg(SURFACE_HOVER.with_alpha(dismiss_lit))
+                        .bg(surface_hover().with_alpha(dismiss_lit))
                         .scale(dismiss_press)
-                        .child(icon("close", 13.0, TEXT_SECONDARY.lerp(TEXT, dismiss_lit))),
+                        .child(icon("close", 13.0, text_secondary().lerp(text_color(), dismiss_lit))),
                 ),
         );
 
@@ -432,8 +432,8 @@ fn quick_start_card<'a>(ui: &mut Ui, frame: &Frame, has_song: bool) -> El<'a> {
             .p(16.0)
             .gap(14.0)
             .radius(16.0)
-            .bg(SURFACE)
-            .stroke(1.0, BORDER_SUBTLE)
+            .bg(surface())
+            .stroke(1.0, border_subtle())
             .child(header)
             .child(tiles),
     )
@@ -451,31 +451,31 @@ fn guide_tile<'a>(ui: &mut Ui, key: &'static str, glyph: &'static str, title: &'
         .p(14.0)
         .gap(6.0)
         .radius(12.0)
-        .bg(PANEL.lerp(SURFACE_HOVER, h))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(panel().lerp(surface_hover(), h))
+        .stroke(1.0, border_subtle())
         .scale(press)
         .child(
             row()
                 .w_full()
                 .gap(8.0)
                 .align_center()
-                .child(row().size(28.0, 28.0).radius(8.0).center().no_shrink().bg(SURFACE_HOVER).child(icon(glyph, 14.0, TEXT)))
-                .child(text(title, bold(13.5, TEXT).lines(1)).min_w(0.0)),
+                .child(row().size(28.0, 28.0).radius(8.0).center().no_shrink().bg(surface_hover()).child(icon(glyph, 14.0, text_color())))
+                .child(text(title, bold(13.5, text_color()).lines(1)).min_w(0.0)),
         )
-        .child(text(desc, font(12.0, TEXT_SECONDARY).line_height(1.4)))
+        .child(text(desc, font(12.0, text_secondary()).line_height(1.4)))
         .child(
             row()
                 .gap(4.0)
                 .align_center()
                 .margin(4.0, 0.0, 0.0, 0.0)
-                .child(text(cta, bold(12.0, ACCENT)))
-                .child(icon("chevron", 11.0, ACCENT)),
+                .child(text(cta, bold(12.0, accent())))
+                .child(icon("chevron", 11.0, accent())),
         )
 }
 
 // a shelf's shape in plain blocks while the real one is on its way
 fn skeleton_shelf<'a>(index: usize, frame: &Frame) -> El<'a> {
-    let block = |w: f32, h: f32| div().size(w, h).no_shrink().radius(6.0).bg(SURFACE);
+    let block = |w: f32, h: f32| div().size(w, h).no_shrink().radius(6.0).bg(surface());
     let mut cards = row().align_start().gap(16.0).pad(2.0, 0.0, 6.0, frame.content_x).clip();
     for _ in 0..8 {
         cards = cards.child(col().gap(8.0).p(6.0).child(block(126.0, 126.0).radius(10.0)).child(block(104.0, 12.0)).child(block(68.0, 10.0)));
@@ -494,9 +494,9 @@ fn failed<'a>(ui: &mut Ui, frame: &Frame) -> El<'a> {
     col()
         .gap(8.0)
         .pad(frame.top + 12.0, frame.gutter, 0.0, frame.content_x)
-        .child(text("Couldn't load your home.", bold(20.0, TEXT)))
-        .child(text("Check your connection and try again.", font(14.0, TEXT_SECONDARY)))
-        .child(row().id(retry).self_start().h(34.0).px(18.0).radius(17.0).margin(8.0, 0.0, 0.0, 0.0).bg(ACCENT).scale(press).child(text("Try again", bold(13.0, ACCENT_INK))))
+        .child(text("Couldn't load your home.", bold(20.0, text_color())))
+        .child(text("Check your connection and try again.", font(14.0, text_secondary())))
+        .child(row().id(retry).self_start().h(34.0).px(18.0).radius(17.0).margin(8.0, 0.0, 0.0, 0.0).bg(accent()).scale(press).child(text("Try again", bold(13.0, accent_ink()))))
 }
 
 // offline home header with quick play/shuffle controls for downloaded and local songs plus retry
@@ -534,10 +534,10 @@ fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, smart: usiz
         .gap(7.0)
         .radius(17.0)
         .align_center()
-        .bg(ACCENT)
+        .bg(accent())
         .scale(play_press)
-        .child(icon("play", 12.0, ACCENT_INK))
-        .child(text("Play offline", bold(13.0, ACCENT_INK)));
+        .child(icon("play", 12.0, accent_ink()))
+        .child(text("Play offline", bold(13.0, accent_ink())));
 
     let shuffle_btn = row()
         .id(shuffle_id)
@@ -546,11 +546,11 @@ fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, smart: usiz
         .gap(6.0)
         .radius(17.0)
         .align_center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, shuffle_lit))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface().lerp(surface_hover(), shuffle_lit))
+        .stroke(1.0, border_subtle())
         .scale(shuffle_press)
-        .child(icon("shuffle", 13.0, TEXT))
-        .child(text("Shuffle", bold(13.0, TEXT)));
+        .child(icon("shuffle", 13.0, text_color()))
+        .child(text("Shuffle", bold(13.0, text_color())));
 
     let retry_btn = row()
         .id(retry_id)
@@ -559,16 +559,16 @@ fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, smart: usiz
         .gap(6.0)
         .radius(17.0)
         .align_center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, retry_lit))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface().lerp(surface_hover(), retry_lit))
+        .stroke(1.0, border_subtle())
         .scale(retry_press)
-        .child(text("Try again", bold(13.0, TEXT)));
+        .child(text("Try again", bold(13.0, text_color())));
 
     col()
         .gap(6.0)
         .pad(frame.top + 12.0, frame.gutter, 14.0, frame.content_x)
-        .child(text("Offline mode", bold(22.0, TEXT)))
-        .child(text(summary, font(13.0, TEXT_SECONDARY)))
+        .child(text("Offline mode", bold(22.0, text_color())))
+        .child(text(summary, font(13.0, text_secondary())))
         .child(row().wrap().gap(8.0).align_center().margin(8.0, 0.0, 0.0, 0.0).child(play_btn).child(shuffle_btn).child(retry_btn))
 }
 

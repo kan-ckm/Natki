@@ -1,6 +1,7 @@
 // the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane, or on an iphone the page under a mini player and tabs
 
 mod alert;
+mod command_palette;
 mod cover_fade;
 mod devices;
 mod download_bar;
@@ -10,6 +11,7 @@ mod lyrics;
 mod lyrics_anim;
 mod lyrics_menu;
 mod mcp;
+mod mini_player;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris_bridge;
 mod music_sync;
@@ -49,6 +51,7 @@ mod volume;
 mod window_controls;
 pub use phone::Insets;
 pub use window_controls::WindowRequest;
+pub(crate) use mini_player::{MAX_H as MINI_MAX_H, MAX_W as MINI_MAX_W, MIN_H as MINI_MIN_H, MIN_W as MINI_MIN_W};
 
 use crate::audio::Player;
 use crate::backend::{Backend, CollectionId, LibraryReply, LinkReply, LyricsSource, Pixels, PlaylistEdit, Reply, StorageStats, Wake};
@@ -69,7 +72,7 @@ use crate::pages::artist::{ArtistAction, ArtistView};
 use crate::pages::search::{SearchAction, SearchPage};
 use crate::pages::{Covers, Opened, Picks};
 use crate::theme::{
-    BG, BORDER_SUBTLE, BOTTOM_BAR_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, PANEL, PANEL_RADIUS, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, SURFACE,
+    bg, border_subtle, BOTTOM_BAR_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, panel, panel_radius, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, surface,
 };
 use crate::ui::{id, id_at, sub, Curve, Id, Ui};
 use natki_core::library::AppSettings;
@@ -94,6 +97,32 @@ pub enum PaneTab {
     Lyrics,
 }
 
+pub(crate) struct ThemeState {
+    loader: crate::native_theme::NativeThemeLoader,
+    from: crate::theme::Palette,
+    current: crate::theme::Palette,
+    target: crate::theme::Palette,
+    anim_start: f32,
+    anim_dur: f32,
+    pub native_loaded: bool,
+    initialized: bool,
+}
+
+impl Default for ThemeState {
+    fn default() -> Self {
+        Self {
+            loader: crate::native_theme::NativeThemeLoader::default(),
+            from: crate::theme::Palette::DEFAULT,
+            current: crate::theme::Palette::DEFAULT,
+            target: crate::theme::Palette::DEFAULT,
+            anim_start: 0.0,
+            anim_dur: 0.0,
+            native_loaded: false,
+            initialized: false,
+        }
+    }
+}
+
 // a genre opened from a home row has no tile colour to carry over, so it gets the tiles' plain grey
 const GENRE_GREY: Color = Color::hex(0x333333);
 
@@ -113,6 +142,8 @@ pub struct Shell {
     pub fullscreen: bool,
     // the window is covered or minimised, so nothing on screen needs moving pictures
     hidden: bool,
+    // true while the main window itself is hidden/minimized (even if the floating miniplayer is still open)
+    main_hidden: bool,
     // background restriction is active so decorative animations and decoders rest until the window is back
     restricted: bool,
     // a track changed while hidden or restricted, so lyrics and animated covers load when the window comes back
@@ -165,6 +196,18 @@ pub struct Shell {
     pub full_open: bool,
     pub queue_open: bool,
     pub lyrics_open: bool,
+    // single-window floating miniplayer state and remembered bar/square dimensions
+    pub mini_open: bool,
+    pub mini_pinned: bool,
+    pub mini_lyrics_open: bool,
+    pub wayland: bool,
+    pub main_transparent: bool,
+    mini_last_size: (f32, f32),
+    mini_last_bar_size: (f32, f32),
+    mini_last_square_size: (f32, f32),
+    pub(crate) mini_volume_at: f32,
+    pub(crate) palette_ui: command_palette::CommandPaletteUi,
+    pub(crate) theme: ThemeState,
     // the sheet every menu opens in, what it's about and where it opened from
     pub sheet: sheet::SheetState,
     // cached song about data for the shared song details menu pages
@@ -351,6 +394,7 @@ impl Shell {
             maximized: false,
             fullscreen: false,
             hidden: false,
+            main_hidden: false,
             restricted: false,
             bg_media_pending: false,
             retired_images: Vec::new(),
@@ -392,6 +436,17 @@ impl Shell {
             full_open: false,
             queue_open: false,
             lyrics_open: false,
+            mini_open: false,
+            mini_pinned: true,
+            mini_lyrics_open: false,
+            wayland: false,
+            main_transparent: false,
+            mini_last_size: settings_prefs::MINI_DEFAULT_BAR,
+            mini_last_bar_size: settings_prefs::MINI_DEFAULT_BAR,
+            mini_last_square_size: settings_prefs::MINI_DEFAULT_SQUARE,
+            mini_volume_at: 0.0,
+            palette_ui: command_palette::CommandPaletteUi::default(),
+            theme: ThemeState::default(),
             sheet: sheet::SheetState::default(),
             song_about: song_details::SongAboutCache::default(),
             sleep_timer: sleep_timer::SleepTimer::default(),
@@ -550,6 +605,170 @@ impl Shell {
         self.player.set_crossfade(settings_prefs::crossfade_secs(&self.settings));
         self.player.set_output(play_on::picked_output(self));
         self.restore_volume();
+        crate::theme::set_panel_radius(settings_prefs::panel_radius(&self.settings));
+        if !self.mini_open {
+            let size = settings_prefs::mini_player_size(&self.settings);
+            self.mini_last_size = size;
+            if mini_player::is_square(size.0, size.1) {
+                self.mini_last_square_size = size;
+            } else {
+                self.mini_last_bar_size = size;
+            }
+            self.mini_pinned = settings_prefs::mini_player_pinned(&self.settings);
+            self.mini_lyrics_open = settings_prefs::mini_player_lyrics(&self.settings);
+        }
+    }
+
+    fn tick_theme(&mut self, ui: &mut Ui, time: f32) {
+        let mode = settings_prefs::theme_mode(&self.settings);
+        let mut desired = match mode {
+            "native" => {
+                let custom = settings_prefs::native_theme_path(&self.settings);
+                let found = self.theme.loader.poll(custom, false);
+                self.theme.native_loaded = self.theme.loader.loaded;
+                found.unwrap_or(crate::theme::Palette::OBSIDIAN)
+            }
+            "monochrome" => {
+                self.theme.native_loaded = false;
+                crate::theme::Palette::MONOCHROME
+            }
+            _ => {
+                self.theme.native_loaded = false;
+                crate::theme::Palette::OBSIDIAN
+            }
+        };
+        if settings_prefs::cover_accent_enabled(&self.settings) && mode != "monochrome" {
+            if let Some(url) = self.current.as_ref().map(|s| s.thumbnail.as_str()).filter(|u| !u.is_empty()) {
+                if let Some(cover) = self.images.theme(url) {
+                    desired = desired.with_cover_accent(cover);
+                }
+            }
+        }
+        let anim = settings_prefs::animations_enabled(&self.settings);
+        if !self.theme.initialized {
+            self.theme.initialized = true;
+            self.theme.from = desired;
+            self.theme.current = desired;
+            self.theme.target = desired;
+            self.theme.anim_dur = 0.0;
+        } else if desired != self.theme.target {
+            self.theme.from = self.theme.current;
+            self.theme.target = desired;
+            self.theme.anim_start = time;
+            self.theme.anim_dur = if anim { 0.45 } else { 0.0 };
+        }
+        if self.theme.anim_dur > 0.0 {
+            let raw = ((time - self.theme.anim_start) / self.theme.anim_dur).clamp(0.0, 1.0);
+            let t = Curve::Ease.at(raw);
+            self.theme.current = self.theme.from.lerp(self.theme.target, t);
+            if raw < 1.0 {
+                ui.keep_moving();
+            } else {
+                self.theme.anim_dur = 0.0;
+                self.theme.current = self.theme.target;
+            }
+        } else {
+            self.theme.current = self.theme.target;
+        }
+        crate::theme::set_palette(self.theme.current);
+        crate::theme::set_panel_radius(settings_prefs::panel_radius(&self.settings));
+    }
+
+    pub fn animations_enabled(&self) -> bool {
+        settings_prefs::animations_enabled(&self.settings)
+    }
+
+    pub fn open_mini_player(&mut self) {
+        if self.phone || self.mini_open {
+            return;
+        }
+        let (width, height) = mini_player::clamp_size(self.mini_last_size.0, self.mini_last_size.1);
+        self.mini_volume_at = 0.0;
+        self.window_request = Some(WindowRequest::OpenMiniPlayer {
+            width: width.round() as u32,
+            height: height.round() as u32,
+            pinned: self.mini_pinned,
+        });
+    }
+
+    pub fn close_mini_player(&mut self, focus_main: bool) {
+        if !self.mini_open {
+            return;
+        }
+        self.mini_volume_at = 0.0;
+        settings_prefs::set_mini_player_size(&mut self.settings, self.mini_last_size.0, self.mini_last_size.1);
+        self.backend.update_settings(self.settings.clone());
+        self.window_request = Some(WindowRequest::CloseMiniPlayer { focus_main });
+    }
+
+    pub fn on_mini_closed(&mut self) {
+        self.mini_open = false;
+        self.mini_volume_at = 0.0;
+        settings_prefs::set_mini_player_size(&mut self.settings, self.mini_last_size.0, self.mini_last_size.1);
+        self.backend.update_settings(self.settings.clone());
+    }
+
+    pub fn toggle_mini_player(&mut self, focus_main: bool) {
+        if self.mini_open {
+            self.close_mini_player(focus_main);
+        } else {
+            self.open_mini_player();
+        }
+    }
+
+    pub fn toggle_mini_pin(&mut self) {
+        self.mini_pinned = !self.mini_pinned;
+        settings_prefs::set_mini_player_pinned(&mut self.settings, self.mini_pinned);
+        self.backend.update_settings(self.settings.clone());
+        self.window_request = Some(WindowRequest::SetMiniPinned(self.mini_pinned));
+        if self.wayland && self.mini_pinned {
+            self.toast("Wayland: pin 'Natki Mini' via your compositor rules.".into());
+        }
+    }
+
+    pub fn toggle_mini_shape(&mut self, cur_w: f32, cur_h: f32) {
+        let cur = mini_player::clamp_size(cur_w, cur_h);
+        let (next_w, next_h) = if mini_player::is_square(cur.0, cur.1) {
+            self.mini_last_square_size = cur;
+            self.mini_last_bar_size
+        } else {
+            self.mini_last_bar_size = cur;
+            self.mini_last_square_size
+        };
+        let target = mini_player::clamp_size(next_w, next_h);
+        self.mini_last_size = target;
+        settings_prefs::set_mini_player_size(&mut self.settings, target.0, target.1);
+        self.backend.update_settings(self.settings.clone());
+        self.window_request = Some(WindowRequest::ResizeMiniPlayer {
+            width: target.0.round() as u32,
+            height: target.1.round() as u32,
+        });
+    }
+
+    pub fn toggle_mini_lyrics(&mut self, cur_w: f32, cur_h: f32) {
+        self.mini_lyrics_open = !self.mini_lyrics_open;
+        settings_prefs::set_mini_player_lyrics(&mut self.settings, self.mini_lyrics_open);
+        if self.mini_lyrics_open && !mini_player::is_square(cur_w, cur_h) {
+            self.mini_last_bar_size = mini_player::clamp_size(cur_w, cur_h);
+            let target = mini_player::clamp_size(self.mini_last_square_size.0.max(300.0), self.mini_last_square_size.1.max(320.0));
+            self.mini_last_size = target;
+            settings_prefs::set_mini_player_size(&mut self.settings, target.0, target.1);
+            self.window_request = Some(WindowRequest::ResizeMiniPlayer {
+                width: target.0.round() as u32,
+                height: target.1.round() as u32,
+            });
+        }
+        self.backend.update_settings(self.settings.clone());
+    }
+
+    pub fn remember_mini_size(&mut self, w: f32, h: f32) {
+        let clamped = mini_player::clamp_size(w, h);
+        self.mini_last_size = clamped;
+        if mini_player::is_square(clamped.0, clamped.1) {
+            self.mini_last_square_size = clamped;
+        } else {
+            self.mini_last_bar_size = clamped;
+        }
     }
 
     pub(crate) fn current_liked(&self) -> bool {
@@ -638,7 +857,9 @@ impl Shell {
                 self.warp = Some(shader);
             }
         }
-        if self.lyrics_bloom.is_none() && (self.full_open || self.full_progress.is_some() || self.pane == Some(PaneTab::Lyrics)) {
+        if self.lyrics_bloom.is_none()
+            && (self.full_open || self.full_progress.is_some() || self.pane == Some(PaneTab::Lyrics) || (self.mini_open && self.mini_lyrics_open))
+        {
             if let Ok(shader) = renderer.shader(gpu, include_str!("../shaders/lyrics_bloom.agsl")) {
                 self.lyrics_bloom = Some(shader);
             }
@@ -702,7 +923,8 @@ impl Shell {
             }
         }
         // the artist's banner moves only while their page and hero are on screen
-        let artist_showing = settings_prefs::animated_covers_enabled(&self.settings)
+        let artist_showing = !self.main_hidden
+            && settings_prefs::animated_covers_enabled(&self.settings)
             && self.artist.as_ref().is_some_and(|a| self.artist_canvas.as_ref().is_some_and(|c| c.song_id() == a.id));
         if !artist_showing {
             if let Some(old) = self.artist_canvas.take() {
@@ -725,7 +947,8 @@ impl Shell {
         // manage synced youtube music video playback and edge color adaptation when enabled in the player menu
         let yt_pos = self.position();
         let yt_paused = !self.playing();
-        let want_yt = settings_prefs::yt_video_enabled(&self.settings)
+        let want_yt = !self.main_hidden
+            && settings_prefs::yt_video_enabled(&self.settings)
             && self.current.as_ref().is_some_and(|s| self.yt_video.as_ref().is_some_and(|v| v.song_id() == s.id));
         if !want_yt {
             if let Some(old) = self.yt_video.take() {
@@ -745,7 +968,8 @@ impl Shell {
             }
         }
         // stop animated cover if disabled or song changed, otherwise upload its newest decoded frame in place
-        let want_canvas = settings_prefs::animated_covers_enabled(&self.settings)
+        let want_canvas = !self.main_hidden
+            && settings_prefs::animated_covers_enabled(&self.settings)
             && self.current.as_ref().is_some_and(|s| self.canvas.as_ref().is_some_and(|c| c.song_id() == s.id));
         if !want_canvas {
             if let Some(old) = self.canvas.take() {
@@ -765,7 +989,8 @@ impl Shell {
             }
         }
         // manage the album/playlist page's animated canvas lifecycle (auto-stops when leaving the page)
-        let want_col_canvas = settings_prefs::animated_covers_enabled(&self.settings)
+        let want_col_canvas = !self.main_hidden
+            && settings_prefs::animated_covers_enabled(&self.settings)
             && !self.full_open
             && self.route.as_ref().is_some_and(|r| self.col_canvas.as_ref().is_some_and(|c| c.song_id() == format!("{:?}", r.opened.id)));
         if !want_col_canvas {
@@ -1106,6 +1331,15 @@ impl Shell {
         self.hidden
     }
 
+    pub fn set_main_hidden(&mut self, hidden: bool) {
+        self.main_hidden = hidden;
+        if hidden {
+            self.pause_decoders();
+        } else if !self.hidden && !self.restricted {
+            self.resume_foreground_media();
+        }
+    }
+
     pub fn is_restricted(&self) -> bool {
         self.restricted
     }
@@ -1223,6 +1457,45 @@ impl Shell {
     }
 
     // how long the event loop can sleep before the next frame, zero for live animations, a timer for slow ticks, none when idle
+    pub fn next_wakeup_mini(&self, time: f32) -> Option<Duration> {
+        if !self.pending_images.is_empty() || self.buffering() {
+            return Some(Duration::ZERO);
+        }
+        let synced_lyrics = matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced);
+        if self.mini_lyrics_open && self.playing() && synced_lyrics {
+            return Some(Duration::ZERO);
+        }
+        let mut soonest: Option<Duration> = None;
+        let mut push = |d: Duration| {
+            soonest = Some(match soonest {
+                Some(cur) => cur.min(d),
+                None => d,
+            });
+        };
+        if let Some(left) = mini_player::volume_hud_hide_in(self, time) {
+            push(Duration::from_secs_f32(left.max(0.05)));
+        }
+        if self.playing() {
+            push(Duration::from_millis(if self.restricted { 1000 } else { 250 }));
+        }
+        if self.sleep_timer.is_running() {
+            push(Duration::from_millis(500));
+        }
+        if settings_prefs::theme_mode(&self.settings) == "native" {
+            push(Duration::from_secs(2));
+        }
+        if let Some((_, shown)) = &self.toast {
+            match shown {
+                Some(since) => {
+                    let left = (6.05 - (time - *since)).max(0.0);
+                    push(Duration::from_secs_f32(left));
+                }
+                None => return Some(Duration::ZERO),
+            }
+        }
+        soonest
+    }
+
     pub fn next_wakeup(&self, ui: &Ui, viewport_h: f32, time: f32) -> Option<Duration> {
         if self.restricted {
             // while unfocused with background restriction on, skip decorative animations and tick slowly only when playing
@@ -1291,6 +1564,9 @@ impl Shell {
         }
         if self.sleep_timer.is_running() {
             push(Duration::from_millis(500));
+        }
+        if settings_prefs::theme_mode(&self.settings) == "native" {
+            push(Duration::from_secs(2));
         }
         if let Some((_, shown)) = &self.toast {
             match shown {
@@ -1490,7 +1766,34 @@ impl Shell {
         }
     }
 
+    pub fn frame_mini(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32, transparent: bool) {
+        self.tick_theme(ui, time);
+        self.tick_playback(time);
+        self.tick_clock(time);
+        if ui.went_back() {
+            self.close_mini_player(true);
+        }
+        mini_player::clicks(self, ui, scene.width(), scene.height());
+        self.handle_seek_drag(ui);
+        if self.pending_seek.is_some() {
+            ui.keep_moving();
+        }
+        scene.background = if transparent { Color::TRANSPARENT } else { bg() };
+        mini_player::draw(self, ui, scene, text, scene.width(), scene.height(), time, transparent);
+        let toast_bounds = Rect::new(0.0, 0.0, scene.width(), scene.height());
+        toast::draw(self, ui, scene, text, toast_bounds, scene.height(), time);
+        profiles::draw_gate(self, ui, scene, text, scene.width(), scene.height());
+        self.push_player_mirror(false);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.sync_mpris();
+        #[cfg(any(target_os = "linux", windows))]
+        self.sync_tray();
+        #[cfg(target_os = "windows")]
+        self.sync_smtc();
+    }
+
     pub fn frame(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32) {
+        self.tick_theme(ui, time);
         let m = Metrics::new(scene.width(), scene.height(), self.mac, self.phone, self.insets);
         self.tick_playback(time);
         self.tick_clock(time);
@@ -1503,14 +1806,24 @@ impl Shell {
             self.alert_action(action);
         }
         let anim = settings_prefs::animations_enabled(&self.settings);
+        let floating = !m.phone && settings_prefs::floating_island_enabled(&self.settings);
+        let bar_pos = settings_prefs::player_bar_position(&self.settings);
+        let bar_top = !m.phone && bar_pos == "top";
         let rail_t = ui.flag(id("rail"), self.sidebar_open && m.rail_allowed, if anim { 0.24 } else { 0.0 });
         let rail_w = RAIL_W_COMPACT + (RAIL_W_EXPANDED - RAIL_W_COMPACT) * rail_t;
         let pane = ui.flag(id("pane"), self.pane.is_some(), if !anim { 0.0 } else if self.pane.is_some() { 0.36 } else { 0.28 });
         if let Some(tab) = self.pane {
             self.shown_pane = tab;
         }
-        let body_h = (m.height - BOTTOM_BAR_H - OUTER_GAP * 3.0).max(200.0);
-        let rail_rect = Rect::new(OUTER_GAP, OUTER_GAP, rail_w, body_h);
+        let body_y = if bar_top { OUTER_GAP + BOTTOM_BAR_H + OUTER_GAP } else { OUTER_GAP };
+        let body_h = if bar_top {
+            (m.height - body_y - OUTER_GAP).max(200.0)
+        } else if floating {
+            (m.height - OUTER_GAP * 2.0).max(200.0)
+        } else {
+            (m.height - BOTTOM_BAR_H - OUTER_GAP * 3.0).max(200.0)
+        };
+        let rail_rect = Rect::new(OUTER_GAP, body_y, rail_w, body_h);
         let pane_w_active = if m.pane_beside { m.pane_w * pane } else { 0.0 };
         let pane_gap = if pane_w_active > 0.5 { OUTER_GAP } else { 0.0 };
         let main_x = if m.rail_allowed { rail_rect.right() + OUTER_GAP } else { OUTER_GAP };
@@ -1518,23 +1831,37 @@ impl Shell {
         let main = if m.phone {
             Rect::new(0.0, 0.0, m.width, m.height)
         } else {
-            Rect::new(main_x, OUTER_GAP, main_w, body_h)
+            Rect::new(main_x, body_y, main_w, body_h)
         };
         let right_pane_rect = if m.pane_beside {
-            Rect::new(main.right() + OUTER_GAP, OUTER_GAP, m.pane_w, body_h)
+            Rect::new(main.right() + OUTER_GAP, body_y, m.pane_w, body_h)
         } else {
-            Rect::new(m.width - OUTER_GAP - m.pane_w * pane, OUTER_GAP, m.pane_w, body_h)
+            Rect::new(m.width - OUTER_GAP - m.pane_w * pane, body_y, m.pane_w, body_h)
         };
-        let bottom_bar_rect = Rect::new(
-            OUTER_GAP,
-            m.height - BOTTOM_BAR_H - OUTER_GAP,
-            (m.width - OUTER_GAP * 2.0).max(320.0),
-            BOTTOM_BAR_H,
-        );
+        let bottom_bar_rect = if bar_top {
+            let right_clear = if !self.mac { window_controls::LEFT_FROM_RIGHT + 12.0 } else { 0.0 };
+            let avail_w = (m.width - OUTER_GAP * 2.0 - right_clear).max(320.0);
+            if floating {
+                let island_w = (avail_w - 24.0).clamp(360.0, 920.0).min(avail_w);
+                Rect::new(OUTER_GAP + (avail_w - island_w) * 0.5, OUTER_GAP, island_w, BOTTOM_BAR_H)
+            } else {
+                Rect::new(OUTER_GAP, OUTER_GAP, avail_w, BOTTOM_BAR_H)
+            }
+        } else if floating {
+            let island_w = (main_w - 32.0).clamp(360.0, 920.0).min((main_w - 16.0).max(320.0)).max(320.0);
+            let x = match bar_pos {
+                "bottom-left" => main.x + 16.0,
+                "bottom-right" => (main.right() - island_w - 16.0).max(main.x + 8.0),
+                _ => main.x + (main.w - island_w) * 0.5,
+            };
+            Rect::new(x, m.height - BOTTOM_BAR_H - 14.0, island_w, BOTTOM_BAR_H)
+        } else {
+            Rect::new(OUTER_GAP, m.height - BOTTOM_BAR_H - OUTER_GAP, (m.width - OUTER_GAP * 2.0).max(320.0), BOTTOM_BAR_H)
+        };
         let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
         let full = self.full_progress.unwrap_or(full);
 
-        scene.background = BG;
+        scene.background = if self.main_transparent { bg().with_alpha(0.84) } else { bg() };
         if !self.onboarding.covers_app() {
             // once the player covers everything, nothing under it is drawn at all
             if m.phone {
@@ -1542,11 +1869,17 @@ impl Shell {
                     self.phone_page(ui, scene, text, main, &m, time);
                 }
             } else if full < 0.999 {
-                scene.fill(main, PANEL_RADIUS, PANEL);
-                scene.push_clip(main, PANEL_RADIUS);
+                scene.fill(main, panel_radius(), panel());
+                scene.push_clip(main, panel_radius());
+                if floating && !bar_top {
+                    ui.set_floating_foot(Some(bottom_bar_rect.y - 12.0));
+                }
                 self.page(ui, scene, text, main, PAGE_PAD_X, &m, time);
+                if floating && !bar_top {
+                    ui.set_floating_foot(None);
+                }
                 scene.pop_clip();
-                scene.stroke(main, PANEL_RADIUS, 1.0, BORDER_SUBTLE);
+                scene.stroke(main, panel_radius(), 1.0, border_subtle());
                 if m.rail_allowed {
                     rail::sidebar(self, ui, scene, text, rail_rect, rail_t);
                 }
@@ -1566,6 +1899,8 @@ impl Shell {
             if !self.full_open && !self.onboarding.active() {
                 let dl_bounds = if m.phone {
                     Rect::new(main.x, main.y, main.w, (phone::foot_top(self, &m) - main.y).max(0.0))
+                } else if floating && !bar_top {
+                    Rect::new(main.x, main.y, main.w, (bottom_bar_rect.y - main.y - 8.0).max(0.0))
                 } else {
                     main
                 };
@@ -1577,6 +1912,7 @@ impl Shell {
             remote::draw(self, ui, scene, text);
             if !m.phone {
                 settings::draw(self, ui, scene, text, m.width, m.height);
+                command_palette::draw(self, ui, scene, text, m.width, m.height);
             }
         }
         let guide_action = guide::draw(self, ui, scene, text, m.width, m.height);
@@ -1585,11 +1921,11 @@ impl Shell {
         update::draw_sheet(self, ui, scene, text, m.width, m.height);
         alert::draw(self, ui, scene, text, m.width, m.height);
         // on a phone the toast floats over the mini player, on desktop just above the bottom player bar
-        let toast_at = match (m.phone, self.full_open) {
-            (true, true) => m.safe_top + 120.0,
-            (true, false) => phone::foot_top(self, &m) + 12.0,
-            (false, true) => m.height,
-            (false, false) => bottom_bar_rect.y + 12.0,
+        let toast_at = match (m.phone, self.full_open, bar_top) {
+            (true, true, _) => m.safe_top + 120.0,
+            (true, false, _) => phone::foot_top(self, &m) + 12.0,
+            (false, true, _) | (false, false, true) => m.height - 12.0,
+            (false, false, false) => bottom_bar_rect.y + 12.0,
         };
         let toast_bounds = if m.phone { main } else { Rect::new(0.0, 0.0, m.width, m.height) };
         toast::draw(self, ui, scene, text, toast_bounds, toast_at, time);
@@ -1646,6 +1982,16 @@ impl Shell {
             ("right", true, false) => self.next(),
             ("left", true, false) => self.previous(),
             ("p", true, false) => self.full_open = !self.full_open && self.current.is_some(),
+            ("k", true, false) => {
+                if !self.phone {
+                    self.palette_ui.toggle();
+                }
+            }
+            ("m", true, false) => {
+                if !self.phone {
+                    self.toggle_mini_player(false);
+                }
+            }
             ("media_play_pause", false, false) => self.toggle_play(),
             ("media_play", false, false) => self.resume_or_retry(),
             ("media_pause", false, false) => self.pause_playback(),
@@ -1653,6 +1999,30 @@ impl Shell {
             ("media_next", false, false) => self.next(),
             ("media_prev", false, false) => self.previous(),
             ("escape", false, false) => return self.step_back(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn mini_shortcut(&mut self, key: &str, cmd: bool, _alt: bool) -> bool {
+        if self.profiles.gate {
+            return false;
+        }
+        match (key, cmd) {
+            (" ", false) => self.toggle_play(),
+            ("right", true) => self.next(),
+            ("left", true) => self.previous(),
+            ("m", true) | ("escape", false) => self.close_mini_player(true),
+            ("l", true) => {
+                let (w, h) = self.mini_last_size;
+                self.toggle_mini_lyrics(w, h);
+            }
+            ("media_play_pause", false) => self.toggle_play(),
+            ("media_play", false) => self.resume_or_retry(),
+            ("media_pause", false) => self.pause_playback(),
+            ("media_stop", false) => self.stop_playback(),
+            ("media_next", false) => self.next(),
+            ("media_prev", false) => self.previous(),
             _ => return false,
         }
         true
@@ -1674,6 +2044,8 @@ impl Shell {
                     _ => self.onboarding.open = false,
                 }
             }
+        } else if self.palette_ui.open {
+            self.palette_ui.close();
         } else if self.update.step_back() {
         } else if self.guide.open {
             self.guide.close();
@@ -1800,6 +2172,9 @@ impl Shell {
         if ui.clicked(id("corner-toggle")) {
             self.sidebar_open = !self.sidebar_open;
         }
+        if ui.clicked(id("rail-cmd")) && !self.phone {
+            self.palette_ui.toggle();
+        }
         if ui.clicked(id("rail-sync")) {
             if self.sync_page_open() {
                 self.settings_ui.close(&self.backend);
@@ -1840,6 +2215,9 @@ impl Shell {
                     }
                 }
             }
+        }
+        if ui.clicked(id("pill-mini")) && !self.phone {
+            self.toggle_mini_player(false);
         }
         if ui.clicked(id("pill-expand")) && self.current.is_some() {
             self.full_open = true;
@@ -2112,7 +2490,7 @@ impl Shell {
         let scale = scene.scale();
         let closing = self.artist.is_none();
         let Some(view) = (if closing { self.closing_artist.take() } else { self.artist.take() }) else { return };
-        scene.fill(main, 0.0, if m.phone { Color::BLACK } else { PANEL });
+        scene.fill(main, 0.0, if m.phone { Color::BLACK } else { panel() });
         let live = self.artist_canvas_image;
         self.artist_banner_visible = ui.scroll_offset(id("artist")) < ArtistView::hero_height(main.h);
         let fade_id = sub(id("artist-canvas-fade"), id(&view.id));
@@ -2356,13 +2734,13 @@ impl Shell {
         let scale = scene.scale();
         let is_closing = self.route.is_none();
         let Some(mut page) = (if is_closing { self.closing_route.take() } else { self.route.take() }) else { return };
-        let target = page.cover().and_then(|url| self.images.theme(url)).unwrap_or(SURFACE);
+        let target = page.cover().and_then(|url| self.images.theme(url)).unwrap_or(surface());
         let fade = |ui: &mut Ui, part: u64, v: f32| ui.anim(sub(id("collection-theme"), part), v, 0.6, Curve::Ease);
         let theme = Color::rgba(fade(ui, 0, target.r), fade(ui, 1, target.g), fade(ui, 2, target.b), 1.0);
         let playing_id = self.current.as_ref().map(|s| s.id.clone());
         let sounding = self.playing();
         let frame = self.page_frame(main, content_x, m);
-        scene.fill(main, 0.0, if m.phone { Color::BLACK } else { PANEL });
+        scene.fill(main, 0.0, if m.phone { Color::BLACK } else { panel() });
         // your own playlist's songs and Liked Songs can be dragged into a new order, and a drop is saved by song id
         let animations = settings_prefs::animations_enabled(&self.settings);
         let glass = settings_prefs::blur_enabled(&self.settings);

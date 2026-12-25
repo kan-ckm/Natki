@@ -142,6 +142,12 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Show playback buttons in top bar", keywords: "tray panel gnome top bar pill buttons controls", cat: Category::Behavior, sub: None },
     //some olaceholder for corner sadius
     SearchEntry { title: "Cover rounding", keywords: "corner radius artwork", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Theme", keywords: "obsidian native matugen monochrome colors palette", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Native theme (Matugen)", keywords: "dotfiles quickshell hyprland material you colors.json", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Living cover accent", keywords: "dynamic accent album artwork color", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Floating player island", keywords: "dock bottom bar glass island", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Player bar position", keywords: "bottom left right top dock position", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Panel rounding", keywords: "corner radius panel bento", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Auto-advance Home hero", keywords: "hero carousel", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Animated ambient backdrop", keywords: "background colors", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Blur", keywords: "glass frosted", cat: Category::Appearance, sub: None },
@@ -458,6 +464,70 @@ pub(crate) fn background_restriction_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["behavior", "backgroundRestriction"], true)
 }
 
+pub(crate) const MINI_DEFAULT_BAR: (f32, f32) = (380.0, 92.0);
+pub(crate) const MINI_DEFAULT_SQUARE: (f32, f32) = (300.0, 300.0);
+
+pub(crate) fn mini_player_size(s: &AppSettings) -> (f32, f32) {
+    let w = pref_f32(s, &["miniPlayer", "width"], MINI_DEFAULT_BAR.0);
+    let h = pref_f32(s, &["miniPlayer", "height"], MINI_DEFAULT_BAR.1);
+    super::mini_player::clamp_size(w, h)
+}
+
+pub(crate) fn mini_player_pinned(s: &AppSettings) -> bool {
+    pref_bool(s, &["miniPlayer", "pinned"], true)
+}
+
+pub(crate) fn set_mini_player_size(s: &mut AppSettings, w: f32, h: f32) {
+    let (cw, ch) = super::mini_player::clamp_size(w, h);
+    set_pref(s, &["miniPlayer", "width"], json!(cw.round()));
+    set_pref(s, &["miniPlayer", "height"], json!(ch.round()));
+}
+
+pub(crate) fn set_mini_player_pinned(s: &mut AppSettings, pinned: bool) {
+    set_pref(s, &["miniPlayer", "pinned"], json!(pinned));
+}
+
+pub(crate) fn mini_player_lyrics(s: &AppSettings) -> bool {
+    pref_bool(s, &["miniPlayer", "lyrics"], false)
+}
+
+pub(crate) fn set_mini_player_lyrics(s: &mut AppSettings, on: bool) {
+    set_pref(s, &["miniPlayer", "lyrics"], json!(on));
+}
+
+pub(crate) fn player_bar_position(s: &AppSettings) -> &str {
+    match pref_str(s, &["appearance", "playerBarPosition"], "bottom") {
+        "bottom-left" => "bottom-left",
+        "bottom-right" => "bottom-right",
+        "top" => "top",
+        _ => "bottom",
+    }
+}
+
+pub(crate) fn theme_mode(s: &AppSettings) -> &str {
+    match pref_str(s, &["appearance", "themeMode"], "obsidian") {
+        "native" => "native",
+        "monochrome" => "monochrome",
+        _ => "obsidian",
+    }
+}
+
+pub(crate) fn cover_accent_enabled(s: &AppSettings) -> bool {
+    pref_bool(s, &["appearance", "coverAccent"], true)
+}
+
+pub(crate) fn floating_island_enabled(s: &AppSettings) -> bool {
+    pref_bool(s, &["appearance", "floatingIsland"], true)
+}
+
+pub(crate) fn panel_radius(s: &AppSettings) -> f32 {
+    pref_f32(s, &["appearance", "panelRadius"], crate::theme::PANEL_RADIUS).clamp(0.0, 22.0)
+}
+
+pub(crate) fn native_theme_path(s: &AppSettings) -> &str {
+    pref_str(s, &["appearance", "nativeThemePath"], "")
+}
+
 pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -540,5 +610,35 @@ mod tests {
         assert!(!quick_guide_dismissed(&s));
         set_pref(&mut s, &["guide", "dismissed"], json!(true));
         assert!(quick_guide_dismissed(&s));
+    }
+
+    #[test]
+    fn mini_player_prefs_default_clamp_and_persist() {
+        let mut s = AppSettings::default();
+        assert_eq!(mini_player_size(&s), MINI_DEFAULT_BAR);
+        assert!(mini_player_pinned(&s));
+        set_mini_player_size(&mut s, 900.0, 20.0);
+        assert_eq!(mini_player_size(&s), (560.0, 80.0));
+        set_mini_player_pinned(&mut s, false);
+        assert!(!mini_player_pinned(&s));
+    }
+
+    #[test]
+    fn appearance_theme_prefs_default_and_clamp() {
+        let mut s = AppSettings::default();
+        assert_eq!(theme_mode(&s), "obsidian");
+        assert!(cover_accent_enabled(&s));
+        assert!(floating_island_enabled(&s));
+        assert_eq!(panel_radius(&s), crate::theme::PANEL_RADIUS);
+        set_pref(&mut s, &["appearance", "themeMode"], json!("native"));
+        set_pref(&mut s, &["appearance", "panelRadius"], json!(99.0));
+        assert_eq!(theme_mode(&s), "native");
+        assert_eq!(panel_radius(&s), 22.0);
+        assert!(!mini_player_lyrics(&s));
+        set_mini_player_lyrics(&mut s, true);
+        assert!(mini_player_lyrics(&s));
+        assert_eq!(player_bar_position(&s), "bottom");
+        set_pref(&mut s, &["appearance", "playerBarPosition"], json!("top"));
+        assert_eq!(player_bar_position(&s), "top");
     }
 }

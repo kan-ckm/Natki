@@ -2,7 +2,7 @@
 
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -92,8 +92,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .scale(0.92 + 0.08 * open)
         .offset(0.0, 14.0 * (1.0 - open))
         .child(badge.margin(0.0, 0.0, 10.0, 0.0))
-        .child(text(crate::i18n::tr(alert.title.as_str().into()), bold(19.0, TEXT).tracking(-0.02)))
-        .child(text(crate::i18n::tr(alert.message.as_str().into()), font(14.0, TEXT_SECONDARY).line_height(1.38)))
+        .child(text(crate::i18n::tr(alert.title.as_str().into()), bold(19.0, text_color()).tracking(-0.02)))
+        .child(text(crate::i18n::tr(alert.message.as_str().into()), font(14.0, text_secondary()).line_height(1.38)))
         .child(buttons);
     let layer = row().w_full().h_full().center().child(card);
     ui.render(scene, text_system, layer, full);
@@ -103,6 +103,6 @@ fn button<'a>(ui: &mut Ui, index: usize, label: &'static str, main: bool) -> El<
     let me = id_at("alert-btn", index);
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.02, 0.95);
-    let (bg, fg) = if main { (Color::WHITE.with_alpha(0.9 + 0.1 * lit), Color::BLACK) } else { (Color::WHITE.with_alpha(0.09 + 0.07 * lit), TEXT) };
+    let (bg, fg) = if main { (Color::WHITE.with_alpha(0.9 + 0.1 * lit), Color::BLACK) } else { (Color::WHITE.with_alpha(0.09 + 0.07 * lit), text_color()) };
     row().id(me).grow(1.0).h(42.0).radius(21.0).center().bg(bg).scale(press).child(text(label, bold(14.0, fg)))
 }

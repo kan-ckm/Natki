@@ -8,7 +8,7 @@ use super::lyrics_anim::{
 };
 use super::LyricsState;
 use crate::gfx::{Align, Color, GlyphAt, GlyphLook, Layer, Rect, RuntimeShader};
-use crate::theme::{bold, font, TEXT_SECONDARY};
+use crate::theme::{bold, font, text_secondary};
 use crate::ui::{col, damped_step, div, paint, sub, text, text_raw, text_paint, Curve, El, Id, Painter, Ui};
 use natki_core::lyrics::models::{LyricLine, LyricWord, Lyrics, Ruby};
 use std::borrow::Cow;
@@ -193,7 +193,7 @@ pub(crate) fn follow(ui: &mut Ui, look: &LyricsLook, state: &LyricsState, sung: 
 // now is the smoothed playhead in seconds, so the sweep moves every frame instead of stepping with the audio
 pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>, look: &LyricsLook, now: f64) -> El<'a> {
     let (t, r, b, l) = look.pad;
-    let note = |words: &'static str| col().grow(1.0).pad(t, r, b, l).child(text(words, font(look.size * 0.6, TEXT_SECONDARY).line_height(1.4)));
+    let note = |words: &'static str| col().grow(1.0).pad(t, r, b, l).child(text(words, font(look.size * 0.6, text_secondary()).line_height(1.4)));
     let found = match state {
         LyricsState::Nothing => return note("Pick a song to see its lyrics here."),
         LyricsState::Finding => return note("Finding the lyrics..."),
@@ -434,7 +434,7 @@ fn right_to_left(lines: &[&LyricLine]) -> bool {
 }
 
 fn credit<'a>(provider: &'a str) -> El<'a> {
-    text(crate::i18n::tr(format!("Lyrics from {provider}").into()), font(12.0, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 0.0)
+    text(crate::i18n::tr(format!("Lyrics from {provider}").into()), font(12.0, text_secondary())).margin(10.0, 0.0, 0.0, 0.0)
 }
 
 // a line's side comes from the lyrics like the phone's alignmentFor, first voice left, a duet's second voice right, everyone in the middle, and right to left songs swap sides

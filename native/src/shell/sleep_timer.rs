@@ -1,9 +1,9 @@
 // sleep timer state and menu page rendered inside the shared anchored sheet panel
 
-use super::sheet::{head, TILE, TILE_LIT};
+use super::sheet::{head};
 use super::Shell;
 use crate::gfx::{Align, Color};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover, text_field, toggle_switch, TextFieldOpts};
 use std::time::{Duration, Instant};
@@ -255,7 +255,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
             .gap(10.0)
             .align_center()
             .child(row().size(30.0, 30.0).radius(15.0).center().bg(Color::WHITE).child(icon("clock", 14.0, Color::BLACK)))
-            .child(text("Sleep timer", bold(14.5, TEXT)))
+            .child(text("Sleep timer", bold(14.5, text_color())))
     };
 
     let progress_bar = div()
@@ -294,14 +294,14 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
         .pad(14.0, 14.0, 12.0, 14.0)
         .gap(10.0)
         .radius(16.0)
-        .bg(TILE)
+        .bg(surface())
         .align_center()
-        .child(text(clock_str, bold(clock_size, TEXT).tracking(-0.02).align(Align::Center)).w_full())
+        .child(text(clock_str, bold(clock_size, text_color()).tracking(-0.02).align(Align::Center)).w_full())
         .child(progress_bar)
-        .child(text(crate::i18n::tr(status_label.into()), font(11.5, TEXT_SECONDARY).align(Align::Center)).w_full())
+        .child(text(crate::i18n::tr(status_label.into()), font(11.5, text_secondary()).align(Align::Center)).w_full())
         .child(controls);
 
-    let mut quick_card = col().w_full().pad(10.0, 12.0, 10.0, 12.0).gap(6.0).radius(16.0).bg(TILE).child(text("Quick set", bold(11.5, TEXT_SECONDARY)));
+    let mut quick_card = col().w_full().pad(10.0, 12.0, 10.0, 12.0).gap(6.0).radius(16.0).bg(surface()).child(text("Quick set", bold(11.5, text_secondary())));
     for (r_idx, slice) in PRESETS.chunks(4).enumerate() {
         let mut r = row().w_full().gap(6.0);
         for (c_idx, &mins) in slice.iter().enumerate() {
@@ -317,8 +317,8 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
                     .h(32.0)
                     .radius(10.0)
                     .center()
-                    .bg(if picked { Color::WHITE } else { Color::hex(0x232323).lerp(TILE_LIT, lit) })
-                    .child(text(label, bold(12.0, if picked { Color::BLACK } else { TEXT }))),
+                    .bg(if picked { Color::WHITE } else { Color::hex(0x232323).lerp(surface_hover(), lit) })
+                    .child(text(label, bold(12.0, if picked { Color::BLACK } else { text_color() }))),
             );
         }
         quick_card = quick_card.child(r);
@@ -333,24 +333,24 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
         "Enter a time".into()
     };
     fn time_col<'a>(field: El<'a>, caption: &'static str) -> El<'a> {
-        col().grow(1.0).min_w(0.0).gap(3.0).align_center().child(field).child(text(caption, font(10.5, TEXT_SECONDARY)))
+        col().grow(1.0).min_w(0.0).gap(3.0).align_center().child(field).child(text(caption, font(10.5, text_secondary())))
     }
     let custom_card = col()
         .w_full()
         .pad(11.0, 12.0, 11.0, 12.0)
         .gap(8.0)
         .radius(16.0)
-        .bg(TILE)
-        .child(text("Custom time", bold(12.5, TEXT)))
+        .bg(surface())
+        .child(text("Custom time", bold(12.5, text_color())))
         .child(
             row()
                 .w_full()
                 .gap(6.0)
                 .align_center()
                 .child(time_col(h_field, "Hours"))
-                .child(text(":", bold(16.0, TEXT_SECONDARY)).margin(0.0, 0.0, 12.0, 0.0))
+                .child(text(":", bold(16.0, text_secondary())).margin(0.0, 0.0, 12.0, 0.0))
                 .child(time_col(m_field, "Minutes"))
-                .child(text(":", bold(16.0, TEXT_SECONDARY)).margin(0.0, 0.0, 12.0, 0.0))
+                .child(text(":", bold(16.0, text_secondary())).margin(0.0, 0.0, 12.0, 0.0))
                 .child(time_col(s_field, "Seconds")),
         )
         .child(
@@ -361,7 +361,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
                 .radius(12.0)
                 .center()
                 .bg(if can_set { Color::WHITE.with_alpha(0.9 + 0.1 * set_lit) } else { Color::WHITE.with_alpha(0.08) })
-                .child(text(set_label, bold(12.5, if can_set { Color::BLACK } else { TEXT_SECONDARY }))),
+                .child(text(set_label, bold(12.5, if can_set { Color::BLACK } else { text_secondary() }))),
         );
 
     let eos_id = id("st-eos");
@@ -371,7 +371,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
     let footer_group = col()
         .w_full()
         .radius(16.0)
-        .bg(TILE)
+        .bg(surface())
         .clip()
         .child(
             row()
@@ -381,9 +381,9 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
                 .px(13.0)
                 .gap(10.0)
                 .align_center()
-                .bg(TILE_LIT.with_alpha(eos_lit))
-                .child(icon("clock", 15.0, TEXT.with_alpha(0.85)))
-                .child(text("End after current song", font(13.0, TEXT)).grow(1.0).min_w(0.0))
+                .bg(surface_hover().with_alpha(eos_lit))
+                .child(icon("clock", 15.0, text_color().with_alpha(0.85)))
+                .child(text("End after current song", font(13.0, text_color())).grow(1.0).min_w(0.0))
                 .child(toggle_switch(ui, eos_id, is_eos)),
         )
         .child_if(is_active, || {
@@ -394,7 +394,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
                 .px(13.0)
                 .gap(10.0)
                 .align_center()
-                .bg(TILE_LIT.with_alpha(cancel_lit))
+                .bg(surface_hover().with_alpha(cancel_lit))
                 .child(icon("close", 14.0, Color::hex(0xff8a80)))
                 .child(text("Cancel timer", bold(13.0, Color::hex(0xff8a80))))
         });
@@ -414,7 +414,7 @@ fn step_pill<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a> {
         .center()
         .bg(Color::WHITE.with_alpha(0.10 + 0.08 * lit))
         .scale(press)
-        .child(text(label, bold(12.0, TEXT)))
+        .child(text(label, bold(12.0, text_color())))
 }
 
 fn parse_u64(s: &str) -> u64 {

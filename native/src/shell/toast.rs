@@ -3,7 +3,7 @@
 use super::settings_prefs::blur_enabled;
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, TEXT};
+use crate::theme::{bold, font, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, text_color};
 use crate::ui::{id, row, text, Ui};
 use crate::widgets::icon_button;
 
@@ -31,20 +31,20 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
     let on = ui.flag(id("toast"), shell.toast.is_some(), 0.4);
     let Some((message, _)) = shell.toast.as_ref().filter(|_| on > 0.001) else { return };
-    let warn = row().size(20.0, 20.0).radius(10.0).center().no_shrink().bg(Color::hex(0xff453a)).child(text("!", bold(12.0, TEXT)));
+    let warn = row().size(20.0, 20.0).radius(10.0).center().no_shrink().bg(Color::hex(0xff453a)).child(text("!", bold(12.0, text_color())));
     let glass_on = blur_enabled(&shell.settings);
     let mut pill = row()
         .gap(10.0)
         .pad(8.0, 8.0, 8.0, 12.0)
         .radius(12.0)
         .max_w(560.0)
-        .bg(if glass_on { GLASS_TINT } else { PANEL })
-        .stroke(1.0, BORDER_GLASS)
+        .bg(if glass_on { glass_tint() } else { panel() })
+        .stroke(1.0, border_glass())
         .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.48))
         .opacity(on)
         .offset(0.0, 16.0 * (1.0 - on))
         .child(warn)
-        .child(text(message.clone(), font(13.0, TEXT).lines(2)).min_w(0.0))
+        .child(text(message.clone(), font(13.0, text_color()).lines(2)).min_w(0.0))
         .child(icon_button(ui, id("toast-close"), "close", (12.0, 12.0), 24.0, 0.7));
     if glass_on {
         pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);

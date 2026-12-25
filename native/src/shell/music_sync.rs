@@ -5,7 +5,7 @@ use super::settings_integrations::{clock, SyncPickerUi, SyncService};
 use super::Shell;
 use crate::backend::{AppleMusicNews, Backend, SpotifyNews, YouTubeMusicNews};
 use crate::gfx::{Color, Rect};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::transport::play_glyph;
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, El, Painter, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
@@ -187,7 +187,7 @@ fn cover_thumb<'a>(
             .radius(radius)
             .center()
             .bg(Color::WHITE.with_alpha(0.08))
-            .child(icon(fallback_icon, (size * 0.42).round(), TEXT_TERTIARY)),
+            .child(icon(fallback_icon, (size * 0.42).round(), text_tertiary())),
     }
 }
 
@@ -312,7 +312,7 @@ fn sync_picker_card<'a>(
         .align_center()
         .gap(8.0)
         .wrap()
-        .child(text(crate::i18n::tr(format!("{selected_count} selected").into()), bold(13.5, TEXT)))
+        .child(text(crate::i18n::tr(format!("{selected_count} selected").into()), bold(13.5, text_color())))
         .child(
             row()
                 .gap(6.0)
@@ -360,7 +360,7 @@ fn sync_picker_card<'a>(
         .radius(10.0)
         .center()
         .bg(Color::WHITE.with_alpha(if sync_primary { 0.14 } else { 0.08 }))
-        .child(icon("heart", 18.0, if sync_primary { Color::WHITE } else { TEXT_SECONDARY }));
+        .child(icon("heart", 18.0, if sync_primary { Color::WHITE } else { text_secondary() }));
     list_box = list_box.child(
         row()
             .w_full()
@@ -386,8 +386,8 @@ fn sync_picker_card<'a>(
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(2.0)
-                            .child(text(spec.primary_title, bold(13.5, if sync_primary { TEXT } else { TEXT_SECONDARY })))
-                            .child(text(primary_sub, font(11.5, TEXT_SECONDARY))),
+                            .child(text(spec.primary_title, bold(13.5, if sync_primary { text_color() } else { text_secondary() })))
+                            .child(text(primary_sub, font(11.5, text_secondary()))),
                     ),
             )
             .child(action_pill(ui, id(spec.primary_exp_id), if primary_open { "Hide" } else { "Tracks" }, false, false)),
@@ -408,11 +408,11 @@ fn sync_picker_card<'a>(
         .collect();
 
     if state.playlists_loading && pls.is_empty() {
-        list_box = list_box.child(text(spec.loading_msg, font(12.0, TEXT_TERTIARY)));
+        list_box = list_box.child(text(spec.loading_msg, font(12.0, text_tertiary())));
     } else if pls.is_empty() {
-        list_box = list_box.child(text(spec.empty_msg, font(12.0, TEXT_TERTIARY)));
+        list_box = list_box.child(text(spec.empty_msg, font(12.0, text_tertiary())));
     } else if visible_pls.is_empty() {
-        list_box = list_box.child(text("No playlists match your search.", font(12.0, TEXT_TERTIARY)));
+        list_box = list_box.child(text("No playlists match your search.", font(12.0, text_tertiary())));
     } else {
         for (i, pl) in visible_pls {
             if ui.clicked(id_at(spec.pl_sel_prefix, i)) || ui.clicked(id_at(spec.pl_row_prefix, i)) {
@@ -470,8 +470,8 @@ fn sync_picker_card<'a>(
                                     .grow(1.0)
                                     .min_w(0.0)
                                     .gap(2.0)
-                                    .child(text(pl.name.clone(), bold(13.0, if selected { TEXT } else { TEXT_SECONDARY }).lines(1)))
-                                    .child(text(meta, font(11.5, TEXT_SECONDARY).lines(1))),
+                                    .child(text(pl.name.clone(), bold(13.0, if selected { text_color() } else { text_secondary() }).lines(1)))
+                                    .child(text(meta, font(11.5, text_secondary()).lines(1))),
                             ),
                     )
                     .child(action_pill(ui, id_at(spec.pl_exp_prefix, i), if is_open { "Hide" } else { "Tracks" }, false, false)),
@@ -514,10 +514,10 @@ fn sync_track_drawer<'a>(
         .bg(Color::WHITE.with_alpha(0.04));
 
     if state.tracks_loading.as_deref() == Some(collection_id) {
-        return (drawer.child(text("Loading tracks...", font(12.0, TEXT_TERTIARY))), false);
+        return (drawer.child(text("Loading tracks...", font(12.0, text_tertiary()))), false);
     }
     let Some(all_tracks) = state.remote_tracks.get(collection_id).cloned() else {
-        return (drawer.child(text("No tracks found.", font(12.0, TEXT_TERTIARY))), false);
+        return (drawer.child(text("No tracks found.", font(12.0, text_tertiary()))), false);
     };
 
     let (search_el, _, _) = text_field(
@@ -564,7 +564,7 @@ fn sync_track_drawer<'a>(
     );
 
     if filtered.is_empty() {
-        return (drawer.child(text("No songs match your search.", font(12.0, TEXT_TERTIARY))), changed);
+        return (drawer.child(text("No songs match your search.", font(12.0, text_tertiary()))), changed);
     }
 
     let limit = 250usize;
@@ -599,17 +599,17 @@ fn sync_track_drawer<'a>(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(text(tr.title.clone(), font(12.5, if checked { TEXT } else { TEXT_TERTIARY }).lines(1)))
-                        .child(text(tr.artist.clone(), font(11.0, TEXT_SECONDARY).lines(1))),
+                        .child(text(tr.title.clone(), font(12.5, if checked { text_color() } else { text_tertiary() }).lines(1)))
+                        .child(text(tr.artist.clone(), font(11.0, text_secondary()).lines(1))),
                 )
-                .child_if(!dur.is_empty(), || text(dur, font(11.0, TEXT_TERTIARY))),
+                .child_if(!dur.is_empty(), || text(dur, font(11.0, text_tertiary()))),
         );
     }
     drawer = drawer.child(rows_box);
     if filtered.len() > limit {
         drawer = drawer.child(text(
             crate::i18n::tr(format!("Showing {limit} of {} songs — search above to filter.", filtered.len()).into()),
-            font(11.0, TEXT_TERTIARY),
+            font(11.0, text_tertiary()),
         ));
     }
     (drawer, changed)
@@ -639,8 +639,8 @@ fn sync_unmatched_card<'a>(
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(text(crate::i18n::tr(format!("{} songs need review", unmatched.len()).into()), bold(13.5, TEXT)))
-                    .child(text("Choose the matching version on YouTube Music.", font(11.5, TEXT_SECONDARY))),
+                    .child(text(crate::i18n::tr(format!("{} songs need review", unmatched.len()).into()), bold(13.5, text_color())))
+                    .child(text("Choose the matching version on YouTube Music.", font(11.5, text_secondary()))),
             )
             .child(action_pill(ui, id(spec.unmatched_clear_id), "Clear", false, false)),
     );
@@ -663,7 +663,7 @@ fn sync_unmatched_card<'a>(
         .collect();
 
     if visible.is_empty() {
-        return (list.child(text("No unmatched songs match your search.", font(12.0, TEXT_TERTIARY))), action);
+        return (list.child(text("No unmatched songs match your search.", font(12.0, text_tertiary()))), action);
     }
 
     let mut scroll_box = col()
@@ -698,18 +698,18 @@ fn sync_unmatched_card<'a>(
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(text(tr.title.clone(), bold(13.0, TEXT).lines(1)))
-                        .child(text(format!("{} \u{b7} {}", tr.artist, tr.reason), font(11.5, TEXT_SECONDARY).lines(1))),
+                        .child(text(tr.title.clone(), bold(13.0, text_color()).lines(1)))
+                        .child(text(format!("{} \u{b7} {}", tr.artist, tr.reason), font(11.5, text_secondary()).lines(1))),
                 )
                 .child(action_pill(ui, id_at(spec.unmatched_pick_prefix, i), "Choose version", false, false)),
         );
         if expanded {
             if state.candidates_loading {
-                item = item.child(text("Searching YouTube Music...", font(11.5, TEXT_TERTIARY)));
+                item = item.child(text("Searching YouTube Music...", font(11.5, text_tertiary())));
             } else {
                 let cands: Vec<SongItem> = state.candidates.iter().take(5).cloned().collect();
                 if cands.is_empty() {
-                    item = item.child(text("No candidates found.", font(11.5, TEXT_TERTIARY)));
+                    item = item.child(text("No candidates found.", font(11.5, text_tertiary())));
                 } else {
                     for (j, song) in cands.iter().enumerate() {
                         let play_id = id_at(spec.unmatched_play_prefix, j);
@@ -744,7 +744,7 @@ fn sync_unmatched_card<'a>(
                                     .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                                     .center()
                                     .bg(Color::BLACK.with_alpha(if is_current { 0.55 } else { 0.45 * art_lit }))
-                                    .child(icon(if is_sounding { "volume" } else if is_current { "pause" } else { "play" }, 14.0, TEXT))
+                                    .child(icon(if is_sounding { "volume" } else if is_current { "pause" } else { "play" }, 14.0, text_color()))
                             });
                         let play_btn = row()
                             .id(play_id)
@@ -752,10 +752,10 @@ fn sync_unmatched_card<'a>(
                             .no_shrink()
                             .radius(15.0)
                             .center()
-                            .bg(if is_sounding { ACCENT.with_alpha(0.92 + 0.08 * play_lit) } else { SURFACE.lerp(SURFACE_HOVER, play_lit) })
-                            .stroke(if is_sounding { 0.0 } else { 1.0 }, if is_sounding { Color::TRANSPARENT } else { BORDER_SUBTLE })
+                            .bg(if is_sounding { accent().with_alpha(0.92 + 0.08 * play_lit) } else { surface().lerp(surface_hover(), play_lit) })
+                            .stroke(if is_sounding { 0.0 } else { 1.0 }, if is_sounding { Color::TRANSPARENT } else { border_subtle() })
                             .scale(play_press)
-                            .child(play_glyph(ui, play_id, is_sounding, (11.0, 12.5), if is_sounding { ACCENT_INK } else { TEXT }));
+                            .child(play_glyph(ui, play_id, is_sounding, (11.0, 12.5), if is_sounding { accent_ink() } else { text_color() }));
                         item = item.child(
                             row()
                                 .w_full()
@@ -763,8 +763,8 @@ fn sync_unmatched_card<'a>(
                                 .px(10.0)
                                 .py(6.0)
                                 .radius(10.0)
-                                .bg(if is_current { PILL_ACTIVE } else { Color::WHITE.with_alpha(0.06) })
-                                .stroke(if is_current { 1.0 } else { 0.0 }, if is_current { BORDER_GLASS } else { Color::TRANSPARENT })
+                                .bg(if is_current { pill_active() } else { Color::WHITE.with_alpha(0.06) })
+                                .stroke(if is_current { 1.0 } else { 0.0 }, if is_current { border_glass() } else { Color::TRANSPARENT })
                                 .gap(10.0)
                                 .align_center()
                                 .child(cand_art)
@@ -772,8 +772,8 @@ fn sync_unmatched_card<'a>(
                                     col()
                                         .grow(1.0)
                                         .min_w(0.0)
-                                        .child(text(song.title.clone(), font(12.5, TEXT).lines(1)))
-                                        .child(text(format!("{} \u{b7} {dur}", song.artist_names()), font(11.0, TEXT_SECONDARY).lines(1))),
+                                        .child(text(song.title.clone(), font(12.5, text_color()).lines(1)))
+                                        .child(text(format!("{} \u{b7} {dur}", song.artist_names()), font(11.0, text_secondary()).lines(1))),
                                 )
                                 .child(play_btn)
                                 .child(action_pill(ui, id_at(spec.unmatched_pin_prefix, j), "Pin", false, true)),
@@ -802,7 +802,7 @@ fn primary_cta_pill<'a>(ui: &mut Ui, me: crate::ui::Id, label: String, enabled: 
         .center()
         .bg(if enabled { Color::WHITE.with_alpha(0.94 + 0.06 * h) } else { Color::WHITE.with_alpha(0.08) })
         .stroke(1.0, Color::WHITE.with_alpha(if enabled { 0.0 } else { 0.10 }))
-        .child(text(label, bold(13.5, if enabled { Color::BLACK } else { TEXT_TERTIARY }).lines(1)))
+        .child(text(label, bold(13.5, if enabled { Color::BLACK } else { text_tertiary() }).lines(1)))
 }
 
 fn sync_service_tabs<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
@@ -829,8 +829,8 @@ fn sync_service_tabs<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         };
         let me = id(svc.tab_id());
         let h = hover(ui, me);
-        let bg = if is_active { Color::WHITE } else { SURFACE_HOVER.with_alpha(h) };
-        let fg = if is_active { Color::BLACK } else { TEXT_SECONDARY.lerp(TEXT, h) };
+        let bg = if is_active { Color::WHITE } else { surface_hover().with_alpha(h) };
+        let fg = if is_active { Color::BLACK } else { text_secondary().lerp(text_color(), h) };
         let dot_color = if is_active { Color::BLACK.with_alpha(0.65) } else { Color::WHITE.with_alpha(0.85) };
         bar = bar.child(
             row()
@@ -1009,7 +1009,7 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .align_center()
                 .bg(Color::WHITE.with_alpha(0.07))
                 .stroke(1.0, Color::WHITE.with_alpha(0.16))
-                .child(text(msg, font(12.5, TEXT).line_height(1.35)).grow(1.0).min_w(0.0))
+                .child(text(msg, font(12.5, text_color()).line_height(1.35)).grow(1.0).min_w(0.0))
                 .child(action_pill(ui, id("sync-banner-lib"), "Open Library", false, true))
                 .child(
                     row()
@@ -1018,8 +1018,8 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                         .radius(14.0)
                         .center()
                         .no_shrink()
-                        .bg(SURFACE_HOVER.with_alpha(hover(ui, id("sync-banner-dismiss"))))
-                        .child(icon("close", 13.0, TEXT_SECONDARY)),
+                        .bg(surface_hover().with_alpha(hover(ui, id("sync-banner-dismiss"))))
+                        .child(icon("close", 13.0, text_secondary())),
                 ),
         );
     }
@@ -1079,9 +1079,9 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                             .gap(3.0)
                             .child(text(
                                 if needs_reconnect { "Session expired — sign in again" } else { svc.connect_title() },
-                                bold(16.0, TEXT),
+                                bold(16.0, text_color()),
                             ))
-                            .child(text("Bring your liked songs and playlists into Natki.", font(12.5, TEXT_SECONDARY).line_height(1.4))),
+                            .child(text("Bring your liked songs and playlists into Natki.", font(12.5, text_secondary()).line_height(1.4))),
                     ),
             );
 
@@ -1112,7 +1112,7 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                         .py(2.0)
                         .child(text(
                             if open { "Show less" } else { "Having trouble signing in? Use browser token" },
-                            font(12.0, TEXT_TERTIARY.lerp(TEXT, toggle_h)),
+                            font(12.0, text_tertiary().lerp(text_color(), toggle_h)),
                         )),
                 );
                 if open {
@@ -1153,7 +1153,7 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                         .py(2.0)
                         .child(text(
                             if open { "Show less" } else { "Having trouble signing in? Use browser cookie" },
-                            font(12.0, TEXT_TERTIARY.lerp(TEXT, toggle_h)),
+                            font(12.0, text_tertiary().lerp(text_color(), toggle_h)),
                         )),
                 );
                 if open {
@@ -1250,8 +1250,8 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(text(crate::i18n::tr(format!("Signed in as {who}").into()), bold(14.0, TEXT).lines(1)))
-                    .child(text(stats_line, font(12.0, TEXT_SECONDARY).lines(1))),
+                    .child(text(crate::i18n::tr(format!("Signed in as {who}").into()), bold(14.0, text_color()).lines(1)))
+                    .child(text(stats_line, font(12.0, text_secondary()).lines(1))),
             )
             .child(
                 row()
@@ -1260,8 +1260,8 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                     .radius(16.0)
                     .center()
                     .no_shrink()
-                    .bg(if more_open { Color::WHITE.with_alpha(0.14) } else { SURFACE_HOVER.with_alpha(more_btn_h) })
-                    .child(icon("more", 15.0, TEXT)),
+                    .bg(if more_open { Color::WHITE.with_alpha(0.14) } else { surface_hover().with_alpha(more_btn_h) })
+                    .child(icon("more", 15.0, text_color())),
             ),
     );
     if more_open {
@@ -1460,7 +1460,7 @@ fn sync_progress_card<'a>(ui: &mut Ui, prog: &super::SpotifyProgress) -> El<'a> 
     card_group()
         .pad(14.0, 14.0, 14.0, 14.0)
         .gap(10.0)
-        .child(row().justify_between().align_center().child(text(prog.stage.clone(), bold(13.5, TEXT).lines(1))).child(text(detail, font(12.0, TEXT_SECONDARY))))
+        .child(row().justify_between().align_center().child(text(prog.stage.clone(), bold(13.5, text_color()).lines(1))).child(text(detail, font(12.0, text_secondary()))))
         .child(
             paint(move |p: &mut Painter<'_>, r: Rect| {
                 p.scene.fill(Rect::new(r.x, r.y, r.w, 4.0), 2.0, Color::WHITE.with_alpha(0.14));

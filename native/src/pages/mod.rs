@@ -14,7 +14,7 @@ pub mod shelves;
 use crate::backend::{Backend, CollectionId};
 use crate::gfx::ImageId;
 use crate::images::Images;
-use crate::theme::{bold, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT};
+use crate::theme::{bold, accent, accent_ink, border_glass, border_subtle, pill_active, surface, surface_hover, text_color};
 use crate::transport::play_glyph;
 use crate::ui::{div, icon, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
@@ -45,14 +45,14 @@ pub fn play_pause_pill_interactive<'a>(ui: &mut Ui, me: Option<Id>, sounding: bo
         .no_shrink()
         .align_center()
         .radius(height * 0.5)
-        .bg(ACCENT.with_alpha(0.92 + 0.08 * lit))
+        .bg(accent().with_alpha(0.92 + 0.08 * lit))
         .scale(press);
     if let Some(id) = me {
-        el = el.id(id).child(play_glyph(ui, id, sounding, (12.0, 14.0), ACCENT_INK));
+        el = el.id(id).child(play_glyph(ui, id, sounding, (12.0, 14.0), accent_ink()));
     } else {
-        el = el.child(icon(if sounding { "pause" } else { "play" }, 11.0, ACCENT_INK));
+        el = el.child(icon(if sounding { "pause" } else { "play" }, 11.0, accent_ink()));
     }
-    el.child(text(if sounding { "Pause" } else { idle_label }, bold(if height <= 30.0 { 12.5 } else { 13.0 }, ACCENT_INK)))
+    el.child(text(if sounding { "Pause" } else { idle_label }, bold(if height <= 30.0 { 12.5 } else { 13.0 }, accent_ink())))
 }
 
 // shared monochrome Shuffle pill with a crisp white dot when shuffle is active for this list
@@ -71,12 +71,12 @@ pub fn shuffle_pill_interactive<'a>(ui: &mut Ui, me: Option<Id>, active: bool, h
         .no_shrink()
         .radius(height * 0.5)
         .align_center()
-        .bg(if active { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, lit) })
-        .stroke(1.0, if active { BORDER_GLASS } else { BORDER_SUBTLE })
+        .bg(if active { pill_active() } else { surface().lerp(surface_hover(), lit) })
+        .stroke(1.0, if active { border_glass() } else { border_subtle() })
         .scale(press)
-        .child(icon("shuffle", if height <= 30.0 { 13.0 } else { 14.0 }, TEXT))
-        .child(text("Shuffle", bold(if height <= 30.0 { 12.5 } else { 13.0 }, TEXT)))
-        .child_if(active, || div().size(4.0, 4.0).no_shrink().radius(2.0).bg(ACCENT));
+        .child(icon("shuffle", if height <= 30.0 { 13.0 } else { 14.0 }, text_color()))
+        .child(text("Shuffle", bold(if height <= 30.0 { 12.5 } else { 13.0 }, text_color())))
+        .child_if(active, || div().size(4.0, 4.0).no_shrink().radius(2.0).bg(accent()));
     if let Some(id) = me {
         el = el.id(id);
     }
@@ -90,9 +90,9 @@ pub fn liked_heart_cover<'a>(size: f32, radius: f32) -> El<'a> {
         .no_shrink()
         .radius(radius)
         .center()
-        .bg_vertical(SURFACE_HOVER.lerp(SURFACE, 0.45), SURFACE)
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon("heartFilled", (size * 0.38).clamp(13.0, 64.0), TEXT))
+        .bg_vertical(surface_hover().lerp(surface(), 0.45), surface())
+        .stroke(1.0, border_subtle())
+        .child(icon("heartFilled", (size * 0.38).clamp(13.0, 64.0), text_color()))
 }
 
 pub const STICKY_HEADER_H: f32 = 52.0;

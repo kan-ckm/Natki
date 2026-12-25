@@ -5,7 +5,7 @@ use super::player::{seek_line, time_row, transport_row, Stage, LYRICS_FROM};
 use super::settings_prefs::animations_enabled;
 use super::Shell;
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, SURFACE, TEXT};
+use crate::theme::{bold, font, surface, text_color};
 use crate::ui::{col, id, sub, text, El, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -61,7 +61,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let live_fade = ui.flag(sub(id("fp-canvas-fade"), song), live.is_some(), if anim { 0.45 } else { 0.0 });
     scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.45));
     if still.gap() > 0.001 && live_fade < 0.999 {
-        scene.fill(rect, RADIUS, SURFACE);
+        scene.fill(rect, RADIUS, surface());
     }
     if live_fade < 0.999 {
         still.draw(scene, rect, RADIUS, 1.0);
@@ -107,7 +107,7 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
                 .radius(12.0)
                 .bg(Color::WHITE.with_alpha(0.09 * lit))
                 .scale(press)
-                .child(text(title, bold(15.5, TEXT).tracking(-0.02).lines(1).align(Align::Center)).w_full())
+                .child(text(title, bold(15.5, text_color()).tracking(-0.02).lines(1).align(Align::Center)).w_full())
                 .child(text(from, font(14.0, Color::WHITE.with_alpha(0.68)).lines(1).align(Align::Center)).w_full()),
         )
         .child(transport)

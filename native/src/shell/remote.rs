@@ -4,7 +4,7 @@ use super::devices::DevicesSub;
 use super::settings_prefs::{blur_enabled, canvas_high_quality, set_pref, yt_video_enabled};
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, OUTER_GAP};
+use crate::theme::{border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, OUTER_GAP};
 use crate::ui::{div, icon, id, row, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::link::PlayerMirror;
@@ -202,8 +202,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .gap(7.0)
         .radius(15.0)
         .align_center()
-        .bg(if glass_on { GLASS_TINT.lerp(Color::WHITE, 0.06 * lit) } else { Color::hex(0x1c1c1e).lerp(Color::hex(0x2a2a2c), lit) })
-        .stroke(1.0, BORDER_GLASS)
+        .bg(if glass_on { glass_tint().lerp(Color::WHITE, 0.06 * lit) } else { Color::hex(0x1c1c1e).lerp(Color::hex(0x2a2a2c), lit) })
+        .stroke(1.0, border_glass())
         .shadow(8.0, 22.0, Color::BLACK.with_alpha(0.4))
         .scale(bounce(ui, me, 1.0, 0.94))
         .child(icon("phone", 13.0, Color::WHITE))

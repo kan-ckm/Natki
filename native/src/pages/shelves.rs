@@ -5,7 +5,7 @@ use super::sections::Look;
 use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
 use crate::gfx::Color;
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, accent, accent_ink, border_subtle, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id_at, id_pair, image, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary};
@@ -235,9 +235,9 @@ fn header<'a>(ui: &mut Ui, covers: &mut Covers<'_>, section: &'a FeedSection, in
     let seed = section.thumbnail.as_deref().and_then(|url| covers.get(url, HEADER_COVER, HEADER_COVER));
     let mut titles = col().min_w(0.0);
     if let Some(label) = section.label.as_deref().filter(|l| !l.is_empty()) {
-        titles = titles.child(text_raw(sentence_case(label), font(11.0, TEXT_TERTIARY).lines(1)));
+        titles = titles.child(text_raw(sentence_case(label), font(11.0, text_tertiary()).lines(1)));
     }
-    titles = titles.child(text_raw(crate::i18n::tr(section.title.as_str().into()), bold(19.0, TEXT_SECONDARY.lerp(TEXT, 0.65 + 0.35 * h)).line_height(1.2).lines(1)));
+    titles = titles.child(text_raw(crate::i18n::tr(section.title.as_str().into()), bold(19.0, text_secondary().lerp(text_color(), 0.65 + 0.35 * h)).line_height(1.2).lines(1)));
     let nav_reserve = if show_nav { 78.0 } else { 0.0 };
     let mut head = row()
         .align_center()
@@ -246,11 +246,11 @@ fn header<'a>(ui: &mut Ui, covers: &mut Covers<'_>, section: &'a FeedSection, in
         .radius(10.0)
         .min_w(0.0)
         .max_w((frame.width - frame.content_x - frame.gutter + 10.0 - nav_reserve).max(120.0))
-        .bg(SURFACE_HOVER.with_alpha(h))
+        .bg(surface_hover().with_alpha(h))
         .child_opt(seed.map(|p| image(p).size(HEADER_COVER, HEADER_COVER).radius(if round { HEADER_COVER / 2.0 } else { 6.0 })))
         .child(titles);
     if more {
-        head = head.id(me).child(icon("chevron", 15.0, TEXT_SECONDARY.lerp(TEXT, h)).margin(0.0, 0.0, 0.0, -2.0));
+        head = head.id(me).child(icon("chevron", 15.0, text_secondary().lerp(text_color(), h)).margin(0.0, 0.0, 0.0, -2.0));
     }
     let nav = show_nav.then(|| {
         let can_prev = scroll_x > 1.0;
@@ -281,11 +281,11 @@ fn shelf_nav_btn<'a>(ui: &mut Ui, me: crate::ui::Id, glyph: &'static str, enable
         .radius(15.0)
         .center()
         .no_shrink()
-        .bg(SURFACE.lerp(SURFACE_HOVER, h))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface().lerp(surface_hover(), h))
+        .stroke(1.0, border_subtle())
         .scale(press)
         .opacity(if enabled { 1.0 } else { 0.32 })
-        .child(icon(glyph, 13.0, if enabled { TEXT_SECONDARY.lerp(TEXT, h) } else { TEXT_TERTIARY }))
+        .child(icon(glyph, 13.0, if enabled { text_secondary().lerp(text_color(), h) } else { text_tertiary() }))
 }
 
 // resolves local playlists and liked songs to their real artwork so home cards match the library tab
@@ -338,15 +338,15 @@ fn cover_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, shelf:
         .no_shrink()
         .p(COVER_PAD)
         .radius(12.0)
-        .bg(SURFACE_HOVER.with_alpha(h))
+        .bg(surface_hover().with_alpha(h))
         .scale(press)
         .child(art)
         .child(
             words
                 .margin(8.0, 0.0, 0.0, 0.0)
                 .min_w(0.0)
-                .child(text_raw(item.title(), font(13.0, TEXT).lines(1)))
-                .child(text(subtitle(item), font(11.5, TEXT_SECONDARY).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
+                .child(text_raw(item.title(), font(13.0, text_color()).lines(1)))
+                .child(text(subtitle(item), font(11.5, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
         )
 }
 
@@ -357,10 +357,10 @@ fn play_button<'a>(shown: f32) -> El<'a> {
         .size(32.0, 32.0)
         .radius(16.0)
         .center()
-        .bg(ACCENT)
+        .bg(accent())
         .opacity(shown)
         .offset(0.0, 4.0 * (1.0 - shown))
-        .child(icon("play", 11.0, ACCENT_INK).size(11.0, 13.0).margin(0.0, 0.0, 0.0, 2.0))
+        .child(icon("play", 11.0, accent_ink()).size(11.0, 13.0).margin(0.0, 0.0, 0.0, 2.0))
 }
 
 // a wide card with the video's still and its words over a dark top fade
@@ -380,8 +380,8 @@ fn video_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shel
         .size(VIDEO_W, VIDEO_H)
         .no_shrink()
         .radius(12.0)
-        .bg(SURFACE)
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface())
+        .stroke(1.0, border_subtle())
         .scale(press)
         .clip()
         .child_opt(picture.map(|p| image(p).absolute(Some(0.0), None, None, Some(0.0)).size(VIDEO_W, VIDEO_H)))
@@ -389,8 +389,8 @@ fn video_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shel
         .child(
             col()
                 .absolute(Some(12.0), Some(14.0), None, Some(14.0))
-                .child(text(video_title(&song.title), bold(14.0, TEXT).line_height(1.2).lines(2)))
-                .child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
+                .child(text(video_title(&song.title), bold(14.0, text_color()).line_height(1.2).lines(2)))
+                .child(text(song.artist_names(), font(12.0, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
         )
 }
 
@@ -437,17 +437,17 @@ fn collection_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, s
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text_raw(item.title(), bold(14.0, TEXT).line_height(1.2).lines(2)))
-                .child(text(subtitle(item), font(11.5, TEXT_SECONDARY).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
+                .child(text_raw(item.title(), bold(14.0, text_color()).line_height(1.2).lines(2)))
+                .child(text(subtitle(item), font(11.5, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
         )
-        .child(icon("chevron", 14.0, TEXT_SECONDARY));
+        .child(icon("chevron", 14.0, text_secondary()));
     div()
         .id(me)
         .size(COLLECTION_W, COLLECTION_H)
         .no_shrink()
         .radius(12.0)
-        .bg(SURFACE)
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface())
+        .stroke(1.0, border_subtle())
         .scale(press)
         .clip()
         .child_opt(picture.map(|p| image(p).absolute(Some(0.0), None, None, Some(0.0)).size(COLLECTION_W, COLLECTION_H)))
@@ -497,18 +497,18 @@ fn track_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shelf
         .gap(10.0)
         .radius(10.0)
         .align_center()
-        .bg(SURFACE_HOVER.with_alpha(h))
-        .child_opt(rank.map(|n| row().w(RANK_W).no_shrink().justify_center().child(text(n.to_string(), bold(16.0, TEXT_SECONDARY).lines(1)))))
+        .bg(surface_hover().with_alpha(h))
+        .child_opt(rank.map(|n| row().w(RANK_W).no_shrink().justify_center().child(text(n.to_string(), bold(16.0, text_secondary()).lines(1)))))
         .child(artwork::artwork(covers, artwork::song_art(song), artwork::Shape::Rounded(8.0), 40.0, 40.0))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text_raw(song.title.as_str(), font(13.5, TEXT).lines(1)))
-                .child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))),
+                .child(text_raw(song.title.as_str(), font(13.5, text_color()).lines(1)))
+                .child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))),
         )
-        .child_opt(dur.map(|d| text(d, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink()))
+        .child_opt(dur.map(|d| text(d, font(11.0, text_tertiary()).lines(1)).no_shrink()))
         .child_if(h > 0.01, || {
             let m_lit = hover(ui, more);
             row()
@@ -518,8 +518,8 @@ fn track_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shelf
                 .center()
                 .no_shrink()
                 .opacity(h)
-                .bg(SURFACE_HOVER.with_alpha(m_lit))
-                .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, m_lit)))
+                .bg(surface_hover().with_alpha(m_lit))
+                .child(icon("more", 14.0, text_secondary().lerp(text_color(), m_lit)))
         })
 }
 

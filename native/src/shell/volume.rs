@@ -3,7 +3,7 @@
 use super::settings_prefs::blur_enabled;
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::{bold, ACCENT, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, accent, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{div, icon, id, row, sub, text, Curve, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -111,6 +111,12 @@ impl Shell {
             None => self.save_volume(),
         }
     }
+
+    pub(crate) fn set_mini_volume(&mut self, level: f32, now: f32) {
+        let clamped = level.clamp(0.0, 1.0);
+        self.move_volume(clamped, now);
+        self.settle_volume(now);
+    }
 }
 
 // the speaker or the open pill, plus the level as a percentage beside it while it's open
@@ -163,8 +169,8 @@ pub(super) fn control<'a>(shell: &mut Shell, ui: &mut Ui, animate: bool) -> El<'
         .radius(WIDTH * 0.5)
         .no_shrink()
         .clip()
-        .bg(if glass_on { GLASS_TINT.lerp(Color::WHITE, 0.08 * lit) } else { SURFACE.lerp(SURFACE_HOVER, lit) })
-        .stroke(1.0, BORDER_GLASS)
+        .bg(if glass_on { glass_tint().lerp(Color::WHITE, 0.08 * lit) } else { surface().lerp(surface_hover(), lit) })
+        .stroke(1.0, border_glass())
         .scale(press + (1.0 - press) * t)
         .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(height * level).bg(Color::WHITE.with_alpha((0.3 + 0.2 * held) * t)))
         .child_if(t < 0.99, || row().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(WIDTH).center().child(icon(speaker, 15.0, Color::WHITE.with_alpha(1.0 - t))));
@@ -271,8 +277,8 @@ pub(super) fn mini<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .radius(8.0)
                 .center()
                 .no_shrink()
-                .bg(SURFACE_HOVER.with_alpha(mute_lit))
-                .child(icon(speaker, 14.0, TEXT_SECONDARY.lerp(TEXT, mute_lit))),
+                .bg(surface_hover().with_alpha(mute_lit))
+                .child(icon(speaker, 14.0, text_secondary().lerp(text_color(), mute_lit))),
         )
         .child(
             div()
@@ -291,7 +297,7 @@ pub(super) fn mini<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                             div()
                                 .absolute(Some(0.0), None, Some(0.0), Some(0.0))
                                 .w_pct(level)
-                                .bg(ACCENT.with_alpha(0.88 + 0.12 * bar_lit)),
+                                .bg(accent().with_alpha(0.88 + 0.12 * bar_lit)),
                         ),
                 ),
         )

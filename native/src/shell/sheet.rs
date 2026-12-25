@@ -5,16 +5,13 @@ use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
-use crate::theme::{bold, font, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL as THEME_PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel as theme_panel, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::SavedCollectionKind;
 use natki_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
 use serde_json::json;
 
-pub(super) const PANEL: Color = THEME_PANEL;
-pub(super) const TILE: Color = SURFACE;
-pub(super) const TILE_LIT: Color = SURFACE_HOVER;
 const DANGER: Color = Color::hex(0xff8a80);
 
 // fixed sizes, so the panel's height is known before it's laid out and it can sit right on its button
@@ -687,8 +684,8 @@ pub(super) fn panel<'a>(me: Id, open: f32, rise: f32, width: f32, ph: f32, pad: 
         .p(pad)
         .gap(GAP)
         .radius(16.0)
-        .bg(if glass { GLASS_TINT } else { PANEL })
-        .stroke(1.0, BORDER_GLASS)
+        .bg(if glass { glass_tint() } else { theme_panel() })
+        .stroke(1.0, border_glass())
         .shadow(16.0, 40.0, Color::BLACK.with_alpha(0.45))
         .opacity(open)
         .scale(0.94 + 0.06 * open)
@@ -753,7 +750,7 @@ fn actions<'a>(shell: &Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32
     let ph = PAD * 2.0 + CARD_H + GAP * groups.len() as f32 + ROW_H * rows as f32;
     let mut body = vec![cards.iter().fold(row().gap(GAP), |r, item| r.child(card(ui, *item)))];
     for group in &groups {
-        body.push(group.iter().fold(col().radius(16.0).bg(TILE).clip(), |list, item| list.child(menu_row(shell, ui, *item))));
+        body.push(group.iter().fold(col().radius(16.0).bg(surface()).clip(), |list, item| list.child(menu_row(shell, ui, *item))));
     }
     (body, ph)
 }
@@ -772,12 +769,12 @@ fn playlists<'a>(shell: &mut Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>
         .gap(12.0)
         .radius(16.0)
         .align_center()
-        .bg(TILE.lerp(TILE_LIT, create_lit))
-        .child(icon("plus", 15.0, TEXT))
-        .child(text("New playlist", bold(13.5, TEXT)));
+        .bg(surface().lerp(surface_hover(), create_lit))
+        .child(icon("plus", 15.0, text_color()))
+        .child(text("New playlist", bold(13.5, text_color())));
     let mut body = vec![head(ui, "Add to a playlist"), new_row];
     if !lists.is_empty() {
-        let mut list = col().scroll_y(id("sheet-lists")).h(list_h).radius(16.0).bg(TILE).clip();
+        let mut list = col().scroll_y(id("sheet-lists")).h(list_h).radius(16.0).bg(surface()).clip();
         for (i, (_, name)) in lists.into_iter().enumerate() {
             let me = id_at("sheet-list", i);
             let lit = hover(ui, me);
@@ -788,9 +785,9 @@ fn playlists<'a>(shell: &mut Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>
                     .px(14.0)
                     .gap(12.0)
                     .align_center()
-                    .bg(TILE_LIT.with_alpha(lit))
+                    .bg(surface_hover().with_alpha(lit))
                     .child(icon("playlistAdd", 15.0, Color::WHITE.with_alpha(0.85)))
-                    .child(text(name, font(13.5, TEXT).lines(1)).grow(1.0).min_w(0.0)),
+                    .child(text(name, font(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0)),
             );
         }
         body.push(list);
@@ -804,7 +801,7 @@ fn confirm_delete<'a>(ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32) {
         Target::Own { name, .. } => name.clone(),
         _ => String::new(),
     };
-    let note = text(crate::i18n::tr(format!("\u{201c}{name}\u{201d} will be gone from this computer. Its songs stay in your library.").into()), font(13.0, TEXT_SECONDARY).line_height(1.35)).w_full().h(NOTE_H).px(4.0);
+    let note = text(crate::i18n::tr(format!("\u{201c}{name}\u{201d} will be gone from this computer. Its songs stay in your library.").into()), font(13.0, text_secondary()).line_height(1.35)).w_full().h(NOTE_H).px(4.0);
     (vec![head(ui, "Delete this playlist?"), note, wide_button(ui, id("sheet-confirm"), "Delete", true, true), wide_button(ui, id("sheet-cancel"), "Keep it", true, false)], ph)
 }
 
@@ -816,17 +813,17 @@ pub(super) fn head<'a>(ui: &mut Ui, title: &'static str) -> El<'a> {
         .h(HEAD_H)
         .gap(10.0)
         .align_center()
-        .child(row().id(back).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon("arrowLeft", 14.0, TEXT)))
-        .child(text(title, bold(14.5, TEXT)))
+        .child(row().id(back).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon("arrowLeft", 14.0, text_color())))
+        .child(text(title, bold(14.5, text_color())))
 }
 
 fn wide_button<'a>(ui: &mut Ui, me: Id, label: &'static str, ready: bool, danger: bool) -> El<'a> {
     let lit = if ready { hover(ui, me) } else { 0.0 };
     let press = bounce(ui, me, 1.0, 0.97);
     let (bg, fg) = match (ready, danger) {
-        (false, _) => (TILE, Color::WHITE.with_alpha(0.4)),
+        (false, _) => (surface(), Color::WHITE.with_alpha(0.4)),
         (true, true) => (Color::rgba(1.0, 0.35, 0.35, 0.16 + 0.08 * lit), DANGER),
-        (true, false) => (TILE.lerp(TILE_LIT, lit), TEXT),
+        (true, false) => (surface().lerp(surface_hover(), lit), text_color()),
     };
     row().id(me).h(ROW_H).radius(14.0).center().bg(bg).scale(press).child(text(label, bold(13.5, fg)))
 }
@@ -843,16 +840,16 @@ fn card<'a>(ui: &mut Ui, Item(act, glyph, name): Item) -> El<'a> {
         .p(13.0)
         .radius(16.0)
         .justify_between()
-        .bg(TILE.lerp(TILE_LIT, lit))
+        .bg(surface().lerp(surface_hover(), lit))
         .scale(press)
-        .child(icon(glyph, 18.0, TEXT))
-        .child(text(name, bold(13.5, TEXT)))
+        .child(icon(glyph, 18.0, text_color()))
+        .child(text(name, bold(13.5, text_color())))
 }
 
 fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<'a> {
     let me = act_id(act);
     let lit = hover(ui, me);
-    let tint = if matches!(act, Act::Delete) { DANGER } else { TEXT };
+    let tint = if matches!(act, Act::Delete) { DANGER } else { text_color() };
     let badge: Option<(String, bool)> = match act {
         Act::ToggleYtVideo => {
             let on = yt_video_enabled(&shell.settings);
@@ -871,7 +868,7 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
         .px(14.0)
         .gap(12.0)
         .align_center()
-        .bg(TILE_LIT.with_alpha(lit))
+        .bg(surface_hover().with_alpha(lit))
         .child(icon(glyph, 16.0, tint.with_alpha(0.85)))
         .child(text(name, font(13.5, tint)).grow(1.0).min_w(0.0));
     if let Some((label, active)) = badge {
@@ -882,7 +879,7 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
                 .radius(999.0)
                 .no_shrink()
                 .bg(if active { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.1) })
-                .child(text(label, bold(11.0, if active { Color::BLACK } else { TEXT_SECONDARY }))),
+                .child(text(label, bold(11.0, if active { Color::BLACK } else { text_secondary() }))),
         );
     }
     line

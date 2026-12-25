@@ -7,7 +7,7 @@ use super::settings_prefs::{
 use super::Shell;
 use crate::backend::{ProfileEdit, ProfileNews};
 use crate::gfx::{Color, Fill, Gpu, ImageId, Rect, Renderer, Scene, TextSystem};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, sub, text, Curve, El, Id, Painter, TextOp, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::profiles::{Check, Profile, Registry, PASSCODE_LENGTH};
@@ -726,10 +726,10 @@ pub(super) fn draw_gate(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_
                         .align_center()
                         .scale(press)
                         .child(avatar(p, 120.0).shadow(14.0 + 10.0 * lit, 40.0, Color::BLACK.with_alpha(0.5)).stroke(3.0, Color::WHITE.with_alpha(0.7 * lit)))
-                        .child(row().gap(6.0).align_center().child(text(p.name.clone(), bold(17.0, Color::WHITE.with_alpha(0.75 + 0.25 * lit)).lines(1))).child_if(p.locked(), || icon("lock", 13.0, TEXT_SECONDARY))),
+                        .child(row().gap(6.0).align_center().child(text(p.name.clone(), bold(17.0, Color::WHITE.with_alpha(0.75 + 0.25 * lit)).lines(1))).child_if(p.locked(), || icon("lock", 13.0, text_secondary()))),
                 );
             }
-            col().gap(42.0).align_center().child(text("Who's listening?", bold(46.0, TEXT).tracking(-0.05))).child(cards)
+            col().gap(42.0).align_center().child(text("Who's listening?", bold(46.0, text_color()).tracking(-0.05))).child(cards)
         }
     };
     let layer = col().id(id("gate-cover")).w_full().h_full().center().opacity(open).scale(1.0 + 0.04 * (1.0 - open)).child(content);
@@ -783,7 +783,7 @@ fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked:
     let key = |ui: &mut Ui, me: Id, label: &'static str| {
         let lit = hover(ui, me);
         let press = bounce(ui, me, 1.04, 0.9);
-        row().id(me).size(72.0, 72.0).radius(36.0).center().bg(Color::WHITE.with_alpha(0.1 + 0.1 * lit)).scale(press).child(text(label, bold(26.0, TEXT)))
+        row().id(me).size(72.0, 72.0).radius(36.0).center().bg(Color::WHITE.with_alpha(0.1 + 0.1 * lit)).scale(press).child(text(label, bold(26.0, text_color())))
     };
     const LABELS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
     let mut pad = col().gap(16.0);
@@ -800,7 +800,7 @@ fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked:
             .gap(22.0)
             .child(div().size(72.0, 72.0))
             .child(key(ui, id_at("pin-key", 0), "0"))
-            .child(row().id(id("pin-del")).size(72.0, 72.0).radius(36.0).center().bg(Color::WHITE.with_alpha(0.06 * del_lit)).child(icon("arrowLeft", 20.0, TEXT))),
+            .child(row().id(id("pin-del")).size(72.0, 72.0).radius(36.0).center().bg(Color::WHITE.with_alpha(0.06 * del_lit)).child(icon("arrowLeft", 20.0, text_color()))),
     );
     let note = shell.profiles.note.clone().unwrap_or_else(|| if shell.profiles.checking { "Checking...".into() } else { format!("Enter {}'s passcode", p.name) });
     let cancel_lit = hover(ui, id("pin-cancel"));
@@ -808,10 +808,10 @@ fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked:
         .gap(22.0)
         .align_center()
         .child(avatar(p, 88.0))
-        .child(text(crate::i18n::tr(note.into()), font(15.0, if shell.profiles.note.is_some() { Color::hex(0xff8a80) } else { TEXT_SECONDARY })))
+        .child(text(crate::i18n::tr(note.into()), font(15.0, if shell.profiles.note.is_some() { Color::hex(0xff8a80) } else { text_secondary() })))
         .child(dots)
         .child(pad.margin(10.0, 0.0, 0.0, 0.0))
-        .child(row().id(id("pin-cancel")).px(16.0).py(8.0).radius(999.0).bg(Color::WHITE.with_alpha(0.06 * cancel_lit)).child(text("Back", bold(14.0, TEXT_SECONDARY))))
+        .child(row().id(id("pin-cancel")).px(16.0).py(8.0).radius(999.0).bg(Color::WHITE.with_alpha(0.06 * cancel_lit)).child(text("Back", bold(14.0, text_secondary()))))
 }
 
 fn apply_profile_name(shell: &mut Shell, me: Option<&Profile>, name: String, dirty: &mut bool) {
@@ -968,7 +968,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .align_center()
                 .gap(10.0)
                 .child(icon("natki", 22.0, Color::WHITE))
-                .child(text(format!("Hey, {greeting_name}!"), bold(22.0, TEXT).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
+                .child(text(format!("Hey, {greeting_name}!"), bold(22.0, text_color()).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
         )
         .child(row().w_full().justify_center().child(card_el))
         .child_opt(sync_action);
@@ -1007,7 +1007,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .gap(14.0)
             .align_center()
             .child(avatar(p, 40.0))
-            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(p.name.clone(), bold(14.5, TEXT).lines(1))).child_if(!status.is_empty(), || text(status, font(12.5, TEXT_SECONDARY))));
+            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(p.name.clone(), bold(14.5, text_color()).lines(1))).child_if(!status.is_empty(), || text(status, font(12.5, text_secondary()))));
         if !here {
             r = r.child(action_pill(ui, switch, "Switch", false, false));
             if p.id != natki_core::profiles::PRIMARY {
@@ -1090,7 +1090,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(mine)
         .child(section_title("Add someone"))
         .child(add)
-        .child(text("Each profile has its own library, settings, logins and paired devices.", font(12.5, TEXT_TERTIARY)).margin(10.0, 0.0, 0.0, 8.0))
+        .child(text("Each profile has its own library, settings, logins and paired devices.", font(12.5, text_tertiary())).margin(10.0, 0.0, 0.0, 8.0))
 }
 
 #[cfg(test)]

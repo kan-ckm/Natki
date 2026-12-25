@@ -3,7 +3,7 @@
 use super::settings::{action_pill, card_group, page_title, row_divider, section_title};
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, id_pair, row, text, El, Ui};
 use crate::widgets::{hover, text_field, toggle_switch, TextFieldOpts};
 use natki_core::modules::Module;
@@ -50,7 +50,7 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let mut page = col().w_full().child(page_title("Modules")).child(adder);
     let modules = shell.modules.list.clone();
     if modules.is_empty() {
-        return page.child(text("beta unstable", font(12.5, TEXT_TERTIARY).line_height(1.4)).margin(12.0, 0.0, 0.0, 8.0));
+        return page.child(text("beta unstable", font(12.5, text_tertiary()).line_height(1.4)).margin(12.0, 0.0, 0.0, 8.0));
     }
     page = page.child(section_title("Added"));
     let mut group = card_group();
@@ -90,7 +90,7 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
                     .py(2.0)
                     .radius(999.0)
                     .bg(Color::WHITE.with_alpha(if active { 0.1 } else { 0.05 }))
-                    .child(text(label, bold(11.0, if active { TEXT_SECONDARY } else { TEXT_TERTIARY }))),
+                    .child(text(label, bold(11.0, if active { text_secondary() } else { text_tertiary() }))),
             );
         }
     }
@@ -104,7 +104,7 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
         .align_center()
         .bg(Color::WHITE.with_alpha(0.04 * lit))
         .child(badge)
-        .child(col().grow(1.0).min_w(0.0).gap(5.0).child(row().gap(8.0).align_center().child(text(m.name.clone(), bold(14.5, TEXT).lines(1))).child(text(format!("v{}", m.version), font(12.0, TEXT_TERTIARY)))).child(chips))
+        .child(col().grow(1.0).min_w(0.0).gap(5.0).child(row().gap(8.0).align_center().child(text(m.name.clone(), bold(14.5, text_color()).lines(1))).child(text(format!("v{}", m.version), font(12.0, text_tertiary())))).child(chips))
         .child(div().id(toggle).child(toggle_switch(ui, toggle, m.enabled)));
     let open = shell.modules.open.as_deref() == Some(m.id.as_str());
     if !open {
@@ -117,10 +117,10 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
     }
     let mut details = col().w_full().gap(10.0).pad(0.0, 16.0, 14.0, 68.0);
     if !m.description.is_empty() {
-        details = details.child(text(m.description.clone(), font(13.0, TEXT_SECONDARY).line_height(1.4)));
+        details = details.child(text(m.description.clone(), font(13.0, text_secondary()).line_height(1.4)));
     }
     let who = m.author.clone().map(|a| format!("By {a} · {}", m.base)).unwrap_or_else(|| m.base.clone());
-    details = details.child(text(who, font(12.0, TEXT_TERTIARY).lines(1)));
+    details = details.child(text(who, font(12.0, text_tertiary()).lines(1)));
     for (k, setting) in m.settings.iter().enumerate() {
         details = details.child(setting_row(shell, ui, m, setting, i, k));
     }
@@ -136,7 +136,7 @@ fn setting_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, s: &natki_core::m
         next.values.insert(s.key.clone(), v);
         shell.backend.module_save(next);
     };
-    let title = text(s.label.clone(), bold(13.0, TEXT));
+    let title = text(s.label.clone(), bold(13.0, text_color()));
     match s.kind.as_str() {
         "select" => {
             let mut chips = row().gap(6.0).wrap();
@@ -147,7 +147,7 @@ fn setting_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, s: &natki_core::m
                 }
                 let on = *option == value;
                 let lit = hover(ui, me);
-                chips = chips.child(row().id(me).px(12.0).py(6.0).radius(999.0).bg(if on { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit) }).child(text(option.clone(), bold(12.0, if on { Color::BLACK } else { TEXT }))));
+                chips = chips.child(row().id(me).px(12.0).py(6.0).radius(999.0).bg(if on { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit) }).child(text(option.clone(), bold(12.0, if on { Color::BLACK } else { text_color() }))));
             }
             col().gap(6.0).child(title).child(chips)
         }
@@ -167,7 +167,7 @@ fn setting_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, s: &natki_core::m
                 let v = draft.clone();
                 save(shell, v);
             }
-            col().gap(6.0).child(title).child(field).child(row().gap(4.0).child(icon("check", 11.0, TEXT_TERTIARY)).child(text("Press return to save", font(11.5, TEXT_TERTIARY))))
+            col().gap(6.0).child(title).child(field).child(row().gap(4.0).child(icon("check", 11.0, text_tertiary())).child(text("Press return to save", font(11.5, text_tertiary()))))
         }
     }
 }

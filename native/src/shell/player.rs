@@ -5,7 +5,7 @@ use super::player_square::{self, Card};
 use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled, square_player};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, HOVER, SURFACE, SURFACE_HOVER, TEXT};
+use crate::theme::{bold, font, accent, accent_ink, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, surface, surface_hover, text_color};
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, icon, id, paint, row, sub, text, text_raw, Curve, El, Id, Painter, Ui};
 use crate::video::VideoEdgeColors;
@@ -486,13 +486,13 @@ fn top_disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, active: bool, glass_on
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.92);
     let bg = if active {
-        ACCENT
+        accent()
     } else if glass_on {
-        GLASS_TINT.lerp(Color::WHITE, 0.08 * lit)
+        glass_tint().lerp(Color::WHITE, 0.08 * lit)
     } else {
-        SURFACE.lerp(SURFACE_HOVER, lit)
+        surface().lerp(surface_hover(), lit)
     };
-    let fg = if active { ACCENT_INK } else { TEXT };
+    let fg = if active { accent_ink() } else { text_color() };
     let mut disc = row()
         .id(me)
         .size(36.0, 36.0)
@@ -500,7 +500,7 @@ fn top_disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, active: bool, glass_on
         .center()
         .no_shrink()
         .bg(bg)
-        .stroke(1.0, if active { Color::TRANSPARENT } else { BORDER_GLASS })
+        .stroke(1.0, if active { Color::TRANSPARENT } else { border_glass() })
         .scale(press)
         .child(icon(glyph, 15.0, fg));
     if glass_on && !active {
@@ -570,7 +570,7 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
                         .radius(12.0)
                         .bg(Color::WHITE.with_alpha(0.09 * info_lit))
                         .scale(info_press)
-                        .child(text(title, bold(title_size, TEXT).tracking(-0.045).lines(1)).min_w(0.0))
+                        .child(text(title, bold(title_size, text_color()).tracking(-0.045).lines(1)).min_w(0.0))
                         .child(text(from, font(14.0, Color::WHITE.with_alpha(0.65)).lines(1)).min_w(0.0).margin(0.0, 0.0, title_size * 0.14, 0.0)),
                 )
                 .child(line.margin(14.0, 0.0, 0.0, 0.0))
@@ -675,11 +675,11 @@ fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>, glass
         let lit = hover(ui, me);
         let press = bounce(ui, me, 1.0, 0.92);
         let bg = if on {
-            ACCENT
+            accent()
         } else if glass_on {
-            GLASS_TINT.lerp(Color::WHITE, 0.08 * lit)
+            glass_tint().lerp(Color::WHITE, 0.08 * lit)
         } else {
-            SURFACE.lerp(SURFACE_HOVER, lit)
+            surface().lerp(surface_hover(), lit)
         };
         let mut el = row()
             .id(me)
@@ -688,9 +688,9 @@ fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>, glass
             .center()
             .no_shrink()
             .bg(bg)
-            .stroke(1.0, if on { Color::TRANSPARENT } else { BORDER_GLASS })
+            .stroke(1.0, if on { Color::TRANSPARENT } else { border_glass() })
             .scale(press)
-            .child(icon(name, 15.0, if on { ACCENT_INK } else { TEXT }));
+            .child(icon(name, 15.0, if on { accent_ink() } else { text_color() }));
         if glass_on && !on {
             el = el.glass(GLASS_BLUR, GLASS_SATURATION);
         }

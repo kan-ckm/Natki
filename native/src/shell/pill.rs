@@ -6,8 +6,8 @@ use super::settings_prefs::{animations_enabled, blur_enabled};
 use super::{cover_fade, volume, Metrics, PaneTab, Shell};
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PANEL_RADIUS, PILL_ACTIVE, SURFACE,
-    SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY,
+    bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, panel_radius, pill_active, surface,
+    surface_hover, text_color, text_secondary, text_tertiary,
 };
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, icon, id, row, text_raw, El, Id, Ui};
@@ -25,8 +25,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let (url, scale, anim) = (song.as_ref().map_or("", |s| s.thumbnail.as_str()), scene.scale(), animations_enabled(&shell.settings));
     let cover = cover_fade::cover(ui, id("pill-cover"), url, anim, |u| shell.images.get(&shell.backend, u, 44.0, 44.0, scale));
     let (title, artist, title_color) = match &song {
-        Some(s) => (s.title.clone(), s.artist_names(), TEXT),
-        None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string(), TEXT_SECONDARY),
+        Some(s) => (s.title.clone(), s.artist_names(), text_color()),
+        None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string(), text_secondary()),
     };
     let art = cover.stack(
         44.0,
@@ -35,9 +35,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         row()
             .radius(8.0)
             .center()
-            .bg(SURFACE)
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("music", 16.0, TEXT_SECONDARY)),
+            .bg(surface())
+            .stroke(1.0, border_subtle())
+            .child(icon("music", 16.0, text_secondary())),
     );
 
     let buffering = shell.buffering();
@@ -69,7 +69,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .pad(4.0, 6.0, 4.0, 4.0)
         .radius(10.0)
         .align_center()
-        .bg(SURFACE_HOVER.with_alpha(chip_lit))
+        .bg(surface_hover().with_alpha(chip_lit))
         .scale(chip_press)
         .child(art)
         .child(
@@ -77,9 +77,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .min_w(0.0)
                 .gap(2.0)
                 .child(text_raw(title, font(13.5, title_color).lines(1)))
-                .child(text_raw(artist, font(12.0, TEXT_SECONDARY).lines(1))),
+                .child(text_raw(artist, font(12.0, text_secondary()).lines(1))),
         )
-        .child_if(has_song && !m.compact, || icon("expand", 12.0, TEXT_SECONDARY.with_alpha(chip_lit * 0.85)));
+        .child_if(has_song && !m.compact, || icon("expand", 12.0, text_secondary().with_alpha(chip_lit * 0.85)));
 
     let like_id = id("pill-like");
     let like_lit = hover(ui, like_id);
@@ -93,26 +93,26 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(8.0)
         .center()
         .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(like_lit))
+        .bg(surface_hover().with_alpha(like_lit))
         .scale(like_press)
         .opacity(if has_song { 1.0 } else { 0.35 })
         .child(icon(
             if liked { "heartFilled" } else { "heart" },
             15.0,
-            if liked { ACCENT } else { TEXT_SECONDARY.lerp(TEXT, like_lit) },
+            if liked { accent() } else { text_secondary().lerp(text_color(), like_lit) },
         ));
 
     let dl_id = id("pill-download");
     let dl_lit = hover(ui, dl_id);
     let dl_press = bounce(ui, dl_id, 1.0, 0.90);
     let (dl_icon, dl_tint, dl_tip) = if is_local {
-        ("check", ACCENT, "Local file")
+        ("check", accent(), "Local file")
     } else if is_downloading {
-        ("close", ACCENT, "Cancel download")
+        ("close", accent(), "Cancel download")
     } else if is_downloaded {
-        ("check", ACCENT, "Saved offline")
+        ("check", accent(), "Saved offline")
     } else {
-        ("download", TEXT_SECONDARY.lerp(TEXT, dl_lit), "Download for offline")
+        ("download", text_secondary().lerp(text_color(), dl_lit), "Download for offline")
     };
     if has_song {
         track_tip(ui, dl_id, dl_tip, dl_lit);
@@ -123,16 +123,17 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(8.0)
         .center()
         .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(dl_lit))
+        .bg(surface_hover().with_alpha(dl_lit))
         .scale(dl_press)
         .opacity(if has_song { 1.0 } else { 0.35 })
         .child(icon(dl_icon, 15.0, dl_tint));
 
     let left_actions = row().gap(4.0).align_center().no_shrink().child(like_btn).child(dl_btn);
+    let tight = rect.w < 760.0;
     let left = row()
         .grow(3.0)
         .w(0.0)
-        .min_w(if m.compact { 150.0 } else { 200.0 })
+        .min_w(if tight { 145.0 } else { 185.0 })
         .gap(8.0)
         .align_center()
         .child(chip)
@@ -157,9 +158,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(17.0)
         .center()
         .no_shrink()
-        .bg(ACCENT.with_alpha(0.92 + 0.08 * play_lit))
+        .bg(accent().with_alpha(0.92 + 0.08 * play_lit))
         .scale(play_press)
-        .child(play_glyph(ui, play_id, shell.playing(), (13.0, 15.0), ACCENT_INK));
+        .child(play_glyph(ui, play_id, shell.playing(), (13.0, 15.0), accent_ink()));
 
     let next_id = id("pill-next");
     let (next_btn, next_lit) = skip_button(ui, next_id, false, 30.0);
@@ -200,31 +201,57 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .max_w(460.0)
         .gap(8.0)
         .align_center()
-        .child(text_raw(time_pos, font(11.0, TEXT_TERTIARY).lines(1).align(Align::Right).tabular()).w(time_w).no_shrink())
+        .child(text_raw(time_pos, font(11.0, text_tertiary()).lines(1).align(Align::Right).tabular()).w(time_w).no_shrink())
         .child(seek_bar)
-        .child(text_raw(time_dur, font(11.0, TEXT_TERTIARY).lines(1).align(Align::Left).tabular()).w(time_w).no_shrink());
+        .child(text_raw(time_dur, font(11.0, text_tertiary()).lines(1).align(Align::Left).tabular()).w(time_w).no_shrink());
 
     let center = col()
         .grow(4.0)
         .w(0.0)
-        .min_w(if m.compact { 190.0 } else { 240.0 })
+        .min_w(if tight { 180.0 } else { 220.0 })
         .gap(2.0)
         .align_center()
         .justify_center()
         .child(transport)
         .child(seek_row);
 
-    // right: lyrics, queue, compact volume, fullscreen expand
+    // right: lyrics, queue, compact volume, miniplayer, fullscreen expand
+    let compact_right = m.compact || rect.w < 960.0;
+    let hide_volume = m.compact || rect.w < 700.0;
     let pane_on = |tab: PaneTab| shell.pane == Some(tab);
     let lyrics_id = id("pill-lyrics");
     let lyrics_on = pane_on(PaneTab::Lyrics);
-    let (lyrics_btn, lyrics_lit) = lyrics_button(ui, lyrics_id, lyrics_on, m.compact);
+    let (lyrics_btn, lyrics_lit) = lyrics_button(ui, lyrics_id, lyrics_on, compact_right);
     track_tip(ui, lyrics_id, if lyrics_on { "Hide lyrics" } else { "Lyrics" }, lyrics_lit);
 
     let queue_id = id("pill-queue");
     let queue_on = pane_on(PaneTab::Queue);
     let (queue_btn, queue_lit) = mode_button(ui, queue_id, "queue", 30.0, false, queue_on);
     track_tip(ui, queue_id, if queue_on { "Hide queue" } else { "Queue" }, queue_lit);
+
+    let mini_id = id("pill-mini");
+    let mini_lit = hover(ui, mini_id);
+    let mini_press = bounce(ui, mini_id, 1.0, 0.92);
+    let mini_on = shell.mini_open;
+    if !shell.phone {
+        track_tip(ui, mini_id, if mini_on { "Close Miniplayer" } else { "Miniplayer" }, mini_lit);
+    }
+    let mini_btn = row()
+        .id(mini_id)
+        .size(30.0, 30.0)
+        .radius(8.0)
+        .center()
+        .no_shrink()
+        .bg(if mini_on { pill_active() } else { surface_hover().with_alpha(mini_lit) })
+        .scale(mini_press)
+        .child(icon("miniPlayer", 14.0, text_secondary().lerp(text_color(), if mini_on { 1.0 } else { mini_lit })))
+        .child_if(mini_on, || {
+            div()
+                .absolute(None, None, Some(2.0), Some((30.0 - 3.5) * 0.5))
+                .size(3.5, 3.5)
+                .radius(1.75)
+                .bg(accent())
+        });
 
     let expand_id = id("pill-expand");
     let expand_lit = hover(ui, expand_id);
@@ -238,37 +265,62 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(8.0)
         .center()
         .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(expand_lit))
+        .bg(surface_hover().with_alpha(expand_lit))
         .scale(expand_press)
         .opacity(if has_song { 1.0 } else { 0.35 })
-        .child(icon("expand", 14.0, TEXT_SECONDARY.lerp(TEXT, expand_lit)));
+        .child(icon("expand", 14.0, text_secondary().lerp(text_color(), expand_lit)));
 
     let right = row()
         .grow(3.0)
         .w(0.0)
-        .min_w(if m.compact { 104.0 } else { 220.0 })
+        .min_w(if hide_volume {
+            136.0
+        } else if compact_right {
+            252.0
+        } else {
+            304.0
+        })
         .gap(4.0)
         .align_center()
         .justify_end()
         .child(lyrics_btn)
         .child(queue_btn)
-        .child_if(!m.compact, || volume::mini(shell, ui))
+        .child_if(!hide_volume, || volume::mini(shell, ui))
+        .child_if(!shell.phone, || mini_btn)
         .child(expand_btn);
 
-    let bar = row()
+    let floating = super::settings_prefs::floating_island_enabled(&shell.settings);
+    let glass_on = floating && blur_enabled(&shell.settings);
+    let bar_r = if floating { (panel_radius() + 6.0).clamp(12.0, 24.0) } else { panel_radius() };
+    let bar_bg = if floating {
+        if glass_on {
+            glass_tint().lerp(accent(), 0.05)
+        } else {
+            panel().lerp(accent(), 0.04)
+        }
+    } else {
+        panel()
+    };
+    let mut bar = row()
         .id(id("pill-body"))
         .w_full()
         .h_full()
         .px(14.0)
         .gap(12.0)
         .align_center()
-        .radius(PANEL_RADIUS)
-        .bg(PANEL)
-        .stroke(1.0, BORDER_SUBTLE)
+        .radius(bar_r)
+        .bg(bar_bg)
+        .stroke(1.0, if floating { border_glass() } else { border_subtle() })
         .clip()
         .child(left)
         .child(center)
         .child(right);
+    if floating {
+        bar = bar.shadow(10.0, 28.0, Color::BLACK.with_alpha(0.45));
+    }
+    if glass_on {
+        bar = bar.glass(GLASS_BLUR, GLASS_SATURATION);
+    }
     ui.render(scene, text_system, bar, rect);
 
     if !shell.settings_ui.open && !shell.sheet.is_open() && !shell.full_open {
@@ -290,8 +342,8 @@ fn lyrics_button<'a>(ui: &mut Ui, me: Id, active: bool, compact: bool) -> (El<'a
     let h = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.94);
     let lit = if active { 1.0 } else { h };
-    let fg = TEXT_SECONDARY.lerp(TEXT, lit);
-    let bg = if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
+    let fg = text_secondary().lerp(text_color(), lit);
+    let bg = if active { pill_active() } else { surface_hover().with_alpha(h) };
     let el = row()
         .id(me)
         .h(30.0)
@@ -312,11 +364,11 @@ fn mode_button<'a>(ui: &mut Ui, me: Id, name: &'static str, size: f32, on: bool,
     let press = bounce(ui, me, 1.0, 0.90);
     let lit = if on || pane { 1.0 } else { h };
     let bg = if pane {
-        PILL_ACTIVE
+        pill_active()
     } else if on {
-        PILL_ACTIVE.with_alpha(0.75 + 0.25 * h)
+        pill_active().with_alpha(0.75 + 0.25 * h)
     } else {
-        SURFACE_HOVER.with_alpha(h)
+        surface_hover().with_alpha(h)
     };
     let el = row()
         .id(me)
@@ -326,13 +378,13 @@ fn mode_button<'a>(ui: &mut Ui, me: Id, name: &'static str, size: f32, on: bool,
         .no_shrink()
         .bg(bg)
         .scale(press)
-        .child(icon(name, 14.0, TEXT_SECONDARY.lerp(TEXT, lit)))
+        .child(icon(name, 14.0, text_secondary().lerp(text_color(), lit)))
         .child_if(on, || {
             div()
                 .absolute(None, None, Some(2.0), Some((size - 3.5) * 0.5))
                 .size(3.5, 3.5)
                 .radius(1.75)
-                .bg(ACCENT)
+                .bg(accent())
         });
     (el, h)
 }
@@ -341,8 +393,8 @@ fn skip_button<'a>(ui: &mut Ui, me: Id, backwards: bool, size: f32) -> (El<'a>, 
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.90);
     let pressed = ui.clicked(me);
-    let glyph = skip_glyph(ui, me, backwards, pressed, (16.0, 12.0), TEXT_SECONDARY.lerp(TEXT, lit));
-    let el = row().id(me).size(size, size).radius(8.0).center().no_shrink().bg(SURFACE_HOVER.with_alpha(lit)).scale(press).child(glyph);
+    let glyph = skip_glyph(ui, me, backwards, pressed, (16.0, 12.0), text_secondary().lerp(text_color(), lit));
+    let el = row().id(me).size(size, size).radius(8.0).center().no_shrink().bg(surface_hover().with_alpha(lit)).scale(press).child(glyph);
     (el, lit)
 }
 
@@ -350,12 +402,16 @@ fn tooltip_rect(anchor: Rect, bar: Rect, tip_w: f32, tip_h: f32) -> Rect {
     let min_x = bar.x + 8.0;
     let max_x = (bar.x + bar.w - tip_w - 8.0).max(min_x);
     let x = (anchor.x + anchor.w * 0.5 - tip_w * 0.5).clamp(min_x, max_x);
-    let y = (bar.y - tip_h - 8.0).max(8.0);
+    let y = if bar.y < tip_h + 16.0 {
+        bar.bottom() + 8.0
+    } else {
+        bar.y - tip_h - 8.0
+    };
     Rect::new(x, y, tip_w, tip_h)
 }
 
 fn draw_tooltip(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, bar: Rect, anchor: Rect, label: &'static str, alpha: f32) {
-    let style = font(12.0, TEXT).lines(1);
+    let style = font(12.0, text_color()).lines(1);
     let (tw, th) = text_system.measure(label, &style);
     let tip_w = (tw + 20.0).ceil();
     let tip_h = (th + 10.0).ceil().max(26.0);
@@ -367,8 +423,8 @@ fn draw_tooltip(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         .px(10.0)
         .center()
         .radius(8.0)
-        .bg(if glass_on { GLASS_TINT } else { PANEL })
-        .stroke(1.0, BORDER_GLASS)
+        .bg(if glass_on { glass_tint() } else { panel() })
+        .stroke(1.0, border_glass())
         .shadow(6.0, 18.0, Color::BLACK.with_alpha(0.38 * alpha))
         .opacity(alpha)
         .child(text_raw(label, style));
@@ -394,5 +450,9 @@ mod tests {
 
         let right = tooltip_rect(Rect::new(784.0, 636.0, 32.0, 32.0), bar, 120.0, 28.0);
         assert_eq!(right.x, 688.0);
+
+        let top_bar = Rect::new(8.0, 8.0, 800.0, 68.0);
+        let below = tooltip_rect(Rect::new(400.0, 24.0, 32.0, 32.0), top_bar, 100.0, 28.0);
+        assert_eq!(below.y, 84.0);
     }
 }

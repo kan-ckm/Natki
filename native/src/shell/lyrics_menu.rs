@@ -1,11 +1,11 @@
 // the lyrics source picker in the song menu's style, with per-song timing offset, automatic up top, and every source's sync quality
 
 use super::settings_prefs::blur_enabled;
-use super::sheet::{panel, place, scrim, TILE, TILE_LIT};
+use super::sheet::{panel, place, scrim};
 use super::{LyricsState, Shell};
 use crate::backend::{LyricsPick, LyricsSource};
 use crate::gfx::{Color, Scene, TextSystem};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::lyrics::models::LyricsProvider;
@@ -170,7 +170,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .gap(12.0)
         .align_center()
         .child(row().size(36.0, 36.0).radius(18.0).center().bg(Color::WHITE).child(icon("lyrics", 16.0, Color::BLACK)))
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text("Lyrics", bold(15.0, TEXT))).child(text(current_name, font(12.5, TEXT_SECONDARY).lines(1))));
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text("Lyrics", bold(15.0, text_color()))).child(text(current_name, font(12.5, text_secondary()).lines(1))));
 
     let step_btn = |ui: &mut Ui, btn_id: Id, label: &'static str, active: bool| -> El<'static> {
         let lit = hover(ui, btn_id);
@@ -183,7 +183,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             .center()
             .bg(if active { Color::WHITE.with_alpha(0.92) } else { Color::WHITE.with_alpha(0.08 + 0.08 * lit) })
             .scale(press)
-            .child(text(label, bold(11.5, if active { Color::BLACK } else { TEXT })))
+            .child(text(label, bold(11.5, if active { Color::BLACK } else { text_color() })))
     };
 
     let reset_id = id("lm-off-reset");
@@ -200,13 +200,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .py(10.0)
         .gap(8.0)
         .radius(16.0)
-        .bg(TILE)
+        .bg(surface())
         .child(
             row()
                 .w_full()
                 .align_center()
                 .justify_between()
-                .child(text("Timing offset", bold(13.0, TEXT)))
+                .child(text("Timing offset", bold(13.0, text_color())))
                 .child(
                     row()
                         .id(reset_id)
@@ -219,7 +219,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                             Color::WHITE.with_alpha(0.08 + 0.06 * reset_lit)
                         })
                         .scale(reset_press)
-                        .child(text(value_label, bold(11.5, if song_offset != 0 { Color::BLACK } else { TEXT_SECONDARY }))),
+                        .child(text(value_label, bold(11.5, if song_offset != 0 { Color::BLACK } else { text_secondary() }))),
                 ),
         )
         .child(
@@ -243,14 +243,14 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .gap(12.0)
         .radius(16.0)
         .align_center()
-        .bg(if auto_on { Color::WHITE.with_alpha(0.92) } else { TILE.lerp(TILE_LIT, auto_lit) })
+        .bg(if auto_on { Color::WHITE.with_alpha(0.92) } else { surface().lerp(surface_hover(), auto_lit) })
         .scale(auto_press)
-        .child(icon("sparkles", 17.0, if auto_on { Color::BLACK } else { TEXT }))
-        .child(text("Automatic", bold(14.0, if auto_on { Color::BLACK } else { TEXT })).grow(1.0))
+        .child(icon("sparkles", 17.0, if auto_on { Color::BLACK } else { text_color() }))
+        .child(text("Automatic", bold(14.0, if auto_on { Color::BLACK } else { text_color() })).grow(1.0))
         .child_if(auto_on, || icon("check", 15.0, Color::BLACK));
 
     let picked = shell.lyrics_source.clone();
-    let mut list = col().scroll_y(id("lm-list")).h(list_h).radius(16.0).bg(TILE).clip();
+    let mut list = col().scroll_y(id("lm-list")).h(list_h).radius(16.0).bg(surface()).clip();
     for (i, (mid, mname)) in lyric_mods.iter().enumerate() {
         let me = id_at("lm-mod", i);
         let lit = hover(ui, me);
@@ -270,11 +270,11 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .px(14.0)
                 .gap(8.0)
                 .align_center()
-                .bg(TILE_LIT.with_alpha(lit))
-                .child(text(mname.clone(), font(13.5, if sync.is_some() || scanning { TEXT } else { TEXT_TERTIARY }).lines(1)).grow(1.0).min_w(0.0))
-                .child(row().px(6.0).py(2.0).radius(999.0).bg(Color::WHITE.with_alpha(0.06)).child(text("Module", font(10.0, TEXT_TERTIARY))))
-                .child(row().px(8.0).py(3.0).radius(999.0).bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { TEXT } else { TEXT_SECONDARY }))))
-                .child(div().size(16.0, 16.0).center().child_if(on, || icon("check", 14.0, TEXT))),
+                .bg(surface_hover().with_alpha(lit))
+                .child(text(mname.clone(), font(13.5, if sync.is_some() || scanning { text_color() } else { text_tertiary() }).lines(1)).grow(1.0).min_w(0.0))
+                .child(row().px(6.0).py(2.0).radius(999.0).bg(Color::WHITE.with_alpha(0.06)).child(text("Module", font(10.0, text_tertiary()))))
+                .child(row().px(8.0).py(3.0).radius(999.0).bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { text_color() } else { text_secondary() }))))
+                .child(div().size(16.0, 16.0).center().child_if(on, || icon("check", 14.0, text_color()))),
         );
     }
     for (i, p) in order.iter().enumerate() {
@@ -296,10 +296,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .px(14.0)
                 .gap(10.0)
                 .align_center()
-                .bg(TILE_LIT.with_alpha(lit))
-                .child(text(p.display_name(), font(13.5, if sync.is_some() || scanning { TEXT } else { TEXT_TERTIARY }).lines(1)).grow(1.0).min_w(0.0))
-                .child(row().px(8.0).py(3.0).radius(999.0).bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { TEXT } else { TEXT_SECONDARY }))))
-                .child(div().size(16.0, 16.0).center().child_if(on, || icon("check", 14.0, TEXT))),
+                .bg(surface_hover().with_alpha(lit))
+                .child(text(p.display_name(), font(13.5, if sync.is_some() || scanning { text_color() } else { text_tertiary() }).lines(1)).grow(1.0).min_w(0.0))
+                .child(row().px(8.0).py(3.0).radius(999.0).bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { text_color() } else { text_secondary() }))))
+                .child(div().size(16.0, 16.0).center().child_if(on, || icon("check", 14.0, text_color()))),
         );
     }
 
@@ -311,7 +311,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let order_lit = hover(ui, order_me);
     let footer = col()
         .radius(16.0)
-        .bg(TILE)
+        .bg(surface())
         .clip()
         .child(
             row()
@@ -320,9 +320,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .px(14.0)
                 .gap(12.0)
                 .align_center()
-                .bg(TILE_LIT.with_alpha(import_lit))
+                .bg(surface_hover().with_alpha(import_lit))
                 .child(icon("plus", 15.0, Color::WHITE.with_alpha(0.85)))
-                .child(text("Import .lrc", font(13.5, TEXT)).grow(1.0)),
+                .child(text("Import .lrc", font(13.5, text_color())).grow(1.0)),
         )
         .child_if(imported, || {
             row()
@@ -331,9 +331,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .px(14.0)
                 .gap(12.0)
                 .align_center()
-                .bg(TILE_LIT.with_alpha(remove_lit))
+                .bg(surface_hover().with_alpha(remove_lit))
                 .child(icon("close", 14.0, Color::WHITE.with_alpha(0.75)))
-                .child(text("Remove imported .lrc", font(13.5, TEXT_SECONDARY)).grow(1.0))
+                .child(text("Remove imported .lrc", font(13.5, text_secondary())).grow(1.0))
         })
         .child(
             row()
@@ -342,10 +342,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .px(14.0)
                 .gap(12.0)
                 .align_center()
-                .bg(TILE_LIT.with_alpha(order_lit))
+                .bg(surface_hover().with_alpha(order_lit))
                 .child(icon("list", 15.0, Color::WHITE.with_alpha(0.85)))
-                .child(text("Source order", font(13.5, TEXT)).grow(1.0))
-                .child(icon("chevron", 13.0, TEXT_SECONDARY)),
+                .child(text("Source order", font(13.5, text_color())).grow(1.0))
+                .child(icon("chevron", 13.0, text_secondary())),
         );
 
     let panel = panel(id("lm-panel"), open, rise, WIDTH, ph, 12.0, blur_enabled(&shell.settings))

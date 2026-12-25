@@ -2,7 +2,7 @@
 
 use super::{Metrics, Shell, Tab};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, GLASS_BLUR, GLASS_SATURATION, glass_tint, surface, text_color, text_secondary};
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, Curve, El, Ui};
 use crate::widgets::bounce;
@@ -118,7 +118,7 @@ fn mini<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     let cover = song.as_ref().and_then(|s| shell.covers(scale).get(&s.thumbnail, 40.0, 40.0));
     let art = match cover {
         Some(c) => image(c).size(40.0, 40.0).radius(10.0),
-        None => row().size(40.0, 40.0).radius(10.0).center().no_shrink().bg(SURFACE).child(icon("music", 16.0, TEXT_SECONDARY)),
+        None => row().size(40.0, 40.0).radius(10.0).center().no_shrink().bg(surface()).child(icon("music", 16.0, text_secondary())),
     };
     // while the song is still arriving the cover dims and breathes instead of showing a spinner
     let breath = ui.flag(id("mini-buffering"), shell.buffering(), 0.3);
@@ -160,7 +160,7 @@ fn mini<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         .radius(18.0)
         .align_center()
         .glass(GLASS_BLUR, GLASS_SATURATION)
-        .bg(GLASS_TINT)
+        .bg(glass_tint())
         .stroke(0.75, Color::WHITE.with_alpha(0.06))
         .shadow(10.0, 28.0, Color::BLACK.with_alpha(0.42))
         .clip()
@@ -171,8 +171,8 @@ fn mini<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(title, bold(13.5, TEXT).lines(1)))
-                .child(text(artist, font(12.0, TEXT_SECONDARY).lines(1))),
+                .child(text(title, bold(13.5, text_color()).lines(1)))
+                .child(text(artist, font(12.0, text_secondary()).lines(1))),
         )
         .child(play)
         .child(next)
@@ -201,7 +201,7 @@ fn tabs<'a>(shell: &Shell, ui: &mut Ui, width: f32) -> El<'a> {
         .p(PAD)
         .radius(NAV_H * 0.5)
         .glass(GLASS_BLUR, GLASS_SATURATION)
-        .bg(GLASS_TINT)
+        .bg(glass_tint())
         .stroke(0.75, Color::WHITE.with_alpha(0.06))
         .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.48))
         .child(lit);

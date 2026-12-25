@@ -13,8 +13,8 @@ use crate::audio::eq::curve_db;
 use crate::backend::format_bytes;
 use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY,
-    TEXT_TERTIARY,
+    accent, accent_ink, bold, font, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, panel, pill_active, surface, surface_hover,
+    text_color, text_secondary, text_tertiary,
 };
 use crate::ui::{col, div, icon, id, id_at, paint, row, text, text_raw, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover, slider, text_field, toggle_switch, TextFieldOpts};
@@ -22,12 +22,9 @@ use natki_core::library::AppSettings;
 use serde_json::json;
 
 // matte oled & frosted glass modal colours
-const MODAL_BG: Color = PANEL;
 const MODAL_GLASS_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0, 0.82);
-const CARD_BG: Color = SURFACE;
 const BADGE_BG: Color = Color::hex(0xe8e8ea);
 const BADGE_INK: Color = Color::hex(0x111111);
-const CLOSE_BG: Color = SURFACE_HOVER;
 const DANGER: Color = Color::hex(0xff8a80);
 const GREEN: Color = Color::hex(0x4ade80);
 
@@ -162,10 +159,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .size(32.0, 32.0)
         .radius(10.0)
         .center()
-        .bg(CLOSE_BG.lerp(PILL_ACTIVE, ch))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface_hover().lerp(pill_active(), ch))
+        .stroke(1.0, border_subtle())
         .scale(cs)
-        .child(icon("close", 14.0, TEXT))
+        .child(icon("close", 14.0, text_color()))
         .absolute(Some(18.0), Some(18.0), None, None);
 
     // the card takes its own clicks, so a press on its background never reaches the dim behind it and closes everything
@@ -175,15 +172,15 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .w_full()
         .h_full()
         .radius(20.0)
-        .bg(if glass_on { MODAL_GLASS_BG } else { MODAL_BG })
-        .stroke(1.0, BORDER_GLASS)
+        .bg(if glass_on { MODAL_GLASS_BG } else { panel() })
+        .stroke(1.0, border_glass())
         .shadow(28.0, 90.0, Color::BLACK.with_alpha(0.55 * open))
         .clip()
         .opacity(open)
         .scale(0.96 + 0.04 * open)
         .offset(0.0, 18.0 * (1.0 - open))
         .child(sidebar)
-        .child(div().w(1.0).h_full().no_shrink().bg(BORDER_GLASS))
+        .child(div().w(1.0).h_full().no_shrink().bg(border_glass()))
         .child(right)
         .child(close_btn);
     if glass_on {
@@ -300,7 +297,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
     if !query.is_empty() {
         let hits = search_matches(query);
         if hits.is_empty() {
-            list = list.child(text("No settings match that.", font(13.0, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 10.0));
+            list = list.child(text("No settings match that.", font(13.0, text_secondary())).margin(10.0, 0.0, 0.0, 10.0));
         } else {
             for (idx, hit) in hits.into_iter().enumerate() {
                 let me = id_at("sp-hit", idx);
@@ -313,15 +310,15 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                         .radius(16.0)
                         .gap(2.0)
                         .bg(Color::WHITE.with_alpha(0.06 + 0.08 * h))
-                        .child(text(hit.title, bold(13.5, TEXT).lines(1)))
-                        .child(text(hit.cat.label(), font(11.5, TEXT_SECONDARY).lines(1))),
+                        .child(text(hit.title, bold(13.5, text_color()).lines(1)))
+                        .child(text(hit.cat.label(), font(11.5, text_secondary()).lines(1))),
                 );
             }
         }
     } else {
         for (g_idx, (group_label, cats)) in SIDEBAR_GROUPS.iter().enumerate() {
             list = list.child(
-                text_raw(*group_label, bold(10.5, TEXT_TERTIARY).tracking(0.08))
+                text_raw(*group_label, bold(10.5, text_tertiary()).tracking(0.08))
                     .margin(if g_idx == 0 { 6.0 } else { 14.0 }, 0.0, 4.0, 10.0),
             );
             for &cat in *cats {
@@ -329,7 +326,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                 // a phone's list only leads somewhere, so nothing in it stays lit
                 let active = !shell.phone && shell.settings_ui.category == cat;
                 let h = hover(ui, me);
-                let bg = if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
+                let bg = if active { pill_active() } else { surface_hover().with_alpha(h) };
                 let badge = row()
                     .size(28.0, 28.0)
                     .radius(8.0)
@@ -346,7 +343,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                     .gap(10.0)
                     .radius(10.0)
                     .bg(bg)
-                    .stroke(1.0, if active { BORDER_SUBTLE } else { Color::TRANSPARENT })
+                    .stroke(1.0, if active { border_subtle() } else { Color::TRANSPARENT })
                     .child(badge)
                     .child(text(cat.label(), bold(13.5, Color::WHITE.with_alpha(if active { 1.0 } else { 0.86 })).lines(1)).grow(1.0).min_w(0.0))
                     .child_if(shell.phone, || icon("chevron", 12.0, Color::WHITE.with_alpha(0.4)));
@@ -360,7 +357,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
         .h_full()
         .no_shrink()
         .pad(pad.0, pad.1, pad.2, pad.3)
-        .child(text("Settings", bold(34.0, TEXT).tracking(-0.03)).margin(0.0, 0.0, 16.0, 6.0))
+        .child(text("Settings", bold(34.0, text_color()).tracking(-0.03)).margin(0.0, 0.0, 16.0, 6.0))
         .child(search_el)
         .child(list)
 }
@@ -386,7 +383,7 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
     let body = match shell.steering_remote_name().filter(|_| shell.steer.is_some()) {
         Some(phone) => col()
             .w_full()
-            .child(text(crate::i18n::tr(format!("While you control {phone}, the settings you change here change there too.").into()), font(13.0, TEXT_SECONDARY).line_height(1.4)).margin(0.0, 0.0, 14.0, 6.0))
+            .child(text(crate::i18n::tr(format!("While you control {phone}, the settings you change here change there too.").into()), font(13.0, text_secondary()).line_height(1.4)).margin(0.0, 0.0, 14.0, 6.0))
             .child(body),
         None => body,
     };
@@ -395,15 +392,15 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
 
 // shared helpers for section titles, card groups and rows
 pub(super) fn section_title<'a>(label: &'static str) -> El<'a> {
-    text(label, bold(12.5, TEXT_SECONDARY).tracking(0.01)).margin(18.0, 0.0, 8.0, 8.0)
+    text(label, bold(12.5, text_secondary()).tracking(0.01)).margin(18.0, 0.0, 8.0, 8.0)
 }
 
 pub(super) fn page_title<'a>(label: &'static str) -> El<'a> {
-    text(label, bold(26.0, TEXT).tracking(-0.025)).margin(0.0, 0.0, 14.0, 4.0)
+    text(label, bold(26.0, text_color()).tracking(-0.025)).margin(0.0, 0.0, 14.0, 4.0)
 }
 
 pub(super) fn card_group<'a>() -> El<'a> {
-    col().w_full().radius(16.0).bg(CARD_BG).stroke(1.0, BORDER_SUBTLE).pad(6.0, 6.0, 6.0, 6.0).gap(2.0)
+    col().w_full().radius(16.0).bg(surface()).stroke(1.0, border_subtle()).pad(6.0, 6.0, 6.0, 6.0).gap(2.0)
 }
 
 pub(super) fn row_divider<'a>() -> El<'a> {
@@ -431,8 +428,8 @@ pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a
         .radius(999.0)
         .bg(Color::WHITE.with_alpha(0.07 + 0.08 * h))
         .margin(0.0, 0.0, 14.0, 0.0)
-        .child(icon("arrowLeft", 14.0, TEXT))
-        .child(text(label, bold(13.0, TEXT)))
+        .child(icon("arrowLeft", 14.0, text_color()))
+        .child(text(label, bold(13.0, text_color())))
 }
 
 pub(super) fn toggle_row<'a>(
@@ -472,9 +469,9 @@ fn toggle_row_inner<'a>(
             .grow(1.0)
             .min_w(0.0)
             .gap(2.0)
-            .child(text(title, bold(14.0, TEXT)))
+            .child(text(title, bold(14.0, text_color())))
             .child(text(msg, font(11.5, color).lines(2))),
-        None => col().grow(1.0).min_w(0.0).child(text(title, bold(14.0, TEXT))),
+        None => col().grow(1.0).min_w(0.0).child(text(title, bold(14.0, text_color()))),
     };
     let mut r = row()
         .id(me)
@@ -500,7 +497,7 @@ pub(super) fn action_pill<'a>(ui: &mut Ui, me: Id, label: impl crate::ui::IntoTe
     } else if danger {
         (Color::rgba(1.0, 0.35, 0.35, 0.14 + 0.08 * h), DANGER)
     } else {
-        (Color::WHITE.with_alpha(0.09 + 0.08 * h), TEXT)
+        (Color::WHITE.with_alpha(0.09 + 0.08 * h), text_color())
     };
     row()
         .id(me)
@@ -528,14 +525,14 @@ pub(super) fn slider_row<'a>(
         .w_full()
         .justify_between()
         .align_center()
-        .child(text(title, bold(14.0, TEXT)))
+        .child(text(title, bold(14.0, text_color())))
         .child(
             row()
                 .px(10.0)
                 .py(3.0)
                 .radius(999.0)
                 .bg(Color::WHITE.with_alpha(0.09))
-                .child(text(val_label, bold(12.0, TEXT))),
+                .child(text(val_label, bold(12.0, text_color()))),
         );
     let block = col().w_full().px(14.0).py(10.0).gap(6.0).child(head).child(sl);
     (block, changed)
@@ -634,17 +631,17 @@ fn bento_badge<'a>(icon_name: &'static str) -> El<'a> {
         .radius(10.0)
         .center()
         .no_shrink()
-        .bg(SURFACE_HOVER)
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon(icon_name, 16.0, TEXT))
+        .bg(surface_hover())
+        .stroke(1.0, border_subtle())
+        .child(icon(icon_name, 16.0, text_color()))
 }
 
 fn bento_card_frame<'a>(me: Id, h: f32, active_border: bool, motif: BentoMotif, tint: Color, content: El<'a>) -> El<'a> {
     div()
         .id(me)
         .radius(16.0)
-        .bg(CARD_BG.lerp(SURFACE_HOVER, h))
-        .stroke(1.0, if active_border { Color::WHITE.with_alpha(0.28) } else { BORDER_SUBTLE })
+        .bg(surface().lerp(surface_hover(), h))
+        .stroke(1.0, if active_border { Color::WHITE.with_alpha(0.28) } else { border_subtle() })
         .clip()
         .child(paint(move |p: &mut Painter<'_>, r: Rect| paint_bento_motif(p, r, motif, tint)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .child(content)
@@ -682,8 +679,8 @@ fn bento_toggle_card<'a>(
                 .w_full()
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(title, bold(14.5, TEXT).lines(1)))
-                .child(text(subtitle, font(12.0, TEXT_SECONDARY).lines(1))),
+                .child(text(title, bold(14.5, text_color()).lines(1)))
+                .child(text(subtitle, font(12.0, text_secondary()).lines(1))),
         );
     (bento_card_frame(me, h, false, motif, tint, inner), flipped)
 }
@@ -755,9 +752,9 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                                 row()
                                     .gap(7.0)
                                     .align_center()
-                                    .child(div().size(6.0, 6.0).radius(3.0).bg(if eq_on { GREEN } else { TEXT_TERTIARY }))
-                                    .child(text(if eq_on { "Active" } else { "Off" }, bold(11.5, if eq_on { TEXT } else { TEXT_SECONDARY })))
-                                    .child(icon("chevron", 14.0, TEXT_SECONDARY)),
+                                    .child(div().size(6.0, 6.0).radius(3.0).bg(if eq_on { GREEN } else { text_tertiary() }))
+                                    .child(text(if eq_on { "Active" } else { "Off" }, bold(11.5, if eq_on { text_color() } else { text_secondary() })))
+                                    .child(icon("chevron", 14.0, text_secondary())),
                             ),
                     )
                     .child(
@@ -766,7 +763,7 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                             .h(52.0)
                             .radius(10.0)
                             .bg(Color::hex(0x121215))
-                            .stroke(1.0, BORDER_SUBTLE)
+                            .stroke(1.0, border_subtle())
                             .px(8.0)
                             .py(6.0)
                             .child(paint(move |p: &mut Painter<'_>, r: Rect| draw_eq_curve(p, r, &eq, false)).w_full().h_full()),
@@ -774,8 +771,8 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                     .child(
                         col()
                             .gap(2.0)
-                            .child(text("Equalizer", bold(15.0, TEXT).lines(1)))
-                            .child(text(if eq_on { "6-band parametric · Active" } else { "6-band parametric · Off" }, font(12.0, TEXT_SECONDARY).lines(1))),
+                            .child(text("Equalizer", bold(15.0, text_color()).lines(1)))
+                            .child(text(if eq_on { "6-band parametric · Active" } else { "6-band parametric · Off" }, font(12.0, text_secondary()).lines(1))),
                     ),
             );
 
@@ -805,7 +802,7 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                                     .gap(7.0)
                                     .align_center()
                                     .child_if(t_cross, || div().size(6.0, 6.0).radius(3.0).bg(GREEN))
-                                    .child(icon("chevron", 14.0, TEXT_SECONDARY)),
+                                    .child(icon("chevron", 14.0, text_secondary())),
                             ),
                     )
                     .child(
@@ -814,7 +811,7 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                             .h(52.0)
                             .radius(10.0)
                             .bg(Color::hex(0x121215))
-                            .stroke(1.0, BORDER_SUBTLE)
+                            .stroke(1.0, border_subtle())
                             .px(8.0)
                             .py(6.0)
                             .child(trans_preview),
@@ -822,8 +819,8 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                     .child(
                         col()
                             .gap(2.0)
-                            .child(text("Transition", bold(15.0, TEXT).lines(1)))
-                            .child(text(t_label, font(12.0, TEXT_SECONDARY).lines(1))),
+                            .child(text("Transition", bold(15.0, text_color()).lines(1)))
+                            .child(text(t_label, font(12.0, text_secondary()).lines(1))),
                     ),
             );
 
@@ -856,18 +853,18 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                                             .px(10.0)
                                             .py(3.0)
                                             .radius(999.0)
-                                            .bg(PILL_ACTIVE)
-                                            .stroke(1.0, BORDER_SUBTLE)
-                                            .child(text(quality_label, bold(11.5, TEXT))),
+                                            .bg(pill_active())
+                                            .stroke(1.0, border_subtle())
+                                            .child(text(quality_label, bold(11.5, text_color()))),
                                     )
-                                    .child(icon("chevron", 14.0, TEXT_SECONDARY)),
+                                    .child(icon("chevron", 14.0, text_secondary())),
                             ),
                     )
                     .child(
                         col()
                             .gap(2.0)
-                            .child(text("Audio Quality", bold(15.0, TEXT).lines(1)))
-                            .child(text(quality_sub, font(12.0, TEXT_SECONDARY).lines(1))),
+                            .child(text("Audio Quality", bold(15.0, text_color()).lines(1)))
+                            .child(text(quality_sub, font(12.0, text_secondary()).lines(1))),
                     ),
             );
 
@@ -933,7 +930,7 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                 .py(7.0)
                 .radius(999.0)
                 .bg(if active { Color::WHITE } else { Color::WHITE.with_alpha(0.09 + 0.07 * h) })
-                .child(text(preset.name, bold(12.5, if active { Color::BLACK } else { TEXT }))),
+                .child(text(preset.name, bold(12.5, if active { Color::BLACK } else { text_color() }))),
         );
     }
 
@@ -965,9 +962,9 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                 .py(5.0)
                 .gap(12.0)
                 .align_center()
-                .child(text(format!("{} Hz", EQ_LABELS[i]), bold(12.5, TEXT_SECONDARY)).w(54.0).no_shrink())
+                .child(text(format!("{} Hz", EQ_LABELS[i]), bold(12.5, text_secondary())).w(54.0).no_shrink())
                 .child(div().grow(1.0).min_w(0.0).child(sl))
-                .child(text(db_str, bold(12.0, TEXT)).w(56.0).no_shrink()),
+                .child(text(db_str, bold(12.0, text_color())).w(56.0).no_shrink()),
         );
     }
 
@@ -1115,7 +1112,7 @@ fn render_audio_quality<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
                 .gap(12.0)
                 .radius(20.0)
                 .bg(Color::WHITE.with_alpha(if active { 0.08 } else { 0.04 * h }))
-                .child(text(*title, bold(14.0, TEXT)).grow(1.0).min_w(0.0))
+                .child(text(*title, bold(14.0, text_color())).grow(1.0).min_w(0.0))
                 .child(
                     div()
                         .size(18.0, 18.0)
@@ -1217,10 +1214,10 @@ fn transition_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
                 .p(14.0)
                 .gap(10.0)
                 .radius(24.0)
-                .bg(CARD_BG.lerp(Color::hex(0x2a2a2a), h.max(lit * 0.6)))
+                .bg(surface().lerp(Color::hex(0x2a2a2a), h.max(lit * 0.6)))
                 .stroke(1.5, Color::WHITE.with_alpha(0.5 * lit))
                 .child(picture)
-                .child(row().justify_between().align_center().child(text(*label, bold(14.0, TEXT))).child_if(picked, || icon("check", 15.0, TEXT))),
+                .child(row().justify_between().align_center().child(text(*label, bold(14.0, text_color()))).child_if(picked, || icon("check", 15.0, text_color()))),
         );
     }
     let mut block = col().w_full().gap(10.0).child(cards);
@@ -1434,7 +1431,7 @@ fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
             .p(14.0)
             .gap(10.0)
             .child(picture)
-            .child(row().justify_between().align_center().child(text(label, bold(14.0, TEXT))).child_if(picked, || icon("check", 15.0, TEXT)));
+            .child(row().justify_between().align_center().child(text(label, bold(14.0, text_color()))).child_if(picked, || icon("check", 15.0, text_color())));
         cards.push(bento_card_frame(me, h, picked, motif, tint, body));
     }
     let mut it = cards.into_iter();
@@ -1537,7 +1534,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
     } else if top_bar {
         ("Installed. Log out and back in once so GNOME can load it.", Color::hex(0xfbbf24))
     } else {
-        ("Shows Natki, Previous, Play/Pause and Next in the top bar", TEXT_SECONDARY)
+        ("Shows Natki, Previous, Play/Pause and Next in the top bar", text_secondary())
     };
     let (r_bar, f_bar) = toggle_row_note(ui, id("bh-topbar"), Some("play"), "Show playback buttons in top bar (GNOME)", note, top_bar);
     if f_bar {
@@ -1554,12 +1551,124 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
 
 fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let cover_r = pref_f32(&shell.settings, &["appearance", "coverRadius"], 14.0).clamp(0.0, 24.0);
+    let panel_r = super::settings_prefs::panel_radius(&shell.settings);
+    let mode = super::settings_prefs::theme_mode(&shell.settings).to_string();
+    let cover_accent = super::settings_prefs::cover_accent_enabled(&shell.settings);
+    let floating_island = super::settings_prefs::floating_island_enabled(&shell.settings);
     let blur = blur_enabled(&shell.settings);
     let el_blur = element_blur_enabled(&shell.settings);
     let anim = animations_enabled(&shell.settings);
     let sq = square_player(&shell.settings);
     let amb = shell.settings.animated_backgrounds;
 
+    let theme_opts = [("obsidian", "Obsidian"), ("native", "Native (Matugen)"), ("monochrome", "Monochrome")];
+    let mut theme_pills = row().gap(6.0).wrap().justify_end();
+    for (idx, (val, label)) in theme_opts.into_iter().enumerate() {
+        let me = id_at("ap-theme", idx);
+        if ui.clicked(me) && val != mode {
+            set_pref(&mut shell.settings, &["appearance", "themeMode"], json!(val));
+            *dirty = true;
+        }
+        let active = val == mode;
+        let h = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.94);
+        theme_pills = theme_pills.child(
+            row()
+                .id(me)
+                .h(30.0)
+                .px(12.0)
+                .radius(999.0)
+                .center()
+                .bg(if active { accent() } else { surface_hover().with_alpha(0.75 + 0.25 * h) })
+                .scale(press)
+                .child(text(label, bold(12.0, if active { accent_ink() } else { text_color() }).lines(1))),
+        );
+    }
+    let theme_note = if mode == "native" {
+        if shell.theme.native_loaded {
+            "Synced with colors.json"
+        } else {
+            "colors.json not found — using Obsidian"
+        }
+    } else if mode == "monochrome" {
+        "Classic neutral dark palette"
+    } else {
+        "Deep obsidian surfaces"
+    };
+    let theme_row = row()
+        .w_full()
+        .pad(12.0, 14.0, 12.0, 14.0)
+        .gap(12.0)
+        .align_center()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text("Theme", font(13.5, text_color()).lines(1)))
+                .child(text(theme_note, font(11.5, text_tertiary()).lines(1))),
+        )
+        .child(theme_pills);
+
+    let bar_pos = super::settings_prefs::player_bar_position(&shell.settings).to_string();
+    let pos_opts = [("bottom", "Bottom"), ("bottom-left", "Bottom left"), ("bottom-right", "Bottom right"), ("top", "Top")];
+    let mut pos_pills = row().gap(6.0).wrap().justify_end();
+    for (idx, (val, label)) in pos_opts.into_iter().enumerate() {
+        let me = id_at("ap-bar-pos", idx);
+        if ui.clicked(me) && val != bar_pos {
+            set_pref(&mut shell.settings, &["appearance", "playerBarPosition"], json!(val));
+            *dirty = true;
+        }
+        let active = val == bar_pos;
+        let h = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.94);
+        pos_pills = pos_pills.child(
+            row()
+                .id(me)
+                .h(30.0)
+                .px(11.0)
+                .radius(999.0)
+                .center()
+                .bg(if active { accent() } else { surface_hover().with_alpha(0.75 + 0.25 * h) })
+                .scale(press)
+                .child(text(label, bold(12.0, if active { accent_ink() } else { text_color() }).lines(1))),
+        );
+    }
+    let bar_pos_row = row()
+        .w_full()
+        .pad(12.0, 14.0, 12.0, 14.0)
+        .gap(12.0)
+        .align_center()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text("Player bar position", font(13.5, text_color()).lines(1)))
+                .child(text("Choose where the player bar sits", font(11.5, text_tertiary()).lines(1))),
+        )
+        .child(pos_pills);
+
+    let (c_ca, f_ca) = bento_toggle_card(
+        ui,
+        id("ap-cover-accent"),
+        "sparkles",
+        "Living cover accent",
+        if cover_accent { "Matches current song" } else { "Fixed theme accent" },
+        cover_accent,
+        BentoMotif::Arcs,
+        MOTIF_PLUM,
+    );
+    let (c_fi, f_fi) = bento_toggle_card(
+        ui,
+        id("ap-island"),
+        "expand",
+        "Floating player island",
+        if floating_island { "Floating frosted dock" } else { "Classic full-width bar" },
+        floating_island,
+        BentoMotif::Pills,
+        MOTIF_SLATE,
+    );
     let (c_sq, f_sq) = bento_toggle_card(
         ui,
         id("ap-square"),
@@ -1601,15 +1710,28 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         MOTIF_AMBER,
     );
 
+    let (r_prad, prad_changed) = slider_row(ui, id("ap-prad"), "Panel rounding", format!("{} px", panel_r.round() as i32), panel_r, 0.0, 22.0, 2.0);
     let (r_rad, rad_changed) = slider_row(ui, id("ap-rad"), "Cover rounding", format!("{} px", cover_r.round() as i32), cover_r, 0.0, 24.0, 2.0);
     let r_bq = blur_quality_row(shell, ui, dirty);
     let (r_eb, f_eb) = toggle_row(ui, id("ap-eb"), Some("lyrics"), "Soft blur on lyrics & sections", el_blur);
     let (r_hero, f_hero) = toggle_row(ui, id("ap-hero"), Some("home"), "Auto-advance Home hero", shell.settings.hero_auto_turn);
 
+    if f_ca {
+        set_pref(&mut shell.settings, &["appearance", "coverAccent"], json!(!cover_accent));
+        *dirty = true;
+    }
+    if f_fi {
+        set_pref(&mut shell.settings, &["appearance", "floatingIsland"], json!(!floating_island));
+        *dirty = true;
+    }
     if f_sq {
         let next = !sq;
         set_pref(&mut shell.settings, &["nowPlaying", "squarePlayer"], json!(next));
         set_pref(&mut shell.settings, &["nowPlaying", "playerStyle"], json!(if next { "square" } else { "edge" }));
+        *dirty = true;
+    }
+    if let Some(v) = prad_changed {
+        set_pref(&mut shell.settings, &["appearance", "panelRadius"], json!(v));
         *dirty = true;
     }
     if let Some(v) = rad_changed {
@@ -1640,15 +1762,29 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     col()
         .w_full()
         .child(page_title("Customisation"))
+        .child(card_group().child(theme_row).child(row_divider()).child(bar_pos_row))
+        .child(section_title("Style"))
         .child(
             col()
                 .w_full()
                 .gap(12.0)
+                .child(bento_row(shell.phone, c_ca, c_fi))
                 .child(bento_row(shell.phone, c_sq, c_blur))
                 .child(bento_row(shell.phone, c_anim, c_amb)),
         )
         .child(section_title("Fine-tuning"))
-        .child(card_group().child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
+        .child(
+            card_group()
+                .child(r_prad)
+                .child(row_divider())
+                .child(r_rad)
+                .child(row_divider())
+                .child(r_bq)
+                .child(row_divider())
+                .child(r_eb)
+                .child(row_divider())
+                .child(r_hero),
+        )
 }
 
 // the app's language: the computer's own, or english, korean or vietnamese whatever the computer uses
@@ -1670,7 +1806,7 @@ fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         }
         pills = pills.child(action_pill(ui, me, label, false, value == current));
     }
-    let copy = col().grow(1.0).min_w(80.0).child(text("Language", bold(14.0, TEXT)));
+    let copy = col().grow(1.0).min_w(80.0).child(text("Language", bold(14.0, text_color())));
     row().w_full().min_h(52.0).px(14.0).py(10.0).gap(13.0).child(light_badge("info")).child(copy).child(pills)
 }
 
@@ -1692,7 +1828,7 @@ fn blur_quality_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         BlurQuality::Low => "Balanced look and speed",
         BlurQuality::High => "Smoothest, uses more of the GPU",
     };
-    let copy = col().grow(1.0).min_w(0.0).gap(3.0).child(text("Blur quality", bold(14.0, TEXT))).child(text(note, font(12.5, TEXT_SECONDARY)));
+    let copy = col().grow(1.0).min_w(0.0).gap(3.0).child(text("Blur quality", bold(14.0, text_color()))).child(text(note, font(12.5, text_secondary())));
     row().w_full().min_h(52.0).px(14.0).py(10.0).gap(13.0).child(light_badge("sparkles")).child(copy).child(pills)
 }
 
@@ -1788,10 +1924,10 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .min_w(0.0)
             .p(16.0)
             .radius(22.0)
-            .bg(CARD_BG)
+            .bg(surface())
             .gap(4.0)
-            .child(text(label, font(12.0, TEXT_SECONDARY)))
-            .child(text(value, bold(18.0, TEXT).lines(1)))
+            .child(text(label, font(12.0, text_secondary())))
+            .child(text(value, bold(18.0, text_color()).lines(1)))
     };
 
     let offline_summary = if st.offline_tracks == 1 {
@@ -1834,10 +1970,10 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .radius(15.0)
             .center()
             .no_shrink()
-            .bg(if on { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, lit) })
-            .stroke(1.0, if on { BORDER_GLASS } else { BORDER_SUBTLE })
+            .bg(if on { pill_active() } else { surface().lerp(surface_hover(), lit) })
+            .stroke(1.0, if on { border_glass() } else { border_subtle() })
             .scale(press)
-            .child(text(label, bold(12.0, if on { TEXT } else { TEXT_SECONDARY })))
+            .child(text(label, bold(12.0, if on { text_color() } else { text_secondary() })))
     };
 
     let mut smart_card = card_group()
@@ -1846,9 +1982,9 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(smart_row)
         .child(text(
             "Automatically caches your recent and liked songs in the background and replaces least-played Smart tracks when full. Manual downloads are never removed.",
-            font(12.0, TEXT_SECONDARY).line_height(1.35),
+            font(12.0, text_secondary()).line_height(1.35),
         ))
-        .child(text_raw(breakdown, font(12.0, TEXT_TERTIARY)));
+        .child(text_raw(breakdown, font(12.0, text_tertiary())));
 
     if smart_cfg.enabled {
         let song_pills = row()
@@ -1878,9 +2014,9 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .child(choice_pill(ui, id_at("st-smart-src", 1), "Recently played", smart_cfg.source == natki_core::offline::SmartSource::RecentOnly))
             .child(choice_pill(ui, id_at("st-smart-src", 2), "Liked songs", smart_cfg.source == natki_core::offline::SmartSource::LikedOnly));
         smart_card = smart_card
-            .child(col().gap(6.0).child(text("Song limit", bold(12.5, TEXT))).child(song_pills))
-            .child(col().gap(6.0).child(text("Storage cap", bold(12.5, TEXT))).child(mb_pills))
-            .child(col().gap(6.0).child(text("Priority source", bold(12.5, TEXT))).child(src_pills));
+            .child(col().gap(6.0).child(text("Song limit", bold(12.5, text_color()))).child(song_pills))
+            .child(col().gap(6.0).child(text("Storage cap", bold(12.5, text_color()))).child(mb_pills))
+            .child(col().gap(6.0).child(text("Priority source", bold(12.5, text_color()))).child(src_pills));
     }
 
     smart_card = smart_card.child(
@@ -1910,8 +2046,8 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .child(
                     col()
                         .gap(3.0)
-                        .child(text("Downloads folder", bold(13.5, TEXT)))
-                        .child(text_raw(dl_dir, font(12.0, TEXT_SECONDARY).lines(2))),
+                        .child(text("Downloads folder", bold(13.5, text_color())))
+                        .child(text_raw(dl_dir, font(12.0, text_secondary()).lines(2))),
                 )
                 .child(
                     row()
@@ -1992,7 +2128,7 @@ fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a>
 
     let mut list = card_group();
     if shell.settings.shared_folders.is_empty() {
-        list = list.child(text("No folders added — songs are played straight from disk without copying", font(13.0, TEXT_SECONDARY)).p(14.0));
+        list = list.child(text("No folders added — songs are played straight from disk without copying", font(13.0, text_secondary())).p(14.0));
     } else {
         for (idx, folder) in shell.settings.shared_folders.iter().enumerate() {
             if idx > 0 {
@@ -2005,7 +2141,7 @@ fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a>
                     .py(10.0)
                     .gap(10.0)
                     .child(light_badge("folder"))
-                    .child(text(folder.clone(), font(13.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                    .child(text(folder.clone(), font(13.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
                     .child(action_pill(ui, id_at("loc-rm", idx), "Remove", true, false)),
             );
         }
@@ -2051,8 +2187,8 @@ fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a>
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(2.0)
-                            .child(text(name, font(13.0, TEXT).lines(1)))
-                            .child(text(file.clone(), font(11.0, TEXT_SECONDARY).lines(1))),
+                            .child(text(name, font(13.0, text_color()).lines(1)))
+                            .child(text(file.clone(), font(11.0, text_secondary()).lines(1))),
                     )
                     .child(action_pill(ui, id_at("loc-file-rm", idx), "Remove", true, false)),
             );
@@ -2109,7 +2245,7 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
                 .bg(Color::WHITE.with_alpha(if disabled { 0.03 } else { 0.08 + 0.08 * h }))
                 .child(text(sym, bold(13.0, Color::WHITE.with_alpha(if disabled { 0.25 } else { 0.9 }))))
         };
-        let info = col().grow(1.0).min_w(0.0).child(text(format!("{}. {}", idx + 1, p.display_name), bold(13.5, TEXT)));
+        let info = col().grow(1.0).min_w(0.0).child(text(format!("{}. {}", idx + 1, p.display_name), bold(13.5, text_color())));
         let tog_id = id_at("prov-tog", idx);
         prov_group = prov_group.child(
             row()
@@ -2175,7 +2311,7 @@ fn render_experimental<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .radius(20.0)
         .align_center()
         .child(light_badge("natki"))
-        .child(text("First-user onboarding", bold(14.0, TEXT)).grow(1.0).min_w(0.0))
+        .child(text("First-user onboarding", bold(14.0, text_color())).grow(1.0).min_w(0.0))
         .child(action_pill(ui, id("exp-onboarding"), "Launch", false, true));
 
     col()

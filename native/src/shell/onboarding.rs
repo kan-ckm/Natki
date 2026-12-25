@@ -6,7 +6,7 @@ use super::settings_prefs::{
 };
 use super::Shell;
 use crate::gfx::{Color, Gpu, ImageId, Rect, Renderer, Scene, TextSystem};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, text_color, text_secondary};
 use crate::ui::{col, damped_step, div, icon, id, id_at, image, paint, row, text, Curve, El, Painter, Ui};
 use crate::widgets::{bounce, hover, text_field, toggle_switch, TextFieldOpts};
 use resvg::{tiny_skia, usvg};
@@ -448,12 +448,12 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
                 .child(icon("natki", 72.0, Color::WHITE)),
         )
         .child(
-            text("Hello, Stranger!", bold(42.0, TEXT).tracking(-0.03))
+            text("Hello, Stranger!", bold(42.0, text_color()).tracking(-0.03))
                 .opacity(title_a)
                 .offset(0.0, title_y),
         )
         .child(
-            text(sub_label, font(15.0, TEXT_SECONDARY))
+            text(sub_label, font(15.0, text_secondary()))
                 .opacity(sub_a)
                 .offset(0.0, sub_y),
         )
@@ -525,8 +525,8 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .center()
         .bg(Color::rgba(PILL_BG.r + 0.06 * sh, PILL_BG.g + 0.06 * sh, PILL_BG.b + 0.06 * sh, 1.0))
         .scale(ss)
-        .child(text("SKIP", bold(16.0, TEXT).tracking(0.03)))
-        .child(icon("chevron", 16.0, TEXT))
+        .child(text("SKIP", bold(16.0, text_color()).tracking(0.03)))
+        .child(icon("chevron", 16.0, text_color()))
         .absolute(None, Some(52.0), Some(48.0), None);
 
     let body = col()
@@ -535,7 +535,7 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .justify_center()
         .pad(40.0, left_x, 48.0, left_x)
         .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("natki", 76.0, Color::WHITE)))
-        .child(text("Looks like it's the first time you are here!", bold(38.0, TEXT).tracking(-0.03)).opacity(h1_a).offset(0.0, h1_y))
+        .child(text("Looks like it's the first time you are here!", bold(38.0, text_color()).tracking(-0.03)).opacity(h1_a).offset(0.0, h1_y))
         .child(
             text("How would you like to get started?", font(21.0, Color::WHITE.with_alpha(0.76)))
                 .margin(12.0, 0.0, 44.0, 0.0)
@@ -575,7 +575,7 @@ fn choice_card<'a>(ui: &mut Ui, me: crate::ui::Id, ic: &'static str, title: &'st
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(text(title, bold(20.0, TEXT).lines(1)))
+                .child(text(title, bold(20.0, text_color()).lines(1)))
                 .child(text(subtitle, font(13.0, Color::WHITE.with_alpha(0.74)).lines(1))),
         )
 }
@@ -749,8 +749,8 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(1.0)
-                    .child(text(format!("Found {}", peer.name), bold(13.5, TEXT).lines(1)))
-                    .child(text(format!("{}:{}", peer.host, peer.port), font(11.0, TEXT_SECONDARY))),
+                    .child(text(format!("Found {}", peer.name), bold(13.5, text_color()).lines(1)))
+                    .child(text(format!("{}:{}", peer.host, peer.port), font(11.0, text_secondary()))),
             )
             .child(div().w(104.0).no_shrink().child(code_el))
             .child(modal_action_pill(ui, pair_btn, "Pair"))
@@ -765,7 +765,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
             .align_center()
             .bg(PILL_BG)
             .stroke(1.0, Color::WHITE.with_alpha(0.08))
-            .child(text(format!("Already paired: {}", dev.name), bold(13.5, TEXT).lines(1)).grow(1.0).min_w(0.0))
+            .child(text(format!("Already paired: {}", dev.name), bold(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0))
             .child(modal_action_pill(ui, id("ob-sync-existing"), "Sync now"))
     });
 
@@ -831,7 +831,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
     };
 
     let note_el = shell.onboarding.pair_note.as_ref().map(|(msg, err)| {
-        text(msg.clone(), font(12.0, if *err { Color::hex(0xff6b6b) } else { TEXT_SECONDARY }))
+        text(msg.clone(), font(12.0, if *err { Color::hex(0xff6b6b) } else { text_secondary() }))
     });
 
     let options_pill = row()
@@ -855,8 +855,8 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
             col()
                 .gap(10.0)
                 .child(phone_silhouette())
-                .child(text("Lets connect to\nyour phone", bold(30.0, TEXT).tracking(-0.025).line_height(1.12)))
-                .child(text("open Settings → Device integration → Add device", font(13.5, TEXT_SECONDARY)))
+                .child(text("Lets connect to\nyour phone", bold(30.0, text_color()).tracking(-0.025).line_height(1.12)))
+                .child(text("open Settings → Device integration → Add device", font(13.5, text_secondary())))
                 .child_opt(existing_row)
                 .child_opt(nearby_row)
                 .child(manual_toggle)
@@ -866,7 +866,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
         .child(
             col()
                 .gap(8.0)
-                .child(text("Options", bold(14.0, TEXT_SECONDARY)))
+                .child(text("Options", bold(14.0, text_secondary())))
                 .child(options_pill),
         );
 
@@ -877,7 +877,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
         .gap(10.0)
         .pad(0.0, 12.0, 6.0, 20.0)
         .child(text("Code", bold(34.0, Color::WHITE.with_alpha(0.76)).tracking(-0.02)))
-        .child(text(code_str, font(44.0, TEXT).tracking(0.08)))
+        .child(text(code_str, font(44.0, text_color()).tracking(0.08)))
         .child_opt(addr_hint.map(|h| text(h, font(12.0, Color::WHITE.with_alpha(0.55)))));
 
     row().w_full().h_full().pad(44.0, 48.0, 40.0, 48.0).gap(24.0).child(left).child(right)
@@ -916,7 +916,7 @@ fn build_phone_syncing<'a>(shell: &Shell, time: f32, anim: bool) -> El<'a> {
             col()
                 .gap(22.0)
                 .child(phone_silhouette())
-                .child(text("syncing...", bold(32.0, TEXT).tracking(-0.02))),
+                .child(text("syncing...", bold(32.0, text_color()).tracking(-0.02))),
         )
         .child(bar)
 }
@@ -946,7 +946,7 @@ fn build_phone_allset<'a>(shell: &Shell, age: f32, anim: bool) -> El<'a> {
         .center()
         .gap(30.0)
         .child(avatar.scale(0.84 + 0.16 * pop).opacity(pop))
-        .child(text(crate::i18n::tr(format!("all set, {display_name}!").into()), bold(28.0, TEXT).tracking(-0.02)).opacity(pop))
+        .child(text(crate::i18n::tr(format!("all set, {display_name}!").into()), bold(28.0, text_color()).tracking(-0.02)).opacity(pop))
 }
 
 // screen 2, import from your favourite music app
@@ -1026,8 +1026,8 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         .center()
         .bg(Color::rgba(PILL_BG.r + 0.06 * sh, PILL_BG.g + 0.06 * sh, PILL_BG.b + 0.06 * sh, 1.0))
         .scale(ss)
-        .child(text("SKIP", bold(16.0, TEXT).tracking(0.03)))
-        .child(icon("chevron", 16.0, TEXT))
+        .child(text("SKIP", bold(16.0, text_color()).tracking(0.03)))
+        .child(icon("chevron", 16.0, text_color()))
         .absolute(None, Some(52.0), Some(48.0), None);
 
     let (or_a, or_y) = stagger(age, 0.34, 0.45, 10.0, anim);
@@ -1037,13 +1037,13 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         .pad(top_inset, left_x, 44.0, left_x)
         .child(crumb)
         .child(
-            text("Let's import from your favorite music app", bold(38.0, TEXT).tracking(-0.03))
+            text("Let's import from your favorite music app", bold(38.0, text_color()).tracking(-0.03))
                 .margin(42.0, 0.0, 28.0, 0.0)
                 .opacity(h_a)
                 .offset(0.0, h_y),
         )
         .child(col().gap(18.0).child(row1).child(row2))
-        .child(text("or", bold(18.0, TEXT)).margin(22.0, 0.0, 18.0, 4.0).opacity(or_a).offset(0.0, or_y))
+        .child(text("or", bold(18.0, text_color())).margin(22.0, 0.0, 18.0, 4.0).opacity(or_a).offset(0.0, or_y))
         .child(row3)
         .child(skip_btn);
 
@@ -1073,7 +1073,7 @@ fn importer_card<'a>(ui: &mut Ui, spec: (crate::ui::Id, &'static str, &'static s
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(text(title, bold(18.0, TEXT).lines(1)))
+                .child(text(title, bold(18.0, text_color()).lines(1)))
                 .child(text(sub_txt, font(12.5, Color::WHITE.with_alpha(0.68)).lines(1))),
         )
 }
@@ -1194,8 +1194,8 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
         .h_full()
         .pad(top_inset, left_x, 44.0, left_x)
         .child(crumb)
-        .child(text("Let's create your profile", bold(40.0, TEXT).tracking(-0.03)).margin(42.0, 0.0, 4.0, 0.0).opacity(h1_a).offset(0.0, h1_y))
-        .child(text("make it cool", bold(22.0, TEXT)).margin(0.0, 0.0, 36.0, 0.0).opacity(h2_a).offset(0.0, h2_y))
+        .child(text("Let's create your profile", bold(40.0, text_color()).tracking(-0.03)).margin(42.0, 0.0, 4.0, 0.0).opacity(h1_a).offset(0.0, h1_y))
+        .child(text("make it cool", bold(22.0, text_color())).margin(0.0, 0.0, 36.0, 0.0).opacity(h2_a).offset(0.0, h2_y))
         .child(card)
         .child(next_btn);
 
@@ -1320,7 +1320,7 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
                 .grow(1.0)
                 .justify_center()
                 .gap(28.0)
-                .child(text(crate::i18n::tr(format!("Welcome {display_name}").into()), bold(38.0, TEXT).tracking(-0.03)).opacity(w_a).offset(-swipe * 18.0, w_y))
+                .child(text(crate::i18n::tr(format!("Welcome {display_name}").into()), bold(38.0, text_color()).tracking(-0.03)).opacity(w_a).offset(-swipe * 18.0, w_y))
                 .child(profile_card)
                 .child(
                     text("swipe to continue", bold(16.0, Color::WHITE.with_alpha(pulse_hint)))

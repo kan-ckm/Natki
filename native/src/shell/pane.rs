@@ -4,8 +4,8 @@ use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabl
 use super::{cover_fade, lyrics, Metrics, PaneTab, Shell};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, HOVER, OUTER_GAP, PANEL, PANEL_RADIUS, PILL_ACTIVE,
-    SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY,
+    bold, font, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, OUTER_GAP, panel, panel_radius, pill_active,
+    surface, surface_hover, text_color, text_secondary,
 };
 use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, Curve, El, Id, Ui};
 use crate::widgets::{bounce, hover};
@@ -31,8 +31,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .gap(4.0)
                 .p(3.0)
                 .radius(999.0)
-                .bg(SURFACE)
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(surface())
+                .stroke(1.0, border_subtle())
                 .child(tab_button(ui, id("pane-tab-queue"), "queue", tab == PaneTab::Queue))
                 .child(tab_button(ui, id("pane-tab-lyrics"), "lyrics", tab == PaneTab::Lyrics)),
         )
@@ -66,21 +66,21 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .pad(10.0, 14.0, 6.0, 16.0)
                 .justify_between()
                 .align_center()
-                .child(text(heading, bold(16.0, TEXT).tracking(-0.02)))
+                .child(text(heading, bold(16.0, text_color()).tracking(-0.02)))
                 .child_opt((tab == PaneTab::Lyrics && shell.current.is_some()).then(|| super::lyrics_menu::chip(ui, id("pane-lyrics-src"), source_name(shell)))),
         )
         .child(body);
-    let mut pane = col().w_full().h_full().radius(PANEL_RADIUS).clip().child(inner);
+    let mut pane = col().w_full().h_full().radius(panel_radius()).clip().child(inner);
     if m.pane_beside {
-        pane = pane.bg(PANEL).stroke(1.0, BORDER_SUBTLE);
+        pane = pane.bg(panel()).stroke(1.0, border_subtle());
     } else {
         let glass_on = blur_enabled(&shell.settings);
         if glass_on {
             pane = pane.glass(GLASS_BLUR, GLASS_SATURATION);
         }
         pane = pane
-            .bg(if glass_on { GLASS_TINT } else { PANEL })
-            .stroke(1.0, BORDER_GLASS)
+            .bg(if glass_on { glass_tint() } else { panel() })
+            .stroke(1.0, border_glass())
             .shadow(0.0, 24.0, Color::BLACK.with_alpha(0.55 * open));
     }
     ui.render(scene, text_system, pane, rect);
@@ -94,8 +94,8 @@ fn tab_button<'a>(ui: &mut Ui, me: Id, name: &'static str, active: bool) -> El<'
         .size(30.0, 26.0)
         .radius(13.0)
         .center()
-        .bg(if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) })
-        .child(icon(name, 14.0, TEXT_SECONDARY.lerp(TEXT, lit)))
+        .bg(if active { pill_active() } else { surface_hover().with_alpha(h) })
+        .child(icon(name, 14.0, text_secondary().lerp(text_color(), lit)))
 }
 
 fn close_button<'a>(ui: &mut Ui) -> El<'a> {
@@ -107,10 +107,10 @@ fn close_button<'a>(ui: &mut Ui) -> El<'a> {
         .size(32.0, 32.0)
         .radius(16.0)
         .center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, h))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface().lerp(surface_hover(), h))
+        .stroke(1.0, border_subtle())
         .scale(s)
-        .child(icon("close", 13.5, TEXT_SECONDARY.lerp(TEXT, h)))
+        .child(icon("close", 13.5, text_secondary().lerp(text_color(), h)))
 }
 
 // the name on the source chip, the source in use or what's happening
@@ -155,11 +155,11 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     }
     let list = col().scroll_y(id("pane-queue")).grow(1.0).min_h(0.0).pad(8.0, 14.0, 28.0, 14.0);
     let Some(song) = shell.current.clone() else {
-        return list.child(text("Nothing playing yet. Pick a song from your home.", font(14.0, TEXT_SECONDARY).line_height(1.4)).margin(6.0, 2.0, 0.0, 2.0));
+        return list.child(text("Nothing playing yet. Pick a song from your home.", font(14.0, text_secondary()).line_height(1.4)).margin(6.0, 2.0, 0.0, 2.0));
     };
     let anim = animations_enabled(&shell.settings);
     let cover = cover_fade::cover(ui, id("pane-cover"), &song.thumbnail, anim, |u| shell.images.get(&shell.backend, u, 46.0, 46.0, scale));
-    let art = cover.stack(46.0, 46.0, 10.0, div().radius(10.0).bg(SURFACE));
+    let art = cover.stack(46.0, 46.0, 10.0, div().radius(10.0).bg(surface()));
     let now = row()
         .gap(11.0)
         .p(12.0)
@@ -168,14 +168,14 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         .stroke(0.75, Color::WHITE.with_alpha(0.04))
         .margin(0.0, 0.0, 10.0, 0.0)
         .child(art)
-        .child(col().gap(2.0).min_w(0.0).grow(1.0).child(text(song.title.clone(), font(14.0, TEXT).lines(1))).child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))));
+        .child(col().gap(2.0).min_w(0.0).grow(1.0).child(text(song.title.clone(), font(14.0, text_color()).lines(1))).child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))));
     let mut list = list.child(now);
     let upcoming: Vec<(usize, natki_core::youtube::models::SongItem)> = shell.queue.iter().cloned().enumerate().skip(shell.index + 1).take(60).collect();
     if upcoming.is_empty() {
         // youtube's radio for the song fills this in a moment after it starts
-        return list.child(text("Finding what plays next...", font(13.0, TEXT_SECONDARY)).margin(6.0, 2.0, 0.0, 2.0));
+        return list.child(text("Finding what plays next...", font(13.0, text_secondary())).margin(6.0, 2.0, 0.0, 2.0));
     }
-    list = list.child(text("Up next", bold(13.0, TEXT_SECONDARY)).margin(4.0, 2.0, 6.0, 2.0));
+    list = list.child(text("Up next", bold(13.0, text_secondary())).margin(4.0, 2.0, 6.0, 2.0));
     for (k, (i, next)) in upcoming.into_iter().enumerate() {
         let me = id_at("queue-row", i);
         if ui.context_clicked(me) {
@@ -185,7 +185,7 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         let cover = shell.covers(scale).get(&next.thumbnail, 40.0, 40.0);
         let art = match cover {
             Some(c) => image(c).size(40.0, 40.0).radius(8.0),
-            None => div().size(40.0, 40.0).no_shrink().radius(8.0).bg(SURFACE),
+            None => div().size(40.0, 40.0).no_shrink().radius(8.0).bg(surface()),
         };
         let shift = ui.reorder_shift(&drag, k, id(&next.id), QUEUE_PITCH);
         let lifted = drag.lifts(k);
@@ -199,7 +199,7 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
             .align_center()
             .bg(Color::WHITE.with_alpha(0.06 * h))
             .child(art)
-            .child(col().gap(2.0).min_w(0.0).grow(1.0).child(text(next.title.clone(), font(13.0, TEXT).lines(1))).child(text(next.artist_names(), font(11.5, TEXT_SECONDARY).lines(1))));
+            .child(col().gap(2.0).min_w(0.0).grow(1.0).child(text(next.title.clone(), font(13.0, text_color()).lines(1))).child(text(next.artist_names(), font(11.5, text_secondary()).lines(1))));
         if shown > 0.01 {
             r = r.child(super::queue::small_button(ui, id_at("queue-remove", i), "close", shown));
             if shell.steer.is_none() {

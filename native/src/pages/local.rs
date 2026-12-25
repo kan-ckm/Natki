@@ -6,7 +6,7 @@ use super::{
     sticky_progress, tab_sticky_thresholds, Covers, PagePlayback, STICKY_COMPACT_H, STICKY_HEADER_H,
 };
 use crate::gfx::Color;
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
 use natki_core::local::LocalTrack;
@@ -22,7 +22,6 @@ const ART_SIZE: f32 = TILE_W - TILE_PAD * 2.0;
 const ART_RADIUS: f32 = 10.0;
 const TILE_GAP: f32 = 12.0;
 
-const MENU_BG: Color = PANEL;
 const MENU_W: f32 = 276.0;
 
 #[derive(Clone, Debug)]
@@ -200,7 +199,7 @@ impl LocalPage {
                 tracking: 0.0,
                 icon: Some("search"),
                 clearable: true,
-                bg: Some(SURFACE),
+                bg: Some(surface()),
                 ..TextFieldOpts::default()
             },
         );
@@ -279,11 +278,11 @@ impl LocalPage {
             .radius(19.0)
             .align_center()
             .no_shrink()
-            .bg(if menu_open { ACCENT } else { SURFACE.lerp(SURFACE_HOVER, plus_lit) })
-            .stroke(1.0, BORDER_SUBTLE)
+            .bg(if menu_open { accent() } else { surface().lerp(surface_hover(), plus_lit) })
+            .stroke(1.0, border_subtle())
             .scale(plus_press)
-            .child(icon(if menu_open { "close" } else { "plus" }, 13.0, if menu_open { ACCENT_INK } else { TEXT }))
-            .child(text(if menu_open { "Close" } else { "Add" }, bold(13.0, if menu_open { ACCENT_INK } else { TEXT })));
+            .child(icon(if menu_open { "close" } else { "plus" }, 13.0, if menu_open { accent_ink() } else { text_color() }))
+            .child(text(if menu_open { "Close" } else { "Add" }, bold(13.0, if menu_open { accent_ink() } else { text_color() })));
 
         let scan_pulse = if scanning {
             ui.keep_moving();
@@ -328,8 +327,8 @@ impl LocalPage {
             .h(STICKY_HEADER_H)
             .no_shrink()
             .gap(4.0)
-            .child(text("Local", bold(26.0, TEXT)))
-            .child(text(subtitle.clone(), font(13.0, TEXT_SECONDARY.with_alpha(TEXT_SECONDARY.a * scan_pulse)).lines(1)));
+            .child(text("Local", bold(26.0, text_color())))
+            .child(text(subtitle.clone(), font(13.0, text_secondary().with_alpha(text_secondary().a * scan_pulse)).lines(1)));
         let filter_bar = row()
             .w_full()
             .wrap()
@@ -379,7 +378,7 @@ impl LocalPage {
         if !in_detail && reveal_t > 0.005 {
             let mut compact_bg = div()
                 .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .bg(if glass { GLASS_TINT } else { PANEL })
+                .bg(if glass { glass_tint() } else { panel() })
                 .opacity(reveal_t);
             if glass {
                 compact_bg = compact_bg.glass(GLASS_BLUR, GLASS_SATURATION);
@@ -393,20 +392,20 @@ impl LocalPage {
                 .pad(4.0, frame.sticky_right, 8.0, frame.content_x)
                 .opacity(reveal_t)
                 .offset(0.0, (1.0 - reveal_t) * 8.0)
-                .child(text("Local", bold(15.0, TEXT).lines(1)).no_shrink())
-                .child(text(subtitle, font(12.0, TEXT_SECONDARY.with_alpha(TEXT_SECONDARY.a * scan_pulse)).lines(1)).grow(1.0).min_w(0.0));
+                .child(text("Local", bold(15.0, text_color()).lines(1)).no_shrink())
+                .child(text(subtitle, font(12.0, text_secondary().with_alpha(text_secondary().a * scan_pulse)).lines(1)).grow(1.0).min_w(0.0));
             let compact_shell = div()
                 .w_full()
                 .h(STICKY_COMPACT_H)
                 .no_shrink()
                 .child(compact_bg)
                 .child(compact_row)
-                .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(reveal_t * (1.0 - tab_bg_t)));
+                .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(border_subtle()).opacity(reveal_t * (1.0 - tab_bg_t)));
 
             let tab_section = sticky_filter_bar.map(|fb| {
                 let mut tbg = div()
                     .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .bg(if glass { GLASS_TINT } else { PANEL })
+                    .bg(if glass { glass_tint() } else { panel() })
                     .opacity(tab_bg_t);
                 if glass {
                     tbg = tbg.glass(GLASS_BLUR, GLASS_SATURATION);
@@ -416,13 +415,13 @@ impl LocalPage {
                     .no_shrink()
                     .child(tbg)
                     .child(fb.pad(0.0, frame.gutter, 0.0, frame.content_x))
-                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(tab_bg_t * (1.0 - toolbar_bg_t)))
+                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(border_subtle()).opacity(tab_bg_t * (1.0 - toolbar_bg_t)))
             });
 
             let toolbar_section = sticky_toolbar.map(|tb| {
                 let mut sbg = div()
                     .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .bg(if glass { GLASS_TINT } else { PANEL })
+                    .bg(if glass { glass_tint() } else { panel() })
                     .opacity(toolbar_bg_t);
                 if glass {
                     sbg = sbg.glass(GLASS_BLUR, GLASS_SATURATION);
@@ -432,7 +431,7 @@ impl LocalPage {
                     .no_shrink()
                     .child(sbg)
                     .child(tb.pad(4.0, frame.gutter, 6.0, frame.content_x))
-                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(toolbar_bg_t))
+                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(border_subtle()).opacity(toolbar_bg_t))
             });
 
             sticky_overlay = Some(
@@ -456,7 +455,7 @@ impl LocalPage {
                     if filtered_indices.is_empty() {
                         col()
                             .margin(24.0, 0.0, 0.0, 4.0)
-                            .child(text(format!("No local songs match \"{}\".", self.search.trim()), font(14.0, TEXT_TERTIARY)))
+                            .child(text(format!("No local songs match \"{}\".", self.search.trim()), font(14.0, text_tertiary())))
                     } else {
                         track_list(ui, covers, tracks, TrackListOpts { indices: &filtered_indices, playing_id, usable, key: "local-song", more_key: "local-song-more" }, &mut action)
                     }
@@ -534,7 +533,7 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
             .py(10.0)
             .radius(10.0)
             .align_center()
-            .bg(SURFACE_HOVER.with_alpha(lit))
+            .bg(surface_hover().with_alpha(lit))
             .opacity(if disabled { 0.5 } else { 1.0 })
             .child(
                 row()
@@ -542,17 +541,17 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
                     .radius(10.0)
                     .center()
                     .no_shrink()
-                    .bg(SURFACE)
-                    .stroke(1.0, BORDER_SUBTLE)
-                    .child(icon(glyph, 15.0, TEXT)),
+                    .bg(surface())
+                    .stroke(1.0, border_subtle())
+                    .child(icon(glyph, 15.0, text_color())),
             )
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(text(title, font(13.5, TEXT).lines(1)))
-                    .child(text(sub_line, font(11.5, TEXT_SECONDARY).lines(1))),
+                    .child(text(title, font(13.5, text_color()).lines(1)))
+                    .child(text(sub_line, font(11.5, text_secondary()).lines(1))),
             )
     };
 
@@ -562,8 +561,8 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
         .p(8.0)
         .gap(2.0)
         .radius(16.0)
-        .bg(MENU_BG)
-        .stroke(1.0, BORDER_GLASS)
+        .bg(panel())
+        .stroke(1.0, border_glass())
         .shadow(16.0, 42.0, Color::BLACK.with_alpha(0.58))
         .opacity(open)
         .scale(0.95 + 0.05 * open)
@@ -578,7 +577,7 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
             "Discover music folders automatically",
             scanning,
         ))
-        .child(div().w_full().h(1.0).margin(4.0, 10.0, 4.0, 10.0).bg(BORDER_SUBTLE))
+        .child(div().w_full().h(1.0).margin(4.0, 10.0, 4.0, 10.0).bg(border_subtle()))
         .child(item(ui, id("local-act-rescan"), "update", "Rescan library", "Refresh tags and new files", scanning));
 
     div()
@@ -598,11 +597,11 @@ fn empty_state<'a>(ui: &mut Ui, scanning: bool) -> El<'a> {
             .h(36.0)
             .radius(18.0)
             .align_center()
-            .bg(if primary { ACCENT } else { SURFACE_HOVER.with_alpha(0.75 + 0.25 * lit) })
-            .stroke(if primary { 0.0 } else { 1.0 }, if primary { Color::TRANSPARENT } else { BORDER_SUBTLE })
+            .bg(if primary { accent() } else { surface_hover().with_alpha(0.75 + 0.25 * lit) })
+            .stroke(if primary { 0.0 } else { 1.0 }, if primary { Color::TRANSPARENT } else { border_subtle() })
             .scale(press)
-            .child(icon(glyph, 14.0, if primary { ACCENT_INK } else { TEXT }))
-            .child(text(label, bold(13.0, if primary { ACCENT_INK } else { TEXT })))
+            .child(icon(glyph, 14.0, if primary { accent_ink() } else { text_color() }))
+            .child(text(label, bold(13.0, if primary { accent_ink() } else { text_color() })))
     };
 
     row().w_full().justify_center().child(
@@ -612,27 +611,27 @@ fn empty_state<'a>(ui: &mut Ui, scanning: bool) -> El<'a> {
             .p(24.0)
             .gap(14.0)
             .radius(16.0)
-            .bg(SURFACE)
-            .stroke(1.0, BORDER_SUBTLE)
+            .bg(surface())
+            .stroke(1.0, border_subtle())
             .child(
                 row()
                     .size(44.0, 44.0)
                     .radius(12.0)
                     .center()
-                    .bg(SURFACE_HOVER)
-                    .stroke(1.0, BORDER_SUBTLE)
-                    .child(icon("folderFilled", 20.0, TEXT)),
+                    .bg(surface_hover())
+                    .stroke(1.0, border_subtle())
+                    .child(icon("folderFilled", 20.0, text_color())),
             )
             .child(
                 col()
                     .gap(6.0)
                     .child(text(
                         if scanning { "Scanning your computer for audio…" } else { "Your local music lives here" },
-                        bold(20.0, TEXT),
+                        bold(20.0, text_color()),
                     ))
                     .child(text(
                         "Add a folder, pick audio files, or scan your whole computer. Natki indexes and streams FLAC, MP3, M4A, ALAC, WAV, OGG, and Opus straight from where they live without copying.",
-                        font(13.5, TEXT_SECONDARY).lines(4),
+                        font(13.5, text_secondary()).lines(4),
                     )),
             )
             .child(
@@ -686,8 +685,8 @@ fn track_list<'a>(
                 .radius(8.0)
                 .center()
                 .no_shrink()
-                .bg(SURFACE)
-                .child(icon("music", 16.0, TEXT_SECONDARY)),
+                .bg(surface())
+                .child(icon("music", 16.0, text_secondary())),
         };
         let thumb = div()
             .size(40.0, 40.0)
@@ -695,7 +694,7 @@ fn track_list<'a>(
             .no_shrink()
             .clip()
             .child(thumb)
-            .child_if(active, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.55)).child(icon("volume", 15.0, TEXT)));
+            .child_if(active, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.55)).child(icon("volume", 15.0, text_color())));
 
         let artist_str = if track.artist.is_empty() { parent_folder_name(&track.path) } else { track.artist.clone() };
         let sub_text = if !show_album && !track.album.is_empty() {
@@ -715,29 +714,29 @@ fn track_list<'a>(
                 .gap(10.0)
                 .radius(10.0)
                 .align_center()
-                .bg(if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(lit) })
-                .child(row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, TEXT_TERTIARY))))
+                .bg(if active { pill_active() } else { surface_hover().with_alpha(lit) })
+                .child(row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, text_tertiary()))))
                 .child(thumb)
                 .child(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(text(track.title.clone(), font(13.5, TEXT).lines(1)))
-                        .child(text(sub_text, font(12.0, TEXT_SECONDARY).lines(1))),
+                        .child(text(track.title.clone(), font(13.5, text_color()).lines(1)))
+                        .child(text(sub_text, font(12.0, text_secondary()).lines(1))),
                 )
-                .child_if(show_album, || text(track.album.clone(), font(12.0, TEXT_SECONDARY).lines(1)).w(album_w).no_shrink())
+                .child_if(show_album, || text(track.album.clone(), font(12.0, text_secondary()).lines(1)).w(album_w).no_shrink())
                 .child(
                     row()
                         .px(7.0)
                         .py(2.0)
                         .radius(999.0)
                         .no_shrink()
-                        .bg(SURFACE)
-                        .stroke(1.0, BORDER_SUBTLE)
-                        .child(text(quality, font(10.5, TEXT_SECONDARY).lines(1))),
+                        .bg(surface())
+                        .stroke(1.0, border_subtle())
+                        .child(text(quality, font(10.5, text_secondary()).lines(1))),
                 )
-                .child(text(dur, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink())
+                .child(text(dur, font(11.0, text_tertiary()).lines(1)).no_shrink())
                 .child_if(lit > 0.01, || {
                     row()
                         .id(more)
@@ -746,8 +745,8 @@ fn track_list<'a>(
                         .center()
                         .no_shrink()
                         .opacity(lit)
-                        .bg(SURFACE_HOVER.with_alpha(m_lit))
-                        .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, m_lit)))
+                        .bg(surface_hover().with_alpha(m_lit))
+                        .child(icon("more", 14.0, text_secondary().lerp(text_color(), m_lit)))
                 }),
         );
     }
@@ -755,7 +754,7 @@ fn track_list<'a>(
         list = list.child(
             text(
                 format!("Showing first {shown} of {} matching songs — use the filter bar to narrow down.", indices.len()),
-                font(12.5, TEXT_TERTIARY),
+                font(12.5, text_tertiary()),
             )
             .margin(14.0, 0.0, 0.0, 8.0),
         );
@@ -776,7 +775,7 @@ fn albums_grid<'a>(
         grouped.entry(album_label(&tracks[idx]).to_string()).or_default().push(idx);
     }
     if grouped.is_empty() {
-        return col().child(text("No matching local albums.", font(14.0, TEXT_TERTIARY)));
+        return col().child(text("No matching local albums.", font(14.0, text_tertiary())));
     }
     let mut tiles = row().w_full().wrap().align_start().gap(TILE_GAP);
     for (i, (album, mut members)) in grouped.into_iter().enumerate() {
@@ -799,8 +798,8 @@ fn albums_grid<'a>(
                 .size(ART_SIZE, ART_SIZE)
                 .radius(ART_RADIUS)
                 .center()
-                .bg(SURFACE)
-                .child(icon("album", 36.0, TEXT_TERTIARY)),
+                .bg(surface())
+                .child(icon("album", 36.0, text_tertiary())),
         };
         let artist = members
             .first()
@@ -814,15 +813,15 @@ fn albums_grid<'a>(
                 .p(TILE_PAD)
                 .gap(8.0)
                 .radius(12.0)
-                .bg(SURFACE_HOVER.with_alpha(lit))
+                .bg(surface_hover().with_alpha(lit))
                 .scale(press)
                 .child(cover)
                 .child(
                     col()
                         .w_full()
                         .gap(2.0)
-                        .child(text(album, font(13.0, TEXT).lines(1)))
-                        .child(text(format!("{artist} · {}", song_count(members.len())), font(11.5, TEXT_SECONDARY).lines(1))),
+                        .child(text(album, font(13.0, text_color()).lines(1)))
+                        .child(text(format!("{artist} · {}", song_count(members.len())), font(11.5, text_secondary()).lines(1))),
                 ),
         );
     }
@@ -874,9 +873,9 @@ fn album_detail<'a>(
             .radius(12.0)
             .center()
             .no_shrink()
-            .bg(SURFACE)
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("album", 32.0, TEXT_TERTIARY)),
+            .bg(surface())
+            .stroke(1.0, border_subtle())
+            .child(icon("album", 32.0, text_tertiary())),
     };
     let artist = members.first().map(|&i| artist_label(&tracks[i])).unwrap_or("Unknown Artist");
 
@@ -896,8 +895,8 @@ fn album_detail<'a>(
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(6.0)
-                        .child(text(album_name.to_string(), bold(24.0, TEXT).lines(2)))
-                        .child(text(format!("{artist} · {}", song_count(members.len())), font(13.0, TEXT_SECONDARY)))
+                        .child(text(album_name.to_string(), bold(24.0, text_color()).lines(2)))
+                        .child(text(format!("{artist} · {}", song_count(members.len())), font(13.0, text_secondary())))
                         .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
                 ),
         )
@@ -917,7 +916,7 @@ fn artists_list<'a>(
         grouped.entry(artist_label(&tracks[idx]).to_string()).or_default().push(idx);
     }
     if grouped.is_empty() {
-        return col().child(text("No matching local artists.", font(14.0, TEXT_TERTIARY)));
+        return col().child(text("No matching local artists.", font(14.0, text_tertiary())));
     }
     let mut list = col().w_full().gap(4.0);
     for (i, (artist, members)) in grouped.into_iter().enumerate() {
@@ -935,8 +934,8 @@ fn artists_list<'a>(
                 .radius(24.0)
                 .center()
                 .no_shrink()
-                .bg(SURFACE)
-                .child(icon("artist", 18.0, TEXT_SECONDARY)),
+                .bg(surface())
+                .child(icon("artist", 18.0, text_secondary())),
         };
         list = list.child(
             row()
@@ -947,20 +946,20 @@ fn artists_list<'a>(
                 .py(7.0)
                 .radius(10.0)
                 .align_center()
-                .bg(SURFACE_HOVER.with_alpha(lit))
+                .bg(surface_hover().with_alpha(lit))
                 .child(avatar)
                 .child(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(text(artist, font(13.5, TEXT).lines(1)))
+                        .child(text(artist, font(13.5, text_color()).lines(1)))
                         .child(text(
                             format!("{} · {}", song_count(members.len()), count_label(albums.len(), "album", "albums")),
-                            font(12.0, TEXT_SECONDARY).lines(1),
+                            font(12.0, text_secondary()).lines(1),
                         )),
                 )
-                .child(icon("chevron", 14.0, TEXT_TERTIARY)),
+                .child(icon("chevron", 14.0, text_tertiary())),
         );
     }
     list
@@ -1010,8 +1009,8 @@ fn artist_detail<'a>(
         .child(
             col()
                 .gap(6.0)
-                .child(text(artist_name.to_string(), bold(24.0, TEXT).lines(2)))
-                .child(text(song_count(members.len()), font(13.0, TEXT_SECONDARY)))
+                .child(text(artist_name.to_string(), bold(24.0, text_color()).lines(2)))
+                .child(text(song_count(members.len()), font(13.0, text_secondary())))
                 .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
         )
         .child(track_list(ui, covers, tracks, TrackListOpts { indices: &members, playing_id: playback.playing_id, usable, key: "local-artist-song", more_key: "local-artist-more" }, action));
@@ -1035,17 +1034,17 @@ fn folders_view<'a>(
             .h(34.0)
             .radius(17.0)
             .align_center()
-            .bg(if primary { ACCENT } else { SURFACE.lerp(SURFACE_HOVER, lit) })
-            .stroke(if primary { 0.0 } else { 1.0 }, if primary { Color::TRANSPARENT } else { BORDER_SUBTLE })
+            .bg(if primary { accent() } else { surface().lerp(surface_hover(), lit) })
+            .stroke(if primary { 0.0 } else { 1.0 }, if primary { Color::TRANSPARENT } else { border_subtle() })
             .scale(press)
-            .child(icon(glyph, 13.0, if primary { ACCENT_INK } else { TEXT }))
-            .child(text(label, bold(13.0, if primary { ACCENT_INK } else { TEXT })))
+            .child(icon(glyph, 13.0, if primary { accent_ink() } else { text_color() }))
+            .child(text(label, bold(13.0, if primary { accent_ink() } else { text_color() })))
     };
 
-    let mut folder_card = col().w_full().radius(14.0).bg(SURFACE).stroke(1.0, BORDER_SUBTLE).clip();
+    let mut folder_card = col().w_full().radius(14.0).bg(surface()).stroke(1.0, border_subtle()).clip();
     if folders.is_empty() {
         folder_card = folder_card.child(
-            text("No watched folders yet. Click Add folder or Scan whole OS to index your music in place.", font(13.0, TEXT_SECONDARY)).p(16.0),
+            text("No watched folders yet. Click Add folder or Scan whole OS to index your music in place.", font(13.0, text_secondary())).p(16.0),
         );
     } else {
         for (i, folder) in folders.iter().enumerate() {
@@ -1072,15 +1071,15 @@ fn folders_view<'a>(
                             .center()
                             .no_shrink()
                             .bg(Color::WHITE.with_alpha(0.09))
-                            .child(icon("folder", 15.0, TEXT)),
+                            .child(icon("folder", 15.0, text_color())),
                     )
                     .child(
                         col()
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(2.0)
-                            .child(text(folder_display_name(folder), bold(13.5, TEXT).lines(1)))
-                            .child(text(format!("{folder} · {}", song_count(count)), font(11.5, TEXT_SECONDARY).lines(1))),
+                            .child(text(folder_display_name(folder), bold(13.5, text_color()).lines(1)))
+                            .child(text(format!("{folder} · {}", song_count(count)), font(11.5, text_secondary()).lines(1))),
                     )
                     .child(
                         row()
@@ -1114,7 +1113,7 @@ fn folders_view<'a>(
         .child(folder_card);
 
     if !files.is_empty() {
-        let mut files_card = col().w_full().radius(14.0).bg(SURFACE).stroke(1.0, BORDER_SUBTLE).clip();
+        let mut files_card = col().w_full().radius(14.0).bg(surface()).stroke(1.0, border_subtle()).clip();
         for (i, file) in files.iter().enumerate() {
             let rm_id = id_at("local-rm-file", i);
             if ui.clicked(rm_id) {
@@ -1138,15 +1137,15 @@ fn folders_view<'a>(
                             .center()
                             .no_shrink()
                             .bg(Color::WHITE.with_alpha(0.09))
-                            .child(icon("music", 15.0, TEXT)),
+                            .child(icon("music", 15.0, text_color())),
                     )
                     .child(
                         col()
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(2.0)
-                            .child(text(folder_display_name(file), bold(13.5, TEXT).lines(1)))
-                            .child(text(file.clone(), font(11.5, TEXT_SECONDARY).lines(1))),
+                            .child(text(folder_display_name(file), bold(13.5, text_color()).lines(1)))
+                            .child(text(file.clone(), font(11.5, text_secondary()).lines(1))),
                     )
                     .child(
                         row()
@@ -1180,10 +1179,10 @@ fn back_pill<'a>(ui: &mut Ui, label: &'static str) -> El<'a> {
         .gap(6.0)
         .radius(16.0)
         .align_center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon("arrowLeft", 13.0, TEXT))
-        .child(text(label, bold(13.0, TEXT)))
+        .bg(surface().lerp(surface_hover(), lit))
+        .stroke(1.0, border_subtle())
+        .child(icon("arrowLeft", 13.0, text_color()))
+        .child(text(label, bold(13.0, text_color())))
 }
 
 fn detail_actions<'a>(ui: &mut Ui, sounding: bool, shuffle: bool) -> El<'a> {
@@ -1207,11 +1206,11 @@ fn detail_sticky_bar<'a>(ui: &mut Ui, opts: StickyBarOpts<'_>) -> El<'a> {
         .no_shrink()
         .radius(15.0)
         .align_center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(surface().lerp(surface_hover(), lit))
+        .stroke(1.0, border_subtle())
         .scale(press)
-        .child(icon("arrowLeft", 12.5, TEXT))
-        .child(text(back_label, bold(12.5, TEXT)));
+        .child(icon("arrowLeft", 12.5, text_color()))
+        .child(text(back_label, bold(12.5, text_color())));
     if interactive {
         sback = sback.id(sback_id);
     }
@@ -1219,7 +1218,7 @@ fn detail_sticky_bar<'a>(ui: &mut Ui, opts: StickyBarOpts<'_>) -> El<'a> {
     let sshuffle = shuffle_pill_interactive(ui, interactive.then(|| id("local-sticky-detail-shuffle")), shuffle, 30.0);
     let mut bg = div()
         .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .bg(if glass { GLASS_TINT } else { PANEL })
+        .bg(if glass { glass_tint() } else { panel() })
         .opacity(alpha);
     if glass {
         bg = bg.glass(GLASS_BLUR, GLASS_SATURATION);
@@ -1238,11 +1237,11 @@ fn detail_sticky_bar<'a>(ui: &mut Ui, opts: StickyBarOpts<'_>) -> El<'a> {
                 .opacity(alpha)
                 .offset(0.0, (1.0 - alpha) * 8.0)
                 .child(sback)
-                .child(text(title.to_string(), bold(15.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                .child(text(title.to_string(), bold(15.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
                 .child(splay)
                 .child(sshuffle),
         )
-        .child(div().w_full().h(1.0).no_shrink().bg(BORDER_SUBTLE).opacity(alpha))
+        .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()).opacity(alpha))
 }
 
 fn matches_query(track: &LocalTrack, q: &str) -> bool {

@@ -2,7 +2,7 @@
 
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{BORDER_SUBTLE, SURFACE_HOVER};
+use crate::theme::{border_subtle, surface_hover};
 use crate::ui::{icon, id, row, Curve, Id, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -26,6 +26,11 @@ pub enum WindowRequest {
     Close,
     // quits even when closing only hides to the tray, for the tray's quit, profile switches and updates
     Quit,
+    // opens or closes the floating miniplayer window alongside the main window
+    OpenMiniPlayer { width: u32, height: u32, pinned: bool },
+    CloseMiniPlayer { focus_main: bool },
+    SetMiniPinned(bool),
+    ResizeMiniPlayer { width: u32, height: u32 },
     // the tray icon shows or hides the window
     #[cfg(any(target_os = "linux", windows))]
     Show,
@@ -69,7 +74,7 @@ pub(super) fn draw(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         .pad(PAD_Y, PAD_X, PAD_Y, PAD_X)
         .radius(CAPSULE_H * 0.5)
         .bg(CAPSULE_BG)
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, border_subtle())
         .opacity(alpha)
         .child(button(ui, id("win-min"), "winMin", false))
         .child(button(ui, id("win-max"), max_glyph, false))
@@ -80,7 +85,7 @@ pub(super) fn draw(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
 fn button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, close: bool) -> crate::ui::El<'a> {
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.88);
-    let bg = if close { CLOSE_RED.with_alpha(0.92 * lit) } else { SURFACE_HOVER.with_alpha(lit) };
+    let bg = if close { CLOSE_RED.with_alpha(0.92 * lit) } else { surface_hover().with_alpha(lit) };
     row()
         .id(me)
         .size(BUTTON, BUTTON)

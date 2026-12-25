@@ -12,6 +12,7 @@ mod images;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod instance;
 mod mcp;
+mod native_theme;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris;
 mod pages;
@@ -42,7 +43,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowAttributes, WindowId};
+use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowAttributes, WindowId, WindowLevel};
 
 // the window's size and smallest size
 const WINDOW_WIDTH: f32 = 1240.0;
@@ -68,7 +69,11 @@ const FRAME_STALL: Duration = Duration::from_millis(250);
 // an unfocused window, or one drawn on the cpu by a software renderer, keeps animating at 30 fps instead of the screen's full rate
 const CAPPED_FRAME: Duration = Duration::from_millis(33);
 
-// how close to the window's edge the pointer has to be to resize a window that has no frame of its own
+// smooth rise-from-bottom entrance and return-to-corner exit for the floating miniplayer
+const MINI_OPEN_SECS: f32 = 0.28;
+const MINI_CLOSE_SECS: f32 = 0.22;
+
+// the resize edge under the pointer on a frameless window, and when and where the top strip was last pressed
 const RESIZE_EDGE: f32 = 6.0;
 
 // two presses on the top strip this close together maximise the window
@@ -332,6 +337,9 @@ struct Running {
     close_requested: bool,
     #[cfg(any(target_os = "linux", windows))]
     tray: TrayWindow,
+    mini: Option<MiniWindow>,
+    pending_mini_open: Option<PendingMiniOpen>,
+    pending_mini_close: Option<bool>,
     // the finger on the glass on a touch screen, how fast a flicked list is still gliding, and whether the pointer goes once the finger's gone
     finger: Option<Finger>,
     fling: Option<(f32, f32)>,
@@ -354,6 +362,86 @@ struct TrayWindow {
     pending_show: Option<Option<String>>,
     size: Option<LogicalSize<f32>>,
     maximized: bool,
+}
+
+enum MiniAnim {
+    None,
+    Opening { started: Instant },
+    Closing { started: Instant, focus_main: bool },
+}
+
+struct PendingMiniOpen {
+    width: u32,
+    height: u32,
+    pinned: bool,
+}
+
+struct MiniWindow {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    transparent: bool,
+    scene: gfx::Scene,
+    ui: ui::Ui,
+    last_frame: Instant,
+    os_occluded: bool,
+    surface_occluded: bool,
+    minimized: bool,
+    focused: bool,
+    dirty: bool,
+    next_wake: Option<Instant>,
+    redraw_pending_since: Option<Instant>,
+    frame_stalled: bool,
+    edge: Option<ResizeDirection>,
+    chrome_pressed: Option<(Instant, (f32, f32))>,
+    pinned: bool,
+    anim: MiniAnim,
+}
+
+impl MiniWindow {
+    fn is_hidden(&self) -> bool {
+        self.os_occluded || self.surface_occluded || self.minimized || self.frame_stalled
+    }
+
+    fn queue_redraw(&mut self) {
+        self.redraw_pending_since.get_or_insert_with(Instant::now);
+        self.window.request_redraw();
+    }
+
+    fn update_edge(&mut self, x: f32, y: f32) {
+        if cfg!(target_os = "macos") || system::MOBILE {
+            if self.edge.take().is_some() {
+                self.window.set_cursor(CursorIcon::Default);
+            }
+            return;
+        }
+        let size = self.window.inner_size();
+        let scale = self.window.scale_factor() as f32;
+        let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
+        let (left, right, top, bottom) = (x < RESIZE_EDGE, x > w - RESIZE_EDGE, y < RESIZE_EDGE, y > h - RESIZE_EDGE);
+        let edge = match (left, right, top, bottom) {
+            (true, _, true, _) => Some(ResizeDirection::NorthWest),
+            (_, true, true, _) => Some(ResizeDirection::NorthEast),
+            (true, _, _, true) => Some(ResizeDirection::SouthWest),
+            (_, true, _, true) => Some(ResizeDirection::SouthEast),
+            (true, ..) => Some(ResizeDirection::West),
+            (_, true, ..) => Some(ResizeDirection::East),
+            (_, _, true, _) => Some(ResizeDirection::North),
+            (.., true) => Some(ResizeDirection::South),
+            _ => None,
+        };
+        if edge != self.edge {
+            self.edge = edge;
+            let cursor = match edge {
+                Some(ResizeDirection::West | ResizeDirection::East) => CursorIcon::EwResize,
+                Some(ResizeDirection::North | ResizeDirection::South) => CursorIcon::NsResize,
+                Some(ResizeDirection::NorthWest | ResizeDirection::SouthEast) => CursorIcon::NwseResize,
+                Some(ResizeDirection::NorthEast | ResizeDirection::SouthWest) => CursorIcon::NeswResize,
+                None => CursorIcon::Default,
+            };
+            self.window.set_cursor(cursor);
+        }
+    }
 }
 
 // where a finger went down and was last seen, how fast it was going, and whether it has turned into a scroll or a long press
@@ -401,12 +489,17 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.running else { return };
+        if r.mini.as_ref().is_some_and(|m| m.window.id() == id) {
+            r.mini_window_event(event_loop, event);
+            return;
+        }
         // events still queued for a window the tray destroyed are dropped
         let Some(window) = r.window.clone().filter(|w| w.id() == id) else { return };
         let scale = window.scale_factor();
         match event {
             WindowEvent::CloseRequested => {
                 if !r.close_to_tray() {
+                    r.drop_mini_window();
                     event_loop.exit();
                 }
             }
@@ -600,6 +693,16 @@ impl ApplicationHandler for App {
                         }
                     } else {
                         match &event.logical_key {
+                            Key::Named(NamedKey::ArrowUp) if r.shell.palette_ui.open => {
+                                r.shell.palette_ui.move_selection(-1);
+                                r.dirty = true;
+                                return;
+                            }
+                            Key::Named(NamedKey::ArrowDown) if r.shell.palette_ui.open => {
+                                r.shell.palette_ui.move_selection(1);
+                                r.dirty = true;
+                                return;
+                            }
                             Key::Named(NamedKey::Backspace) => {
                                 r.ui.input.push_backspace();
                                 r.dirty = true;
@@ -657,6 +760,12 @@ impl ApplicationHandler for App {
                                     }
                                     return;
                                 }
+                                "k" if !event.repeat && r.shell.palette_ui.open => {
+                                    r.shell.palette_ui.close();
+                                    r.ui.blur();
+                                    r.dirty = true;
+                                    return;
+                                }
                                 _ => {}
                             }
                         }
@@ -711,8 +820,14 @@ impl ApplicationHandler for App {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
         if let Some(r) = &mut self.running {
             r.dirty = true;
-            if !r.is_hidden() {
+            if !r.is_main_hidden() {
                 r.queue_redraw();
+            }
+            if let Some(mini) = r.mini.as_mut() {
+                mini.dirty = true;
+                if !mini.is_hidden() {
+                    mini.queue_redraw();
+                }
             }
         }
     }
@@ -721,6 +836,7 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(r) = &mut self.running else { return };
         if r.close_requested {
+            r.drop_mini_window();
             event_loop.exit();
             return;
         }
@@ -731,6 +847,11 @@ impl ApplicationHandler for App {
         if cfg!(target_os = "linux") && !r.frame_stalled && r.redraw_pending_since.is_some_and(|at| now.saturating_duration_since(at) >= FRAME_STALL) {
             r.frame_stalled = true;
         }
+        if let Some(mini) = r.mini.as_mut() {
+            if cfg!(target_os = "linux") && !mini.frame_stalled && mini.redraw_pending_since.is_some_and(|at| now.saturating_duration_since(at) >= FRAME_STALL) {
+                mini.frame_stalled = true;
+            }
+        }
         r.sync_background_state();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(token) = self.pending_raise.lock().ok().and_then(|mut p| p.take()) {
@@ -740,20 +861,31 @@ impl ApplicationHandler for App {
         if let Some(token) = r.tray.pending_show.take() {
             r.show_window(event_loop, token);
         }
-        if r.is_hidden() {
+        if let Some(req) = r.pending_mini_open.take() {
+            r.open_mini_window(event_loop, req);
+            event_loop.set_control_flow(ControlFlow::Poll);
+            return;
+        }
+        if let Some(focus_main) = r.pending_mini_close.take() {
+            r.close_mini_window(event_loop, focus_main);
+            event_loop.set_control_flow(ControlFlow::Poll);
+            return;
+        }
+        if r.is_all_hidden() {
             // nothing is drawn, but backend replies and playback keep moving while hidden
             if r.dirty || (r.shell.needs_background() && r.next_background.is_none_or(|at| now >= at)) {
                 r.dirty = false;
                 r.shell.background(r.started.elapsed().as_secs_f32());
                 r.apply_window_request();
                 if r.close_requested {
+                    r.drop_mini_window();
                     event_loop.exit();
                     return;
                 }
                 r.next_background = r.shell.needs_background().then_some(now + BACKGROUND_TICK);
             }
-            if !r.is_hidden() || r.show_pending() {
-                // the tray or mpris asked for the window back while it was hidden, so go round again and show it
+            if !r.is_all_hidden() || r.show_pending() || r.pending_mini_open.is_some() || r.pending_mini_close.is_some() {
+                // the tray, mpris or miniplayer asked for a window transition, so go round again right away
                 event_loop.set_control_flow(ControlFlow::Poll);
                 return;
             }
@@ -792,35 +924,67 @@ impl ApplicationHandler for App {
         } else {
             r.next_idle_sweep = None;
         }
-        let due = r.next_wake.is_some_and(|at| now >= at);
-        if r.dirty || due {
-            r.dirty = false;
-            r.next_wake = None;
-            r.queue_redraw();
-            // linux wakes once more to notice a redraw the compositor never delivers
-            match r.redraw_pending_since.filter(|_| cfg!(target_os = "linux")) {
-                Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at + FRAME_STALL)),
-                None => event_loop.set_control_flow(ControlFlow::Wait),
+        let mut requested_any = false;
+        if !r.is_main_hidden() {
+            let due = r.next_wake.is_some_and(|at| now >= at);
+            if r.dirty || due {
+                r.dirty = false;
+                r.next_wake = None;
+                r.queue_redraw();
+                requested_any = true;
             }
-            return;
         }
-        let mut soonest = r.next_wake;
+        if let Some(mini) = r.mini.as_mut() {
+            if !mini.is_hidden() {
+                let due = mini.next_wake.is_some_and(|at| now >= at);
+                if mini.dirty || due {
+                    mini.dirty = false;
+                    mini.next_wake = None;
+                    mini.queue_redraw();
+                    requested_any = true;
+                }
+            }
+        }
+        let mut soonest: Option<Instant> = None;
         let mut push = |at: Instant| {
             soonest = Some(match soonest {
                 Some(cur) => cur.min(at),
                 None => at,
             });
         };
+        if !r.is_main_hidden() {
+            if let Some(at) = r.next_wake {
+                push(at);
+            }
+            if let Some(at) = r.redraw_pending_since.filter(|_| cfg!(target_os = "linux")) {
+                push(at + FRAME_STALL);
+            }
+        }
+        if let Some(mini) = &r.mini {
+            if !mini.is_hidden() {
+                if let Some(at) = mini.next_wake {
+                    push(at);
+                }
+                if let Some(at) = mini.redraw_pending_since.filter(|_| cfg!(target_os = "linux")) {
+                    push(at + FRAME_STALL);
+                }
+            }
+        }
+        if requested_any && !cfg!(target_os = "linux") {
+            let no_wake = (!r.is_main_hidden() && r.next_wake.is_some())
+                || r.mini.as_ref().is_some_and(|m| !m.is_hidden() && m.next_wake.is_some());
+            if !no_wake {
+                event_loop.set_control_flow(ControlFlow::Wait);
+                return;
+            }
+        }
         if let Some(at) = r.post_frame_poll {
             push(at);
         }
         if let Some(f) = r.finger.filter(|f| !f.scrolling && !f.held) {
             push(f.down_at + LONG_PRESS);
         }
-        if let Some(at) = r.redraw_pending_since.filter(|_| cfg!(target_os = "linux")) {
-            push(at + FRAME_STALL);
-        }
-        if !r.focused && !r.unfocused_trimmed && r.shell.background_restriction() {
+        if !r.any_focused() && !r.unfocused_trimmed && r.shell.background_restriction() {
             if let Some(since) = r.unfocused_since {
                 push(since + UNFOCUSED_RESTRICT_AFTER);
             }
@@ -846,7 +1010,9 @@ impl Running {
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = pick_surface_format(&caps).ok_or("This window can't be drawn into.")?;
         let color_space = pick_color_space(&caps, format);
-        let alpha_mode = pick_alpha_mode(&caps);
+        let want_transparent = main_transparent_requested();
+        let alpha_mode = if want_transparent { pick_mini_alpha_mode(&caps) } else { pick_alpha_mode(&caps) };
+        let main_transparent = want_transparent && alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
         let size = surface_size(&window);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -865,7 +1031,12 @@ impl Running {
 
         let text = gfx::TextSystem::new_fast(wake.clone());
         let mut renderer = gfx::Renderer::new(&gpu, &text);
-        let shell = shell::Shell::new(&gpu, &mut renderer, wake)?;
+        let mut shell = shell::Shell::new(&gpu, &mut renderer, wake)?;
+        shell.main_transparent = main_transparent;
+        #[cfg(target_os = "linux")]
+        {
+            shell.wayland = is_wayland(&window);
+        }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let shell = {
             let mut shell = shell;
@@ -914,6 +1085,9 @@ impl Running {
             close_requested: false,
             #[cfg(any(target_os = "linux", windows))]
             tray: TrayWindow::default(),
+            mini: None,
+            pending_mini_open: None,
+            pending_mini_close: None,
             finger: None,
             fling: None,
             lift_pointer: false,
@@ -925,12 +1099,26 @@ impl Running {
         })
     }
 
-    fn is_hidden(&self) -> bool {
+    fn is_main_hidden(&self) -> bool {
         #[cfg(any(target_os = "linux", windows))]
         let in_tray = self.tray.hidden;
         #[cfg(not(any(target_os = "linux", windows)))]
         let in_tray = false;
         self.window.is_none() || self.surface.is_none() || self.os_occluded || self.surface_occluded || self.minimized || self.frame_stalled || in_tray
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.is_main_hidden()
+    }
+
+    fn is_all_hidden(&self) -> bool {
+        self.is_main_hidden() && self.mini.as_ref().is_none_or(MiniWindow::is_hidden)
+    }
+
+    fn any_focused(&self) -> bool {
+        let main_f = !self.is_main_hidden() && self.focused;
+        let mini_f = self.mini.as_ref().is_some_and(|m| !m.is_hidden() && m.focused);
+        main_f || mini_f
     }
 
     // a tray show waiting for the event loop, which is the only thing that can build a window
@@ -942,9 +1130,10 @@ impl Running {
         pending
     }
 
-    // keeps background restriction in step with visibility and focus across windows, linux and macos
+    // keeps background restriction in step with visibility and focus across main and miniplayer windows
     fn sync_background_state(&mut self) {
-        if self.is_hidden() {
+        self.shell.set_main_hidden(self.is_main_hidden());
+        if self.is_all_hidden() {
             self.shell.set_hidden(true);
             if !self.bg_trimmed && self.shell.background_restriction() {
                 self.bg_trimmed = true;
@@ -952,6 +1141,9 @@ impl Running {
                 self.post_frame_poll = None;
                 self.next_idle_sweep = None;
                 self.next_wake = None;
+                if let Some(mini) = self.mini.as_mut() {
+                    mini.next_wake = None;
+                }
                 self.shell.enter_background(&mut self.renderer);
                 self.renderer.trim_background(&self.gpu);
                 self.text.trim_background();
@@ -964,9 +1156,14 @@ impl Running {
         if self.bg_trimmed || self.shell.is_hidden() {
             self.bg_trimmed = false;
             self.shell.set_hidden(false);
-            self.dirty = true;
+            if !self.is_main_hidden() {
+                self.dirty = true;
+            }
+            if let Some(mini) = self.mini.as_mut().filter(|m| !m.is_hidden()) {
+                mini.dirty = true;
+            }
         }
-        if !self.focused && self.shell.background_restriction() {
+        if !self.any_focused() && self.shell.background_restriction() {
             if !self.unfocused_trimmed && self.unfocused_since.is_some_and(|at| at.elapsed() >= UNFOCUSED_RESTRICT_AFTER) {
                 self.unfocused_trimmed = true;
                 self.shell.trim_unfocused(&mut self.renderer);
@@ -977,7 +1174,12 @@ impl Running {
         } else if self.unfocused_trimmed || self.shell.is_restricted() {
             self.unfocused_trimmed = false;
             self.shell.set_restricted(false);
-            self.dirty = true;
+            if !self.is_main_hidden() {
+                self.dirty = true;
+            }
+            if let Some(mini) = self.mini.as_mut().filter(|m| !m.is_hidden()) {
+                mini.dirty = true;
+            }
         }
     }
 
@@ -1300,15 +1502,51 @@ impl Running {
         match (request, self.window.clone()) {
             (shell::WindowRequest::Close, _) => {
                 if !self.close_to_tray() {
+                    self.drop_mini_window();
                     self.close_requested = true;
                 }
             }
-            (shell::WindowRequest::Quit, _) => self.close_requested = true,
+            (shell::WindowRequest::Quit, _) => {
+                self.drop_mini_window();
+                self.close_requested = true;
+            }
             #[cfg(any(target_os = "linux", windows))]
             (shell::WindowRequest::Hide, _) => self.hide_to_tray(),
             #[cfg(any(target_os = "linux", windows))]
             (shell::WindowRequest::Show, _) => self.tray.pending_show = Some(self.shell.take_tray_activation_token()),
-            // the rest come from buttons drawn on the window, so there's always one to act on
+            (shell::WindowRequest::OpenMiniPlayer { width, height, pinned }, _) => {
+                if let Some(mini) = &self.mini {
+                    mini.window.set_visible(true);
+                    mini.window.set_minimized(false);
+                    mini.window.focus_window();
+                    return;
+                }
+                self.pending_mini_open = Some(PendingMiniOpen { width, height, pinned });
+            }
+            (shell::WindowRequest::CloseMiniPlayer { focus_main }, _) => {
+                if let Some(mini) = self.mini.as_mut() {
+                    if !mini.is_hidden() && self.shell.animations_enabled() {
+                        mini.anim = MiniAnim::Closing { started: Instant::now(), focus_main };
+                        mini.dirty = true;
+                    } else {
+                        self.pending_mini_close = Some(focus_main);
+                    }
+                }
+            }
+            (shell::WindowRequest::SetMiniPinned(pinned), _) => {
+                if let Some(mini) = self.mini.as_mut() {
+                    mini.window.set_window_level(if pinned { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+                    mini.pinned = pinned;
+                    mini.dirty = true;
+                }
+            }
+            (shell::WindowRequest::ResizeMiniPlayer { width, height }, _) => {
+                if let Some(mini) = self.mini.as_mut() {
+                    let _ = mini.window.request_inner_size(LogicalSize::new(width as f32, height as f32));
+                    mini.dirty = true;
+                }
+            }
+            // the rest come from buttons drawn on the main window, so there's always one to act on
             (_, None) => {}
             (shell::WindowRequest::Minimize, Some(window)) => window.set_minimized(true),
             (shell::WindowRequest::ToggleMaximize, Some(window)) => {
@@ -1430,7 +1668,10 @@ impl Running {
             attrs = attrs.with_activation_token(winit::window::ActivationToken::from_raw(token));
         }
         match event_loop.create_window(attrs) {
-            Ok(window) => self.window = Some(Arc::new(window)),
+            Ok(window) => {
+                self.shell.wayland = is_wayland(&window);
+                self.window = Some(Arc::new(window));
+            }
             Err(e) => return diag::log(&format!("couldn't bring the window back ({e})")),
         }
         if let Err(e) = self.attach_surface() {
@@ -1466,6 +1707,461 @@ impl Running {
             self.tray.size = Some(LogicalSize::new((size.width as f64 / scale) as f32, (size.height as f64 / scale) as f32));
         }
     }
+
+    fn open_mini_window(&mut self, event_loop: &ActiveEventLoop, req: PendingMiniOpen) {
+        if self.mini.is_some() {
+            return;
+        }
+        let attrs = mini_window_attributes(req.width, req.height, req.pinned);
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                diag::log(&format!("Couldn't open the miniplayer window ({e})."));
+                return;
+            }
+        };
+        let surface = match self.gpu.instance.create_surface(window.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                diag::log(&format!("Couldn't create miniplayer surface ({e})."));
+                return;
+            }
+        };
+        let caps = surface.get_capabilities(&self.gpu.adapter);
+        let Some(format) = pick_surface_format(&caps) else {
+            diag::log("Miniplayer window can't be drawn into.");
+            return;
+        };
+        let color_space = pick_color_space(&caps, format);
+        let alpha_mode = pick_mini_alpha_mode(&caps);
+        let transparent = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+        let size = surface_size(&window);
+        // anchor near the bottom-right corner above the toggle button (ignored harmlessly on wayland)
+        if let Some(main_win) = &self.window {
+            if let (Ok(main_pos), main_outer) = (main_win.outer_position(), main_win.outer_size()) {
+                let s = main_win.scale_factor();
+                let mw = (req.width as f64 * s).round() as i32;
+                let mh = (req.height as f64 * s).round() as i32;
+                let pad_x = (18.0 * s).round() as i32;
+                let pad_y = (88.0 * s).round() as i32;
+                let x = main_pos.x + main_outer.width as i32 - mw - pad_x;
+                let y = main_pos.y + main_outer.height as i32 - mh - pad_y;
+                window.set_outer_position(PhysicalPosition::new(x, y));
+            }
+        }
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: if cfg!(any(target_os = "macos", target_os = "linux")) { 1 } else { 2 },
+            alpha_mode,
+            view_formats: vec![],
+        };
+        configure_surface(&surface, &self.gpu.device, &config);
+        let anim = if self.shell.animations_enabled() {
+            MiniAnim::Opening { started: Instant::now() }
+        } else {
+            MiniAnim::None
+        };
+        let mut mini = MiniWindow {
+            window,
+            surface,
+            config,
+            transparent,
+            scene: gfx::Scene::new(),
+            ui: ui::Ui::new(),
+            last_frame: Instant::now(),
+            os_occluded: false,
+            surface_occluded: false,
+            minimized: false,
+            focused: true,
+            dirty: true,
+            next_wake: None,
+            redraw_pending_since: None,
+            frame_stalled: false,
+            edge: None,
+            chrome_pressed: None,
+            pinned: req.pinned,
+            anim,
+        };
+        mini.queue_redraw();
+        self.mini = Some(mini);
+        self.shell.mini_open = true;
+        self.shell.mini_pinned = req.pinned;
+        self.sync_background_state();
+        if !self.is_main_hidden() {
+            self.dirty = true;
+        }
+    }
+
+    // drops the miniplayer surface before its window (required on wayland) and frees the spare gpu root target
+    fn drop_mini_window(&mut self) {
+        if let Some(mini) = self.mini.take() {
+            drop(mini.surface);
+            drop(mini.window);
+            self.renderer.drop_spare_root();
+        }
+    }
+
+    fn close_mini_window(&mut self, event_loop: &ActiveEventLoop, focus_main: bool) {
+        self.drop_mini_window();
+        self.shell.on_mini_closed();
+        if focus_main {
+            let needs_rebuild = self.window.is_none();
+            #[cfg(any(target_os = "linux", windows))]
+            let needs_rebuild = needs_rebuild || self.tray.hidden;
+            if needs_rebuild {
+                #[cfg(any(target_os = "linux", windows))]
+                self.show_window(event_loop, None);
+            } else if let Some(window) = self.window.clone() {
+                if self.minimized || window.is_minimized() == Some(true) {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                }
+                window.focus_window();
+                self.minimized = false;
+                self.os_occluded = false;
+                self.surface_occluded = false;
+                self.frame_stalled = false;
+                self.redraw_pending_since = None;
+            }
+            self.dirty = true;
+            self.queue_redraw();
+        } else if !self.is_main_hidden() {
+            self.dirty = true;
+        }
+        self.sync_background_state();
+    }
+
+    fn mini_window_event(&mut self, _event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let Some(mut mini) = self.mini.take() else { return };
+        let scale = mini.window.scale_factor();
+        let mut mark_main_dirty = false;
+        match event {
+            WindowEvent::CloseRequested => {
+                if !mini.is_hidden() && self.shell.animations_enabled() {
+                    mini.anim = MiniAnim::Closing { started: Instant::now(), focus_main: false };
+                    mini.dirty = true;
+                } else {
+                    self.pending_mini_close = Some(false);
+                }
+            }
+            WindowEvent::Moved(_) => mini.chrome_pressed = None,
+            WindowEvent::Resized(size) => {
+                if size.width == 0 || size.height == 0 {
+                    mini.minimized = true;
+                } else {
+                    mini.minimized = mini.window.is_minimized().unwrap_or(false);
+                    mini.surface_occluded = false;
+                    self.shell.remember_mini_size(size.width as f32 / scale as f32, size.height as f32 / scale as f32);
+                    mini.config.width = size.width.max(1);
+                    mini.config.height = size.height.max(1);
+                    configure_surface(&mini.surface, &self.gpu.device, &mini.config);
+                    mini.dirty = true;
+                    mini.queue_redraw();
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                let size = surface_size(&mini.window);
+                if size.width > 0 && size.height > 0 {
+                    mini.minimized = mini.window.is_minimized().unwrap_or(false);
+                    mini.surface_occluded = false;
+                    mini.config.width = size.width.max(1);
+                    mini.config.height = size.height.max(1);
+                    configure_surface(&mini.surface, &self.gpu.device, &mini.config);
+                    mini.dirty = true;
+                    mini.queue_redraw();
+                }
+            }
+            WindowEvent::Occluded(hidden) => {
+                mini.os_occluded = hidden;
+                if !hidden {
+                    mini.surface_occluded = false;
+                    mini.dirty = true;
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                mini.focused = focused;
+                if focused {
+                    self.unfocused_since = None;
+                    mini.surface_occluded = false;
+                    mini.os_occluded = false;
+                    let size = mini.window.inner_size();
+                    if size.width > 0 && size.height > 0 && mini.window.is_minimized() != Some(true) {
+                        mini.minimized = false;
+                    }
+                    mini.dirty = true;
+                } else if !self.focused {
+                    self.unfocused_since = Some(Instant::now());
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let (x, y) = ((position.x / scale) as f32, (position.y / scale) as f32);
+                mini.surface_occluded = false;
+                mini.ui.input.moved(x, y);
+                mini.update_edge(x, y);
+                mini.dirty = true;
+            }
+            WindowEvent::CursorLeft { .. } => {
+                mini.ui.input.left();
+                mini.dirty = true;
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let down = state == ElementState::Pressed;
+                let pointer = mini.ui.input.pointer;
+                let on_drag = pointer.is_some_and(|(x, y)| !mini.ui.over_interactive_at(x, y));
+                let edge = mini.edge.filter(|_| down);
+                if let Some(edge) = edge {
+                    let _ = mini.window.drag_resize_window(edge);
+                } else if down && on_drag {
+                    let pos = pointer.unwrap_or((0.0, 0.0));
+                    let double = mini.chrome_pressed.is_some_and(|(at, prev)| {
+                        at.elapsed() < DOUBLE_CLICK && (pos.0 - prev.0).hypot(pos.1 - prev.1) < 6.0
+                    });
+                    if double {
+                        mini.chrome_pressed = None;
+                        self.shell.close_mini_player(true);
+                    } else {
+                        mini.chrome_pressed = Some((Instant::now(), pos));
+                        let _ = mini.window.drag_window();
+                    }
+                } else {
+                    mini.ui.input.button(down);
+                }
+                mini.dirty = true;
+                mark_main_dirty = true;
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy, direct, _) = map_scroll_delta(delta, scale, cfg!(target_os = "linux"));
+                mini.ui.input.scrolled(dx, dy, direct);
+                mini.dirty = true;
+                mark_main_dirty = true;
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if let Some(media) = media_shortcut(&event.logical_key) {
+                    if !event.repeat && self.shell.mini_shortcut(media, false, false) {
+                        mini.dirty = true;
+                        mark_main_dirty = true;
+                    }
+                } else if !event.repeat {
+                    let (ctrl, alt, super_key) = (self.modifiers.control_key(), self.modifiers.alt_key(), self.modifiers.super_key());
+                    let cmd = if cfg!(target_os = "macos") { super_key } else { ctrl };
+                    let key = match &event.logical_key {
+                        Key::Character(_) => logical_or_physical_shortcut(&event.logical_key, &event.physical_key),
+                        Key::Named(NamedKey::Space) => Some(" ".to_string()),
+                        Key::Named(NamedKey::ArrowRight) => Some("right".to_string()),
+                        Key::Named(NamedKey::ArrowLeft) => Some("left".to_string()),
+                        Key::Named(NamedKey::Escape) => Some("escape".to_string()),
+                        _ => None,
+                    };
+                    if let Some(key) = key {
+                        if self.shell.mini_shortcut(&key, cmd, alt) {
+                            mini.dirty = true;
+                            mark_main_dirty = true;
+                        }
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                mini.redraw_pending_since = None;
+                mini.frame_stalled = false;
+                let size = mini.window.inner_size();
+                if size.width > 0 && size.height > 0 && mini.window.is_minimized() != Some(true) {
+                    mini.minimized = false;
+                    if !mini.os_occluded {
+                        mini.surface_occluded = false;
+                    }
+                }
+                self.mini = Some(mini);
+                self.sync_background_state();
+                if self.mini.as_ref().is_some_and(|m| !m.is_hidden()) {
+                    self.frame_mini();
+                }
+                if mark_main_dirty && !self.is_main_hidden() {
+                    self.dirty = true;
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.mini = Some(mini);
+        self.apply_window_request();
+        self.sync_background_state();
+        if mark_main_dirty && !self.is_main_hidden() {
+            self.dirty = true;
+        }
+    }
+
+    fn frame_mini(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        objc2::rc::autoreleasepool(|_| self.frame_mini_inner());
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        self.frame_mini_inner();
+    }
+
+    fn frame_mini_inner(&mut self) {
+        let Some(mut mini) = self.mini.take() else { return };
+        if mini.is_hidden() {
+            self.mini = Some(mini);
+            return;
+        }
+        let size = surface_size(&mini.window);
+        if size.width == 0 || size.height == 0 || mini.window.is_minimized() == Some(true) {
+            mini.minimized = true;
+            self.mini = Some(mini);
+            self.sync_background_state();
+            return;
+        }
+        let (frame, suboptimal) = match mini.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) => (t, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(t) => (t, true),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                configure_surface(&mini.surface, &self.gpu.device, &mini.config);
+                mini.dirty = true;
+                self.mini = Some(mini);
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                mini.surface_occluded = true;
+                self.mini = Some(mini);
+                self.sync_background_state();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                if !mini.focused {
+                    mini.surface_occluded = true;
+                }
+                self.mini = Some(mini);
+                self.sync_background_state();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                self.mini = Some(mini);
+                return;
+            }
+        };
+
+        let now = Instant::now();
+        let dt = (now - mini.last_frame).as_secs_f32().min(0.1);
+        mini.last_frame = now;
+        let time = self.started.elapsed().as_secs_f32();
+        if self.text.poll_fonts() {
+            mini.dirty = true;
+        }
+        self.shell.pump(&self.gpu, &mut self.renderer);
+        let scale = mini.window.scale_factor() as f32;
+        let (lw, lh) = (size.width as f32 / scale, size.height as f32 / scale);
+        mini.scene.begin(lw, lh, scale);
+        mini.ui.begin(time, dt);
+        let mut anim_moving = false;
+        let mut close_after: Option<bool> = None;
+        let mut clear_anim = false;
+        let anim_pop = match mini.anim {
+            MiniAnim::None => false,
+            MiniAnim::Opening { started } => {
+                let raw = (started.elapsed().as_secs_f32() / MINI_OPEN_SECS).clamp(0.0, 1.0);
+                let t = ui::Curve::Ios.at(raw);
+                let dx = (lw * 0.05).clamp(6.0, 18.0) * (1.0 - t);
+                let dy = (lh * 0.42).clamp(28.0, 84.0) * (1.0 - t);
+                let s = 0.86 + 0.14 * t;
+                mini.scene.push_transform(s, (lw * 0.85, lh), (dx, dy));
+                mini.scene.push_opacity((t * 1.45).min(1.0));
+                if raw >= 1.0 {
+                    clear_anim = true;
+                } else {
+                    anim_moving = true;
+                }
+                true
+            }
+            MiniAnim::Closing { started, focus_main } => {
+                let raw = (started.elapsed().as_secs_f32() / MINI_CLOSE_SECS).clamp(0.0, 1.0);
+                let t = ui::Curve::Ios.at(raw);
+                let dx = (lw * 0.14).clamp(16.0, 48.0) * t;
+                let dy = (lh * 0.42).clamp(28.0, 84.0) * t;
+                let s = 1.0 - 0.36 * t;
+                mini.scene.push_transform(s, (lw, lh), (dx, dy));
+                mini.scene.push_opacity((1.0 - t).max(0.0));
+                if raw >= 1.0 {
+                    clear_anim = true;
+                    close_after = Some(focus_main);
+                } else {
+                    anim_moving = true;
+                }
+                true
+            }
+        };
+        self.shell.frame_mini(&mut mini.ui, &mut mini.scene, &mut self.text, time, mini.transparent);
+        if anim_pop {
+            mini.scene.pop_opacity();
+            mini.scene.pop_transform();
+        }
+        if clear_anim {
+            mini.anim = MiniAnim::None;
+        }
+        let ui_moving = mini.ui.end() || anim_moving;
+
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let target = Some((&view, mini.config.format, mini.config.color_space));
+        self.renderer.render(&self.gpu, &mut mini.scene, &mut self.text, size.width, size.height, target);
+        drop(view);
+        mini.window.pre_present_notify();
+        self.gpu.queue.present(frame);
+        if suboptimal {
+            mini.config.width = size.width.max(1);
+            mini.config.height = size.height.max(1);
+            configure_surface(&mini.surface, &self.gpu.device, &mini.config);
+        }
+        self.shell.end_frame(&mut self.renderer);
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        self.post_frame_poll = Some(Instant::now() + POST_FRAME_POLL_DELAY);
+
+        let delay = if ui_moving { Some(Duration::ZERO) } else { self.shell.next_wakeup_mini(time) };
+        match delay {
+            Some(delay) if delay.is_zero() => match self.frame_cap() {
+                Some(cap) => mini.next_wake = Some(now + cap),
+                None => {
+                    mini.dirty = true;
+                    mini.next_wake = None;
+                }
+            },
+            Some(delay) => mini.next_wake = Some(Instant::now() + delay),
+            None => mini.next_wake = None,
+        }
+        self.mini = Some(mini);
+        if let Some(restore_main) = close_after {
+            self.pending_mini_close = Some(restore_main);
+            return;
+        }
+        self.apply_window_request();
+    }
+}
+
+fn mini_window_attributes(width: u32, height: u32, pinned: bool) -> WindowAttributes {
+    let attrs = Window::default_attributes()
+        .with_title("Natki Mini")
+        .with_inner_size(LogicalSize::new(width as f32, height as f32))
+        .with_min_inner_size(LogicalSize::new(shell::MINI_MIN_W, shell::MINI_MIN_H))
+        .with_max_inner_size(LogicalSize::new(shell::MINI_MAX_W, shell::MINI_MAX_H))
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_window_level(if pinned { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let attrs = attrs.with_window_icon(window_icon());
+    #[cfg(target_os = "linux")]
+    let attrs = {
+        use winit::platform::wayland::WindowAttributesExtWayland;
+        attrs.with_name("natki", "natki-mini")
+    };
+    #[cfg(target_os = "windows")]
+    let attrs = {
+        use winit::platform::windows::WindowAttributesExtWindows;
+        attrs.with_undecorated_shadow(true).with_taskbar_icon(window_icon())
+    };
+    attrs
 }
 
 // asks the os allocator to hand back freed heap pages when entering the background
@@ -1549,12 +2245,17 @@ fn is_wayland(window: &Window) -> bool {
     window.xdg_toplevel().is_some()
 }
 
+fn main_transparent_requested() -> bool {
+    std::env::var("NATKI_TRANSPARENT").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 // the window's look on each system, the same for the first window and one rebuilt after the tray hid it
 fn window_attributes() -> WindowAttributes {
     let attrs = Window::default_attributes()
         .with_title("Natki")
         .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
-        .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
+        .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT))
+        .with_transparent(main_transparent_requested());
     // the mac keeps its own traffic lights, sitting on top of our content
     #[cfg(target_os = "macos")]
     let attrs = {
@@ -2141,6 +2842,15 @@ fn pick_alpha_mode(caps: &wgpu::SurfaceCapabilities) -> wgpu::CompositeAlphaMode
         .find(|m| caps.alpha_modes.contains(m))
         .or_else(|| caps.alpha_modes.first().copied())
         .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+}
+
+// prefers premultiplied alpha for the floating miniplayer so rounded corners and slide/fade animations blend cleanly
+fn pick_mini_alpha_mode(caps: &wgpu::SurfaceCapabilities) -> wgpu::CompositeAlphaMode {
+    if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+        wgpu::CompositeAlphaMode::PreMultiplied
+    } else {
+        pick_alpha_mode(caps)
+    }
 }
 
 #[cfg(test)]

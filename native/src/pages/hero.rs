@@ -3,7 +3,7 @@
 use super::shelves::Frame;
 use super::Covers;
 use crate::gfx::{Color, Fill, ImageId, Rect};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, accent, accent_ink, bg, panel, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, Curve, El, Painter, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::youtube::models::{FeedSection, HomePage, SongItem, YTItem};
@@ -484,7 +484,7 @@ impl Hero {
             return div().w_full().h(hero_h).no_shrink();
         }
 
-        let base_bg = if crate::system::MOBILE { BG } else { PANEL };
+        let base_bg = if crate::system::MOBILE { bg() } else { panel() };
         let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
         let art_h = hero_h + 44.0;
         let art_w = (frame.width * 0.48).min(art_h * 1.55).min(600.0).max(frame.width * 0.44);
@@ -510,7 +510,7 @@ impl Hero {
 
         let active_idx = self.index;
         let Some(card) = self.cards.get(active_idx) else {
-            return div().w_full().h(hero_h).no_shrink().bg_vertical(SURFACE, base_bg);
+            return div().w_full().h(hero_h).no_shrink().bg_vertical(surface(), base_bg);
         };
 
         let slide_ease = self.slide.as_ref().map(|s| {
@@ -752,26 +752,26 @@ impl Hero {
 
         let eyebrow = if is_greeting {
             let mut line = row().w_full().min_w(0.0).gap(6.0).align_center();
-            line = line.child(text(crate::i18n::tr(reason.into()), font(14.0, TEXT_SECONDARY).lines(1)).no_shrink());
+            line = line.child(text(crate::i18n::tr(reason.into()), font(14.0, text_secondary()).lines(1)).no_shrink());
             if let Some(sub) = subject {
-                line = line.child(text(sub, font(14.0, TEXT).lines(1)).grow(1.0).min_w(0.0));
+                line = line.child(text(sub, font(14.0, text_color()).lines(1)).grow(1.0).min_w(0.0));
             }
             line
         } else {
             let mut line = row().w_full().min_w(0.0).gap(6.0).align_center();
-            line = line.child(text(crate::i18n::tr(reason.into()), font(13.0, TEXT_SECONDARY).lines(1)).no_shrink());
+            line = line.child(text(crate::i18n::tr(reason.into()), font(13.0, text_secondary()).lines(1)).no_shrink());
             if let Some(img) = label_cover_img {
                 let rad = if card.round_label_cover { 9.0 } else { 4.0 };
                 line = line.child(image(img).size(18.0, 18.0).radius(rad).no_shrink());
             }
             if let Some(sub) = subject {
-                line = line.child(text(sub, font(13.0, TEXT).lines(1)).grow(1.0).min_w(0.0));
+                line = line.child(text(sub, font(13.0, text_color()).lines(1)).grow(1.0).min_w(0.0));
             }
             line
         };
 
         let title_str = if is_greeting { crate::i18n::tr(title.into()).into_owned() } else { title };
-        let title_el = text(title_str, bold(title_size, TEXT).line_height(1.12).lines(2));
+        let title_el = text(title_str, bold(title_size, text_color()).line_height(1.12).lines(2));
         let top_raw = if is_greeting {
             col().min_w(0.0).gap(6.0).child(title_el).child(eyebrow)
         } else {
@@ -810,14 +810,14 @@ impl Hero {
                 .radius(19.0)
                 .align_center()
                 .no_shrink()
-                .bg(ACCENT.with_alpha(if rolling { 0.70 } else { 0.92 + 0.08 * h }))
+                .bg(accent().with_alpha(if rolling { 0.70 } else { 0.92 + 0.08 * h }))
                 .scale(if rolling { 1.0 } else { press });
             if let Some(name) = lead_icon {
-                pill = pill.child(icon(name, 13.0, ACCENT_INK));
+                pill = pill.child(icon(name, 13.0, accent_ink()));
             }
-            pill = pill.child(text(btn_word, bold(13.5, ACCENT_INK).lines(1)));
+            pill = pill.child(text(btn_word, bold(13.5, accent_ink()).lines(1)));
             if let Some(name) = trail_icon {
-                pill = pill.child(icon(name, 13.0, ACCENT_INK));
+                pill = pill.child(icon(name, 13.0, accent_ink()));
             }
             actions = actions.child(pill);
         }
@@ -839,8 +839,8 @@ impl Hero {
                     .bg(Color::rgba(24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0, 0.78 + 0.18 * qh))
                     .stroke(1.0, Color::WHITE.with_alpha(0.12))
                     .scale(qp)
-                    .child(icon("sparkles", 13.5, TEXT_SECONDARY.lerp(TEXT, qh)))
-                    .child(text("Quick mix", bold(13.0, TEXT).lines(1))),
+                    .child(icon("sparkles", 13.5, text_secondary().lerp(text_color(), qh)))
+                    .child(text("Quick mix", bold(13.0, text_color()).lines(1))),
             );
         }
 
@@ -879,7 +879,7 @@ impl Hero {
                     .bg(Color::rgba(24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0, 0.62 + 0.24 * h))
                     .stroke(1.0, Color::WHITE.with_alpha(0.10 + 0.10 * h))
                     .scale(p)
-                    .child(icon(glyph, 12.0, TEXT_SECONDARY.lerp(TEXT, h)))
+                    .child(icon(glyph, 12.0, text_secondary().lerp(text_color(), h)))
             };
             actions = actions.child(
                 row()
@@ -926,7 +926,7 @@ fn paint_gacha_reel_compact(p: &mut Painter<'_>, rect: Rect, covers: &[Option<Im
             if let Some(img) = covers[i] {
                 p.scene.image(img, card_rect, radius, op);
             } else {
-                p.scene.fill(card_rect, radius, SURFACE_HOVER.with_alpha(op));
+                p.scene.fill(card_rect, radius, surface_hover().with_alpha(op));
             }
         }
     }

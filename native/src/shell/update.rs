@@ -6,7 +6,7 @@ use super::settings_prefs::{animations_enabled, auto_update_check, blur_enabled,
 use super::Shell;
 use crate::backend::UpdateNews;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PANEL_RADIUS, SURFACE, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, surface, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, row, text, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::updater::{Prepared, Release};
@@ -17,7 +17,7 @@ pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const MAX_NOTES: usize = 12;
 const SHEET_MAX_W: f32 = 480.0;
-const SHEET_RADIUS: f32 = PANEL_RADIUS + 8.0;
+const SHEET_RADIUS: f32 = crate::theme::PANEL_RADIUS + 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum NoteKind {
@@ -41,9 +41,9 @@ impl NoteKind {
     fn tint(self) -> (Color, Color) {
         match self {
             Self::Added => (Color::WHITE.with_alpha(0.92), Color::BLACK),
-            Self::Fixed => (Color::WHITE.with_alpha(0.18), TEXT),
-            Self::Improved => (Color::WHITE.with_alpha(0.11), TEXT_SECONDARY),
-            Self::Changed => (Color::WHITE.with_alpha(0.06), TEXT_SECONDARY),
+            Self::Fixed => (Color::WHITE.with_alpha(0.18), text_color()),
+            Self::Improved => (Color::WHITE.with_alpha(0.11), text_secondary()),
+            Self::Changed => (Color::WHITE.with_alpha(0.06), text_secondary()),
         }
     }
 }
@@ -247,8 +247,8 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text("Update available", bold(18.0, TEXT).tracking(-0.02)))
-                .child(text(version_line, font(12.5, TEXT_SECONDARY))),
+                .child(text("Update available", bold(18.0, text_color()).tracking(-0.02)))
+                .child(text(version_line, font(12.5, text_secondary()))),
         );
 
     let summary = parse_release_notes(&release.notes);
@@ -258,9 +258,9 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
             .w_full()
             .p(14.0)
             .radius(12.0)
-            .bg(SURFACE.with_alpha(0.75))
-            .stroke(1.0, BORDER_GLASS)
-            .child(text("This release doesn't list detailed changes yet.", font(13.0, TEXT_SECONDARY).wrap((inner_w - 28.0).max(160.0)).line_height(1.4)))
+            .bg(surface().with_alpha(0.75))
+            .stroke(1.0, border_glass())
+            .child(text("This release doesn't list detailed changes yet.", font(13.0, text_secondary()).wrap((inner_w - 28.0).max(160.0)).line_height(1.4)))
     } else {
         let item_text_w = (inner_w - 24.0 - 68.0 - 10.0).max(120.0);
         let mut list = col().w_full().gap(6.0);
@@ -282,9 +282,9 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
                 .gap(10.0)
                 .radius(10.0)
                 .align_start()
-                .bg(SURFACE.with_alpha(0.68))
+                .bg(surface().with_alpha(0.68))
                 .child(tag)
-                .child(text(item.text.clone(), font(13.0, TEXT).wrap(item_text_w).line_height(1.36)).grow(1.0).min_w(0.0));
+                .child(text(item.text.clone(), font(13.0, text_color()).wrap(item_text_w).line_height(1.36)).grow(1.0).min_w(0.0));
             list = list.child(line);
         }
         if summary.hidden > 0 {
@@ -294,7 +294,7 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
                     .w_full()
                     .px(12.0)
                     .py(4.0)
-                    .child(text(crate::i18n::tr(more.into()), font(12.0, TEXT_TERTIARY))),
+                    .child(text(crate::i18n::tr(more.into()), font(12.0, text_tertiary()))),
             );
         }
         col().w_full().max_h(max_list_h).scroll_y(id("upd-notes-scroll")).child(list)
@@ -314,7 +314,7 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
             .no_shrink()
             .bg(Color::WHITE.with_alpha(0.05 + 0.06 * gh_lit))
             .scale(gh_press)
-            .child(text("GitHub", font(13.0, TEXT_SECONDARY.lerp(TEXT, gh_lit))));
+            .child(text("GitHub", font(13.0, text_secondary().lerp(text_color(), gh_lit))));
         foot = foot.child(gh);
     }
     foot = foot.child(div().grow(1.0));
@@ -332,7 +332,7 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
             .no_shrink()
             .bg(Color::WHITE.with_alpha(0.08 + 0.06 * later_lit))
             .scale(later_press)
-            .child(text("Later", font(13.0, TEXT_SECONDARY.lerp(TEXT, later_lit))));
+            .child(text("Later", font(13.0, text_secondary().lerp(text_color(), later_lit))));
         foot = foot.child(later);
     }
 
@@ -360,7 +360,7 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
     let pkg_note = package_managed.then(|| {
         text(
             "Installed as a Linux package — download the new package from GitHub and install via your package manager.",
-            font(12.0, TEXT_SECONDARY).wrap(inner_w.max(180.0)).line_height(1.38),
+            font(12.0, text_secondary()).wrap(inner_w.max(180.0)).line_height(1.38),
         )
     });
 
@@ -370,8 +370,8 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
         .p(20.0)
         .gap(14.0)
         .radius(SHEET_RADIUS)
-        .bg(if glass { GLASS_TINT } else { PANEL })
-        .stroke(1.0, BORDER_GLASS)
+        .bg(if glass { glass_tint() } else { panel() })
+        .stroke(1.0, border_glass())
         .shadow(20.0, 56.0, Color::BLACK.with_alpha(0.48 * open))
         .opacity(open)
         .scale(0.94 + 0.06 * open)
@@ -434,7 +434,7 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         .gap(12.0)
         .align_center()
         .child(light_badge("natki"))
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Natki {VERSION}"), bold(14.0, TEXT))).child(text(line, font(12.5, TEXT_SECONDARY).lines(2))))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Natki {VERSION}"), bold(14.0, text_color()))).child(text(line, font(12.5, text_secondary()).lines(2))))
         .child(actions);
     col()
         .w_full()
@@ -743,6 +743,7 @@ mod tests {
 
     #[test]
     fn update_sheet_blocks_step_back_and_uses_monochrome_tints() {
+        crate::theme::set_palette(crate::theme::Palette::MONOCHROME);
         let mut state = UpdateState { sheet_open: true, ..Default::default() };
         assert!(state.step_back());
         assert!(state.sheet_open);
