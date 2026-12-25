@@ -915,5 +915,18 @@ pub(super) const KO: &[(&str, &str)] = &[
     ("Bottom left", "하단 왼쪽"),
     ("Bottom right", "하단 오른쪽"),
     ("Top", "상단"),
+    ("Photo", "사진"),
+    ("Edit name", "이름 수정"),
+    ("Spatial ID", "스페이셜 ID"),
+    ("liked", "좋아요"),
+    ("offline", "오프라인"),
+    ("local", "로컬"),
+    ("Not downloaded", "미다운로드"),
+    ("Manual", "수동"),
+    ("Show all", "모두 보기"),
+    ("No songs match your filter.", "필터와 일치하는 곡이 없어요."),
+    ("Search liked songs...", "좋아요 곡 검색..."),
+    ("Search downloads...", "다운로드 곡 검색..."),
+    ("Search history...", "재생 기록 검색..."),
 ];
 

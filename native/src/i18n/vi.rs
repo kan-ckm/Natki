@@ -1137,5 +1137,18 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Bottom left", "Góc dưới trái"),
     ("Bottom right", "Góc dưới phải"),
     ("Top", "Phía trên"),
+    ("Photo", "Ảnh đại diện"),
+    ("Edit name", "Sửa tên"),
+    ("Spatial ID", "Thẻ Spatial"),
+    ("liked", "đã thích"),
+    ("offline", "ngoại tuyến"),
+    ("local", "trên máy"),
+    ("Not downloaded", "Chưa tải"),
+    ("Manual", "Thủ công"),
+    ("Show all", "Hiện tất cả"),
+    ("No songs match your filter.", "Không có bài hát nào khớp bộ lọc."),
+    ("Search liked songs...", "Tìm trong bài đã thích..."),
+    ("Search downloads...", "Tìm trong bài đã tải..."),
+    ("Search history...", "Tìm trong lịch sử nghe..."),
 ];
 
