@@ -1,4 +1,4 @@
-// mochy link speaks the android app's wi-fi protocol, so a phone and this computer can pair, steer each other, sync libraries and stream each other's song files
+// Natki Link LAN protocol: lets a paired phone and this computer discover each other, steer playback, sync libraries, and stream local song files
 
 pub mod auth;
 pub mod cloud;
@@ -369,7 +369,7 @@ pub struct LinkHub {
     synced_rev: RwLock<HashMap<String, i64>>,
     // the avatar stamp last downloaded per paired device
     synced_avatars: RwLock<HashMap<String, String>>,
-    // a Mochy peer found directly on the Wi-Fi/hotspot default gateway when mDNS is unavailable
+    // a Natki peer found directly on the Wi-Fi/hotspot default gateway when mDNS is unavailable
     gateway_peer: RwLock<Option<Peer>>,
     // single shared http client for LAN calls, cloud sync, and long song transfers (uses read_timeout + per-request timeouts)
     client: reqwest::Client,
@@ -560,7 +560,7 @@ fn computer_name() -> String {
 }
 
 fn host_label(id: &str) -> String {
-    format!("mochy-{}", id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect::<String>())
+    format!("natki-{}", id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect::<String>())
 }
 
 // where a device loads this computer's covers from, each link signed for it since an image loader sends no headers of ours
@@ -813,7 +813,7 @@ impl LinkHub {
             let addrs = lan_ipv4_addrs();
             self.mdns.advertise(
                 PHONE_SERVICE,
-                &format!("Mochy {}", name),
+                &format!("Natki {}", name),
                 &host_label(&self.me),
                 port,
                 &addrs,
@@ -974,7 +974,7 @@ impl LinkHub {
     async fn route(self: Arc<Self>, req: Request) -> Response {
         // a device still on the old protocol sends its key in a header, and it's told to update since unpairing made it forget this computer
         if req.header(auth::OLD_KEY_HEADER).is_some() {
-            return Response::status(426, "update mochy on that device");
+            return Response::status(426, "update natki on that device");
         }
         let device = match self.device_for(&req).await {
             Ok(device) => device,
@@ -1082,7 +1082,7 @@ impl LinkHub {
             return Response::status(403, "remote control is off on this computer");
         }
         if !self.window_open.load(Ordering::Relaxed) {
-            return Response::status(409, "mochy isn't open on this computer");
+            return Response::status(409, "natki isn't open on this computer");
         }
         self.note_controller(&device.name).await;
         let body = req.json();
@@ -1523,7 +1523,7 @@ impl LinkHub {
             let addrs = lan_ipv4_addrs();
             self.mdns.advertise(
                 PAIR_SERVICE,
-                &format!("Mochy {}", name),
+                &format!("Natki {}", name),
                 &format!("{}-pair", host_label(&self.me)),
                 port,
                 &addrs,
@@ -1604,7 +1604,7 @@ impl LinkHub {
         };
         // a device on the old protocol sends the key itself instead of a public half, so it has to update first
         let Some(other_public) = body.get("pub").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-            return Response::status(426, "update mochy on the other device");
+            return Response::status(426, "update natki on the other device");
         };
         {
             let store = self.store.read().await;
@@ -1782,7 +1782,7 @@ impl LinkHub {
         match status {
             200 => {}
             403 => return Err("That code didn't match. Check the other screen and try again.".into()),
-            426 => return Err(format!("{} runs an older Mochy. Update it, then try the code again.", peer.name)),
+            426 => return Err(format!("{} runs an older Natki. Update it, then try the code again.", peer.name)),
             409 if text == "full" => return Err(format!("{} already has all the devices it takes", peer.name)),
             _ => return Err(format!("Couldn't pair with {}", peer.name)),
         }
@@ -1796,7 +1796,7 @@ impl LinkHub {
             .get("pub")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("{} runs an older Mochy. Update it, then try the code again.", peer.name))?;
+            .ok_or_else(|| format!("{} runs an older Natki. Update it, then try the code again.", peer.name))?;
         let key = auth::shared_key(private, other_public, &code, &[&self.me, &id]).ok_or_else(|| format!("Couldn't pair with {}", peer.name))?;
         let device = PairedDevice {
             id: id.clone(),
@@ -1836,7 +1836,7 @@ impl LinkHub {
             .map_err(|_| format!("Nothing answered at {}", address))?
             .json()
             .await
-            .map_err(|_| "That isn't a Mochy pairing screen".to_string())?;
+            .map_err(|_| "That isn't a Natki pairing screen".to_string())?;
         Ok(Peer {
             id: hello.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
             name: hello.get("name").and_then(|v| v.as_str()).unwrap_or("Device").to_string(),
@@ -2332,7 +2332,7 @@ impl LinkHub {
     // copies a song living on a paired phone into this computer's music folder, so it plays here with the phone away, and says what happened
     pub async fn save_file(&self, device_id: &str, song: &SongItem) -> Result<String, String> {
         let path = format!("/file/{}", song.id);
-        let mut url = self.reach_file(device_id, &path, false).await.ok_or("The phone isn't around right now. Open Mochy there and try again.")?;
+        let mut url = self.reach_file(device_id, &path, false).await.ok_or("The phone isn't around right now. Open Natki there and try again.")?;
         let mut copy: Option<(tokio::fs::File, PathBuf, PathBuf)> = None;
         let mut at = 0u64;
         let mut total: Option<u64> = None;
@@ -2505,7 +2505,7 @@ impl LinkHub {
         match status {
             200 => Ok(serde_json::from_str(&text).unwrap_or(json!({}))),
             403 => Err(if text.is_empty() { format!("{} doesn't let this computer steer it", target.1) } else { text }),
-            409 => Err(format!("Open Mochy on {} first", target.1)),
+            409 => Err(format!("Open Natki on {} first", target.1)),
             _ => Err(format!("{} said no ({})", target.1, status)),
         }
     }
@@ -2666,7 +2666,7 @@ impl LinkHub {
                 let mut body = snapshot::changes_body(&entries, &songs, &[], &playlists, true);
                 body["from"] = json!(self.me);
                 body["head"] = json!(head);
-                let name = format!("mochy-computer-{}-{}.json", self.me, chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+                let name = format!("natki-computer-{}-{}.json", self.me, chrono::Utc::now().format("%Y%m%d-%H%M%S"));
                 match cloud.upload(&name, serde_json::to_vec(&body).unwrap_or_default()).await {
                     Ok(()) => {
                         state.head = head;
@@ -2705,7 +2705,7 @@ impl LinkHub {
     // the phone's newest backup, when it's newer than the one taken last, and the name taken comes back
     async fn catch_up_from_backup(&self, cloud: &mut cloud::Cloud<'_>, device: &PairedDevice, phone: &str, last: &str) -> Result<Option<String>, String> {
         let stamp = regex::Regex::new(r"-\d{8}-\d{6}\.zip$").map_err(|e| e.to_string())?;
-        let prefix = format!("mochy-backup-{phone}");
+        let prefix = format!("natki-backup-{phone}");
         let newest = cloud
             .list()
             .await?
@@ -2748,7 +2748,7 @@ impl LinkHub {
 
     // this computer's oldest uploads past what a phone could still need go
     async fn trim_uploads(&self, cloud: &mut cloud::Cloud<'_>) {
-        let mine = format!("mochy-computer-{}-", self.me);
+        let mine = format!("natki-computer-{}-", self.me);
         let Ok(files) = cloud.list().await else { return };
         let mut own: Vec<_> = files.into_iter().filter(|f| f.name.starts_with(&mine)).collect();
         own.sort_by(|a, b| b.name.cmp(&a.name));

@@ -1,4 +1,4 @@
-// how paired devices prove a call is theirs like the android app's LinkAuth, an hmac with the time and a nonce so a copied call is no good, and pairing never sends the key
+// how paired devices prove a call is theirs: HMAC-SHA256 with timestamp and nonce so a copied call is rejected, and ECDH P-256 pairing never sends the key
 
 use super::http::{equal_secret, percent_decode_path, Request};
 use base64::Engine;
@@ -7,13 +7,13 @@ use ring::rand::{SecureRandom, SystemRandom};
 use ring::{digest, hmac};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-pub const HEADER: &str = "x-mochy-auth";
+pub const HEADER: &str = "x-natki-auth";
 // a turned away call says who turned it away, why, and the time there, so the caller only unpairs when its own partner says it doesn't know it
-pub const REFUSED_BY: &str = "x-mochy-id";
-pub const REFUSED_FOR: &str = "x-mochy-reason";
-pub const REFUSED_AT: &str = "x-mochy-time";
-// the header protocol 1 carried the key itself in, only looked for so an old device is told to update instead of being unpaired
-pub const OLD_KEY_HEADER: &str = "x-mochy-key";
+pub const REFUSED_BY: &str = "x-natki-id";
+pub const REFUSED_FOR: &str = "x-natki-reason";
+pub const REFUSED_AT: &str = "x-natki-time";
+// legacy protocol-1 header that carried the key directly, checked so an outdated device is told to update instead of being unpaired
+pub const OLD_KEY_HEADER: &str = "x-natki-key";
 const SCHEME: &str = "v2";
 // a phone's clock and this computer's can drift a little, and past this the call is turned away
 const WINDOW_MS: i64 = 10 * 60_000;
@@ -175,7 +175,7 @@ pub fn shared_key(private: EphemeralPrivateKey, other_public: &str, code: &str, 
     let code = code.trim().to_string();
     agreement::agree_ephemeral(private, &UnparsedPublicKey::new(&ECDH_P256, point), |secret| {
         let mut ctx = digest::Context::new(&digest::SHA256);
-        ctx.update(b"mochy-link-v2");
+        ctx.update(b"natki-link-v2");
         ctx.update(secret);
         ctx.update(code.as_bytes());
         for id in &ids {

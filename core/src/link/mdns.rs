@@ -1,13 +1,13 @@
-// the wi-fi side of the link, this computer put up under a service type and every mochy device found under one
+// the wi-fi side of Natki Link, this computer advertised and every Natki device discovered on the LAN
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 
-// the names the android app registers with nsd, fully qualified the way mdns writes them
-pub const PHONE_SERVICE: &str = "_mochylink._tcp.local.";
-pub const PAIR_SERVICE: &str = "_mochytv._tcp.local.";
+// DNS-SD service types registered by Natki devices (fully qualified for mDNS)
+pub const PHONE_SERVICE: &str = "_natkilink._tcp.local.";
+pub const PAIR_SERVICE: &str = "_natkipair._tcp.local.";
 
 pub const ATTR_ID: &str = "id";
 pub const ATTR_NAME: &str = "n";

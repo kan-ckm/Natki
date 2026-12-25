@@ -7,12 +7,12 @@ use serde_json::Value;
 use std::io::Read;
 use std::time::Duration;
 
-const FOLDER: &str = "Mochy%20Backups/";
+const FOLDER: &str = "Natki%20Backups/";
 const DROPBOX_API: &str = "https://api.dropboxapi.com/2";
 const DROPBOX_CONTENT: &str = "https://content.dropboxapi.com/2";
 // a dropbox login is renewed a little before it runs out
 const RENEW_EARLY_MS: i64 = 5 * 60_000;
-const SEAL_LABEL: &[u8] = b"mochy-seal-v1";
+const SEAL_LABEL: &[u8] = b"natki-seal-v1";
 const SEAL_NONCE: usize = 12;
 
 // the phone's backup cloud, as it sent it, and which phone that was
@@ -53,7 +53,7 @@ impl CloudAccount {
     }
 }
 
-// one file in mochy's folder in the cloud
+// one file in Natki's folder in the cloud
 #[derive(Clone, Debug)]
 pub struct CloudFile {
     pub id: String,
@@ -75,7 +75,7 @@ pub fn open_sealed(key: &str, sealed: &str) -> Option<Value> {
     serde_json::from_slice(plain).ok()
 }
 
-// what to do with the cloud, listing, fetching, putting and dropping files in mochy's folder there
+// what to do with the cloud, listing, fetching, putting and dropping files in Natki's folder there
 pub struct Cloud<'a> {
     pub account: &'a mut CloudAccount,
     pub client: &'a reqwest::Client,
@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn decodes_names_from_a_listing() {
-        assert_eq!(percent_decode("mochy-backup-redmi%20note-20261205-101010.zip"), "mochy-backup-redmi note-20261205-101010.zip");
+        assert_eq!(percent_decode("natki-backup-redmi%20note-20261205-101010.zip"), "natki-backup-redmi note-20261205-101010.zip");
         assert_eq!(percent_decode("plain.json"), "plain.json");
     }
 

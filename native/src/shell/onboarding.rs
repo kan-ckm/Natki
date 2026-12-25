@@ -511,7 +511,7 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let left_x = (full.w * 0.08).clamp(56.0, 112.0);
     let no_card = choice_card(ui, id("ob-no"), "sparkles", "Start fresh", "YouTube Music built in, no login").opacity(c1_a).offset(0.0, c1_y);
     let sp_card = choice_card(ui, id("ob-spotify"), "update", "Sync Spotify", "Import liked songs & playlists").opacity(c2_a).offset(0.0, c2_y);
-    let yes_card = choice_card(ui, id("ob-yes"), "phone", "Sync Android phone", "Already use Mochy on Android").opacity(c3_a).offset(0.0, c3_y);
+    let yes_card = choice_card(ui, id("ob-yes"), "phone", "Sync Android phone", "Pair with Natki on your phone").opacity(c3_a).offset(0.0, c3_y);
 
     let skip_id = id("ob-first-skip");
     let sh = hover(ui, skip_id);

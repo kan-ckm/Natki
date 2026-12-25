@@ -1,7 +1,7 @@
 [package]
 name = "natki-core"
 version = "2.0.4"
-description = "Everything Natki knows that isn't drawing: YouTube Music, lyrics, the library, Mochy Link, local files"
+description = "Everything Natki knows that isn't drawing: YouTube Music, lyrics, the library, Natki Link, local files"
 authors = ["Natki"]
 edition = "2021"
 

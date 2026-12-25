@@ -398,7 +398,7 @@ class NatkiPanelPill extends PanelMenu.Button {
                 this._state.volume = vol;
             this._applyState();
         } catch {
-            // mpris can vanish while mochy quits
+            // mpris can vanish while natki quits
         }
     }
 
@@ -468,7 +468,7 @@ class NatkiPanelPill extends PanelMenu.Button {
                 this._applyState();
             }
         } catch {
-            // the tray menu can vanish while mochy quits
+            // the tray menu can vanish while natki quits
         }
     }
 

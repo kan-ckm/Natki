@@ -553,7 +553,7 @@ fn build_stream<'a>(
     let prov_mark = match provider_name {
         "YouTube Music" => ("YT", Color::hex(0xff0033), Color::WHITE),
         "Local file" => ("FL", Color::hex(0x2d6cdf), Color::WHITE),
-        "Mochy Link" => ("ML", Color::hex(0x8e5cf6), Color::WHITE),
+        "Natki Link" => ("NL", Color::hex(0x8e5cf6), Color::WHITE),
         _ => ("MD", Color::hex(0x3a3a44), Color::WHITE),
     };
     let provider_card = row()

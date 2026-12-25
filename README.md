@@ -46,7 +46,7 @@ Natki is a fast, distraction-free desktop music player rendered natively on the 
 ## Features
 
 ### Offline-First Listening
-- **Self-healing offline downloads:** Save individual tracks, playlists, albums, or your whole library (**Download all**) into a normal user-managed folder. Natki maps `video_id → file` internally, writes safe `lofty` metadata tags (verified before commit), and automatically recovers renamed or moved files via Unix `(dev, inode)`, embedded `natki:id` (plus legacy `mochy:id`) tags, and a 64 KiB head/tail SHA-256 fingerprint.
+- **Self-healing offline downloads:** Save individual tracks, playlists, albums, or your whole library (**Download all**) into a normal user-managed folder. Natki maps `video_id → file` internally, writes safe `lofty` metadata tags (verified before commit), and automatically recovers renamed or moved files via Unix `(dev, inode)`, embedded `natki:id` tags, and a 64 KiB head/tail SHA-256 fingerprint.
 - **Offline Mode & cached artwork:** Covers are cached locally (`offline/covers/`) and loaded with zero network requests when offline. When disconnected, Home switches to **Offline mode** with **Play offline**, **Shuffle**, and shelves for *Ready offline*, *Downloaded*, *Local music*, and *Your playlists*.
 - **Smart download queue:** Floating glass progress bar showing active downloads, bytes, `%`, batch progress, expandable queue with per-track cancel, polite `1.6s` inter-track pacing, and an automatic pause after repeated YouTube rate-limit errors.
 
@@ -95,7 +95,7 @@ Animated album covers use `ffmpeg`. Without it, covers remain static and everyth
 ## FAQ
 
 - **Do I need a companion phone app?**  
-  No — Natki is a standalone desktop player. Legacy Mochy Link pairing remains temporarily compatible while Natki's own companion direction is planned separately.
+  No — Natki is a standalone desktop player. Its LAN pairing protocol (**Natki Link**) is decoupled from legacy Mochy identifiers so a standalone Natki mobile app can be developed independently.
 - **Windows SmartScreen warning?**  
   Builds are not signed with a paid certificate. Click **More info → Run anyway**.
 - **Window fails to open on Linux?**  

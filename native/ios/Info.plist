@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- the rust app on the iphone, upright only, dark, playing in the background, and allowed to find mochy link devices on the wi-fi -->
+<!-- the rust app on the iphone, upright only, dark, playing in the background, and allowed to find Natki Link devices on the wi-fi -->
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
@@ -67,11 +67,11 @@
 		<string>audio</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Natki looks for your phone and other Mochy Link devices on your Wi-Fi so they can pair and play together.</string>
+	<string>Natki looks for your phone and other Natki Link devices on your Wi-Fi so they can pair and play together.</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_mochylink._tcp</string>
-		<string>_mochytv._tcp</string>
+		<string>_natkilink._tcp</string>
+		<string>_natkipair._tcp</string>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
