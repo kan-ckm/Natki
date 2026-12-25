@@ -130,9 +130,10 @@ impl Shell {
                 shuffle,
                 reply,
             } => {
-                self.play_list(songs, 0);
                 if shuffle {
-                    self.set_shuffle(true);
+                    self.play_list_shuffled(songs);
+                } else {
+                    self.play_list(songs, 0);
                 }
                 answer(state_json(self), reply);
             }

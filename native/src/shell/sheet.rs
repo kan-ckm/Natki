@@ -41,6 +41,7 @@ pub(crate) enum Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Download,
+    KeepPermanently,
     PlayNext,
     AddToPlaylist,
     Share,
@@ -265,6 +266,9 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             if !take_out.is_empty() {
                 groups.push(take_out);
             }
+            if shell.smart_offline_ids.contains(&song.id) && !shell.offline_broken.contains(&song.id) {
+                groups.push(vec![Item(Act::KeepPermanently, "pin", "Keep permanently")]);
+            }
             let (dl_icon, download) = match song.source.as_deref() {
                 Some(s) if s.starts_with("link:") => ("download", "Copy to this computer"),
                 Some("local") => ("check", "Already on computer"),
@@ -445,6 +449,9 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                 shell.backend.download_song(song.clone(), hq);
             }
         },
+        (Act::KeepPermanently, Target::Song { song, .. }) => {
+            shell.backend.promote_offline(song.id.clone());
+        }
         (Act::PlayNext, Target::Song { song, .. }) => {
             let again = shell.current.as_ref().is_some_and(|c| c.id == song.id);
             shell.play_next(song.clone());
@@ -635,10 +642,7 @@ fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
     let count = songs.len();
     match then {
         Then::Play => shell.play_list(songs, 0),
-        Then::Shuffle => {
-            shell.play_list(songs, 0);
-            shell.set_shuffle(true);
-        }
+        Then::Shuffle => shell.play_list_shuffled(songs),
         Then::PlayNext => {
             // each one goes straight after the playing song, so going backwards keeps them in order
             for song in songs.into_iter().rev() {

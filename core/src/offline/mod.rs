@@ -1,6 +1,9 @@
 // offline downloads stored in a user-managed folder (default ~/Music/Natki/Downloads)
 // with internal video_id mapping, cover cache paths, and 3-layer self-healing in data_dir
 
+pub mod smart;
+pub use smart::{smart_config_from_settings, SmartConfig, SmartSource, SMART_BATCH_CAP};
+
 use crate::local::is_audio_path;
 use crate::youtube::models::SongItem;
 use lofty::config::WriteOptions;
@@ -23,7 +26,6 @@ const MAX_WALK_DEPTH: usize = 12;
 const MAX_NAME_LEN: usize = 80;
 pub const MAX_LYRICS_BYTES: usize = 1024 * 1024;
 const NATKI_ID_PREFIX: &str = "natki:id=";
-const LEGACY_MOCHY_ID_PREFIX: &str = "mochy:id=";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +33,14 @@ pub enum OfflineStatus {
     Ready,
     Missing,
     Broken,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DownloadOrigin {
+    #[default]
+    Manual,
+    Smart,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +62,12 @@ pub struct OfflineEntry {
     pub status: OfflineStatus,
     pub high_quality: bool,
     pub downloaded_at: i64,
+    #[serde(default)]
+    pub origin: DownloadOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_added_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_played_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,6 +150,7 @@ fn build_thumb_index(entries: &HashMap<String, OfflineEntry>) -> HashMap<String,
 pub struct OfflineStore {
     index_path: PathBuf,
     covers_dir: PathBuf,
+    smart_dir: PathBuf,
     state: RwLock<State>,
 }
 
@@ -141,13 +158,7 @@ pub fn default_downloads_dir() -> PathBuf {
     let music = dirs::audio_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
         .unwrap_or_else(|| PathBuf::from("Music"));
-    let natki = music.join("Natki").join("Downloads");
-    let legacy = music.join("Mochy").join("Downloads");
-    if !natki.exists() && legacy.is_dir() {
-        legacy
-    } else {
-        natki
-    }
+    music.join("Natki").join("Downloads")
 }
 
 pub fn safe_id(video_id: &str) -> String {
@@ -319,6 +330,18 @@ pub fn allocate_target(downloads_dir: &Path, song: &SongItem, ext: &str) -> Resu
     Ok((final_path, part_path))
 }
 
+// picks a deterministic managed path `<smart_dir>/<safe_id>.<ext>` outside the user's Downloads folder
+pub fn allocate_smart_target(smart_dir: &Path, song_id: &str, ext: &str) -> Result<(PathBuf, PathBuf), String> {
+    fs::create_dir_all(smart_dir)
+        .map_err(|e| format!("Couldn't create smart downloads folder ({e})."))?;
+    let clean_ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    let ext = if clean_ext.is_empty() { "m4a" } else { clean_ext.as_str() };
+    let stem = safe_id(song_id);
+    let final_path = smart_dir.join(format!("{stem}.{ext}"));
+    let part_path = smart_dir.join(format!("{stem}.{ext}.part"));
+    Ok((final_path, part_path))
+}
+
 // writes metadata and a `natki:id=<id>` marker via lofty; callers must run this on a copy and verify with symphonia before replacing
 pub fn embed_tags_safe(path: &Path, song: &SongItem, cover_bytes: Option<&[u8]>, ext: &str) -> bool {
     if ext.eq_ignore_ascii_case("webm") {
@@ -354,10 +377,8 @@ pub fn embed_tags_safe(path: &Path, song: &SongItem, cover_bytes: Option<&[u8]>,
 }
 
 fn strip_embedded_id_prefix(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
-    trimmed
+    raw.trim()
         .strip_prefix(NATKI_ID_PREFIX)
-        .or_else(|| trimmed.strip_prefix(LEGACY_MOCHY_ID_PREFIX))
         .map(str::trim)
         .filter(|id| !id.is_empty())
 }
@@ -483,20 +504,85 @@ fn save_index_atomic(index_path: &Path, entries: &HashMap<String, OfflineEntry>)
     file.write_all(&raw).map_err(|e| format!("Couldn't write offline index ({e})."))?;
     let _ = file.sync_all();
     drop(file);
-    fs::rename(&tmp, index_path).map_err(|e| format!("Couldn't commit offline index ({e})."))
+    let mut last_err = None;
+    for delay_ms in [0u64, 25, 50, 100] {
+        if delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        match fs::rename(&tmp, index_path) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(format!("Couldn't commit offline index ({}).", last_err.map(|e| e.to_string()).unwrap_or_default()))
 }
 
 impl OfflineStore {
     pub fn open(data_dir: &Path, downloads_dir: PathBuf) -> Arc<Self> {
         let index_path = data_dir.join(INDEX_FILE);
         let covers_dir = data_dir.join("offline").join("covers");
+        let smart_dir = data_dir.join("offline").join("smart");
         let entries = load_index(&index_path);
         let thumb_index = build_thumb_index(&entries);
         Arc::new(Self {
             index_path,
             covers_dir,
+            smart_dir,
             state: RwLock::new(State { downloads_dir, entries, thumb_index }),
         })
+    }
+
+    pub fn smart_dir(&self) -> PathBuf {
+        self.smart_dir.clone()
+    }
+
+    pub fn is_smart(&self, song_id: &str) -> bool {
+        self.state
+            .read()
+            .ok()
+            .and_then(|s| s.entries.get(song_id).map(|e| e.origin == DownloadOrigin::Smart))
+            .unwrap_or(false)
+    }
+
+    pub fn entry(&self, song_id: &str) -> Option<OfflineEntry> {
+        self.state.read().ok()?.entries.get(song_id).cloned()
+    }
+
+    pub fn entry_path(&self, song_id: &str) -> Option<PathBuf> {
+        let s = self.state.read().ok()?;
+        let entry = s.entries.get(song_id)?;
+        Some(resolve_path(&s.downloads_dir, &entry.file_path))
+    }
+
+    // RAM-only touch so normal playback never rewrites OfflineIndex.json on every song start
+    pub fn touch_played(&self, song_id: &str, at_ms: i64) {
+        if let Ok(mut s) = self.state.write() {
+            if let Some(e) = s.entries.get_mut(song_id) {
+                e.last_played_at = Some(e.last_played_at.unwrap_or(0).max(at_ms));
+            }
+        }
+    }
+
+    pub fn promote_to_manual(&self, song_id: &str, abs_path: &Path, tag_embedded: bool) -> Result<bool, String> {
+        let (bytes, modified_ms, inode) = file_meta(abs_path).ok_or_else(|| "Promoted file disappeared.".to_string())?;
+        let fingerprint = file_fingerprint(abs_path);
+        let mut s = self.state.write().map_err(|_| "Offline store lock poisoned.".to_string())?;
+        let new_rel = store_path(&s.downloads_dir, abs_path);
+        let Some(entry) = s.entries.get_mut(song_id) else {
+            return Ok(false);
+        };
+        entry.origin = DownloadOrigin::Manual;
+        entry.smart_added_at = None;
+        entry.file_path = new_rel;
+        entry.bytes = bytes;
+        entry.modified_ms = modified_ms;
+        entry.inode = inode;
+        entry.fingerprint = fingerprint;
+        entry.tag_embedded = tag_embedded;
+        entry.status = OfflineStatus::Ready;
+        save_index_atomic(&self.index_path, &s.entries)?;
+        Ok(true)
     }
 
     pub fn downloads_dir(&self) -> PathBuf {
@@ -674,6 +760,86 @@ impl OfflineStore {
         Some(removed)
     }
 
+    // batch removes entries, audio files, and unreferenced covers while saving OfflineIndex.json once; never touches offline/lyrics/
+    pub fn remove_many(&self, song_ids: &[String], delete_files: bool) -> (usize, u64) {
+        if song_ids.is_empty() {
+            return (0, 0);
+        }
+        let (removed, remaining_covers, dir) = {
+            let Ok(mut s) = self.state.write() else {
+                return (0, 0);
+            };
+            let mut removed = Vec::new();
+            for id in song_ids {
+                if let Some(entry) = s.entries.remove(id) {
+                    removed.push(entry);
+                }
+            }
+            if removed.is_empty() {
+                return (0, 0);
+            }
+            let gone: HashSet<&str> = removed.iter().map(|e| e.song.id.as_str()).collect();
+            s.thumb_index.retain(|_, v| !gone.contains(v.as_str()));
+            let remaining_covers: HashSet<String> = s.entries.values().filter_map(|e| e.cover_file.clone()).collect();
+            let dir = s.downloads_dir.clone();
+            let _ = save_index_atomic(&self.index_path, &s.entries);
+            (removed, remaining_covers, dir)
+        };
+        let count = removed.len();
+        let mut freed = 0u64;
+        for entry in removed {
+            if delete_files {
+                let p = resolve_path(&dir, &entry.file_path);
+                if let Ok(m) = fs::metadata(&p) {
+                    freed = freed.saturating_add(m.len());
+                }
+                let _ = fs::remove_file(&p);
+            }
+            if let Some(cover) = entry.cover_file {
+                if !remaining_covers.contains(&cover) {
+                    let _ = fs::remove_file(cover);
+                }
+            }
+        }
+        (count, freed)
+    }
+
+    pub fn clear_smart(&self) -> (usize, u64) {
+        let smart_ids: Vec<String> = {
+            let Ok(s) = self.state.read() else {
+                return (0, 0);
+            };
+            s.entries
+                .values()
+                .filter(|e| e.origin == DownloadOrigin::Smart)
+                .map(|e| e.song.id.clone())
+                .collect()
+        };
+        let res = self.remove_many(&smart_ids, true);
+        let _ = cleanup_orphan_parts(&self.smart_dir);
+        res
+    }
+
+    pub fn split_storage_stats(&self) -> (usize, u64, usize, u64) {
+        let Ok(s) = self.state.read() else {
+            return (0, 0, 0, 0);
+        };
+        let (mut m_count, mut m_bytes, mut s_count, mut s_bytes) = (0usize, 0u64, 0usize, 0u64);
+        for entry in s.entries.values() {
+            match entry.origin {
+                DownloadOrigin::Manual => {
+                    m_count += 1;
+                    m_bytes = m_bytes.saturating_add(entry.bytes);
+                }
+                DownloadOrigin::Smart => {
+                    s_count += 1;
+                    s_bytes = s_bytes.saturating_add(entry.bytes);
+                }
+            }
+        }
+        (m_count, m_bytes, s_count, s_bytes)
+    }
+
     pub fn clear_all(&self, delete_files: bool) -> (usize, u64) {
         let (entries, dir) = {
             let Ok(mut s) = self.state.write() else {
@@ -703,7 +869,7 @@ impl OfflineStore {
         (count, freed)
     }
 
-    // 3-layer self-heal: (1) (dev, inode), (2) lofty natki:id/mochy:id tag, (3) 64 KiB head/tail sha-256 fingerprint
+    // 3-layer self-heal: (1) (dev, inode), (2) lofty natki:id tag, (3) 64 KiB head/tail sha-256 fingerprint
     // unmatched missing entries are removed to honor user deletions without silently re-downloading
     pub fn reconcile(&self) -> ReconcileReport {
         let (dir, mut entries) = {
@@ -713,6 +879,7 @@ impl OfflineStore {
             (s.downloads_dir.clone(), s.entries.clone())
         };
         let _ = cleanup_orphan_parts(&dir);
+        let _ = cleanup_orphan_parts(&self.smart_dir);
         let mut report = ReconcileReport::default();
         if entries.is_empty() {
             return report;
@@ -780,6 +947,15 @@ impl OfflineStore {
 
             for id in missing_ids {
                 let Some(entry) = entries.get(&id).cloned() else { continue };
+                if entry.origin == DownloadOrigin::Smart {
+                    if let Some(old) = entries.remove(&id) {
+                        if let Some(cover) = old.cover_file {
+                            let _ = fs::remove_file(cover);
+                        }
+                    }
+                    report.removed += 1;
+                    continue;
+                }
                 let mut found: Option<usize> = None;
 
                 // layer 1: exact same (dev, inode) (rename/move on same filesystem)
@@ -790,7 +966,7 @@ impl OfflineStore {
                         }
                     }
                 }
-                // layer 2: embedded lofty natki:id (or legacy mochy:id) tag
+                // layer 2: embedded lofty natki:id tag
                 if found.is_none() {
                     let map = tag_cache.get_or_insert_with(|| {
                         let mut m = HashMap::new();
@@ -968,6 +1144,9 @@ mod tests {
                     status: OfflineStatus::Ready,
                     high_quality: true,
                     downloaded_at: 100,
+                    origin: DownloadOrigin::Manual,
+                    smart_added_at: None,
+                    last_played_at: None,
                 },
                 &file,
             )
@@ -1016,6 +1195,9 @@ mod tests {
                     status: OfflineStatus::Ready,
                     high_quality: true,
                     downloaded_at: 1,
+                    origin: DownloadOrigin::Manual,
+                    smart_added_at: None,
+                    last_played_at: None,
                 },
                 &f1,
             )
@@ -1038,6 +1220,9 @@ mod tests {
                     status: OfflineStatus::Ready,
                     high_quality: true,
                     downloaded_at: 2,
+                    origin: DownloadOrigin::Manual,
+                    smart_added_at: None,
+                    last_played_at: None,
                 },
                 &f2,
             )
@@ -1094,6 +1279,9 @@ mod tests {
                         status: OfflineStatus::Ready,
                         high_quality: true,
                         downloaded_at: 10,
+                        origin: DownloadOrigin::Manual,
+                        smart_added_at: None,
+                        last_played_at: None,
                     },
                     f,
                 )
@@ -1163,6 +1351,9 @@ mod tests {
                     status: OfflineStatus::Ready,
                     high_quality: true,
                     downloaded_at: 1,
+                    origin: DownloadOrigin::Manual,
+                    smart_added_at: None,
+                    last_played_at: None,
                 },
                 &file,
             )
@@ -1199,10 +1390,97 @@ mod tests {
     }
 
     #[test]
-    fn reads_both_natki_and_legacy_mochy_id_prefixes() {
+    fn reads_natki_id_prefix_only() {
         assert_eq!(strip_embedded_id_prefix("natki:id=abc123"), Some("abc123"));
-        assert_eq!(strip_embedded_id_prefix("  mochy:id=xyz_99  "), Some("xyz_99"));
+        assert_eq!(strip_embedded_id_prefix("  natki:id=xyz_99  "), Some("xyz_99"));
         assert_eq!(strip_embedded_id_prefix("natki:id=   "), None);
         assert_eq!(strip_embedded_id_prefix("other:id=abc"), None);
+    }
+
+    #[test]
+    fn offline_store_separates_smart_promotes_to_manual_and_preserves_imported_lyrics() {
+        let root = temp_root("smart-store");
+        let data = root.join("data");
+        let dl = root.join("Downloads");
+        fs::create_dir_all(&dl).unwrap();
+        let store = OfflineStore::open(&data, dl.clone());
+        let (smart_path, _) = allocate_smart_target(&store.smart_dir(), "s1", "m4a").unwrap();
+        fs::write(&smart_path, b"smart-audio").unwrap();
+        let (sb, sm, si) = file_meta(&smart_path).unwrap();
+        store
+            .upsert(
+                OfflineEntry {
+                    song: sample_song("s1", "Art", "Smart Track"),
+                    file_path: String::new(),
+                    cover_file: None,
+                    mime: "audio/mp4".into(),
+                    codec: "AAC".into(),
+                    bytes: sb,
+                    modified_ms: sm,
+                    duration_secs: Some(120.0),
+                    loudness_db: None,
+                    inode: si,
+                    fingerprint: None,
+                    tag_embedded: false,
+                    status: OfflineStatus::Ready,
+                    high_quality: false,
+                    downloaded_at: 10,
+                    origin: DownloadOrigin::Smart,
+                    smart_added_at: Some(10),
+                    last_played_at: None,
+                },
+                &smart_path,
+            )
+            .unwrap();
+        let lyrics_file = save_lyrics(&data, "s1", "[00:01.00]Keep me\n").unwrap();
+        assert!(store.is_smart("s1"));
+        assert_eq!(store.split_storage_stats(), (0, 0, 1, sb));
+
+        // touch_played updates in RAM
+        store.touch_played("s1", 99);
+        assert_eq!(store.entry("s1").unwrap().last_played_at, Some(99));
+
+        // clear_smart deletes audio but preserves imported .lrc
+        let (removed, freed) = store.clear_smart();
+        assert_eq!((removed, freed), (1, sb));
+        assert!(!smart_path.exists());
+        assert!(lyrics_file.exists());
+
+        // promote_to_manual switches origin & clears smart_added_at
+        let (sp2, _) = allocate_smart_target(&store.smart_dir(), "s2", "m4a").unwrap();
+        fs::write(&sp2, b"smart-audio-2").unwrap();
+        let (sb2, sm2, si2) = file_meta(&sp2).unwrap();
+        store
+            .upsert(
+                OfflineEntry {
+                    song: sample_song("s2", "Art", "Keep Me"),
+                    file_path: String::new(),
+                    cover_file: None,
+                    mime: "audio/mp4".into(),
+                    codec: "AAC".into(),
+                    bytes: sb2,
+                    modified_ms: sm2,
+                    duration_secs: Some(120.0),
+                    loudness_db: None,
+                    inode: si2,
+                    fingerprint: None,
+                    tag_embedded: false,
+                    status: OfflineStatus::Ready,
+                    high_quality: false,
+                    downloaded_at: 20,
+                    origin: DownloadOrigin::Smart,
+                    smart_added_at: Some(20),
+                    last_played_at: None,
+                },
+                &sp2,
+            )
+            .unwrap();
+        let dst = dl.join("Art - Keep Me.m4a");
+        fs::rename(&sp2, &dst).unwrap();
+        assert!(store.promote_to_manual("s2", &dst, true).unwrap());
+        assert!(!store.is_smart("s2"));
+        assert_eq!(store.split_storage_stats(), (1, sb2, 0, 0));
+        assert!(store.entry("s2").unwrap().smart_added_at.is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 }

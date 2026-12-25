@@ -2,11 +2,11 @@
 
 use super::sections::Look;
 use super::shelves::{self, Frame};
-use super::Covers;
+use super::{play_pause_pill, play_pause_pill_interactive, shuffle_pill_interactive, sticky_progress, Covers, PagePlayback};
 use crate::backend::ArtistData;
 use crate::canvas::{apple_art, apple_art_format, ArtistEditorial};
 use crate::gfx::{Color, Fill, ImageId, Rect};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, ACCENT, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, image, paint, row, sub, text, text_raw, El, Painter, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::youtube::models::{ArtistPage, SongItem, YTItem};
@@ -27,6 +27,8 @@ pub enum ArtistAction {
     Back,
     Retry,
     Play(Vec<SongItem>, bool),
+    TogglePlay,
+    ToggleShuffle,
     Radio,
     Open(YTItem),
 }
@@ -83,19 +85,35 @@ impl ArtistView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, live: Option<ImageId>, live_fade: f32) -> (El<'a>, ArtistAction) {
+    pub fn view<'a>(
+        &'a self,
+        ui: &mut Ui,
+        covers: &mut Covers<'_>,
+        frame: &Frame,
+        area: Rect,
+        live: Option<ImageId>,
+        live_fade: f32,
+        playback: PagePlayback<'_>,
+        animations: bool,
+        glass: bool,
+    ) -> (El<'a>, ArtistAction) {
         let mut action = ArtistAction::None;
-        if ui.clicked(id("artist-back")) {
+        let songs = self.songs();
+        let mine = playback.playing_id.is_some_and(|pid| songs.iter().any(|s| s.id == pid));
+        let sounding_here = mine && playback.sounding;
+        let shuffle_here = mine && playback.shuffle;
+
+        if ui.clicked(id("artist-back")) || ui.clicked(id("artist-sticky-back")) {
             action = ArtistAction::Back;
         }
         if ui.clicked(id("artist-retry")) {
             action = ArtistAction::Retry;
         }
-        if ui.clicked(id("artist-play")) {
-            action = ArtistAction::Play(self.songs(), false);
+        if ui.clicked(id("artist-play")) || ui.clicked(id("artist-sticky-play")) {
+            action = if mine { ArtistAction::TogglePlay } else { ArtistAction::Play(songs.clone(), false) };
         }
-        if ui.clicked(id("artist-shuffle")) {
-            action = ArtistAction::Play(self.songs(), true);
+        if ui.clicked(id("artist-shuffle")) || ui.clicked(id("artist-sticky-shuffle")) {
+            action = if mine { ArtistAction::ToggleShuffle } else { ArtistAction::Play(songs, true) };
         }
         if ui.clicked(id("artist-radio")) {
             action = ArtistAction::Radio;
@@ -145,8 +163,8 @@ impl ArtistView {
         let buttons = row()
             .gap(8.0)
             .align_center()
-            .child(pill(ui, "artist-play", "play", "Play"))
-            .child(round(ui, "artist-shuffle", "shuffle"))
+            .child(play_pause_pill(ui, id("artist-play"), sounding_here, "Play", 36.0))
+            .child(shuffle_round(ui, "artist-shuffle", shuffle_here))
             .child(round(ui, "artist-radio", "radio"));
         let logo_fade = ui.flag(sub(id("artist-logo-fade"), id(&self.id)), logo.is_some(), 0.35);
         let heading = match logo {
@@ -185,21 +203,80 @@ impl ArtistView {
                 page = page.child(div().h(frame.bottom));
             }
         }
-        let back_me = id("artist-back");
-        let lit = hover(ui, back_me);
-        let back = row()
-            .id(back_me)
-            .h(32.0)
-            .px(12.0)
-            .gap(6.0)
-            .radius(16.0)
-            .align_center()
-            .bg(SURFACE.with_alpha(0.88).lerp(SURFACE_HOVER, lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("arrowLeft", 13.0, TEXT))
-            .child(text("Back", bold(13.0, TEXT)))
-            .absolute(Some(frame.top), None, None, Some(frame.content_x));
-        (div().w_full().h_full().child(page).child(back), action)
+        let sticky_t = sticky_progress(scroll, (hero_h - 116.0).max(20.0), 64.0, animations);
+        let back_alpha = (1.0 - sticky_t * 1.4).clamp(0.0, 1.0);
+        let floating_back = (back_alpha > 0.01).then(|| {
+            let back_me = id("artist-back");
+            let lit = if back_alpha >= 0.35 { hover(ui, back_me) } else { 0.0 };
+            let mut btn = row()
+                .h(32.0)
+                .px(12.0)
+                .gap(6.0)
+                .radius(16.0)
+                .align_center()
+                .bg(SURFACE.with_alpha(0.88).lerp(SURFACE_HOVER, lit))
+                .stroke(1.0, BORDER_SUBTLE)
+                .opacity(back_alpha)
+                .child(icon("arrowLeft", 13.0, TEXT))
+                .child(text("Back", bold(13.0, TEXT)))
+                .absolute(Some(frame.top), None, None, Some(frame.content_x));
+            if back_alpha >= 0.35 {
+                btn = btn.id(back_me);
+            }
+            btn
+        });
+        let sticky_bar = (sticky_t > 0.005).then(|| {
+            let interactive = sticky_t >= 0.35;
+            let sback_id = id("artist-sticky-back");
+            let sback_lit = if interactive { hover(ui, sback_id) } else { 0.0 };
+            let sback_press = if interactive { bounce(ui, sback_id, 1.0, 0.94) } else { 1.0 };
+            let mut sback = row()
+                .size(30.0, 30.0)
+                .no_shrink()
+                .radius(15.0)
+                .center()
+                .bg(SURFACE.lerp(SURFACE_HOVER, sback_lit))
+                .stroke(1.0, BORDER_SUBTLE)
+                .scale(sback_press)
+                .child(icon("arrowLeft", 13.0, TEXT));
+            if interactive {
+                sback = sback.id(sback_id);
+            }
+            let mini_avatar = match thumb.as_deref().and_then(|u| covers.get(u, 30.0, 30.0)) {
+                Some(img) => image(img).size(30.0, 30.0).radius(15.0).no_shrink().stroke(1.0, BORDER_SUBTLE),
+                None => row().size(30.0, 30.0).radius(15.0).no_shrink().center().bg(SURFACE).stroke(1.0, BORDER_SUBTLE).child(icon("artist", 14.0, TEXT_SECONDARY)),
+            };
+            let splay = play_pause_pill_interactive(ui, interactive.then(|| id("artist-sticky-play")), sounding_here, "Play", 30.0);
+            let sshuffle = shuffle_pill_interactive(ui, interactive.then(|| id("artist-sticky-shuffle")), shuffle_here, 30.0);
+            let mut bg = div()
+                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .bg(if glass { GLASS_TINT } else { PANEL })
+                .opacity(sticky_t);
+            if glass {
+                bg = bg.glass(GLASS_BLUR, GLASS_SATURATION);
+            }
+            col()
+                .absolute(Some(0.0), Some(0.0), None, Some(0.0))
+                .w_full()
+                .child(bg)
+                .child(
+                    row()
+                        .w_full()
+                        .h(44.0)
+                        .gap(10.0)
+                        .align_center()
+                        .pad(4.0, frame.sticky_right, 8.0, frame.content_x)
+                        .opacity(sticky_t)
+                        .offset(0.0, (1.0 - sticky_t) * 8.0)
+                        .child(sback)
+                        .child(mini_avatar)
+                        .child(text_raw(self.name.as_str(), bold(15.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                        .child(splay)
+                        .child(sshuffle),
+                )
+                .child(div().w_full().h(1.0).no_shrink().bg(BORDER_SUBTLE).opacity(sticky_t))
+        });
+        (div().w_full().h_full().child(page).child_opt(floating_back).child_opt(sticky_bar), action)
     }
 
     // about and the latest release, compact bento cards side by side
@@ -301,8 +378,24 @@ fn pill<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, label: &'static 
         .center()
         .bg(ACCENT.with_alpha(0.92 + 0.08 * lit))
         .scale(press)
-        .child(icon(glyph, 13.0, ACCENT_INK))
-        .child(text(label, bold(13.0, ACCENT_INK)))
+        .child(icon(glyph, 13.0, crate::theme::ACCENT_INK))
+        .child(text(label, bold(13.0, crate::theme::ACCENT_INK)))
+}
+
+fn shuffle_round<'a>(ui: &mut Ui, me: &'static str, active: bool) -> El<'a> {
+    let me = id(me);
+    let lit = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.94);
+    div()
+        .id(me)
+        .size(36.0, 36.0)
+        .radius(18.0)
+        .center()
+        .bg(if active { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, lit) })
+        .stroke(1.0, if active { BORDER_GLASS } else { BORDER_SUBTLE })
+        .scale(press)
+        .child(icon("shuffle", 15.0, TEXT))
+        .child_if(active, || div().absolute(None, None, Some(4.0), None).size(3.5, 3.5).radius(2.0).bg(ACCENT))
 }
 
 fn round<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str) -> El<'a> {

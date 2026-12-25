@@ -14,7 +14,138 @@ pub mod shelves;
 use crate::backend::{Backend, CollectionId};
 use crate::gfx::ImageId;
 use crate::images::Images;
+use crate::theme::{bold, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT};
+use crate::transport::play_glyph;
+use crate::ui::{div, icon, row, text, El, Id, Ui};
+use crate::widgets::{bounce, hover};
 use natki_core::youtube::models::{SongItem, YTItem};
+
+// playback state handed to detail/list pages so header Play/Pause and Shuffle reflect the live queue
+#[derive(Clone, Copy, Default)]
+pub struct PagePlayback<'a> {
+    pub playing_id: Option<&'a str>,
+    pub sounding: bool,
+    pub shuffle: bool,
+}
+
+// shared monochrome Play/Pause pill across collection, local, artist, and library headers
+pub fn play_pause_pill<'a>(ui: &mut Ui, me: Id, sounding: bool, idle_label: &'static str, height: f32) -> El<'a> {
+    play_pause_pill_interactive(ui, Some(me), sounding, idle_label, height)
+}
+
+// same pill, optionally non-interactive while fading in so early scroll frames never steal clicks from the hero
+pub fn play_pause_pill_interactive<'a>(ui: &mut Ui, me: Option<Id>, sounding: bool, idle_label: &'static str, height: f32) -> El<'a> {
+    let lit = me.map_or(0.0, |id| hover(ui, id));
+    let press = me.map_or(1.0, |id| bounce(ui, id, 1.0, 0.95));
+    let px = if height <= 30.0 { 12.0 } else { 16.0 };
+    let mut el = row()
+        .h(height)
+        .px(px)
+        .gap(6.0)
+        .no_shrink()
+        .align_center()
+        .radius(height * 0.5)
+        .bg(ACCENT.with_alpha(0.92 + 0.08 * lit))
+        .scale(press);
+    if let Some(id) = me {
+        el = el.id(id).child(play_glyph(ui, id, sounding, (12.0, 14.0), ACCENT_INK));
+    } else {
+        el = el.child(icon(if sounding { "pause" } else { "play" }, 11.0, ACCENT_INK));
+    }
+    el.child(text(if sounding { "Pause" } else { idle_label }, bold(if height <= 30.0 { 12.5 } else { 13.0 }, ACCENT_INK)))
+}
+
+// shared monochrome Shuffle pill with a crisp white dot when shuffle is active for this list
+pub fn shuffle_pill<'a>(ui: &mut Ui, me: Id, active: bool, height: f32) -> El<'a> {
+    shuffle_pill_interactive(ui, Some(me), active, height)
+}
+
+pub fn shuffle_pill_interactive<'a>(ui: &mut Ui, me: Option<Id>, active: bool, height: f32) -> El<'a> {
+    let lit = me.map_or(0.0, |id| hover(ui, id));
+    let press = me.map_or(1.0, |id| bounce(ui, id, 1.0, 0.94));
+    let px = if height <= 30.0 { 11.0 } else { 14.0 };
+    let mut el = row()
+        .h(height)
+        .px(px)
+        .gap(6.0)
+        .no_shrink()
+        .radius(height * 0.5)
+        .align_center()
+        .bg(if active { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, lit) })
+        .stroke(1.0, if active { BORDER_GLASS } else { BORDER_SUBTLE })
+        .scale(press)
+        .child(icon("shuffle", if height <= 30.0 { 13.0 } else { 14.0 }, TEXT))
+        .child(text("Shuffle", bold(if height <= 30.0 { 12.5 } else { 13.0 }, TEXT)))
+        .child_if(active, || div().size(4.0, 4.0).no_shrink().radius(2.0).bg(ACCENT));
+    if let Some(id) = me {
+        el = el.id(id);
+    }
+    el
+}
+
+// monochrome heart emblem for Liked songs so its header never borrows track #1's unrelated cover art
+pub fn liked_heart_cover<'a>(size: f32, radius: f32) -> El<'a> {
+    row()
+        .size(size, size)
+        .no_shrink()
+        .radius(radius)
+        .center()
+        .bg_vertical(SURFACE_HOVER.lerp(SURFACE, 0.45), SURFACE)
+        .stroke(1.0, BORDER_SUBTLE)
+        .child(icon("heartFilled", (size * 0.38).clamp(13.0, 64.0), TEXT))
+}
+
+pub const STICKY_HEADER_H: f32 = 52.0;
+pub const STICKY_COMPACT_H: f32 = 44.0;
+
+// scroll offsets where (1) the tab bar docks at y = STICKY_COMPACT_H and (2) the secondary toolbar docks 4px beneath it with 0px jump regardless of tab-bar wrapping
+pub fn tab_sticky_thresholds(frame_top: f32) -> (f32, f32) {
+    let tab = (frame_top + STICKY_HEADER_H + 16.0 - STICKY_COMPACT_H).max(16.0);
+    let sub = (tab + 10.0).max(26.0);
+    (tab, sub)
+}
+
+// smoothstep 0..1 progress driven purely by scroll offset (0 FPS at rest, reversible both directions)
+pub fn sticky_progress(scroll_y: f32, start: f32, span: f32, animations: bool) -> f32 {
+    if !animations {
+        return if scroll_y >= start + span { 1.0 } else { 0.0 };
+    }
+    let t = ((scroll_y - start) / span.max(1.0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sticky_progress, tab_sticky_thresholds, STICKY_COMPACT_H, STICKY_HEADER_H};
+
+    #[test]
+    fn sticky_progress_eases_smoothly_and_respects_reduced_motion() {
+        assert_eq!(sticky_progress(50.0, 100.0, 60.0, true), 0.0);
+        assert_eq!(sticky_progress(100.0, 100.0, 60.0, true), 0.0);
+        assert!((sticky_progress(130.0, 100.0, 60.0, true) - 0.5).abs() < 1e-5);
+        let early = sticky_progress(115.0, 100.0, 60.0, true);
+        assert!(early > 0.0 && early < 0.25, "smoothstep should ease in gently, got {early}");
+        assert_eq!(sticky_progress(160.0, 100.0, 60.0, true), 1.0);
+        assert_eq!(sticky_progress(240.0, 100.0, 60.0, true), 1.0);
+
+        assert_eq!(sticky_progress(159.0, 100.0, 60.0, false), 0.0);
+        assert_eq!(sticky_progress(160.0, 100.0, 60.0, false), 1.0);
+    }
+
+    #[test]
+    fn tab_sticky_thresholds_align_with_zero_pixel_handoff() {
+        for frame_top in [40.0, 20.0] {
+            let (tab_at, sub_at) = tab_sticky_thresholds(frame_top);
+            let tab_screen_y = frame_top + STICKY_HEADER_H + 16.0 - tab_at;
+            assert!((tab_screen_y - STICKY_COMPACT_H).abs() < 1e-4, "tab handoff mismatch at frame_top={frame_top}");
+            for bar_h in [38.0, 84.0] {
+                let sub_screen_y = frame_top + STICKY_HEADER_H + 16.0 + bar_h + 14.0 - sub_at;
+                let docked_sub_y = STICKY_COMPACT_H + bar_h + 4.0;
+                assert!((sub_screen_y - docked_sub_y).abs() < 1e-4, "sub handoff mismatch at frame_top={frame_top}, bar_h={bar_h}");
+            }
+        }
+    }
+}
 
 // handed to a page while it builds, covers on demand and the song someone clicked, if any
 pub struct Covers<'c> {

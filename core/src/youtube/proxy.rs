@@ -120,7 +120,7 @@ async fn handle_connection(
             None => ctx.innertube.stream(video_id, true).await?,
         };
 
-        let mut req = ctx.innertube.stream_http.get(&info.url);
+        let mut req = ctx.innertube.stream_http().get(&info.url);
         for (k, v) in &info.headers {
             req = req.header(k, v);
         }

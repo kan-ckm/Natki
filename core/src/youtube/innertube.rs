@@ -9,20 +9,39 @@ use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
+const BOT_COOLDOWN_SECS: [u64; 3] = [45, 90, 180];
+const PARTIAL_STREAM_COOLDOWN_SECS: u64 = 60;
+const IPV4_FALLBACK_RETRY_SECS: u64 = 300;
+
+#[derive(Default)]
+struct BotCooldown {
+    until: Option<std::time::Instant>,
+    strikes: usize,
+}
+
 pub struct InnerTube {
     pub http: Client,
-    pub stream_http: Client,
+    stream_http: std::sync::RwLock<Client>,
     // playback's own connections, swapped for new ones when songs keep failing, the way reopening the app would
     playback: std::sync::RwLock<Client>,
+    prefer_ipv4: AtomicBool,
+    ipv4_auto_fallback: AtomicBool,
+    last_play_used_ipv6: AtomicBool,
+    ipv4_fallback_cooldown_until: std::sync::Mutex<Option<std::time::Instant>>,
     visitor_data: RwLock<Option<String>>,
     own_visitor_ids: RwLock<HashMap<&'static str, String>>,
     visitor_mint_lock: tokio::sync::Mutex<()>,
     stream_cache: RwLock<HashMap<String, StreamInfo>>,
     proxy_port: RwLock<u16>,
+    last_http_error: std::sync::Mutex<Option<String>>,
+    bot_cooldown: std::sync::Mutex<BotCooldown>,
+    partial_stream_cooldowns: std::sync::Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl InnerTube {
@@ -33,32 +52,175 @@ impl InnerTube {
             .pool_max_idle_per_host(4)
             .build()
             .expect("Failed to create HTTP client");
-        let stream_http = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(2)
-            .build()
-            .expect("Failed to create stream HTTP client");
-        let playback = http.clone();
+        let stream_http = Self::stream_client(false).expect("Failed to create stream HTTP client");
+        let playback = Self::playback_client(false).expect("Failed to create playback HTTP client");
         Arc::new(Self {
             http,
-            stream_http,
+            stream_http: std::sync::RwLock::new(stream_http),
             playback: std::sync::RwLock::new(playback),
+            prefer_ipv4: AtomicBool::new(false),
+            ipv4_auto_fallback: AtomicBool::new(false),
+            last_play_used_ipv6: AtomicBool::new(false),
+            ipv4_fallback_cooldown_until: std::sync::Mutex::new(None),
             visitor_data: RwLock::new(None),
             own_visitor_ids: RwLock::new(HashMap::new()),
             visitor_mint_lock: tokio::sync::Mutex::new(()),
             stream_cache: RwLock::new(HashMap::new()),
             proxy_port: RwLock::new(0),
+            last_http_error: std::sync::Mutex::new(None),
+            bot_cooldown: std::sync::Mutex::new(BotCooldown::default()),
+            partial_stream_cooldowns: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
+    pub fn is_bot_check_error(err: &str) -> bool {
+        let lower = err.to_ascii_lowercase();
+        lower.contains("not a bot") || lower.contains("checking this isn't a bot")
+    }
+
+    pub fn bot_cooldown_remaining(&self) -> Option<Duration> {
+        let guard = self.bot_cooldown.lock().ok()?;
+        let until = guard.until?;
+        until.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero())
+    }
+
+    pub fn record_bot_check(&self) -> Duration {
+        let mut guard = self.bot_cooldown.lock().unwrap_or_else(|e| e.into_inner());
+        let wait = Duration::from_secs(BOT_COOLDOWN_SECS[guard.strikes.min(BOT_COOLDOWN_SECS.len() - 1)]);
+        guard.strikes = guard.strikes.saturating_add(1);
+        guard.until = Some(std::time::Instant::now() + wait);
+        wait
+    }
+
+    pub fn clear_bot_cooldown(&self) {
+        if let Ok(mut guard) = self.bot_cooldown.lock() {
+            guard.until = None;
+            guard.strikes = 0;
+        }
+    }
+
+    pub fn partial_stream_cooldown_remaining(&self, video_id: &str) -> Option<Duration> {
+        let now = std::time::Instant::now();
+        let mut guard = self.partial_stream_cooldowns.lock().ok()?;
+        guard.retain(|_, until| *until > now);
+        guard
+            .get(video_id)
+            .and_then(|until| until.checked_duration_since(now))
+            .filter(|d| !d.is_zero())
+    }
+
+    pub fn record_partial_stream(&self, video_id: &str) -> Duration {
+        let now = std::time::Instant::now();
+        let wait = Duration::from_secs(PARTIAL_STREAM_COOLDOWN_SECS);
+        let mut guard = self.partial_stream_cooldowns.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, until| *until > now);
+        while guard.len() >= 128 {
+            let Some(oldest) = guard.iter().min_by_key(|(_, until)| *until).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            guard.remove(&oldest);
+        }
+        guard.insert(video_id.to_string(), now + wait);
+        wait
+    }
+
+    pub fn clear_partial_stream_cooldown(&self, video_id: &str) {
+        if let Ok(mut guard) = self.partial_stream_cooldowns.lock() {
+            guard.remove(video_id);
+        }
+    }
+
+    pub fn take_last_http_error(&self) -> Option<String> {
+        self.last_http_error.lock().ok().and_then(|mut g| g.take())
+    }
+
+    pub fn is_rate_limit_or_block_error(err: &str) -> bool {
+        if err.contains("(403)") || err.contains("(429)") {
+            return true;
+        }
+        let lower = err.to_ascii_lowercase();
+        lower.contains("too many requests") || Self::is_bot_check_error(err)
+    }
+
     // fresh client used only when playback recovery needs brand new sockets without interrupting lyrics, covers or browsing
-    fn playback_client() -> reqwest::Result<Client> {
-        Client::builder()
+    fn playback_client(ipv4_only: bool) -> reqwest::Result<Client> {
+        let mut builder = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(2)
-            .build()
+            .pool_max_idle_per_host(2);
+        if ipv4_only {
+            builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        }
+        builder.build()
+    }
+
+    fn stream_client(ipv4_only: bool) -> reqwest::Result<Client> {
+        let mut builder = Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(2);
+        if ipv4_only {
+            builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        }
+        builder.build()
+    }
+
+    pub fn ipv4_active(&self) -> bool {
+        self.prefer_ipv4.load(Ordering::Relaxed) || self.ipv4_auto_fallback.load(Ordering::Relaxed)
+    }
+
+    fn rebuild_playback_clients(&self, ipv4_only: bool) {
+        if let Ok(fresh) = Self::playback_client(ipv4_only) {
+            if let Ok(mut client) = self.playback.write() {
+                *client = fresh;
+            }
+        }
+        if let Ok(fresh_stream) = Self::stream_client(ipv4_only) {
+            if let Ok(mut client) = self.stream_http.write() {
+                *client = fresh_stream;
+            }
+        }
+    }
+
+    pub async fn set_prefer_ipv4(&self, enabled: bool) {
+        let prev_active = self.ipv4_active();
+        self.prefer_ipv4.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.ipv4_auto_fallback.store(false, Ordering::Relaxed);
+        }
+        let next_active = self.ipv4_active();
+        if next_active != prev_active {
+            self.rebuild_playback_clients(next_active);
+            self.reset_visitor_data().await;
+            self.own_visitor_ids.write().await.clear();
+            self.stream_cache.write().await.clear();
+            self.clear_bot_cooldown();
+            if let Ok(mut guard) = self.partial_stream_cooldowns.lock() {
+                guard.clear();
+            }
+            if let Ok(mut guard) = self.ipv4_fallback_cooldown_until.lock() {
+                *guard = None;
+            }
+        }
+    }
+
+    fn can_try_ipv4_auto_fallback(&self) -> bool {
+        if self.ipv4_active() || !self.last_play_used_ipv6.load(Ordering::Relaxed) {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        self.ipv4_fallback_cooldown_until
+            .lock()
+            .ok()
+            .is_none_or(|guard| guard.is_none_or(|until| until <= now))
+    }
+
+    async fn switch_auto_ipv4(&self, enabled: bool) {
+        self.ipv4_auto_fallback.store(enabled, Ordering::Relaxed);
+        self.rebuild_playback_clients(self.ipv4_active());
+        self.reset_visitor_data().await;
+        self.own_visitor_ids.write().await.clear();
+        self.stream_cache.write().await.clear();
     }
 
     // what playback asks youtube through right now, a clone is only a handle to the shared connections
@@ -69,16 +231,22 @@ impl InnerTube {
         }
     }
 
+    pub fn stream_http(&self) -> Client {
+        match self.stream_http.read() {
+            Ok(client) => client.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
     // what reopening the app gives playback, new connections, a new visitor id and no remembered song links
     pub async fn recover(&self) {
-        if let Ok(fresh) = Self::playback_client() {
-            if let Ok(mut client) = self.playback.write() {
-                *client = fresh;
-            }
-        }
+        self.rebuild_playback_clients(self.ipv4_active());
         self.reset_visitor_data().await;
         self.own_visitor_ids.write().await.clear();
         self.stream_cache.write().await.clear();
+        if let Ok(mut guard) = self.partial_stream_cooldowns.lock() {
+            guard.clear();
+        }
     }
 
     pub async fn set_proxy_port(&self, port: u16) {
@@ -221,8 +389,23 @@ impl InnerTube {
             .await
             .map_err(|e| format!("Network error: {}", e))?;
 
+        if endpoint == "player" {
+            self.last_play_used_ipv6
+                .store(resp.remote_addr().is_some_and(|a| a.is_ipv6()), Ordering::Relaxed);
+        }
+
         let status = resp.status();
         if !status.is_success() {
+            let retry_after = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let body = resp.bytes().await.unwrap_or_default();
+            let detail = format_http_error_detail(endpoint, client.name, status.as_u16(), retry_after.as_deref(), &body);
+            if let Ok(mut guard) = self.last_http_error.lock() {
+                *guard = Some(detail);
+            }
             return Err(format!(
                 "YouTube answered with an error ({}).",
                 status.as_u16()
@@ -1182,15 +1365,82 @@ impl InnerTube {
             }
         }
 
+        if let Some(rem) = self.bot_cooldown_remaining() {
+            return Err(format!(
+                "YouTube is checking this isn't a bot. Wait {}s.",
+                rem.as_secs().max(1)
+            ));
+        }
+        if let Some(rem) = self.partial_stream_cooldown_remaining(video_id) {
+            return Err(format!(
+                "YouTube only served the start of this song recently. Wait {}s.",
+                rem.as_secs().max(1)
+            ));
+        }
+
+        let port = self.get_proxy_port().await;
+        match self
+            .try_stream_clients(video_id, prefer_high_quality, quality, port, now_unix)
+            .await
+        {
+            Ok(info) => Ok(info),
+            Err((err, partial_hits, reason_count)) => {
+                if Self::is_bot_check_error(&err) && self.can_try_ipv4_auto_fallback() {
+                    self.switch_auto_ipv4(true).await;
+                    match self
+                        .try_stream_clients(video_id, prefer_high_quality, quality, port, now_unix)
+                        .await
+                    {
+                        Ok(info) => return Ok(info),
+                        Err((ipv4_err, ipv4_partial, ipv4_reasons)) => {
+                            if let Ok(mut guard) = self.ipv4_fallback_cooldown_until.lock() {
+                                *guard = Some(
+                                    std::time::Instant::now()
+                                        + Duration::from_secs(IPV4_FALLBACK_RETRY_SECS),
+                                );
+                            }
+                            // revert so IPv6-only networks aren't left pinned to an unreachable family
+                            self.switch_auto_ipv4(false).await;
+                            if Self::is_bot_check_error(&ipv4_err) {
+                                self.record_bot_check();
+                            } else if ipv4_partial > 0 && ipv4_partial == ipv4_reasons {
+                                self.record_partial_stream(video_id);
+                            }
+                            return Err(ipv4_err);
+                        }
+                    }
+                }
+                if Self::is_bot_check_error(&err) {
+                    self.record_bot_check();
+                } else if partial_hits > 0 && partial_hits == reason_count {
+                    self.record_partial_stream(video_id);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn try_stream_clients(
+        &self,
+        video_id: &str,
+        prefer_high_quality: bool,
+        quality: Option<&str>,
+        port: u16,
+        now_unix: i64,
+    ) -> Result<StreamInfo, (String, usize, usize)> {
         let mut reasons = Vec::new();
         let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
-        let port = self.get_proxy_port().await;
+        let mut partial_hits = 0usize;
 
         for client in &clients {
             let response = match self.player_with_retry(client, video_id).await {
                 Ok(r) => r,
                 Err(reason) => {
                     reasons.push(format!("{}: {}", client.name, reason));
+                    // stop immediately on bot-check so IOS isn't probed right after VISIONOS
+                    if Self::is_bot_check_error(&reason) {
+                        break;
+                    }
                     continue;
                 }
             };
@@ -1206,6 +1456,7 @@ impl InnerTube {
                 self.fetch_patched_init(&info, init_end)
             );
             if !whole {
+                partial_hits += 1;
                 reasons.push(format!("{}: only serves the start of the song", client.name));
                 continue;
             }
@@ -1220,14 +1471,17 @@ impl InnerTube {
                 cache.remove(&oldest);
             }
             cache.insert(video_id.to_string(), info.clone());
+            self.clear_bot_cooldown();
+            self.clear_partial_stream_cooldown(video_id);
             return Ok(info);
         }
 
-        Err(if reasons.is_empty() {
+        let err = if reasons.is_empty() {
             "Couldn't play this song.".to_string()
         } else {
             reasons.join(" | ")
-        })
+        };
+        Err((err, partial_hits, reasons.len()))
     }
 
     // caches a working fallback stream under the original video id to skip repeated lookups this session
@@ -1266,12 +1520,12 @@ impl InnerTube {
         n
     }
 
-    // one client's player answer, retrying once with a fresh visitor id if youtube raises a bot check
+    // one client's player answer; never immediately retry or re-mint visitor_id on bot checks
     async fn player_with_retry(&self, client: &YouTubeClient, video_id: &str) -> Result<Json, String> {
         let answer = self.player(client, video_id).await;
         if let Err(ref reason) = answer {
             let lower = reason.to_lowercase();
-            if lower.contains("not a bot") || lower.contains("login_required") {
+            if lower.contains("login_required") && !Self::is_bot_check_error(reason) {
                 self.reset_visitor_for(client).await;
                 return self.player(client, video_id).await;
             }
@@ -1528,6 +1782,9 @@ impl InnerTube {
 
     // resolves an adaptive h.264 mp4 video stream for pure rust playback in the player cover
     pub async fn video_stream(&self, video_id: &str, high_quality: bool) -> Result<VideoStreamInfo, String> {
+        if self.bot_cooldown_remaining().is_some() {
+            return Err("YouTube is checking this isn't a bot.".into());
+        }
         let max_height = if high_quality { 720 } else { 480 };
         let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
         for client in &clients {
@@ -2039,9 +2296,156 @@ fn split_artists(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn format_http_error_detail(
+    endpoint: &str,
+    client_name: &str,
+    status: u16,
+    retry_after: Option<&str>,
+    body: &[u8],
+) -> String {
+    let limit = body.len().min(400);
+    let snippet_raw = String::from_utf8_lossy(&body[..limit]);
+    let mut snippet = String::with_capacity(snippet_raw.len());
+    let mut last_space = true;
+    for ch in snippet_raw.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            if !last_space {
+                snippet.push(' ');
+                last_space = true;
+            }
+        } else {
+            snippet.push(ch);
+            last_space = false;
+        }
+    }
+    let snippet = snippet.trim();
+    match (retry_after.map(str::trim).filter(|s| !s.is_empty()), snippet.is_empty()) {
+        (Some(ra), false) => format!("{endpoint} [{client_name}] HTTP {status} (Retry-After: {ra}): {snippet}"),
+        (Some(ra), true) => format!("{endpoint} [{client_name}] HTTP {status} (Retry-After: {ra})"),
+        (None, false) => format!("{endpoint} [{client_name}] HTTP {status}: {snippet}"),
+        (None, true) => format!("{endpoint} [{client_name}] HTTP {status}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_rate_limit_and_block_errors() {
+        assert!(InnerTube::is_rate_limit_or_block_error("YouTube answered with an error (403)."));
+        assert!(InnerTube::is_rate_limit_or_block_error("YouTube answered with an error (429)."));
+        assert!(InnerTube::is_rate_limit_or_block_error("HTTP Too Many Requests"));
+        assert!(InnerTube::is_rate_limit_or_block_error("Sign in to confirm you're not a bot"));
+        assert!(!InnerTube::is_rate_limit_or_block_error("YouTube answered with an error (500)."));
+        assert!(!InnerTube::is_rate_limit_or_block_error("Network error: timeout"));
+    }
+
+    #[test]
+    fn formats_http_error_detail_as_bounded_single_line() {
+        let mut long_body = b"{\n  \"error\": \"quota\texceeded\",\n  \"msg\": \"".to_vec();
+        long_body.extend(std::iter::repeat_n(b'x', 600));
+        let detail = format_http_error_detail("search", "WEB_REMIX", 403, Some("120"), &long_body);
+        assert!(detail.starts_with("search [WEB_REMIX] HTTP 403 (Retry-After: 120): { \"error\": \"quota exceeded\", \"msg\": \""));
+        assert!(!detail.contains('\n'));
+        assert!(!detail.contains('\t'));
+        assert!(detail.len() < 470);
+
+        let empty = format_http_error_detail("search", "WEB_REMIX", 429, None, b"   \n\t ");
+        assert_eq!(empty, "search [WEB_REMIX] HTTP 429");
+    }
+
+    #[test]
+    fn detects_bot_check_errors_and_escalates_cooldown() {
+        assert!(InnerTube::is_bot_check_error("Sign in to confirm you're not a bot"));
+        assert!(InnerTube::is_bot_check_error("YouTube is checking this isn't a bot. Wait a moment."));
+        assert!(!InnerTube::is_bot_check_error("YouTube answered with an error (403)."));
+        assert!(!InnerTube::is_bot_check_error("Network error: timed out"));
+
+        let it = InnerTube::new();
+        assert!(it.bot_cooldown_remaining().is_none());
+        assert_eq!(it.record_bot_check(), Duration::from_secs(45));
+        assert!(it.bot_cooldown_remaining().is_some());
+        assert_eq!(it.record_bot_check(), Duration::from_secs(90));
+        assert_eq!(it.record_bot_check(), Duration::from_secs(180));
+        assert_eq!(it.record_bot_check(), Duration::from_secs(180));
+        it.clear_bot_cooldown();
+        assert!(it.bot_cooldown_remaining().is_none());
+    }
+
+    #[tokio::test]
+    async fn stream_with_quality_short_circuits_during_bot_cooldown_without_escalating() {
+        let it = InnerTube::new();
+        it.record_bot_check();
+        let before = it.bot_cooldown_remaining().expect("cooldown active");
+
+        let err = it
+            .stream_with_quality("dQw4w9WgXcQ", false, None)
+            .await
+            .expect_err("must short-circuit during cooldown");
+        assert!(InnerTube::is_bot_check_error(&err), "unexpected error: {err}");
+        assert!(err.contains("Wait "));
+
+        // must not bump cooldown from 45s -> 90s while merely short-circuiting
+        let after = it.bot_cooldown_remaining().expect("cooldown still active");
+        assert!(after <= before + Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn stream_with_quality_short_circuits_during_partial_stream_cooldown() {
+        let it = InnerTube::new();
+        let id = "8SpA_EOgi9E";
+        assert_eq!(it.record_partial_stream(id), Duration::from_secs(PARTIAL_STREAM_COOLDOWN_SECS));
+
+        let err = it
+            .stream_with_quality(id, false, None)
+            .await
+            .expect_err("must short-circuit during partial-stream cooldown");
+        assert!(err.contains("only served the start of this song recently"), "unexpected error: {err}");
+        assert!(err.contains("Wait "));
+
+        it.clear_partial_stream_cooldown(id);
+        assert!(it.partial_stream_cooldown_remaining(id).is_none());
+    }
+
+    #[tokio::test]
+    async fn prefer_ipv4_toggles_active_state_and_clears_cooldowns() {
+        let it = InnerTube::new();
+        assert!(!it.ipv4_active());
+        it.record_bot_check();
+        it.record_partial_stream("8SpA_EOgi9E");
+
+        it.set_prefer_ipv4(true).await;
+        assert!(it.ipv4_active());
+        assert!(it.bot_cooldown_remaining().is_none());
+        assert!(it.partial_stream_cooldown_remaining("8SpA_EOgi9E").is_none());
+
+        it.recover().await;
+        assert!(it.ipv4_active());
+
+        it.set_prefer_ipv4(false).await;
+        assert!(!it.ipv4_active());
+    }
+
+    #[tokio::test]
+    async fn ipv4_auto_fallback_triggers_only_after_ipv6_request_and_respects_cooldown() {
+        let it = InnerTube::new();
+        assert!(!it.can_try_ipv4_auto_fallback());
+
+        it.last_play_used_ipv6.store(true, Ordering::Relaxed);
+        assert!(it.can_try_ipv4_auto_fallback());
+
+        if let Ok(mut guard) = it.ipv4_fallback_cooldown_until.lock() {
+            *guard = Some(std::time::Instant::now() + Duration::from_secs(60));
+        }
+        assert!(!it.can_try_ipv4_auto_fallback());
+
+        if let Ok(mut guard) = it.ipv4_fallback_cooldown_until.lock() {
+            *guard = None;
+        }
+        it.set_prefer_ipv4(true).await;
+        assert!(!it.can_try_ipv4_auto_fallback());
+    }
 
     // a real song's link before and after playback starts fresh, the second asked anew and served over the new connections
     #[tokio::test]

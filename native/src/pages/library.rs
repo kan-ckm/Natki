@@ -2,10 +2,13 @@
 
 use super::artwork::{self, Art, CoverChoice, CoverStyle, Shape};
 use super::shelves::Frame;
-use super::{Covers, Opened};
+use super::{
+    play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive,
+    sticky_progress, tab_sticky_thresholds, Covers, Opened, PagePlayback, STICKY_COMPACT_H, STICKY_HEADER_H,
+};
 use crate::backend::{Backend, CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, HOVER, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, ACCENT, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, HOVER, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, row, sub, text, text_raw, Curve, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
@@ -80,6 +83,9 @@ pub enum LibraryAction {
     PickPicture { playlist_id: String },
     Filter(usize),
     Play(Vec<SongItem>, usize),
+    Shuffle(Vec<SongItem>),
+    TogglePlay,
+    ToggleShuffle,
     // a right click on a song or a playlist, for its sheet
     Menu(YTItem),
     // the new playlist tile, which opens the playlist sheet
@@ -163,6 +169,7 @@ impl PlaylistSort {
 pub struct LibraryPage {
     snapshot: Option<LibrarySnapshot>,
     offline_songs: Vec<SongItem>,
+    smart_offline_ids: HashSet<String>,
     // parsed once whenever a snapshot lands so every frame borrows from self with no allocation
     choices: Vec<Option<CoverChoice>>,
     device_choices: Vec<Option<CoverChoice>>,
@@ -199,8 +206,9 @@ impl LibraryPage {
         self.snapshot = Some(snapshot);
     }
 
-    pub fn set_offline_songs(&mut self, songs: Vec<SongItem>) {
+    pub fn set_offline_songs(&mut self, songs: Vec<SongItem>, smart_ids: HashSet<String>) {
         self.offline_songs = songs;
+        self.smart_offline_ids = smart_ids;
     }
 
     pub fn snapshot(&self) -> Option<&LibrarySnapshot> {
@@ -286,6 +294,9 @@ impl LibraryPage {
             // playing and the song menu are the shell's to do
             // the shell answers these itself
             LibraryAction::Play(..)
+            | LibraryAction::Shuffle(..)
+            | LibraryAction::TogglePlay
+            | LibraryAction::ToggleShuffle
             | LibraryAction::Menu(_)
             | LibraryAction::NewPlaylist
             | LibraryAction::DownloadAllLibrary
@@ -309,8 +320,9 @@ impl LibraryPage {
         if drag.dragging.is_some() {
             if let (Some(list_rect), Some((_, py))) = (ui.rect(list_id), drag.pointer) {
                 let dt = ui.dt();
-                if py < list_rect.y + AUTO_SCROLL_EDGE {
-                    let f = ((list_rect.y + AUTO_SCROLL_EDGE - py) / AUTO_SCROLL_EDGE).clamp(0.0, 1.0);
+                let top_inset = if ui.scroll_offset(list_id) > 64.0 { 92.0 } else { 0.0 };
+                if py < list_rect.y + top_inset + AUTO_SCROLL_EDGE {
+                    let f = ((list_rect.y + top_inset + AUTO_SCROLL_EDGE - py) / AUTO_SCROLL_EDGE).clamp(0.0, 1.0);
                     ui.nudge_scroll(list_id, -AUTO_SCROLL_SPEED * f * dt);
                 } else if py > list_rect.bottom() - AUTO_SCROLL_EDGE {
                     let f = ((py - (list_rect.bottom() - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE).clamp(0.0, 1.0);
@@ -343,6 +355,7 @@ impl LibraryPage {
         liked_drag: &Reorder,
         offline_ids: &HashSet<String>,
         offline_active: &HashMap<String, f32>,
+        playback: PagePlayback<'_>,
         animations: bool,
         glass: bool,
     ) -> (El<'a>, LibraryAction) {
@@ -416,6 +429,24 @@ impl LibraryPage {
         } else {
             self.playlist_sort_menu_open = false;
         }
+        if let Some(h) = ui.rect(id("lib-toolbar-box")).map(|r| r.h).filter(|&h| h >= 30.0) {
+            *ui.memory::<f32>(id("lib-toolbar-h")) = h;
+        }
+        let cached_toolbar_h = (*ui.memory::<f32>(id("lib-toolbar-h"))).max(38.0);
+        if let Some(h) = ui.rect(id("lib-pl-bar-box")).map(|r| r.h).filter(|&h| h >= 28.0) {
+            *ui.memory::<f32>(id("lib-pl-bar-h")) = h;
+        }
+        let cached_pl_bar_h = (*ui.memory::<f32>(id("lib-pl-bar-h"))).max(34.0);
+
+        let scroll_y = ui.scroll_offset(id("library"));
+        let (tab_threshold, pl_bar_threshold) = tab_sticky_thresholds(frame.top);
+        let reveal_span = tab_threshold.min(56.0);
+        let reveal_t = sticky_progress(scroll_y, (tab_threshold - reveal_span).max(0.0), reveal_span, animations);
+        let toolbar_sticky = scroll_y >= tab_threshold;
+        let tab_bg_t = if toolbar_sticky { sticky_progress(scroll_y, tab_threshold, 28.0, animations) } else { 0.0 };
+        let pl_bar_sticky = self.filter == 1 && scroll_y >= pl_bar_threshold;
+        let pl_bg_t = if pl_bar_sticky { sticky_progress(scroll_y, pl_bar_threshold, 28.0, animations) } else { 0.0 };
+
         let this: &'a Self = self;
         let mut page = col().scroll_y(id("library")).w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x);
         let subtitle = match &this.snapshot {
@@ -450,9 +481,11 @@ impl LibraryPage {
         let new_h_press = bounce(ui, new_h_id, 1.0, 0.96);
         let header_row = col()
             .w_full()
+            .h(STICKY_HEADER_H)
+            .no_shrink()
             .gap(4.0)
             .child(text("Library", bold(26.0, TEXT)))
-            .child(text(subtitle, font(13.0, TEXT_SECONDARY).lines(1)));
+            .child(text(subtitle.clone(), font(13.0, TEXT_SECONDARY).lines(1)));
         let new_btn = row()
             .id(new_h_id)
             .h(38.0)
@@ -473,13 +506,20 @@ impl LibraryPage {
             .justify_between()
             .align_center()
             .gap(10.0)
-            .margin(16.0, 0.0, 0.0, 0.0)
             .child(filter_capsule(ui, "lib-chip", &FILTERS, this.filter))
             .child(actions_row);
-        page = page.child(header_row).child(toolbar);
+        let (page_toolbar, sticky_toolbar) = if toolbar_sticky {
+            (div().w_full().h(cached_toolbar_h).no_shrink().margin(16.0, 0.0, 0.0, 0.0), Some(toolbar))
+        } else {
+            (div().sensor(id("lib-toolbar-box")).w_full().margin(16.0, 0.0, 0.0, 0.0).child(toolbar), None)
+        };
+        page = page.child(header_row).child(page_toolbar);
         let Some(snap) = &this.snapshot else {
             return (div().w_full().h_full().child(page.child(skeleton_grid())), action);
         };
+        let mut sticky_pl_bar: Option<El<'a>> = None;
+        let mut sticky_compact_controls: Option<(El<'a>, El<'a>)> = None;
+        let interactive_compact = reveal_t >= 0.35;
         let width = frame.width - frame.content_x - frame.gutter;
         match this.filter {
             0 => {
@@ -506,14 +546,14 @@ impl LibraryPage {
                     page = page.child(heading("Saved")).child(tiles);
                 }
                 if !snap.recent_songs.is_empty() {
-                    page = page.child(heading("Played lately")).child(song_list(ui, covers, &snap.recent_songs, 8, width, "lib-recent", "lib-recent-more", &mut action));
+                    page = page.child(heading("Played lately")).child(song_list(ui, covers, &snap.recent_songs, 8, width, "lib-recent", "lib-recent-more", None, &mut action));
                 }
             }
             1 => {
                 let query_folded = fold_phrase(&this.playlist_query);
                 let is_filtering = !query_folded.is_empty() || this.playlist_filter != PlaylistFilter::All || this.playlist_sort != PlaylistSort::Recent;
                 if let Some(search) = playlist_search_el {
-                    let mut bar = row().w_full().wrap().align_center().gap(8.0).margin(14.0, 0.0, 0.0, 0.0).child(search);
+                    let mut bar = row().w_full().wrap().align_center().gap(8.0).child(search);
                     for (k, &opt) in playlist_filter_options.iter().enumerate() {
                         let chip_id = id_at("lib-pl-filter", k);
                         let on = this.playlist_filter == opt;
@@ -572,7 +612,12 @@ impl LibraryPage {
                                 .child(text("Clear filter", font(12.0, TEXT_SECONDARY))),
                         );
                     }
-                    page = page.child(bar);
+                    if pl_bar_sticky {
+                        page = page.child(div().w_full().h(cached_pl_bar_h).no_shrink().margin(14.0, 0.0, 0.0, 0.0));
+                        sticky_pl_bar = Some(bar);
+                    } else {
+                        page = page.child(div().sensor(id("lib-pl-bar-box")).w_full().margin(14.0, 0.0, 0.0, 0.0).child(bar));
+                    }
                 }
 
                 let (pl_indices, dev_indices, saved_indices) = filter_and_sort_playlists(
@@ -640,8 +685,20 @@ impl LibraryPage {
                 }
             }
             2 => {
-                if ui.clicked(id("lib-liked-play")) && !snap.liked_songs.is_empty() {
-                    action = LibraryAction::Play(snap.liked_songs.clone(), 0);
+                let mine = playback.playing_id.is_some_and(|pid| snap.liked_songs.iter().any(|s| s.id == pid));
+                let sounding_here = mine && playback.sounding;
+                let shuffle_here = mine && playback.shuffle;
+                if (ui.clicked(id("lib-liked-play")) || ui.clicked(id("lib-sticky-liked-play"))) && !snap.liked_songs.is_empty() {
+                    action = if mine { LibraryAction::TogglePlay } else { LibraryAction::Play(snap.liked_songs.clone(), 0) };
+                }
+                if (ui.clicked(id("lib-liked-shuffle")) || ui.clicked(id("lib-sticky-liked-shuffle"))) && !snap.liked_songs.is_empty() {
+                    action = if mine { LibraryAction::ToggleShuffle } else { LibraryAction::Shuffle(snap.liked_songs.clone()) };
+                }
+                if !snap.liked_songs.is_empty() {
+                    sticky_compact_controls = Some((
+                        play_pause_pill_interactive(ui, interactive_compact.then(|| id("lib-sticky-liked-play")), sounding_here, if mine { "Play" } else { "Play all" }, 30.0),
+                        shuffle_pill_interactive(ui, interactive_compact.then(|| id("lib-sticky-liked-shuffle")), shuffle_here, 30.0),
+                    ));
                 }
                 let downloadable = snap.liked_songs.iter().filter(|s| s.source.is_none()).count();
                 let done = snap.liked_songs.iter().filter(|s| offline_ids.contains(&s.id)).count();
@@ -654,16 +711,8 @@ impl LibraryPage {
                         action = LibraryAction::DownloadSongs(snap.liked_songs.clone());
                     }
                 }
-                let play = row()
-                    .id(id("lib-liked-play"))
-                    .h(34.0)
-                    .px(16.0)
-                    .gap(7.0)
-                    .radius(17.0)
-                    .align_center()
-                    .bg(ACCENT)
-                    .child(icon("play", 12.0, ACCENT_INK))
-                    .child(text("Play all", bold(13.0, ACCENT_INK)));
+                let play = play_pause_pill(ui, id("lib-liked-play"), sounding_here, if mine { "Play" } else { "Play all" }, 34.0);
+                let shuffle = shuffle_pill(ui, id("lib-liked-shuffle"), shuffle_here, 34.0);
                 let dl_id = id("lib-liked-download");
                 let dl_lit = hover(ui, dl_id);
                 let dl_press = bounce(ui, dl_id, 1.0, 0.94);
@@ -692,6 +741,7 @@ impl LibraryPage {
                     .align_center()
                     .margin(18.0, 0.0, 12.0, 0.0)
                     .child(play)
+                    .child(shuffle)
                     .child_if(downloadable > 0, || dl_liked);
                 page = page
                     .child_if(!snap.liked_songs.is_empty(), || controls)
@@ -701,22 +751,26 @@ impl LibraryPage {
                 }
             }
             3 => {
-                if ui.clicked(id("lib-offline-play")) && !this.offline_songs.is_empty() {
-                    action = LibraryAction::Play(this.offline_songs.clone(), 0);
+                let mine = playback.playing_id.is_some_and(|pid| this.offline_songs.iter().any(|s| s.id == pid));
+                let sounding_here = mine && playback.sounding;
+                let shuffle_here = mine && playback.shuffle;
+                if (ui.clicked(id("lib-offline-play")) || ui.clicked(id("lib-sticky-offline-play"))) && !this.offline_songs.is_empty() {
+                    action = if mine { LibraryAction::TogglePlay } else { LibraryAction::Play(this.offline_songs.clone(), 0) };
+                }
+                if (ui.clicked(id("lib-offline-shuffle")) || ui.clicked(id("lib-sticky-offline-shuffle"))) && !this.offline_songs.is_empty() {
+                    action = if mine { LibraryAction::ToggleShuffle } else { LibraryAction::Shuffle(this.offline_songs.clone()) };
+                }
+                if !this.offline_songs.is_empty() {
+                    sticky_compact_controls = Some((
+                        play_pause_pill_interactive(ui, interactive_compact.then(|| id("lib-sticky-offline-play")), sounding_here, if mine { "Play" } else { "Play all" }, 30.0),
+                        shuffle_pill_interactive(ui, interactive_compact.then(|| id("lib-sticky-offline-shuffle")), shuffle_here, 30.0),
+                    ));
                 }
                 if ui.clicked(id("lib-offline-cancel")) && downloading_count > 0 {
                     action = LibraryAction::CancelDownloads;
                 }
-                let play = row()
-                    .id(id("lib-offline-play"))
-                    .h(34.0)
-                    .px(16.0)
-                    .gap(7.0)
-                    .radius(17.0)
-                    .align_center()
-                    .bg(ACCENT)
-                    .child(icon("play", 12.0, ACCENT_INK))
-                    .child(text("Play all", bold(13.0, ACCENT_INK)));
+                let play = play_pause_pill(ui, id("lib-offline-play"), sounding_here, if mine { "Play" } else { "Play all" }, 34.0);
+                let shuffle = shuffle_pill(ui, id("lib-offline-shuffle"), shuffle_here, 34.0);
                 let cancel_id = id("lib-offline-cancel");
                 let cancel_lit = hover(ui, cancel_id);
                 let cancel_press = bounce(ui, cancel_id, 1.0, 0.94);
@@ -739,16 +793,17 @@ impl LibraryPage {
                     .align_center()
                     .margin(18.0, 0.0, 12.0, 0.0)
                     .child_if(!this.offline_songs.is_empty(), || play)
+                    .child_if(!this.offline_songs.is_empty(), || shuffle)
                     .child_if(downloading_count > 0, || cancel);
                 page = page
                     .child_if(has_controls, || controls)
-                    .child(song_list(ui, covers, &this.offline_songs, 1000, width, "lib-offline-row", "lib-offline-more", &mut action));
+                    .child(song_list(ui, covers, &this.offline_songs, 1000, width, "lib-offline-row", "lib-offline-more", Some(&this.smart_offline_ids), &mut action));
                 if this.offline_songs.is_empty() && downloading_count == 0 {
                     page = page.child(text("Downloaded songs show up here for offline playback. Click the download button on the player bar or any song menu.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
             4 => {
-                page = page.child(song_list(ui, covers, &snap.recent_songs, 200, width, "lib-history", "lib-history-more", &mut action).margin(18.0, 0.0, 0.0, 0.0));
+                page = page.child(song_list(ui, covers, &snap.recent_songs, 200, width, "lib-history", "lib-history-more", None, &mut action).margin(18.0, 0.0, 0.0, 0.0));
                 if snap.recent_songs.is_empty() {
                     page = page.child(text("What you play shows up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
@@ -822,6 +877,79 @@ impl LibraryPage {
             menu
         });
 
+        let sticky_overlay = (reveal_t > 0.005).then(|| {
+            let mut compact_bg = div()
+                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .bg(if glass { GLASS_TINT } else { PANEL })
+                .opacity(reveal_t);
+            if glass {
+                compact_bg = compact_bg.glass(GLASS_BLUR, GLASS_SATURATION);
+            }
+            let (cp_play, cp_shuf) = match sticky_compact_controls {
+                Some((p, s)) => (Some(p), Some(s)),
+                None => (None, None),
+            };
+            let compact_row = row()
+                .w_full()
+                .h(STICKY_COMPACT_H)
+                .no_shrink()
+                .gap(10.0)
+                .align_center()
+                .pad(4.0, frame.sticky_right, 8.0, frame.content_x)
+                .opacity(reveal_t)
+                .offset(0.0, (1.0 - reveal_t) * 8.0)
+                .child(text("Library", bold(15.0, TEXT).lines(1)).no_shrink())
+                .child(text(subtitle, font(12.0, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0))
+                .child_opt(cp_play)
+                .child_opt(cp_shuf);
+            let compact_shell = div()
+                .w_full()
+                .h(STICKY_COMPACT_H)
+                .no_shrink()
+                .child(compact_bg)
+                .child(compact_row)
+                .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(reveal_t * (1.0 - tab_bg_t)));
+
+            let tab_section = sticky_toolbar.map(|tb| {
+                let mut tbg = div()
+                    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .bg(if glass { GLASS_TINT } else { PANEL })
+                    .opacity(tab_bg_t);
+                if glass {
+                    tbg = tbg.glass(GLASS_BLUR, GLASS_SATURATION);
+                }
+                div()
+                    .w_full()
+                    .no_shrink()
+                    .child(tbg)
+                    .child(tb.pad(0.0, frame.gutter, 0.0, frame.content_x))
+                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(tab_bg_t * (1.0 - pl_bg_t)))
+            });
+
+            let pl_section = sticky_pl_bar.map(|pb| {
+                let mut pbg = div()
+                    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .bg(if glass { GLASS_TINT } else { PANEL })
+                    .opacity(pl_bg_t);
+                if glass {
+                    pbg = pbg.glass(GLASS_BLUR, GLASS_SATURATION);
+                }
+                div()
+                    .w_full()
+                    .no_shrink()
+                    .child(pbg)
+                    .child(pb.pad(4.0, frame.gutter, 6.0, frame.content_x))
+                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(pl_bg_t))
+            });
+
+            col()
+                .absolute(Some(0.0), Some(0.0), None, Some(0.0))
+                .w_full()
+                .child(compact_shell)
+                .child_opt(tab_section)
+                .child_opt(pl_section)
+        });
+
         let active = this.active_picker();
         let open = ui.flag(id("cover-picker-open"), active.is_some(), 0.2);
         let armed = this.delete_armed.as_deref();
@@ -829,7 +957,7 @@ impl LibraryPage {
             let is_armed = armed == Some(item.id);
             cover_picker(ui, covers, frame, item, choice, open.max(0.01), is_armed, &mut action)
         });
-        (div().w_full().h_full().clip().child(page).child_opt(liked_drag_overlay).child_opt(pl_sort_menu).child_opt(overlay), action)
+        (div().w_full().h_full().clip().child(page).child_opt(sticky_overlay).child_opt(liked_drag_overlay).child_opt(pl_sort_menu).child_opt(overlay), action)
     }
 
     fn tile<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, i: usize, action: &mut LibraryAction) -> El<'a> {
@@ -1233,6 +1361,7 @@ fn build_liked_drag_overlay<'a>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn song_list<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
@@ -1241,6 +1370,7 @@ fn song_list<'a>(
     width: f32,
     key: &'static str,
     more_key: &'static str,
+    smart_ids: Option<&HashSet<String>>,
     action: &mut LibraryAction,
 ) -> El<'a> {
     let show_album = width >= 720.0;
@@ -1284,6 +1414,17 @@ fn song_list<'a>(
                         .min_w(0.0)
                         .clip()
                         .child(text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0))
+                })
+                .child_if(smart_ids.is_some_and(|set| set.contains(&song.id)), || {
+                    row()
+                        .h(20.0)
+                        .px(7.0)
+                        .radius(10.0)
+                        .no_shrink()
+                        .center()
+                        .bg(SURFACE)
+                        .stroke(1.0, BORDER_SUBTLE)
+                        .child(text("Smart", font(10.0, TEXT_SECONDARY).lines(1)))
                 })
                 .child(
                     row()

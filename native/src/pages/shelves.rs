@@ -84,6 +84,8 @@ fn is_video(song: &SongItem) -> bool {
 pub struct Frame {
     pub content_x: f32,
     pub gutter: f32,
+    // right padding for sticky top bars so their controls never collide with floating window buttons
+    pub sticky_right: f32,
     pub width: f32,
     pub top: f32,
     pub bottom: f32,

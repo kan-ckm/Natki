@@ -33,8 +33,9 @@ pub enum WindowRequest {
     Hide,
 }
 
-// where the pill ends at the top, so the queue pane's header can sit just below it
+// where the pill ends at the top and starts from the window's right edge, so headers can clear it cleanly
 pub(crate) const BOTTOM: f32 = TOP + CAPSULE_H;
+pub(crate) const LEFT_FROM_RIGHT: f32 = CAPSULE_W + RIGHT;
 
 fn shown(shell: &Shell) -> bool {
     !shell.mac && !crate::system::MOBILE

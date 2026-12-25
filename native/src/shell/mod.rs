@@ -144,6 +144,8 @@ pub struct Shell {
     pub(crate) spotify_progress: Option<SpotifyProgress>,
     pub(crate) apple_music: natki_core::integrations::apple_music::AppleMusicSnapshot,
     pub(crate) apple_music_progress: Option<SpotifyProgress>,
+    pub(crate) ytmusic: natki_core::integrations::youtube_music::YouTubeMusicSnapshot,
+    pub(crate) ytmusic_progress: Option<SpotifyProgress>,
     // the lyrics source people picked for this song (none is automatic), and which sources have lyrics for it
     pub(crate) lyrics_source: Option<LyricsSource>,
     pub(crate) lyrics_found: Option<(String, Vec<(LyricsProvider, i32)>, Vec<(String, i32)>)>,
@@ -185,6 +187,8 @@ pub struct Shell {
     pill_rect: Option<Rect>,
     // the queue as it was before shuffle, so turning shuffle off puts it back
     unshuffled: Option<Vec<SongItem>>,
+    // single reusable slot for inline previews (e.g. Needs review candidates) so previewing never wipes the queue
+    preview_song_id: Option<String>,
     // an album or playlist page open over the tab, its closing copy while shrinking back, and the card rect it grew from
     pub route: Option<CollectionPage>,
     closing_route: Option<CollectionPage>,
@@ -216,7 +220,7 @@ pub struct Shell {
     pending_seek: Option<playback::PendingSeek>,
     // decoded covers waiting to upload to the gpu, dripped a few per frame so bursts never hitch
     pending_images: VecDeque<(String, Option<Pixels>)>,
-    // shared settings, storage stats and mochy link state
+    // shared settings, storage stats and Natki Link state
     pub settings: AppSettings,
     pub storage: StorageStats,
     pub link_state: Option<LinkStateView>,
@@ -227,10 +231,12 @@ pub struct Shell {
     quick_guide_forced: bool,
     liked_ids: HashSet<String>,
     pub(crate) offline_ids: HashSet<String>,
+    pub(crate) smart_offline_ids: HashSet<String>,
     pub(crate) offline_broken: HashSet<String>,
     pub(crate) offline_active: std::collections::HashMap<String, f32>,
     pub(crate) offline_dir: String,
     pub(crate) offline_clear_armed: bool,
+    pub(crate) smart_clear_armed: bool,
     pub(crate) download_bar: download_bar::DownloadBarState,
     mirror_pushed_at: f32,
     mirror_sig: u64,
@@ -257,6 +263,7 @@ pub struct Shell {
     tray: tray_bridge::TrayState,
 }
 
+#[derive(Clone)]
 pub(crate) struct SpotifyProgress {
     pub stage: String,
     pub done: usize,
@@ -364,6 +371,8 @@ impl Shell {
             spotify_progress: None,
             apple_music: natki_core::integrations::apple_music::AppleMusicSnapshot::default(),
             apple_music_progress: None,
+            ytmusic: natki_core::integrations::youtube_music::YouTubeMusicSnapshot::default(),
+            ytmusic_progress: None,
             profiles: {
                 let mut p = profiles::ProfilesUi::default();
                 p.load();
@@ -393,6 +402,7 @@ impl Shell {
             full_progress: None,
             pill_rect: None,
             unshuffled: None,
+            preview_song_id: None,
             route: None,
             closing_route: None,
             route_from: None,
@@ -424,10 +434,12 @@ impl Shell {
             quick_guide_forced: false,
             liked_ids: HashSet::new(),
             offline_ids: HashSet::new(),
+            smart_offline_ids: HashSet::new(),
             offline_broken: HashSet::new(),
             offline_active: std::collections::HashMap::new(),
             offline_dir: String::new(),
             offline_clear_armed: false,
+            smart_clear_armed: false,
             download_bar: download_bar::DownloadBarState::default(),
             mirror_pushed_at: -10.0,
             mirror_sig: 0,
@@ -453,6 +465,16 @@ impl Shell {
         })
     }
 
+    pub(crate) fn any_sync_active(&self) -> bool {
+        self.spotify_progress.is_some() || self.apple_music_progress.is_some() || self.ytmusic_progress.is_some()
+    }
+
+    pub(crate) fn sync_page_open(&self) -> bool {
+        self.settings_ui.open
+            && self.settings_ui.category == settings_prefs::Category::Integrations
+            && self.settings_ui.integrations.sub == Some("sync")
+    }
+
     pub fn open_settings(&mut self, cat: Option<&str>, sub: Option<&str>) {
         let target = cat.and_then(settings_prefs::Category::from_str).unwrap_or(self.settings_ui.category);
         self.settings_ui.open_at(target, &self.backend);
@@ -465,8 +487,21 @@ impl Shell {
                     self.settings_ui.devices.sub = devices::DevicesSub::Add;
                     self.backend.link_open_pairing();
                 }
-                (settings_prefs::Category::Integrations, "spotify") => self.settings_ui.integrations.sub = Some("spotify"),
-                (settings_prefs::Category::Integrations, "apple_music") => self.settings_ui.integrations.sub = Some("apple_music"),
+                (settings_prefs::Category::Integrations, "sync") => {
+                    self.settings_ui.integrations.sub = Some("sync");
+                }
+                (settings_prefs::Category::Integrations, "spotify") => {
+                    self.settings_ui.integrations.sub = Some("sync");
+                    self.settings_ui.integrations.sync_service = settings_integrations::SyncService::Spotify;
+                }
+                (settings_prefs::Category::Integrations, "apple_music") => {
+                    self.settings_ui.integrations.sub = Some("sync");
+                    self.settings_ui.integrations.sync_service = settings_integrations::SyncService::AppleMusic;
+                }
+                (settings_prefs::Category::Integrations, "youtube_music") => {
+                    self.settings_ui.integrations.sub = Some("sync");
+                    self.settings_ui.integrations.sync_service = settings_integrations::SyncService::YouTubeMusic;
+                }
                 (settings_prefs::Category::Integrations, "discord") => self.settings_ui.integrations.sub = Some("discord"),
                 (settings_prefs::Category::Integrations, "lastfm") => self.settings_ui.integrations.sub = Some("lastfm"),
                 (settings_prefs::Category::Integrations, "listenbrainz") => self.settings_ui.integrations.sub = Some("listenbrainz"),
@@ -838,16 +873,22 @@ impl Shell {
             }
             Reply::Offline(news) => match news {
                 crate::backend::OfflineNews::Snapshot(snap) => {
-                    use natki_core::offline::OfflineStatus;
+                    use natki_core::offline::{DownloadOrigin, OfflineStatus};
                     self.offline_dir = snap.downloads_dir;
                     self.offline_ids = snap.entries.iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song.id.clone()).collect();
+                    self.smart_offline_ids = snap
+                        .entries
+                        .iter()
+                        .filter(|e| e.status == OfflineStatus::Ready && e.origin == DownloadOrigin::Smart)
+                        .map(|e| e.song.id.clone())
+                        .collect();
                     self.offline_broken = snap.entries.iter().filter(|e| e.status == OfflineStatus::Broken).map(|e| e.song.id.clone()).collect();
                     for id in &self.offline_ids {
                         self.offline_active.remove(id);
                     }
                     let songs: Vec<SongItem> = snap.entries.into_iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song).collect();
-                    self.home.set_offline_songs(songs.clone());
-                    self.library.set_offline_songs(songs);
+                    self.home.set_offline_songs(songs.clone(), self.smart_offline_ids.clone());
+                    self.library.set_offline_songs(songs, self.smart_offline_ids.clone());
                     self.images.clear_failed();
                 }
                 crate::backend::OfflineNews::Queued { song_id, title, artist } => {
@@ -882,6 +923,7 @@ impl Shell {
             Reply::Integration(news) => settings_integrations::accept(self, news),
             Reply::Spotify(news) => settings_integrations::accept_spotify(self, news),
             Reply::AppleMusic(news) => settings_integrations::accept_apple_music(self, news),
+            Reply::YouTubeMusic(news) => settings_integrations::accept_ytmusic(self, news),
             Reply::Update(news) => self.accept_update(news),
             Reply::Profiles(news) => self.accept_profiles(news),
             Reply::Modules(list) => {
@@ -956,7 +998,7 @@ impl Shell {
         }
     }
 
-    // the library and mochy link come on channels of their own
+    // the library and Natki Link come on channels of their own
     fn take_side_replies(&mut self) {
         let library: Vec<LibraryReply> = self.backend.library_replies().collect();
         for reply in library {
@@ -1750,6 +1792,13 @@ impl Shell {
         if ui.clicked(id("corner-toggle")) {
             self.sidebar_open = !self.sidebar_open;
         }
+        if ui.clicked(id("rail-sync")) {
+            if self.sync_page_open() {
+                self.settings_ui.close(&self.backend);
+            } else {
+                self.open_settings(Some("integrations"), Some("sync"));
+            }
+        }
         if ui.clicked(id("rail-guide")) {
             let showing_here = self.tab == Tab::Home && self.route.is_none() && self.artist.is_none() && !self.settings_ui.open && self.quick_guide_forced;
             if showing_here {
@@ -1842,8 +1891,7 @@ impl Shell {
         if ui.clicked(id("home-offline-shuffle")) {
             let songs = self.home.playable_offline_songs();
             if !songs.is_empty() {
-                self.play_list(songs, 0);
-                self.set_shuffle(true);
+                self.play_list_shuffled(songs);
             }
         }
         if ui.clicked(id("home-guide-dismiss")) {
@@ -2000,8 +2048,10 @@ impl Shell {
         } else {
             (window_controls::BOTTOM - OUTER_GAP + 6.0).max(PAGE_PAD_TOP)
         };
+        let has_controls = !m.phone && !self.mac && !crate::system::MOBILE;
+        let sticky_right = sticky_bar_right_inset(main.right(), m.width, has_controls, m.gutter);
         let bottom = if m.phone { 132.0 } else { 32.0 };
-        Frame { content_x, gutter: m.gutter, width: main.w, top, bottom }
+        Frame { content_x, gutter: m.gutter, sticky_right, width: main.w, top, bottom }
     }
 
     fn artist_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics) {
@@ -2015,9 +2065,13 @@ impl Shell {
         let fade = ui.flag(fade_id, live.is_some(), if settings_prefs::animations_enabled(&self.settings) { 0.6 } else { 0.0 });
         let clicked_rect = ui.clicked_rect();
         let frame = self.page_frame(main, content_x, m);
+        let playing_id = self.current.as_ref().map(|s| s.id.clone());
+        let playback = crate::pages::PagePlayback { playing_id: playing_id.as_deref(), sounding: self.playing(), shuffle: self.shuffle };
+        let animations = settings_prefs::animations_enabled(&self.settings);
+        let glass = settings_prefs::blur_enabled(&self.settings);
         let (action, picks) = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-            let (el, action) = view.view(ui, &mut covers, &frame, main, live, fade);
+            let (el, action) = view.view(ui, &mut covers, &frame, main, live, fade, playback, animations, glass);
             ui.render(scene, text, el, main);
             (action, covers.take())
         };
@@ -2040,13 +2094,14 @@ impl Shell {
             ArtistAction::Play(list, shuffle) => {
                 if list.is_empty() {
                     self.toast("There aren't any songs to play here yet.".into());
+                } else if shuffle {
+                    self.play_list_shuffled(list);
                 } else {
                     self.play_list(list, 0);
-                    if shuffle {
-                        self.set_shuffle(true);
-                    }
                 }
             }
+            ArtistAction::TogglePlay => self.toggle_play(),
+            ArtistAction::ToggleShuffle => self.set_shuffle(!self.shuffle),
             ArtistAction::Radio => match songs.first().cloned() {
                 Some(first) => self.pick(first),
                 None => self.toast("There aren't any songs to start a radio from yet.".into()),
@@ -2107,12 +2162,17 @@ impl Shell {
                         onto,
                     });
                 }
+                let playing_id = self.current.as_ref().map(|s| s.id.clone());
+                let playback = crate::pages::PagePlayback { playing_id: playing_id.as_deref(), sounding: self.playing(), shuffle: self.shuffle };
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let (view, action) = self.library.view(ui, &mut covers, &frame, main, &liked_drag, &self.offline_ids, &self.offline_active, animations, glass);
+                let (view, action) = self.library.view(ui, &mut covers, &frame, main, &liked_drag, &self.offline_ids, &self.offline_active, playback, animations, glass);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
                 match action {
                     LibraryAction::Play(songs, i) => self.play_list(songs, i),
+                    LibraryAction::Shuffle(songs) => self.play_list_shuffled(songs),
+                    LibraryAction::TogglePlay => self.toggle_play(),
+                    LibraryAction::ToggleShuffle => self.set_shuffle(!self.shuffle),
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
                     LibraryAction::DownloadAllLibrary => {
@@ -2134,19 +2194,21 @@ impl Shell {
                 let folders = self.settings.shared_folders.clone();
                 let files = self.settings.local_files.clone();
                 let playing_id = self.current.as_ref().map(|s| s.id.clone());
+                let playback = crate::pages::PagePlayback { playing_id: playing_id.as_deref(), sounding: self.playing(), shuffle: self.shuffle };
+                let animations = settings_prefs::animations_enabled(&self.settings);
+                let glass = settings_prefs::blur_enabled(&self.settings);
                 let (action, picks) = {
                     let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                    let (view, action) = self.local.view(ui, &mut covers, &frame, &folders, &files, playing_id.as_deref());
+                    let (view, action) = self.local.view(ui, &mut covers, &frame, &folders, &files, playback, animations, glass);
                     ui.render(scene, text, view, main);
                     (action, covers.take())
                 };
                 match action {
                     LocalAction::None => {}
                     LocalAction::Play(songs, i) => self.play_list(songs, i),
-                    LocalAction::Shuffle(songs) => {
-                        self.play_list(songs, 0);
-                        self.set_shuffle(true);
-                    }
+                    LocalAction::Shuffle(songs) => self.play_list_shuffled(songs),
+                    LocalAction::TogglePlay => self.toggle_play(),
+                    LocalAction::ToggleShuffle => self.set_shuffle(!self.shuffle),
                     LocalAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LocalAction::AddFolder => self.backend.pick_music_folder(),
                     LocalAction::ImportFiles => self.backend.pick_local_files(),
@@ -2241,6 +2303,7 @@ impl Shell {
             page.collection().map(|c| c.subtitle.clone()).filter(|s| !s.trim().is_empty()),
             page.cover().map(str::to_string),
         );
+        let playback = crate::pages::PagePlayback { playing_id: playing_id.as_deref(), sounding, shuffle: self.shuffle };
         let action = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
             page.backdrop(scene, &mut covers, main, theme);
@@ -2249,8 +2312,7 @@ impl Shell {
                 &mut covers,
                 &frame,
                 main,
-                playing_id.as_deref(),
-                sounding,
+                playback,
                 &drag,
                 &self.liked_ids,
                 &self.offline_ids,
@@ -2281,10 +2343,10 @@ impl Shell {
             }
             Action::Play(i) => self.play_list(songs, i),
             Action::PlayList(filtered_songs, i) => self.play_list(filtered_songs, i),
-            Action::Shuffle => {
-                self.play_list(songs, 0);
-                self.set_shuffle(true);
-            }
+            Action::TogglePlay => self.toggle_play(),
+            Action::Shuffle => self.play_list_shuffled(songs),
+            Action::ShuffleList(filtered_songs) => self.play_list_shuffled(filtered_songs),
+            Action::ToggleShuffle => self.set_shuffle(!self.shuffle),
             Action::ToggleSave => {
                 let (title, subtitle, cover) = save_meta;
                 let (id, kind) = match reload {
@@ -2323,9 +2385,30 @@ fn morph_transform(main: Rect, rect: Rect) -> (f32, (f32, f32)) {
     (scale, offset)
 }
 
+// reserves room on the right of a sticky top row only when the main area actually reaches under the window controls pill
+fn sticky_bar_right_inset(main_right: f32, win_w: f32, has_controls: bool, gutter: f32) -> f32 {
+    if !has_controls {
+        return gutter;
+    }
+    let capsule_left = win_w - window_controls::LEFT_FROM_RIGHT;
+    let clearance = (main_right - (capsule_left - 12.0)).max(0.0);
+    gutter.max(clearance)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sticky_bar_right_inset_clears_window_controls_only_when_overlapping() {
+        // right pane closed: main reaches win_w - OUTER_GAP (8px) under the floating controls pill
+        let inset = sticky_bar_right_inset(1280.0 - OUTER_GAP, 1280.0, true, 24.0);
+        assert!(1280.0 - OUTER_GAP - inset <= 1280.0 - window_controls::LEFT_FROM_RIGHT - 12.0);
+        // right pane open: main ends far left of the pill, so normal gutter applies
+        assert_eq!(sticky_bar_right_inset(860.0, 1280.0, true, 24.0), 24.0);
+        // macOS / mobile have no top-right floating pill
+        assert_eq!(sticky_bar_right_inset(1272.0, 1280.0, false, 24.0), 24.0);
+    }
 
     #[test]
     fn morph_transform_aligns_inset_main_at_both_ends() {

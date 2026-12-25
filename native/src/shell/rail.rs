@@ -89,6 +89,33 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         shell.open(opened, None);
     }
 
+    let sync = id("rail-sync");
+    let sync_lit = hover(ui, sync);
+    let sync_press = bounce(ui, sync, 1.0, 0.95);
+    let sync_on = shell.sync_page_open();
+    let sync_busy = shell.any_sync_active();
+    let sync_fg = if sync_on || sync_busy { TEXT } else { TEXT_SECONDARY.lerp(TEXT, sync_lit) };
+    let sync_btn = row()
+        .id(sync)
+        .w_full()
+        .h(36.0)
+        .px(if expanded { 10.0 } else { 0.0 })
+        .gap(10.0)
+        .radius(10.0)
+        .align_center()
+        .justify_center()
+        .no_shrink()
+        .bg(if sync_on { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(sync_lit) })
+        .scale(sync_press)
+        .child(row().size(20.0, 20.0).center().no_shrink().child(icon("update", 16.0, sync_fg)))
+        .child_if(expanded, || {
+            text(if sync_busy { "Syncing..." } else { "Sync" }, font(13.0, sync_fg).lines(1))
+                .grow(1.0)
+                .min_w(0.0)
+                .opacity(label_alpha)
+        })
+        .child_if(expanded && sync_busy, || div().size(6.0, 6.0).radius(3.0).no_shrink().bg(Color::WHITE).opacity(label_alpha));
+
     let guide = id("rail-guide");
     let guide_lit = hover(ui, guide);
     let guide_press = bounce(ui, guide, 1.0, 0.95);
@@ -149,7 +176,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .child(avatar)
         .child_if(expanded, || text_raw(profile_label, font(13.0, TEXT_SECONDARY.lerp(TEXT, profile_lit)).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha));
 
-    let footer = col().w_full().gap(4.0).child(guide_btn).child(gear_btn).child(profile_btn);
+    let footer = col().w_full().gap(4.0).child(sync_btn).child(guide_btn).child(gear_btn).child(profile_btn);
 
     let rail = col()
         .w_full()

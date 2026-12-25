@@ -18,6 +18,12 @@ fn main() {
                 return;
             }
         }
+        if arg == natki_native::ytmusic_webview::LOGIN_FLAG {
+            if let Some(out_path) = args.next() {
+                natki_native::ytmusic_webview::run_cli(&out_path);
+                return;
+            }
+        }
     }
     natki_native::run();
 }

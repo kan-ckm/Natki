@@ -2,7 +2,7 @@
 // public link importer, Exportify CSV/JSON importer, and 5-tier TrackMatcher adapted from realidkroo/Mochy-Music.
 
 use crate::youtube::innertube::InnerTube;
-use crate::youtube::models::{SongItem, YTItem};
+use crate::youtube::models::{SearchResult, SongItem, YTItem};
 use crate::youtube::search::fold_phrase;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -34,6 +34,7 @@ const ACCEPT_SONGS_PRIMARY: f32 = 0.62;
 const ACCEPT_ISRC: f32 = 0.50;
 const ACCEPT_VIDEOS: f32 = 0.70;
 const ACCEPT_FALLBACK_BEST: f32 = 0.50;
+const TIER_FALLBACK_PACING: Duration = Duration::from_millis(220);
 const VERSION_PENALTY: f32 = 0.30;
 const ARTIST_MISMATCH_PENALTY: f32 = 0.45;
 
@@ -143,6 +144,8 @@ pub struct SpotifyTrack {
     pub added_at_ms: Option<i64>,
     #[serde(default)]
     pub isrc: Option<String>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -163,6 +166,8 @@ pub struct SyncedPlaylist {
     pub local_playlist_id: String,
     pub name: String,
     pub snapshot_id: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
     pub last_synced_at: i64,
 }
 
@@ -179,6 +184,8 @@ pub struct UnmatchedTrack {
     pub reason: String,
     #[serde(default)]
     pub target_playlist_id: Option<String>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -351,21 +358,7 @@ impl SpotifyStore {
     }
 
     fn save_locked(&self, data: &SpotifyStoreData) {
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let Ok(bytes) = serde_json::to_vec_pretty(data) else {
-            return;
-        };
-        let tmp = self.path.with_extension("json.tmp");
-        if fs::write(&tmp, bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-            }
-            let _ = fs::rename(&tmp, &self.path);
-        }
+        let _ = super::atomic_write_json(&self.path, data);
     }
 
     fn has_session(data: &SpotifyStoreData) -> bool {
@@ -564,6 +557,21 @@ impl SpotifyStore {
             }
         }
         data.track_map.insert(source_id, matched);
+        self.save_locked(&data);
+    }
+
+    pub fn put_match_deferred(&self, source_id: String, matched: MatchedTrack) {
+        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = data.track_map.get(&source_id) {
+            if existing.pinned && !matched.pinned {
+                return;
+            }
+        }
+        data.track_map.insert(source_id, matched);
+    }
+
+    pub fn flush(&self) {
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         self.save_locked(&data);
     }
 
@@ -946,6 +954,7 @@ pub fn parse_spotify_track_entry(entry: &Value) -> Option<SpotifyTrack> {
         .and_then(Value::as_str)
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|dt| dt.timestamp_millis());
+    let cover_url = item.pointer("/album/images").and_then(pick_image_url);
     Some(SpotifyTrack {
         source_id: id.to_string(),
         title,
@@ -954,6 +963,7 @@ pub fn parse_spotify_track_entry(entry: &Value) -> Option<SpotifyTrack> {
         duration_ms,
         added_at_ms,
         isrc,
+        cover_url,
     })
 }
 
@@ -1588,6 +1598,12 @@ pub fn collect_pathfinder_tracks(val: &Value, parent_uri: Option<&str>, out: &mu
                             .or_else(|| map.get("duration_ms"))
                             .and_then(Value::as_i64)
                             .unwrap_or(0);
+                        let cover_url = map
+                            .get("albumOfTrack")
+                            .or_else(|| map.get("album"))
+                            .and_then(|a| a.get("coverArt"))
+                            .and_then(|c| c.get("sources"))
+                            .and_then(pick_image_url);
                         out.push(SpotifyTrack {
                             source_id: id.to_string(),
                             title: title.to_string(),
@@ -1596,6 +1612,7 @@ pub fn collect_pathfinder_tracks(val: &Value, parent_uri: Option<&str>, out: &mu
                             duration_ms,
                             added_at_ms: None,
                             isrc: None,
+                            cover_url,
                         });
                         return;
                     }
@@ -1871,7 +1888,7 @@ fn extract_next_data_json(html: &str) -> Option<String> {
     Some(html[open_end..close].trim().to_string())
 }
 
-pub async fn fetch_public_link(http: &reqwest::Client, input: &str) -> Result<(SpotifyLinkKind, String, Vec<SpotifyTrack>), String> {
+pub async fn fetch_public_link(http: &reqwest::Client, input: &str) -> Result<(SpotifyLinkKind, String, Option<String>, Vec<SpotifyTrack>), String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err("Paste a Spotify playlist, album, or track link first.".to_string());
@@ -1915,6 +1932,10 @@ pub async fn fetch_public_link(http: &reqwest::Client, input: &str) -> Result<(S
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("Spotify Import")
         .to_string();
+    let cover_url = entity
+        .as_object()
+        .and_then(extract_playlist_cover)
+        .or_else(|| entity.pointer("/visualIdentity/image").and_then(pick_image_url));
 
     let mut tracks = Vec::new();
     match kind {
@@ -1940,6 +1961,7 @@ pub async fn fetch_public_link(http: &reqwest::Client, input: &str) -> Result<(S
                 duration_ms,
                 added_at_ms: None,
                 isrc: None,
+                cover_url: cover_url.clone(),
             });
         }
         SpotifyLinkKind::Playlist | SpotifyLinkKind::Album => {
@@ -1953,6 +1975,7 @@ pub async fn fetch_public_link(http: &reqwest::Client, input: &str) -> Result<(S
                     .and_then(Value::as_str)
                     .and_then(spotify_id_from_uri)
                     .unwrap_or_else(|| format!("embed:{id}:{idx}"));
+                let item_cover = (kind == SpotifyLinkKind::Album).then(|| cover_url.clone()).flatten();
                 tracks.push(SpotifyTrack {
                     source_id,
                     title: t_title.to_string(),
@@ -1961,6 +1984,7 @@ pub async fn fetch_public_link(http: &reqwest::Client, input: &str) -> Result<(S
                     duration_ms,
                     added_at_ms: None,
                     isrc: None,
+                    cover_url: item_cover,
                 });
             }
         }
@@ -1968,7 +1992,7 @@ pub async fn fetch_public_link(http: &reqwest::Client, input: &str) -> Result<(S
     if tracks.is_empty() {
         return Err("No tracks found in that Spotify link (it may be private or empty).".to_string());
     }
-    Ok((kind, title, tracks))
+    Ok((kind, title, cover_url, tracks))
 }
 
 // --- CSV / JSON Importer (Exportify & Spotify Account Data) ---
@@ -2100,6 +2124,7 @@ fn json_track_object(v: &Value) -> Option<SpotifyTrack> {
         duration_ms,
         added_at_ms: None,
         isrc,
+        cover_url: None,
     })
 }
 
@@ -2145,6 +2170,7 @@ fn parse_csv_import(text: &str) -> Result<Vec<SpotifyTrack>, String> {
             duration_ms,
             added_at_ms: None,
             isrc,
+            cover_url: None,
         });
     }
     Ok(out)
@@ -2202,17 +2228,54 @@ fn fallback_source_id(title: &str, artist: &str) -> String {
 
 pub fn normalize_title(raw: &str) -> String {
     static PAREN_RE: OnceLock<Regex> = OnceLock::new();
+    static CJK_BRACKET_RE: OnceLock<Regex> = OnceLock::new();
     static DASH_RE: OnceLock<Regex> = OnceLock::new();
     let paren_re = PAREN_RE.get_or_init(|| {
         Regex::new(r"(?i)\s*[\(\[](?:feat\.?|ft\.?|featuring|remaster(?:ed)?|mono|stereo|single|album|deluxe|bonus|explicit|clean|radio|official|lyric|music video)[^\)\]]*[\)\]]").unwrap()
     });
+    let cjk_bracket_re = CJK_BRACKET_RE.get_or_init(|| Regex::new(r"【[^】]*】|（[^）]*）").unwrap());
     let dash_re = DASH_RE.get_or_init(|| {
         Regex::new(r"(?i)\s+-\s+(?:remaster(?:ed)?(?:\s+\d{4})?|single(?:\s+version)?|radio\s+edit|album\s+version|explicit|clean|mono|stereo|bonus\s+track|deluxe.*|\d{4}\s+remaster.*)$").unwrap()
     });
     let stripped = paren_re.replace_all(raw, " ");
+    let stripped = cjk_bracket_re.replace_all(&stripped, " ");
     let stripped = dash_re.replace_all(&stripped, " ");
     let cleaned = fold_phrase(&stripped);
     if cleaned.is_empty() { fold_phrase(raw) } else { cleaned }
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(c as u32,
+        0x3040..=0x30FF | // Hiragana & Katakana
+        0x3400..=0x4DBF | // CJK Extension A
+        0x4E00..=0x9FFF | // CJK Unified Ideographs
+        0xAC00..=0xD7AF | // Hangul Syllables
+        0xF900..=0xFAFF   // CJK Compatibility Ideographs
+    )
+}
+
+fn cjk_char_similarity(a: &str, b: &str) -> f32 {
+    let ca: Vec<char> = a.chars().filter(|c| !c.is_whitespace()).collect();
+    let cb: Vec<char> = b.chars().filter(|c| !c.is_whitespace()).collect();
+    if ca.is_empty() || cb.is_empty() {
+        return 0.0;
+    }
+    if ca.len() >= 2 && cb.len() >= 2 {
+        let ba: HashSet<(char, char)> = ca.windows(2).map(|w| (w[0], w[1])).collect();
+        let bb: HashSet<(char, char)> = cb.windows(2).map(|w| (w[0], w[1])).collect();
+        let inter = ba.intersection(&bb).count() as f32;
+        let union = ba.union(&bb).count() as f32;
+        let min_len = ba.len().min(bb.len()) as f32;
+        let jaccard = inter / union;
+        let containment = inter / min_len;
+        (0.60 * jaccard + 0.40 * containment).clamp(0.0, 1.0)
+    } else {
+        let sa: HashSet<char> = ca.into_iter().collect();
+        let sb: HashSet<char> = cb.into_iter().collect();
+        let inter = sa.intersection(&sb).count() as f32;
+        let min_len = sa.len().min(sb.len()) as f32;
+        (inter / min_len).clamp(0.0, 1.0)
+    }
 }
 
 fn has_whole_word(haystack: &str, phrase: &str) -> bool {
@@ -2249,6 +2312,9 @@ fn token_similarity(a: &str, b: &str) -> f32 {
     if fa.contains(&fb) || fb.contains(&fa) {
         score = score.max(0.75);
     }
+    if fa.chars().any(is_cjk_char) || fb.chars().any(is_cjk_char) {
+        score = score.max(cjk_char_similarity(&fa, &fb));
+    }
     score.clamp(0.0, 1.0)
 }
 
@@ -2260,6 +2326,17 @@ pub fn score_candidate(track: &SpotifyTrack, candidate: &SongItem) -> f32 {
     let raw_title_sim = token_similarity(&track.title, &candidate.title);
     let clean_title_sim = token_similarity(&normalize_title(&track.title), &normalize_title(&candidate.title));
     let mut title_sim = raw_title_sim.max(clean_title_sim);
+
+    // bilingual titles such as "【漫步香港1999】｜Wandering in Hong Kong" often match one segment on YouTube
+    if track.title.contains('|') || track.title.contains('｜') {
+        for part in track.title.split(['|', '｜']) {
+            let trimmed = part.trim().trim_matches(|c| matches!(c, '【' | '】' | '「' | '」' | '（' | '）'));
+            if !trimmed.is_empty() {
+                title_sim = title_sim.max(token_similarity(trimmed, &candidate.title));
+                title_sim = title_sim.max(token_similarity(trimmed, &normalize_title(&candidate.title)));
+            }
+        }
+    }
 
     let sp_artists: Vec<&str> = track.artist.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     let yt_artists: Vec<&str> = candidate.artists.iter().map(|a| a.name.trim()).filter(|s| !s.is_empty()).collect();
@@ -2330,8 +2407,14 @@ pub fn score_candidate(track: &SpotifyTrack, candidate: &SongItem) -> f32 {
         _ => 0.0,
     };
 
+    let both_slowed = (has_whole_word(&track.title, "slowed") || has_whole_word(&track.album, "slowed"))
+        && has_whole_word(&cand_meta, "slowed");
     let mut version_penalty = 0.0f32;
     for word in VERSION_WORDS {
+        // avoid rejecting "want u - slowed + reverb" when YouTube labels it simply "(slowed)"
+        if both_slowed && *word == "reverb" {
+            continue;
+        }
         let in_sp = has_whole_word(&track.title, word) || has_whole_word(&track.album, word);
         let in_cand = has_whole_word(&cand_meta, word);
         if in_sp != in_cand {
@@ -2367,6 +2450,16 @@ fn make_matched(song: SongItem, confidence: f32) -> MatchedTrack {
     }
 }
 
+// Paces fallback tiers and surfaces 403/429 immediately so remaining tiers don't fan out requests
+async fn search_fallback_tier(innertube: &InnerTube, query: &str, filter: &str) -> Result<Option<SearchResult>, String> {
+    tokio::time::sleep(TIER_FALLBACK_PACING).await;
+    match innertube.search(query, filter).await {
+        Ok(res) => Ok(Some(res)),
+        Err(e) if InnerTube::is_rate_limit_or_block_error(&e) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
 // runs Tiers 2–5 of track matching without reading or writing any integration store
 pub async fn match_track_uncached(innertube: &InnerTube, track: &SpotifyTrack) -> Result<Option<MatchedTrack>, String> {
     let artist = primary_artist(&track.artist);
@@ -2385,7 +2478,7 @@ pub async fn match_track_uncached(innertube: &InnerTube, track: &SpotifyTrack) -
 
     // Tier 3: ISRC songs lookup (great for CJK / Korean / Vietnamese cross-script titles)
     if let Some(isrc) = track.isrc.as_deref().filter(|s| s.len() >= 10) {
-        if let Ok(isrc_res) = innertube.search(isrc, "songs").await {
+        if let Some(isrc_res) = search_fallback_tier(innertube, isrc, "songs").await? {
             if let Some((song, score)) = best_scored(track, &isrc_res.items) {
                 if score >= ACCEPT_ISRC {
                     return Ok(Some(make_matched(song, score)));
@@ -2407,8 +2500,8 @@ pub async fn match_track_uncached(innertube: &InnerTube, track: &SpotifyTrack) -
                             && s.duration.is_some_and(|d| (d * 1000 - track.duration_ms).abs() <= 5_000)
                     })
                     .collect();
-                if atv_matches.len() == 1 {
-                    return Ok(Some(make_matched(atv_matches[0].clone(), 0.85)));
+                if let Some(first_atv) = atv_matches.into_iter().next() {
+                    return Ok(Some(make_matched(first_atv, 0.85)));
                 }
             }
         }
@@ -2423,7 +2516,7 @@ pub async fn match_track_uncached(innertube: &InnerTube, track: &SpotifyTrack) -
     .trim()
     .to_string();
     if fold_phrase(&raw_query) != fold_phrase(&primary_query) {
-        if let Ok(fb_res) = innertube.search(&raw_query, "songs").await {
+        if let Some(fb_res) = search_fallback_tier(innertube, &raw_query, "songs").await? {
             if let Some((song, score)) = best_scored(track, &fb_res.items) {
                 if score >= ACCEPT_SONGS_PRIMARY {
                     return Ok(Some(make_matched(song, score)));
@@ -2436,7 +2529,7 @@ pub async fn match_track_uncached(innertube: &InnerTube, track: &SpotifyTrack) -
     }
 
     // Tier 5: video fallback (higher bar) or relaxed best songs candidate
-    if let Ok(vid_res) = innertube.search(&primary_query, "videos").await {
+    if let Some(vid_res) = search_fallback_tier(innertube, &primary_query, "videos").await? {
         if let Some((song, score)) = best_scored(track, &vid_res.items) {
             if score >= ACCEPT_VIDEOS {
                 return Ok(Some(make_matched(song, score)));
@@ -2482,6 +2575,7 @@ pub async fn find_candidates(innertube: &InnerTube, track: &UnmatchedTrack) -> V
         duration_ms: track.duration_ms,
         added_at_ms: None,
         isrc: None,
+        cover_url: track.cover_url.clone(),
     };
     let (songs_res, videos_res) = tokio::join!(innertube.search(&query, "songs"), innertube.search(&query, "videos"));
     let mut seen = HashSet::new();
@@ -2541,6 +2635,7 @@ mod tests {
             duration_ms: 340_000,
             added_at_ms: None,
             isrc: None,
+            cover_url: None,
         };
         let atv = sample_song("a1", "Alive", "Pearl Jam", Some("Ten"), 340, Some("MUSIC_VIDEO_TYPE_ATV"));
         let ugc = sample_song("u1", "Alive", "Pearl Jam", Some("Ten"), 340, Some("MUSIC_VIDEO_TYPE_UGC"));
@@ -2863,5 +2958,65 @@ spotify:track:2222222222222222222222,Đom Đóm,Jack,Single,245000,\r\n";
         assert!(after.snapshot().cached_playlists.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn put_match_deferred_batches_disk_writes_and_respects_pins() {
+        let dir = temp_dir("deferred-matches");
+        let store = SpotifyStore::open(&dir);
+        let pinned_song = sample_song("pin_id", "Pinned", "Artist", None, 180, None);
+        let auto_song = sample_song("auto_id", "Auto", "Artist", None, 180, None);
+        let other_song = sample_song("other_id", "Other", "Artist", None, 180, None);
+
+        store.pin_match("sp:1".into(), pinned_song);
+        store.put_match_deferred("sp:1".into(), make_matched(other_song, 0.9));
+        store.put_match_deferred("sp:2".into(), make_matched(auto_song, 0.8));
+
+        // Before flush, sp:2 exists in memory only
+        assert_eq!(store.get_match("sp:1").unwrap().song.id, "pin_id");
+        assert_eq!(store.get_match("sp:2").unwrap().song.id, "auto_id");
+        let on_disk_before = SpotifyStore::open(&dir);
+        assert!(on_disk_before.get_match("sp:2").is_none());
+
+        store.flush();
+        let on_disk_after = SpotifyStore::open(&dir);
+        assert_eq!(on_disk_after.get_match("sp:1").unwrap().song.id, "pin_id");
+        assert_eq!(on_disk_after.get_match("sp:2").unwrap().song.id, "auto_id");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scorer_handles_cjk_bilingual_brackets_and_slowed_reverb() {
+        // CJK unspaced titles share character bigrams
+        assert!(token_similarity("希望雨能下不停", "希望雨能下不停 完整版") >= 0.70);
+
+        // Fullwidth bracket + bilingual pipe title matches English segment
+        let bilingual = SpotifyTrack {
+            source_id: "c1".into(),
+            title: "【漫步香港1999】｜Wandering in Hong Kong".into(),
+            artist: "xingying".into(),
+            album: String::new(),
+            duration_ms: 195_000,
+            added_at_ms: None,
+            isrc: None,
+            cover_url: None,
+        };
+        let cand = sample_song("yt1", "Wandering in Hong Kong", "xingying", None, 195, Some("MUSIC_VIDEO_TYPE_ATV"));
+        assert!(score_candidate(&bilingual, &cand) >= ACCEPT_SONGS_PRIMARY);
+
+        // Both slowed: omitting "reverb" on YouTube does not penalize it below acceptance
+        let slowed = SpotifyTrack {
+            source_id: "s1".into(),
+            title: "want u - slowed + reverb".into(),
+            artist: "noevdv".into(),
+            album: String::new(),
+            duration_ms: 160_000,
+            added_at_ms: None,
+            isrc: None,
+            cover_url: None,
+        };
+        let yt_slowed = sample_song("yt2", "want u (slowed)", "noevdv", None, 160, Some("MUSIC_VIDEO_TYPE_ATV"));
+        assert!(score_candidate(&slowed, &yt_slowed) >= ACCEPT_SONGS_PRIMARY);
     }
 }

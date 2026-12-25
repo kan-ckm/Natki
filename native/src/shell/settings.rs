@@ -294,7 +294,8 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
         },
     );
 
-    let mut list = col().scroll_y(id("sp-list-scroll")).grow(1.0).min_h(0.0).gap(4.0).pad(12.0, 0.0, 22.0, 0.0);
+    // Reserve BAR_HIT (14px) on the right so the scrollbar never overlaps category buttons
+    let mut list = col().scroll_y(id("sp-list-scroll")).grow(1.0).min_h(0.0).gap(4.0).pad(12.0, 14.0, 22.0, 0.0);
     let query = shell.settings_ui.search.trim();
     if !query.is_empty() {
         let hits = search_matches(query);
@@ -1136,6 +1137,7 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     let keep_shuffle = pref_bool(&shell.settings, &["playback", "persistentShuffle"], false);
     let skip_silence = pref_bool(&shell.settings, &["playback", "skipSilence"], false);
     let no_auto_skip = pref_bool(&shell.settings, &["playback", "disableAutoSkip"], false);
+    let prefer_ipv4 = pref_bool(&shell.settings, &["playback", "preferIpv4"], false);
     let timeout = pref_f32(&shell.settings, &["playback", "skipTimeoutSecs"], 12.0);
 
     let (r_norm, f_norm) = toggle_row(ui, id("pb-norm"), Some("volume"), "Even out songs", shell.settings.normalize_volume);
@@ -1144,6 +1146,7 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     let (r_shuf, f_shuf) = toggle_row(ui, id("pb-shuf"), Some("shuffle"), "Keep shuffle on", keep_shuffle);
     let (r_sil, f_sil) = toggle_row(ui, id("pb-sil"), Some("next"), "Skip silence", skip_silence);
     let (r_fail, f_fail) = toggle_row(ui, id("pb-fail"), Some("pause"), "Don't skip on failure", no_auto_skip);
+    let (r_ipv4, f_ipv4) = toggle_row(ui, id("pb-ipv4"), Some("swap"), "Prefer IPv4 for YouTube", prefer_ipv4);
     let (r_to, to_changed) = slider_row(ui, id("pb-timeout"), "Skip timeout", format!("{}s", timeout as i32), timeout, 5.0, 30.0, 1.0);
     let autoplay = autoplay_enabled(&shell.settings);
     let (r_auto, f_auto) = toggle_row(ui, id("pb-autoplay"), Some("radio"), "Autoplay", autoplay);
@@ -1177,6 +1180,10 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         set_pref(&mut shell.settings, &["playback", "disableAutoSkip"], json!(!no_auto_skip));
         *dirty = true;
     }
+    if f_ipv4 {
+        set_pref(&mut shell.settings, &["playback", "preferIpv4"], json!(!prefer_ipv4));
+        *dirty = true;
+    }
     if let Some(v) = to_changed {
         set_pref(&mut shell.settings, &["playback", "skipTimeoutSecs"], json!(v));
         *dirty = true;
@@ -1189,7 +1196,14 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         .child(section_title("Transition"))
         .child(transition)
         .child(section_title("Skipping & Recovery"))
-        .child(card_group().child(r_sil).child(row_divider()).child(r_fail).child(row_divider()).child(r_to))
+        .child(card_group().child(r_sil).child(row_divider()).child(r_fail).child(row_divider()).child(r_ipv4).child(row_divider()).child(r_to))
+        .child(
+            text(
+                "Helps bypass ISP IPv6 bot checks. Natki also retries over IPv4 automatically if IPv6 is blocked.",
+                font(12.0, TEXT_SECONDARY),
+            )
+            .margin(8.0, 8.0, 0.0, 8.0),
+        )
 }
 
 // gapless or crossfade, each a card with the phone's picture of how the songs meet, and the fade's length under it
@@ -1731,6 +1745,55 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             shell.offline_clear_armed = true;
         }
     }
+    let smart_cfg = natki_core::offline::smart_config_from_settings(&shell.settings);
+    let mut smart_changed = None;
+    let (smart_row, smart_flag) = toggle_row(ui, id("st-smart-on"), Some("download"), "Smart downloads", smart_cfg.enabled);
+    if smart_flag {
+        set_pref(&mut shell.settings, &["storage", "smartDownloads", "enabled"], json!(!smart_cfg.enabled));
+        smart_changed = Some(!smart_cfg.enabled);
+    }
+    for &limit in &[50u64, 100, 200, 500] {
+        if ui.clicked(id_at("st-smart-songs", limit as usize)) {
+            set_pref(&mut shell.settings, &["storage", "smartDownloads", "maxSongs"], json!(limit));
+            smart_changed = Some(smart_cfg.enabled);
+        }
+    }
+    for &cap_mb in &[512u64, 1024, 2048, 4096] {
+        if ui.clicked(id_at("st-smart-mb", cap_mb as usize)) {
+            set_pref(&mut shell.settings, &["storage", "smartDownloads", "maxMb"], json!(cap_mb));
+            smart_changed = Some(smart_cfg.enabled);
+        }
+    }
+    for (idx, src) in [
+        natki_core::offline::SmartSource::Both,
+        natki_core::offline::SmartSource::RecentOnly,
+        natki_core::offline::SmartSource::LikedOnly,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if ui.clicked(id_at("st-smart-src", idx)) {
+            set_pref(&mut shell.settings, &["storage", "smartDownloads", "source"], json!(src.as_pref()));
+            smart_changed = Some(smart_cfg.enabled);
+        }
+    }
+    if smart_changed.is_some() {
+        shell.smart_clear_armed = false;
+        shell.backend.update_settings(shell.settings.clone());
+    }
+    if ui.clicked(id("st-smart-run")) {
+        shell.smart_clear_armed = false;
+        shell.backend.run_smart_downloads_now();
+    }
+    if ui.clicked(id("st-smart-clear")) {
+        if shell.smart_clear_armed {
+            shell.smart_clear_armed = false;
+            shell.backend.clear_smart_downloads();
+        } else {
+            shell.smart_clear_armed = true;
+        }
+    }
+    let smart_cfg = natki_core::offline::smart_config_from_settings(&shell.settings);
     let st = shell.storage;
     let stat_box = |label: &'static str, value: String| {
         col()
@@ -1765,7 +1828,90 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.offline_dir.clone()
     };
     let armed = shell.offline_clear_armed;
+    let smart_armed = shell.smart_clear_armed;
     let active_dl = shell.offline_active.len();
+    let breakdown = format!(
+        "Manual: {} ({}) · Smart: {} ({})",
+        st.manual_tracks,
+        format_bytes(st.manual_bytes),
+        st.smart_tracks,
+        format_bytes(st.smart_bytes),
+    );
+    let choice_pill = |ui: &mut Ui, me: crate::ui::Id, label: &'static str, on: bool| {
+        let lit = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.96);
+        row()
+            .id(me)
+            .h(30.0)
+            .px(12.0)
+            .radius(15.0)
+            .center()
+            .no_shrink()
+            .bg(if on { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, lit) })
+            .stroke(1.0, if on { BORDER_GLASS } else { BORDER_SUBTLE })
+            .scale(press)
+            .child(text(label, bold(12.0, if on { TEXT } else { TEXT_SECONDARY })))
+    };
+
+    let mut smart_card = card_group()
+        .pad(14.0, 14.0, 14.0, 14.0)
+        .gap(12.0)
+        .child(smart_row)
+        .child(text(
+            "Automatically caches your recent and liked songs in the background and replaces least-played Smart tracks when full. Manual downloads are never removed.",
+            font(12.0, TEXT_SECONDARY).line_height(1.35),
+        ))
+        .child(text_raw(breakdown, font(12.0, TEXT_TERTIARY)));
+
+    if smart_cfg.enabled {
+        let song_pills = row()
+            .w_full()
+            .wrap()
+            .gap(8.0)
+            .align_center()
+            .child(choice_pill(ui, id_at("st-smart-songs", 50), "50", smart_cfg.max_songs == 50))
+            .child(choice_pill(ui, id_at("st-smart-songs", 100), "100", smart_cfg.max_songs == 100))
+            .child(choice_pill(ui, id_at("st-smart-songs", 200), "200", smart_cfg.max_songs == 200))
+            .child(choice_pill(ui, id_at("st-smart-songs", 500), "500", smart_cfg.max_songs == 500));
+        let mb_pills = row()
+            .w_full()
+            .wrap()
+            .gap(8.0)
+            .align_center()
+            .child(choice_pill(ui, id_at("st-smart-mb", 512), "512 MB", smart_cfg.max_mb == 512))
+            .child(choice_pill(ui, id_at("st-smart-mb", 1024), "1 GB", smart_cfg.max_mb == 1024))
+            .child(choice_pill(ui, id_at("st-smart-mb", 2048), "2 GB", smart_cfg.max_mb == 2048))
+            .child(choice_pill(ui, id_at("st-smart-mb", 4096), "4 GB", smart_cfg.max_mb == 4096));
+        let src_pills = row()
+            .w_full()
+            .wrap()
+            .gap(8.0)
+            .align_center()
+            .child(choice_pill(ui, id_at("st-smart-src", 0), "Recent & Liked", smart_cfg.source == natki_core::offline::SmartSource::Both))
+            .child(choice_pill(ui, id_at("st-smart-src", 1), "Recently played", smart_cfg.source == natki_core::offline::SmartSource::RecentOnly))
+            .child(choice_pill(ui, id_at("st-smart-src", 2), "Liked songs", smart_cfg.source == natki_core::offline::SmartSource::LikedOnly));
+        smart_card = smart_card
+            .child(col().gap(6.0).child(text("Song limit", bold(12.5, TEXT))).child(song_pills))
+            .child(col().gap(6.0).child(text("Storage cap", bold(12.5, TEXT))).child(mb_pills))
+            .child(col().gap(6.0).child(text("Priority source", bold(12.5, TEXT))).child(src_pills));
+    }
+
+    smart_card = smart_card.child(
+        row()
+            .w_full()
+            .wrap()
+            .gap(10.0)
+            .child_if(smart_cfg.enabled, || action_pill(ui, id("st-smart-run"), "Update Smart Cache", false, false))
+            .child_if(st.smart_tracks > 0 || smart_cfg.enabled, || {
+                action_pill(
+                    ui,
+                    id("st-smart-clear"),
+                    if smart_armed { "Confirm Clear Smart" } else { "Clear Smart Downloads" },
+                    smart_armed,
+                    false,
+                )
+            }),
+    );
 
     col()
         .w_full()
@@ -1807,6 +1953,8 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                         )),
                 ),
         )
+        .child(section_title("Smart Downloads"))
+        .child(smart_card)
         .child(section_title("Maintenance & Backups"))
         .child(
             card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(

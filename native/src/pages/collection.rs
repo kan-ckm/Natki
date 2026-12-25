@@ -1,11 +1,10 @@
 // an album or playlist detail view with a light theme top wash, compact 1:1 cover header, and unified full-width track table
 
 use super::shelves::Frame;
-use super::{Covers, Opened};
+use super::{liked_heart_cover, play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive, sticky_progress, Covers, Opened, PagePlayback};
 use crate::backend::{Collection, CollectionId};
 use crate::gfx::{Color, Fill, Rect, Scene};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::transport::play_glyph;
 use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::youtube::models::SongItem;
@@ -25,6 +24,8 @@ const GRIP_W: f32 = 28.0;
 const STRIDE: f32 = THUMB + ROW_PAD * 2.0 + 2.0;
 const LIFTED: Color = Color::hex(0x2a2a2e);
 const PILL_H: f32 = 34.0;
+const COMPACT_BAR_H: f32 = 44.0;
+const STICKY_REVEAL_SPAN: f32 = 72.0;
 const FILTER_BAR_H: f32 = 38.0;
 const THEME_SAMPLE: f32 = 56.0;
 const POCKET_EXPAND: f32 = 12.0;
@@ -96,11 +97,15 @@ pub struct CollectionPage {
     pub sort_menu_open: bool,
 }
 
+#[derive(Debug, PartialEq)]
 pub enum Action {
     None,
     Play(usize),
     PlayList(Vec<SongItem>, usize),
+    TogglePlay,
     Shuffle,
+    ShuffleList(Vec<SongItem>),
+    ToggleShuffle,
     ToggleSave,
     DownloadAll,
     CancelDownloads,
@@ -131,8 +136,9 @@ impl CollectionPage {
         if drag.dragging.is_some() {
             if let (Some(list_rect), Some((_, py))) = (ui.rect(list_id), drag.pointer) {
                 let dt = ui.dt();
-                if py < list_rect.y + AUTO_SCROLL_EDGE {
-                    let f = ((list_rect.y + AUTO_SCROLL_EDGE - py) / AUTO_SCROLL_EDGE).clamp(0.0, 1.0);
+                let top_inset = if ui.scroll_offset(list_id) > 120.0 { 124.0 } else { 0.0 };
+                if py < list_rect.y + top_inset + AUTO_SCROLL_EDGE {
+                    let f = ((list_rect.y + top_inset + AUTO_SCROLL_EDGE - py) / AUTO_SCROLL_EDGE).clamp(0.0, 1.0);
                     ui.nudge_scroll(list_id, -AUTO_SCROLL_SPEED * f * dt);
                 } else if py > list_rect.bottom() - AUTO_SCROLL_EDGE {
                     let f = ((py - (list_rect.bottom() - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE).clamp(0.0, 1.0);
@@ -152,7 +158,14 @@ impl CollectionPage {
         self.loaded.as_ref().and_then(|r| r.as_ref().ok())
     }
 
+    pub fn is_liked_songs(&self) -> bool {
+        matches!(&self.opened.id, CollectionId::Playlist(pid) if pid == crate::backend::LOCAL_LIKED_ID)
+    }
+
     pub fn cover(&self) -> Option<&str> {
+        if self.is_liked_songs() {
+            return None;
+        }
         self.collection().and_then(|c| c.cover.as_deref()).or(self.opened.cover.as_deref())
     }
 
@@ -178,7 +191,7 @@ impl CollectionPage {
         );
     }
 
-    // playing is the song playing now, if any, so its row and the play pill can show it
+    // playback carries the live queue state so the hero and sticky pills reflect play/pause and shuffle accurately
     #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         &'a mut self,
@@ -186,8 +199,7 @@ impl CollectionPage {
         covers: &mut Covers<'_>,
         frame: &Frame,
         area: Rect,
-        playing: Option<&str>,
-        sounding: bool,
+        playback: PagePlayback<'_>,
         drag: &Reorder,
         liked_ids: &HashSet<String>,
         offline_ids: &HashSet<String>,
@@ -198,11 +210,8 @@ impl CollectionPage {
         glass: bool,
     ) -> (El<'a>, Action) {
         let mut action = Action::None;
-        if ui.clicked(id("collection-back")) {
+        if ui.clicked(id("collection-back")) || ui.clicked(id("collection-sticky-back")) {
             action = Action::Back;
-        }
-        if ui.clicked(id("collection-shuffle")) {
-            action = Action::Shuffle;
         }
         if save_state.is_some() && ui.clicked(id("collection-save")) {
             action = Action::ToggleSave;
@@ -271,14 +280,13 @@ impl CollectionPage {
         let total_count = songs.len();
         let visible_indices = visible_song_indices(songs, &query_folded, self.song_filter, self.sort, liked_ids, offline_ids);
         let shown_count = visible_indices.len();
+        let visible_mine = playback.playing_id.is_some_and(|pid| visible_indices.iter().any(|&idx| songs[idx].id == pid));
 
-        if ui.clicked(id("collection-play")) {
-            if is_filtered_or_sorted && !visible_indices.is_empty() {
-                let list = visible_indices.iter().map(|&idx| songs[idx].clone()).collect();
-                action = Action::PlayList(list, 0);
-            } else {
-                action = Action::Play(0);
-            }
+        if ui.clicked(id("collection-play")) || ui.clicked(id("collection-sticky-play")) {
+            action = resolve_play_action(songs, &visible_indices, is_filtered_or_sorted, visible_mine);
+        }
+        if ui.clicked(id("collection-shuffle")) || ui.clicked(id("collection-sticky-shuffle")) {
+            action = resolve_shuffle_action(songs, &visible_indices, is_filtered_or_sorted, visible_mine);
         }
 
         let filter_bar = search_field.map(|search| {
@@ -350,7 +358,7 @@ impl CollectionPage {
         let done_count = songs.iter().filter(|s| offline_ids.contains(&s.id)).count();
         let active_count = songs.iter().filter(|s| offline_active.contains_key(&s.id)).count();
         let all_downloaded = downloadable_count > 0 && done_count >= downloadable_count;
-        if ui.clicked(id("collection-download")) && downloadable_count > 0 {
+        if (ui.clicked(id("collection-download")) || ui.clicked(id("collection-sticky-download"))) && downloadable_count > 0 {
             if active_count > 0 {
                 action = Action::CancelDownloads;
             } else if !all_downloaded {
@@ -370,8 +378,9 @@ impl CollectionPage {
             CollectionId::Album(_) => "Album",
             CollectionId::Playlist(_) => "Playlist",
         };
-        let mine = self.songs().iter().any(|s| Some(s.id.as_str()) == playing);
-        let sounding_here = mine && sounding;
+        let is_liked = self.is_liked_songs();
+        let sounding_here = visible_mine && playback.sounding;
+        let shuffle_here = visible_mine && playback.shuffle;
 
         let back_id = id("collection-back");
         let back_lit = hover(ui, back_id);
@@ -388,37 +397,8 @@ impl CollectionPage {
             .child(icon("arrowLeft", 13.0, TEXT))
             .child(text("Back", bold(13.0, TEXT)));
 
-        let play_id = id("collection-play");
-        let play_lit = hover(ui, play_id);
-        let play_press = bounce(ui, play_id, 1.0, 0.95);
-        let glyph = play_glyph(ui, play_id, sounding_here, (12.0, 14.0), ACCENT_INK);
-        let play = row()
-            .id(play_id)
-            .h(PILL_H)
-            .px(16.0)
-            .gap(7.0)
-            .align_center()
-            .radius(PILL_H * 0.5)
-            .bg(ACCENT.with_alpha(0.92 + 0.08 * play_lit))
-            .scale(play_press)
-            .child(glyph)
-            .child(text(if sounding_here { "Pause" } else { "Play" }, bold(13.0, ACCENT_INK)));
-
-        let shuffle_id = id("collection-shuffle");
-        let shuffle_lit = hover(ui, shuffle_id);
-        let shuffle_press = bounce(ui, shuffle_id, 1.0, 0.94);
-        let shuffle = row()
-            .id(shuffle_id)
-            .h(PILL_H)
-            .px(14.0)
-            .gap(6.0)
-            .radius(PILL_H * 0.5)
-            .align_center()
-            .bg(SURFACE.lerp(SURFACE_HOVER, shuffle_lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .scale(shuffle_press)
-            .child(icon("shuffle", 14.0, TEXT))
-            .child(text("Shuffle", bold(13.0, TEXT)));
+        let play = play_pause_pill(ui, id("collection-play"), sounding_here, "Play", PILL_H);
+        let shuffle = shuffle_pill(ui, id("collection-shuffle"), shuffle_here, PILL_H);
 
         let save_btn = save_state.map(|saved| {
             let save_id = id("collection-save");
@@ -462,16 +442,36 @@ impl CollectionPage {
             .child(text(dl_label, bold(13.0, TEXT)));
 
         let cover_img = self.cover().and_then(|u| covers.get(u, cover_size, cover_size));
-        let cover_box = match cover_img {
-            Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(12.0).stroke(1.0, BORDER_SUBTLE),
-            None => row()
-                .size(cover_size, cover_size)
-                .no_shrink()
-                .radius(12.0)
-                .center()
-                .bg(SURFACE)
-                .stroke(1.0, BORDER_SUBTLE)
-                .child(icon("music", 32.0, TEXT_SECONDARY)),
+        let cover_box = if is_liked {
+            liked_heart_cover(cover_size, 12.0)
+        } else {
+            match cover_img {
+                Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(12.0).stroke(1.0, BORDER_SUBTLE),
+                None => row()
+                    .size(cover_size, cover_size)
+                    .no_shrink()
+                    .radius(12.0)
+                    .center()
+                    .bg(SURFACE)
+                    .stroke(1.0, BORDER_SUBTLE)
+                    .child(icon("music", 32.0, TEXT_SECONDARY)),
+            }
+        };
+
+        let mini_cover = if is_liked {
+            liked_heart_cover(32.0, 7.0)
+        } else {
+            match self.cover().and_then(|u| covers.get(u, 32.0, 32.0)) {
+                Some(tex) => image(tex).size(32.0, 32.0).no_shrink().radius(7.0).stroke(1.0, BORDER_SUBTLE),
+                None => row()
+                    .size(32.0, 32.0)
+                    .no_shrink()
+                    .radius(7.0)
+                    .center()
+                    .bg(SURFACE)
+                    .stroke(1.0, BORDER_SUBTLE)
+                    .child(icon("music", 14.0, TEXT_SECONDARY)),
+            }
         };
 
         let meta_col = col()
@@ -501,6 +501,125 @@ impl CollectionPage {
             .child(back_btn.margin(0.0, 0.0, 16.0, 0.0))
             .child(row().w_full().h(cover_size).gap(20.0).align_center().child(cover_box).child(meta_col));
 
+        let scroll_y = ui.scroll_offset(id("collection-rows"));
+        // match list's exact filter_bar top (frame.top + hero_block_h + 2.0 gap) so handoff lands at y = COMPACT_BAR_H with 0px jump
+        let sticky_threshold = (frame.top + hero_block_h + 2.0 - COMPACT_BAR_H).max(40.0);
+        let loaded_ok = matches!(self.loaded, Some(Ok(_)));
+        let sticky_on = loaded_ok && scroll_y >= sticky_threshold;
+        let reveal_t = if loaded_ok { sticky_progress(scroll_y, sticky_threshold - STICKY_REVEAL_SPAN, STICKY_REVEAL_SPAN, animations) } else { 0.0 };
+        let table_bg_t = if sticky_on { sticky_progress(scroll_y, sticky_threshold, 28.0, animations) } else { 0.0 };
+        let can_reorder = self.editable && !is_filtered_or_sorted;
+
+        let (list_filter_bar, sticky_filter_bar) = if sticky_on {
+            (has_filter_bar.then(|| div().w_full().h(FILTER_BAR_H).no_shrink()), filter_bar)
+        } else {
+            (filter_bar, None)
+        };
+        let list_header = if sticky_on {
+            div().w_full().h(30.0).no_shrink()
+        } else {
+            header(show_album, album_w, can_reorder)
+        };
+
+        let sticky_overlay = (reveal_t > 0.005).then(|| {
+            let interactive = reveal_t >= 0.35;
+            let sback_id = id("collection-sticky-back");
+            let sback_lit = if interactive { hover(ui, sback_id) } else { 0.0 };
+            let sback_press = if interactive { bounce(ui, sback_id, 1.0, 0.94) } else { 1.0 };
+            let mut sback = row()
+                .size(30.0, 30.0)
+                .no_shrink()
+                .radius(15.0)
+                .center()
+                .bg(SURFACE.lerp(SURFACE_HOVER, sback_lit))
+                .stroke(1.0, BORDER_SUBTLE)
+                .scale(sback_press)
+                .child(icon("arrowLeft", 13.0, TEXT));
+            if interactive {
+                sback = sback.id(sback_id);
+            }
+
+            let sdl_btn = (downloadable_count > 0 && usable >= 640.0).then(|| {
+                let sdl_id = id("collection-sticky-download");
+                let sdl_lit = if interactive { hover(ui, sdl_id) } else { 0.0 };
+                let sdl_press = if interactive { bounce(ui, sdl_id, 1.0, 0.94) } else { 1.0 };
+                let mut btn = row()
+                    .size(30.0, 30.0)
+                    .no_shrink()
+                    .radius(15.0)
+                    .center()
+                    .bg(if all_downloaded { PILL_ACTIVE } else { SURFACE.lerp(SURFACE_HOVER, sdl_lit) })
+                    .stroke(1.0, BORDER_SUBTLE)
+                    .scale(sdl_press)
+                    .child(icon(dl_icon, 13.0, if all_downloaded || active_count > 0 { ACCENT } else { TEXT }));
+                if interactive {
+                    btn = btn.id(sdl_id);
+                }
+                btn
+            });
+
+            let splay = play_pause_pill_interactive(ui, interactive.then(|| id("collection-sticky-play")), sounding_here, "Play", 30.0);
+            let sshuffle = shuffle_pill_interactive(ui, interactive.then(|| id("collection-sticky-shuffle")), shuffle_here, 30.0);
+
+            let mut compact_bg = div()
+                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .bg(if glass { GLASS_TINT } else { PANEL })
+                .opacity(reveal_t);
+            if glass {
+                compact_bg = compact_bg.glass(GLASS_BLUR, GLASS_SATURATION);
+            }
+            let compact_row = row()
+                .w_full()
+                .h(COMPACT_BAR_H)
+                .no_shrink()
+                .gap(10.0)
+                .align_center()
+                .pad(4.0, frame.sticky_right, 8.0, frame.content_x)
+                .opacity(reveal_t)
+                .offset(0.0, (1.0 - reveal_t) * 8.0)
+                .child(sback)
+                .child(mini_cover)
+                .child(text_raw(title, bold(15.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                .child(splay)
+                .child(sshuffle)
+                .child_opt(sdl_btn);
+            let compact_shell = div()
+                .w_full()
+                .h(COMPACT_BAR_H)
+                .no_shrink()
+                .child(compact_bg)
+                .child(compact_row)
+                .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(reveal_t * (1.0 - table_bg_t)));
+
+            let table_section = sticky_on.then(|| {
+                let mut tbg = div()
+                    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .bg(if glass { GLASS_TINT } else { PANEL })
+                    .opacity(table_bg_t);
+                if glass {
+                    tbg = tbg.glass(GLASS_BLUR, GLASS_SATURATION);
+                }
+                let table_chrome = col()
+                    .w_full()
+                    .gap(2.0)
+                    .pad(0.0, frame.gutter, 0.0, frame.content_x)
+                    .child_opt(sticky_filter_bar)
+                    .child(header(show_album, album_w, can_reorder));
+                col()
+                    .w_full()
+                    .no_shrink()
+                    .child(tbg)
+                    .child(table_chrome)
+                    .child(div().w_full().h(1.0).no_shrink().bg(BORDER_SUBTLE).opacity(table_bg_t))
+            });
+
+            col()
+                .absolute(Some(0.0), Some(0.0), None, Some(0.0))
+                .w_full()
+                .child(compact_shell)
+                .child_opt(table_section)
+        });
+
         let filter_bar_extra = if has_filter_bar { FILTER_BAR_H + 2.0 } else { 0.0 };
         let head_h = frame.top + hero_block_h + 2.0 + filter_bar_extra + 30.0 + 2.0;
         let view = self.rows(
@@ -509,11 +628,13 @@ impl CollectionPage {
             frame,
             area,
             hero_block,
-            filter_bar,
+            list_filter_bar,
+            list_header,
+            sticky_overlay,
             head_h,
             show_album,
             album_w,
-            playing,
+            playback.playing_id,
             drag,
             visible_indices,
             is_filtered_or_sorted,
@@ -536,6 +657,8 @@ impl CollectionPage {
         area: Rect,
         hero_block: El<'a>,
         filter_bar: Option<El<'a>>,
+        table_header: El<'a>,
+        sticky_overlay: Option<El<'a>>,
         head_h: f32,
         show_album: bool,
         album_w: f32,
@@ -560,7 +683,7 @@ impl CollectionPage {
             .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
             .child(hero_block)
             .child_opt(filter_bar)
-            .child(header(show_album, album_w, can_reorder));
+            .child(table_header);
         match &self.loaded {
             None => {
                 let block = |w: f32| div().h(12.0).w(w).radius(6.0).bg(SURFACE);
@@ -905,7 +1028,7 @@ impl CollectionPage {
                     menu
                 });
 
-                div().w_full().h_full().clip().child(list).child_opt(drag_overlay).child_opt(sort_menu)
+                div().w_full().h_full().clip().child(list).child_opt(sticky_overlay).child_opt(drag_overlay).child_opt(sort_menu)
             }
         }
     }
@@ -992,6 +1115,30 @@ fn visible_song_indices(
     indices
 }
 
+fn resolve_play_action(songs: &[SongItem], visible_indices: &[usize], is_filtered_or_sorted: bool, visible_mine: bool) -> Action {
+    if visible_mine {
+        Action::TogglePlay
+    } else if visible_indices.is_empty() {
+        Action::None
+    } else if is_filtered_or_sorted {
+        Action::PlayList(visible_indices.iter().map(|&idx| songs[idx].clone()).collect(), 0)
+    } else {
+        Action::Play(0)
+    }
+}
+
+fn resolve_shuffle_action(songs: &[SongItem], visible_indices: &[usize], is_filtered_or_sorted: bool, visible_mine: bool) -> Action {
+    if visible_mine {
+        Action::ToggleShuffle
+    } else if visible_indices.is_empty() {
+        Action::None
+    } else if is_filtered_or_sorted {
+        Action::ShuffleList(visible_indices.iter().map(|&idx| songs[idx].clone()).collect())
+    } else {
+        Action::Shuffle
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1054,5 +1201,57 @@ mod tests {
         assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Artist, &empty, &empty), vec![2, 1, 0]);
         assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Album, &empty, &empty), vec![2, 0, 1]);
         assert_eq!(visible_song_indices(&songs, "", SongFilter::All, SongSort::Duration, &empty, &empty), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn liked_songs_uses_heart_cover_without_song_thumbnail() {
+        let mut page = CollectionPage::new(Opened {
+            id: CollectionId::Playlist(crate::backend::LOCAL_LIKED_ID.to_string()),
+            title: "Liked songs".into(),
+            cover: Some("https://example.com/song1.jpg".into()),
+        });
+        assert!(page.is_liked_songs());
+        assert_eq!(page.cover(), None);
+
+        page.loaded = Some(Ok(Collection {
+            title: "Liked songs".into(),
+            subtitle: "1 song".into(),
+            cover: Some("https://example.com/song1.jpg".into()),
+            songs: vec![make_song("a", "nuts", "trip", Some(80), false)],
+        }));
+        assert_eq!(page.cover(), None);
+
+        let regular = CollectionPage::new(Opened {
+            id: CollectionId::Playlist("PL123".into()),
+            title: "My Playlist".into(),
+            cover: Some("https://example.com/playlist.jpg".into()),
+        });
+        assert!(!regular.is_liked_songs());
+        assert_eq!(regular.cover(), Some("https://example.com/playlist.jpg"));
+    }
+
+    #[test]
+    fn collection_play_and_shuffle_toggle_when_playing_inside_visible_list() {
+        let songs = vec![
+            make_song("a", "One", "Art", Some(120), false),
+            make_song("b", "Two", "Art", Some(150), false),
+            make_song("c", "Three", "Art", Some(180), false),
+        ];
+
+        assert_eq!(resolve_play_action(&songs, &[0, 1, 2], false, true), Action::TogglePlay);
+        assert_eq!(resolve_shuffle_action(&songs, &[0, 1, 2], false, true), Action::ToggleShuffle);
+        assert_eq!(resolve_play_action(&songs, &[0, 1, 2], false, false), Action::Play(0));
+        assert_eq!(resolve_shuffle_action(&songs, &[0, 1, 2], false, false), Action::Shuffle);
+
+        match resolve_play_action(&songs, &[2, 0], true, false) {
+            Action::PlayList(list, 0) => assert_eq!(list.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["c", "a"]),
+            other => panic!("expected PlayList, got {other:?}"),
+        }
+        match resolve_shuffle_action(&songs, &[2, 0], true, false) {
+            Action::ShuffleList(list) => assert_eq!(list.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["c", "a"]),
+            other => panic!("expected ShuffleList, got {other:?}"),
+        }
+        assert_eq!(resolve_play_action(&songs, &[], true, false), Action::None);
+        assert_eq!(resolve_shuffle_action(&songs, &[], true, false), Action::None);
     }
 }

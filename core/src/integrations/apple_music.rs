@@ -103,6 +103,8 @@ pub struct SyncedApplePlaylist {
     pub local_playlist_id: String,
     pub name: String,
     pub snapshot_id: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
     pub last_synced_at: i64,
 }
 
@@ -193,21 +195,7 @@ impl AppleMusicStore {
     }
 
     fn save_locked(&self, data: &AppleMusicStoreData) {
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let Ok(bytes) = serde_json::to_vec_pretty(data) else {
-            return;
-        };
-        let tmp = self.path.with_extension("json.tmp");
-        if fs::write(&tmp, bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-            }
-            let _ = fs::rename(&tmp, &self.path);
-        }
+        let _ = super::atomic_write_json(&self.path, data);
     }
 
     fn has_session(data: &AppleMusicStoreData) -> bool {
@@ -349,6 +337,21 @@ impl AppleMusicStore {
             }
         }
         data.track_map.insert(source_id, matched);
+        self.save_locked(&data);
+    }
+
+    pub fn put_match_deferred(&self, source_id: String, matched: MatchedTrack) {
+        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = data.track_map.get(&source_id) {
+            if existing.pinned && !matched.pinned {
+                return;
+            }
+        }
+        data.track_map.insert(source_id, matched);
+    }
+
+    pub fn flush(&self) {
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         self.save_locked(&data);
     }
 
@@ -799,6 +802,11 @@ pub fn parse_amp_track(item: &Value) -> Option<AppleMusicTrack> {
         .map(str::trim)
         .filter(|s| s.len() >= 10)
         .map(str::to_string);
+    let cover_url = attrs
+        .pointer("/artwork/url")
+        .and_then(Value::as_str)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .map(|tpl| format_artwork_url(tpl, 128));
     Some(AppleMusicTrack {
         source_id,
         title,
@@ -807,6 +815,7 @@ pub fn parse_amp_track(item: &Value) -> Option<AppleMusicTrack> {
         duration_ms,
         added_at_ms: None,
         isrc,
+        cover_url,
     })
 }
 
@@ -1000,7 +1009,7 @@ pub async fn fetch_public_link(
     http: &reqwest::Client,
     store: &AppleMusicStore,
     input: &str,
-) -> Result<(AppleMusicLinkKind, String, Vec<AppleMusicTrack>), String> {
+) -> Result<(AppleMusicLinkKind, String, Option<String>, Vec<AppleMusicTrack>), String> {
     let (kind, sf, id) = parse_apple_music_url(input)
         .ok_or_else(|| "Unrecognized Apple Music link. Paste a music.apple.com playlist, album, or song link.".to_string())?;
     let endpoint = match kind {
@@ -1019,6 +1028,11 @@ pub async fn fetch_public_link(
         .filter(|s| !s.is_empty())
         .unwrap_or("Imported from Apple Music")
         .to_string();
+    let cover_url = entity
+        .pointer("/attributes/artwork/url")
+        .and_then(Value::as_str)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .map(|tpl| format_artwork_url(tpl, 720));
 
     let mut tracks = Vec::new();
     match kind {
@@ -1055,7 +1069,7 @@ pub async fn fetch_public_link(
     if tracks.is_empty() {
         return Err("No tracks found in that Apple Music link.".to_string());
     }
-    Ok((kind, title, tracks))
+    Ok((kind, title, cover_url, tracks))
 }
 
 // --- XML Plist / CSV / JSON File Importer ---
@@ -1155,6 +1169,7 @@ fn parse_plist_xml(xml: &str, fallback_name: &str) -> Result<(String, Vec<AppleM
                     duration_ms: total_time.max(0),
                     added_at_ms: None,
                     isrc: None,
+                    cover_url: None,
                 };
                 tracks_ordered.push(tr.clone());
                 tracks_map.insert(tid.to_string(), tr);
@@ -1306,6 +1321,7 @@ fn json_track_object(v: &Value) -> Option<AppleMusicTrack> {
         duration_ms,
         added_at_ms: None,
         isrc,
+        cover_url: None,
     })
 }
 
@@ -1351,6 +1367,7 @@ fn parse_csv_import(text: &str) -> Result<Vec<AppleMusicTrack>, String> {
             duration_ms,
             added_at_ms: None,
             isrc,
+            cover_url: None,
         });
     }
     Ok(out)

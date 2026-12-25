@@ -61,7 +61,7 @@ impl RepeatMode {
         }
     }
 
-    // Mochy Link (Android RemoteView.repeat): 0 = off, 1 = one, 2 = all
+    // Natki Link (RemoteView.repeat): 0 = off, 1 = one, 2 = all
     pub fn to_link_wire(self) -> i64 {
         match self {
             Self::Off => 0,
@@ -153,6 +153,9 @@ pub(crate) struct PlayQueue {
     pub stall: Option<(f64, f32)>,
     // songs that failed one after another, back to zero once one really plays
     pub failures: u8,
+    // holds online prefetch back after a YouTube bot-check without touching cached/offline/local playback
+    pub bot_cooldown_until: Option<f32>,
+    pub last_failure_was_bot_check: bool,
     // the song restored from last time and the second to start it from once its stream lands
     pub seek_on_load: Option<(String, f64)>,
     // what was last written down for "Save last state": song, index, queue length and paused, and when
@@ -173,8 +176,26 @@ impl Shell {
         self.play.more_pending = true;
         self.play.misses = 0;
         self.unshuffled = None;
+        self.preview_song_id = None;
         self.queue = vec![song];
         self.play_index(0);
+    }
+
+    // plays a single candidate in place (e.g. Needs review preview) without wiping the queue or fetching radio
+    pub(crate) fn preview_song(&mut self, song: SongItem) {
+        if self.current.as_ref().is_some_and(|c| c.id == song.id) {
+            self.toggle_play();
+            return;
+        }
+        if let Some(name) = self.steering_remote_name() {
+            self.backend.link_remote_play(vec![song], 0, 0.0, "replace", None);
+            self.toast(format!("Playing on {name}."));
+            return;
+        }
+        let song_id = song.id.clone();
+        let at = insert_or_replace_preview(&mut self.queue, self.index, self.preview_song_id.as_deref(), song);
+        self.preview_song_id = Some(song_id);
+        self.play_index(at);
     }
 
     // the first song on the home page for snapshots and checks that want something playing, false when the feed has none
@@ -207,6 +228,37 @@ impl Shell {
         self.play_list_local(songs, index);
     }
 
+    // plays a list starting from a random song and shuffling the rest, keeping the original order for turning shuffle off
+    pub(crate) fn play_list_shuffled(&mut self, songs: Vec<SongItem>) {
+        if songs.is_empty() {
+            return;
+        }
+        let avoid = self.current.as_ref().map(|s| s.id.as_str());
+        let shuffled = build_shuffled_queue(&songs, avoid, next_shuffle_seed(songs.len()));
+        if let Some(name) = self.steering_remote_name() {
+            self.backend.link_remote_play(shuffled, 0, 0.0, "replace", None);
+            self.shuffle = true;
+            self.backend.link_remote_set("shuffle", serde_json::json!(true));
+            self.toast(format!("Playing on {name}."));
+            return;
+        }
+        self.play_list_shuffled_local(songs, shuffled);
+    }
+
+    fn play_list_shuffled_local(&mut self, original: Vec<SongItem>, shuffled: Vec<SongItem>) {
+        if original.is_empty() || shuffled.is_empty() {
+            return;
+        }
+        self.play.radio = None;
+        self.play.more_pending = false;
+        self.play.misses = 0;
+        self.unshuffled = Some(original);
+        self.preview_song_id = None;
+        self.shuffle = true;
+        self.queue = shuffled;
+        self.play_index(0);
+    }
+
     // plays a list directly on this computer (used locally and when a paired phone steers this computer)
     pub(crate) fn play_list_local(&mut self, songs: Vec<SongItem>, index: usize) {
         if songs.is_empty() {
@@ -214,6 +266,7 @@ impl Shell {
         }
         let keep_shuffle = pref_bool(&self.settings, &["playback", "persistentShuffle"], false);
         self.unshuffled = None;
+        self.preview_song_id = None;
         if !keep_shuffle {
             self.shuffle = false;
         }
@@ -357,15 +410,8 @@ impl Shell {
         if self.queue.len() <= self.index + 2 {
             return;
         }
-        // a small xorshift seeded from the clock, nothing here needs better randomness than a shuffle button
-        let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x9e37_79b9, |d| d.as_nanos() as u64) | 1;
-        let rest = &mut self.queue[self.index + 1..];
-        for i in (1..rest.len()).rev() {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            rest.swap(i, (seed % (i as u64 + 1)) as usize);
-        }
+        let mut seed = next_shuffle_seed(self.queue.len());
+        shuffle_slice(&mut self.queue[self.index + 1..], &mut seed);
     }
 
     pub(crate) fn play_index(&mut self, index: usize) {
@@ -382,6 +428,9 @@ impl Shell {
             self.alert = None;
         }
         self.index = index;
+        // protect the playing song and upcoming queue tracks from Smart Downloads LRU eviction
+        let protected: Vec<String> = self.queue.iter().skip(index).take(6).map(|s| s.id.clone()).collect();
+        self.backend.set_smart_protected(protected);
         self.reported = None;
         self.play.stall = None;
         // a song already handed to the player for the crossfade starts straight from what it has
@@ -883,6 +932,8 @@ impl Shell {
         self.watch_stall(now);
         if self.play.failures > 0 && self.player.position() > PLAYING_AGAIN_SECS {
             self.play.failures = 0;
+            self.play.bot_cooldown_until = None;
+            self.play.last_failure_was_bot_check = false;
         }
         let (position, duration, playing) = (self.player.position(), self.player.duration(), self.playing());
         self.integrations.tick(&self.backend, &self.settings, self.current.as_ref(), position, duration, playing, now);
@@ -899,6 +950,12 @@ impl Shell {
         }
         let Some(next) = next else { return };
         if self.sleep_timer.is_end_of_song() || self.current.is_none() || self.steering_remote_name().is_some() {
+            return;
+        }
+        // skip online-only prefetch while cooling down from a YouTube bot-check
+        if self.play.bot_cooldown_until.is_some_and(|until| self.clock_at < until)
+            && next_song.as_ref().is_some_and(|s| s.source.is_none() && !self.offline_ids.contains(&s.id))
+        {
             return;
         }
         if self.play.queued_id.is_some() || self.play.want_next.is_some() || self.play.want_now.is_some() || !self.player.has_song() {
@@ -954,14 +1011,17 @@ impl Shell {
         crate::diag::log(&format!("couldn't play {song_id}: {message}"));
         self.player.stop();
         self.play.want_now = None;
+        let bot_check = is_bot_check_error(&message);
+        self.play.last_failure_was_bot_check = bot_check;
         self.play.failures = self.play.failures.saturating_add(1);
-        if self.play.failures >= FAILURES_BEFORE_FRESH_START {
+        if bot_check {
+            self.play.bot_cooldown_until = Some(self.clock_at + 45.0);
+        } else if self.play.failures >= FAILURES_BEFORE_FRESH_START {
             self.start_fresh();
         }
-        // a run of failures is bigger than any one song, so playback stops here instead of skipping through the whole queue
+        // a run of failures or a bot-check stops here instead of skipping through the whole queue
         let in_a_row = self.play.failures >= FAILURES_BEFORE_STOP;
-        // a broken sound output fails every song the same way, so skipping ahead would only fail through the whole queue
-        let auto_skip = !in_a_row && !pref_bool(&self.settings, &["playback", "disableAutoSkip"], false) && !is_output_error(&message);
+        let auto_skip = should_auto_skip(self.play.failures, pref_bool(&self.settings, &["playback", "disableAutoSkip"], false), &message);
         self.alert_song = Some(self.index);
         if auto_skip && self.index + 1 < self.queue.len() {
             let failed = self.index;
@@ -990,9 +1050,11 @@ impl Shell {
         match action {
             AlertAction::Retry => {
                 if let Some(i) = song.filter(|i| *i < self.queue.len()) {
-                    // people reach for this when things feel stuck, so it starts everything fresh like reopening the app did
-                    self.start_fresh();
-                    self.start_index(i, true);
+                    // keep valid stream_cache and visitor state intact when retrying after a bot check
+                    if !self.play.last_failure_was_bot_check {
+                        self.start_fresh();
+                    }
+                    self.start_index(i, !self.play.last_failure_was_bot_check);
                 }
             }
             AlertAction::Skip => self.next(),
@@ -1107,9 +1169,28 @@ fn is_output_error(message: &str) -> bool {
     message.contains("sound output") || message.contains("Couldn't set up playback")
 }
 
+fn is_bot_check_error(message: &str) -> bool {
+    natki_core::youtube::innertube::InnerTube::is_bot_check_error(message)
+}
+
+fn should_auto_skip(failures: u8, disable_auto_skip: bool, message: &str) -> bool {
+    failures < FAILURES_BEFORE_STOP && !disable_auto_skip && !is_output_error(message) && !is_bot_check_error(message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_auto_skip_stops_immediately_on_bot_check() {
+        let bot_msg = "YouTube is checking this isn't a bot. Wait a moment, check your VPN/network, or play Offline/Local music.";
+        assert!(!should_auto_skip(1, false, bot_msg));
+        assert!(!should_auto_skip(1, false, "Sign in to confirm you're not a bot"));
+        assert!(!should_auto_skip(1, false, "Couldn't set up playback"));
+        assert!(should_auto_skip(1, false, "YouTube restricted direct playback for this video."));
+        assert!(!should_auto_skip(1, true, "YouTube restricted direct playback for this video."));
+        assert!(!should_auto_skip(FAILURES_BEFORE_STOP, false, "YouTube restricted direct playback for this video."));
+    }
 
     #[test]
     fn seek_drag_previews_and_commits_once_on_release() {
@@ -1206,7 +1287,7 @@ mod tests {
         assert_eq!(RepeatMode::One.icon(), "repeatOne");
         assert!(RepeatMode::All.is_on() && RepeatMode::One.is_on());
 
-        // Mochy Link: 0 = off, 1 = one, 2 = all
+        // Natki Link: 0 = off, 1 = one, 2 = all
         for mode in [RepeatMode::Off, RepeatMode::All, RepeatMode::One] {
             assert_eq!(RepeatMode::from_link_wire(mode.to_link_wire()), mode);
             assert_eq!(RepeatMode::from_mcp_wire(mode.to_mcp_wire()), mode);
@@ -1232,4 +1313,123 @@ mod tests {
         assert_eq!(next_queue_index_for(RepeatMode::One, 0, 3), None);
         assert_eq!(next_queue_index_for(RepeatMode::All, 0, 0), None);
     }
+
+    #[test]
+    fn build_shuffled_queue_preserves_songs_varies_start_and_avoids_current() {
+        let make = |id: &str| SongItem {
+            id: id.into(),
+            title: id.into(),
+            artists: vec![],
+            album: None,
+            duration: Some(180),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        let songs: Vec<SongItem> = (0..8).map(|i| make(&format!("s{i}"))).collect();
+        assert!(build_shuffled_queue(&[], None, 42).is_empty());
+        assert_eq!(build_shuffled_queue(&songs[..1], Some("s0"), 42).len(), 1);
+
+        let mut expected: Vec<String> = songs.iter().map(|s| s.id.clone()).collect();
+        expected.sort();
+
+        let mut first_ids = std::collections::HashSet::new();
+        for seed in [1u64, 7, 13, 99, 12345, 987654321] {
+            let q = build_shuffled_queue(&songs, Some("s0"), seed);
+            assert_eq!(q.len(), songs.len());
+            assert_ne!(q[0].id, "s0");
+            let mut actual: Vec<String> = q.iter().map(|s| s.id.clone()).collect();
+            actual.sort();
+            assert_eq!(actual, expected);
+            first_ids.insert(q[0].id.clone());
+        }
+        assert!(first_ids.len() > 1, "shuffled start song should vary with seed");
+    }
+
+    #[test]
+    fn insert_or_replace_preview_preserves_queue_and_reuses_single_slot() {
+        let make = |id: &str| SongItem {
+            id: id.into(),
+            title: id.into(),
+            artists: vec![],
+            album: None,
+            duration: Some(180),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        // empty queue -> push at 0
+        let mut q = Vec::new();
+        assert_eq!(insert_or_replace_preview(&mut q, 0, None, make("p1")), 0);
+        assert_eq!(q.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["p1"]);
+
+        // existing queue -> insert right after current without wiping upcoming songs
+        let mut q = vec![make("a"), make("b"), make("c")];
+        let at = insert_or_replace_preview(&mut q, 1, None, make("p1"));
+        assert_eq!(at, 2);
+        assert_eq!(q.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["a", "b", "p1", "c"]);
+
+        // previewing another candidate replaces the single preview slot in-place
+        let at2 = insert_or_replace_preview(&mut q, at, Some("p1"), make("p2"));
+        assert_eq!(at2, 2);
+        assert_eq!(q.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["a", "b", "p2", "c"]);
+    }
+}
+
+pub(crate) fn insert_or_replace_preview(
+    queue: &mut Vec<SongItem>,
+    index: usize,
+    prev_preview_id: Option<&str>,
+    song: SongItem,
+) -> usize {
+    if queue.is_empty() {
+        queue.push(song);
+        return 0;
+    }
+    if prev_preview_id.is_some_and(|pid| queue.get(index).is_some_and(|s| s.id == pid)) {
+        queue[index] = song;
+        return index;
+    }
+    let at = (index + 1).min(queue.len());
+    queue.insert(at, song);
+    at
+}
+
+// a small xorshift seeded from the clock and list length; nothing here needs cryptographic randomness
+fn next_shuffle_seed(len: usize) -> u64 {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x9e37_79b9, |d| d.as_nanos() as u64);
+    (nanos ^ (len as u64).wrapping_mul(0x517c_c1b7_2722_0a95)) | 1
+}
+
+fn next_xorshift(seed: &mut u64) -> u64 {
+    if *seed == 0 {
+        *seed = 0x9e37_79b9;
+    }
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
+}
+
+fn shuffle_slice(slice: &mut [SongItem], seed: &mut u64) {
+    for i in (1..slice.len()).rev() {
+        let j = (next_xorshift(seed) % (i as u64 + 1)) as usize;
+        slice.swap(i, j);
+    }
+}
+
+pub(crate) fn build_shuffled_queue(songs: &[SongItem], avoid_first_id: Option<&str>, mut seed: u64) -> Vec<SongItem> {
+    if songs.len() <= 1 {
+        return songs.to_vec();
+    }
+    let mut out = songs.to_vec();
+    let mut start_idx = (next_xorshift(&mut seed) % out.len() as u64) as usize;
+    if avoid_first_id.is_some_and(|id| out[start_idx].id == id) {
+        start_idx = (start_idx + 1) % out.len();
+    }
+    out.swap(0, start_idx);
+    shuffle_slice(&mut out[1..], &mut seed);
+    out
 }

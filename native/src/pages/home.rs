@@ -29,6 +29,7 @@ pub struct Home {
     recommended: Recommended,
     offline_songs: Vec<SongItem>,
     offline_ids: HashSet<String>,
+    smart_offline_ids: HashSet<String>,
     local_songs: Vec<SongItem>,
     // built once when the feed, library, offline/local tracks or recommendations change, never inside a frame
     rows: Vec<Row>,
@@ -56,6 +57,7 @@ impl Home {
             recommended: Recommended::default(),
             offline_songs: Vec::new(),
             offline_ids: HashSet::new(),
+            smart_offline_ids: HashSet::new(),
             local_songs: Vec::new(),
             rows: Vec::new(),
             rows_built: false,
@@ -63,8 +65,9 @@ impl Home {
         }
     }
 
-    pub fn set_offline_songs(&mut self, songs: Vec<SongItem>) {
+    pub fn set_offline_songs(&mut self, songs: Vec<SongItem>, smart_ids: HashSet<String>) {
         self.offline_ids = songs.iter().map(|s| s.id.clone()).collect();
+        self.smart_offline_ids = smart_ids;
         self.offline_songs = songs;
         self.rebuild_offline_rows();
     }
@@ -286,7 +289,7 @@ impl Home {
                 if self.offline_songs.is_empty() && self.local_songs.is_empty() {
                     page.child(failed(ui, frame))
                 } else {
-                    let mut body = page.child(offline_banner(ui, frame, self.offline_songs.len(), self.local_songs.len()));
+                    let mut body = page.child(offline_banner(ui, frame, self.offline_songs.len(), self.smart_offline_ids.len(), self.local_songs.len()));
                     for (i, row) in self.offline_rows.iter().enumerate() {
                         body = body.child(shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref()));
                     }
@@ -474,7 +477,7 @@ fn failed<'a>(ui: &mut Ui, frame: &Frame) -> El<'a> {
 }
 
 // offline home header with quick play/shuffle controls for downloaded and local songs plus retry
-fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, local: usize) -> El<'a> {
+fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, smart: usize, local: usize) -> El<'a> {
     let play_id = id("home-offline-play");
     let play_press = bounce(ui, play_id, 1.03, 0.95);
     let shuffle_id = id("home-offline-shuffle");
@@ -484,7 +487,7 @@ fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, local: usiz
     let retry_lit = hover(ui, retry_id);
     let retry_press = bounce(ui, retry_id, 1.03, 0.95);
 
-    let summary = crate::i18n::tr(
+    let mut summary = crate::i18n::tr(
         match (downloaded, local) {
             (d, 0) => format!("{d} downloaded {} ready to play", if d == 1 { "song" } else { "songs" }),
             (0, l) => format!("{l} local {} ready to play", if l == 1 { "file" } else { "files" }),
@@ -497,6 +500,9 @@ fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, local: usiz
         .into(),
     )
     .into_owned();
+    if smart > 0 {
+        summary.push_str(&format!(" · {smart} {}", crate::i18n::tr_str("Smart")));
+    }
 
     let play_btn = row()
         .id(play_id)
@@ -691,7 +697,7 @@ mod tests {
             saved_collections: vec![],
         };
         home.set_library(snap);
-        home.set_offline_songs(vec![song("off1")]);
+        home.set_offline_songs(vec![song("off1")], HashSet::new());
         home.set_local_tracks(&[local_track]);
 
         let titles: Vec<&str> = home.offline_rows.iter().map(|r| r.section.title.as_str()).collect();

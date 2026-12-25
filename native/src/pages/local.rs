@@ -1,9 +1,12 @@
 // the local tab: in-place audio indexed from watched folders, individual files, or a whole-OS scan, played straight from disk with zero copying
 
 use super::shelves::Frame;
-use super::Covers;
+use super::{
+    play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive,
+    sticky_progress, tab_sticky_thresholds, Covers, PagePlayback, STICKY_COMPACT_H, STICKY_HEADER_H,
+};
 use crate::gfx::Color;
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
 use natki_core::local::LocalTrack;
@@ -27,6 +30,8 @@ pub enum LocalAction {
     None,
     Play(Vec<SongItem>, usize),
     Shuffle(Vec<SongItem>),
+    TogglePlay,
+    ToggleShuffle,
     Menu(YTItem),
     AddFolder,
     ImportFiles,
@@ -88,6 +93,7 @@ impl LocalPage {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         &'a mut self,
         ui: &mut Ui,
@@ -95,8 +101,11 @@ impl LocalPage {
         frame: &Frame,
         folders: &[String],
         files: &[String],
-        playing_id: Option<&str>,
+        playback: PagePlayback<'_>,
+        animations: bool,
+        glass: bool,
     ) -> (El<'a>, LocalAction) {
+        let playing_id = playback.playing_id;
         let mut action = LocalAction::None;
 
         // handle clicks before borrowing self immutably for the layout tree
@@ -130,7 +139,7 @@ impl LocalPage {
                 self.content_fresh = true;
             }
         }
-        if ui.clicked(id("local-sub-back")) {
+        if ui.clicked(id("local-sub-back")) || ui.clicked(id("local-sticky-back")) {
             self.selected_album = None;
             self.selected_artist = None;
             self.content_fresh = true;
@@ -175,14 +184,23 @@ impl LocalPage {
             .filter(|(_, t)| matches_query(t, &query))
             .map(|(i, _)| i)
             .collect();
+        let list_mine = playing_id.is_some_and(|pid| filtered_indices.iter().any(|&i| self.tracks[i].id == pid));
 
-        if ui.clicked(id("local-play-all")) && !filtered_indices.is_empty() {
-            let songs: Vec<SongItem> = filtered_indices.iter().map(|&i| self.tracks[i].song()).collect();
-            action = LocalAction::Play(songs, 0);
+        if (ui.clicked(id("local-play-all")) || ui.clicked(id("local-sticky-play"))) && !filtered_indices.is_empty() {
+            if list_mine {
+                action = LocalAction::TogglePlay;
+            } else {
+                let songs: Vec<SongItem> = filtered_indices.iter().map(|&i| self.tracks[i].song()).collect();
+                action = LocalAction::Play(songs, 0);
+            }
         }
-        if ui.clicked(id("local-shuffle-all")) && !filtered_indices.is_empty() {
-            let songs: Vec<SongItem> = filtered_indices.iter().map(|&i| self.tracks[i].song()).collect();
-            action = LocalAction::Shuffle(songs);
+        if (ui.clicked(id("local-shuffle-all")) || ui.clicked(id("local-sticky-shuffle"))) && !filtered_indices.is_empty() {
+            if list_mine {
+                action = LocalAction::ToggleShuffle;
+            } else {
+                let songs: Vec<SongItem> = filtered_indices.iter().map(|&i| self.tracks[i].song()).collect();
+                action = LocalAction::Shuffle(songs);
+            }
         }
 
         // detect album/artist drilldown clicks
@@ -242,20 +260,57 @@ impl LocalPage {
             1.0
         };
 
+        if let Some(h) = ui.rect(id("local-filterbar-box")).map(|r| r.h).filter(|&h| h >= 30.0) {
+            *ui.memory::<f32>(id("local-filterbar-h")) = h;
+        }
+        let cached_filterbar_h = (*ui.memory::<f32>(id("local-filterbar-h"))).max(38.0);
+        if let Some(h) = ui.rect(id("local-toolbar-box")).map(|r| r.h).filter(|&h| h >= 30.0) {
+            *ui.memory::<f32>(id("local-toolbar-h")) = h;
+        }
+        let cached_toolbar_h = (*ui.memory::<f32>(id("local-toolbar-h"))).max(38.0);
+
+        let scroll_y = ui.scroll_offset(id("local-page"));
+        let detail_title = match filter {
+            1 => selected_album.as_deref(),
+            2 => selected_artist.as_deref(),
+            _ => None,
+        };
+        let in_detail = detail_title.is_some();
+        let (tab_threshold, toolbar_threshold) = tab_sticky_thresholds(frame.top);
+        let reveal_span = tab_threshold.min(56.0);
+        let reveal_t = if !in_detail {
+            sticky_progress(scroll_y, (tab_threshold - reveal_span).max(0.0), reveal_span, animations)
+        } else {
+            0.0
+        };
+        let tab_sticky = !in_detail && scroll_y >= tab_threshold;
+        let tab_bg_t = if tab_sticky { sticky_progress(scroll_y, tab_threshold, 28.0, animations) } else { 0.0 };
+        let show_toolbar = !tracks.is_empty() && filter != 3 && !in_detail;
+        let toolbar_sticky = show_toolbar && scroll_y >= toolbar_threshold;
+        let toolbar_bg_t = if toolbar_sticky { sticky_progress(scroll_y, toolbar_threshold, 28.0, animations) } else { 0.0 };
+        let detail_t = if in_detail { sticky_progress(scroll_y, frame.top + 112.0, 56.0, animations) } else { 0.0 };
+        let detail_sticky_on = detail_t > 0.005;
+
         let header = col()
             .w_full()
+            .h(STICKY_HEADER_H)
+            .no_shrink()
             .gap(4.0)
             .child(text("Local", bold(26.0, TEXT)))
-            .child(text(subtitle, font(13.0, TEXT_SECONDARY.with_alpha(TEXT_SECONDARY.a * scan_pulse)).lines(1)));
+            .child(text(subtitle.clone(), font(13.0, TEXT_SECONDARY.with_alpha(TEXT_SECONDARY.a * scan_pulse)).lines(1)));
         let filter_bar = row()
             .w_full()
             .wrap()
             .justify_between()
             .align_center()
             .gap(10.0)
-            .margin(16.0, 0.0, 0.0, 0.0)
             .child(filter_capsule(ui, "local-chip", &FILTERS, filter))
             .child(plus_btn);
+        let (page_filter_bar, sticky_filter_bar) = if tab_sticky {
+            (div().w_full().h(cached_filterbar_h).no_shrink().margin(16.0, 0.0, 0.0, 0.0), Some(filter_bar))
+        } else {
+            (div().sensor(id("local-filterbar-box")).w_full().margin(16.0, 0.0, 0.0, 0.0).child(filter_bar), None)
+        };
 
         let mut page = col()
             .scroll_y(id("local-page"))
@@ -263,48 +318,99 @@ impl LocalPage {
             .h_full()
             .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
             .child(header)
-            .child(filter_bar);
+            .child(page_filter_bar);
+
+        let mut sticky_toolbar: Option<El<'a>> = None;
+        let mut sticky_overlay: Option<El<'a>> = None;
 
         // show filter pill + play/shuffle controls when tracks exist and not on the Folders tab
-        if !tracks.is_empty() && filter != 3 && selected_album.is_none() && selected_artist.is_none() {
-            let play_id = id("local-play-all");
-            let shuf_id = id("local-shuffle-all");
-            let shuf_lit = hover(ui, shuf_id);
+        if show_toolbar {
+            let sounding_here = list_mine && playback.sounding;
+            let shuffle_here = list_mine && playback.shuffle;
             let toolbar = row()
                 .w_full()
                 .wrap()
                 .align_center()
                 .gap(10.0)
-                .margin(14.0, 0.0, 0.0, 0.0)
                 .child(div().grow(1.0).min_w(220.0).max_w(440.0).child(filter_box))
-                .child(
-                    row()
-                        .id(play_id)
-                        .gap(7.0)
-                        .px(16.0)
-                        .h(36.0)
-                        .radius(18.0)
-                        .align_center()
-                        .bg(ACCENT)
-                        .scale(bounce(ui, play_id, 1.0, 0.95))
-                        .child(icon("play", 12.0, ACCENT_INK))
-                        .child(text("Play all", bold(13.0, ACCENT_INK))),
-                )
-                .child(
-                    row()
-                        .id(shuf_id)
-                        .gap(7.0)
-                        .px(15.0)
-                        .h(36.0)
-                        .radius(18.0)
-                        .align_center()
-                        .bg(SURFACE.lerp(SURFACE_HOVER, shuf_lit))
-                        .stroke(1.0, BORDER_SUBTLE)
-                        .scale(bounce(ui, shuf_id, 1.0, 0.95))
-                        .child(icon("shuffle", 13.0, TEXT))
-                        .child(text("Shuffle", bold(13.0, TEXT))),
-                );
-            page = page.child(toolbar);
+                .child(play_pause_pill(ui, id(if toolbar_sticky { "local-sticky-play" } else { "local-play-all" }), sounding_here, if list_mine { "Play" } else { "Play all" }, 36.0))
+                .child(shuffle_pill(ui, id(if toolbar_sticky { "local-sticky-shuffle" } else { "local-shuffle-all" }), shuffle_here, 36.0));
+            if toolbar_sticky {
+                // exact-height spacer keeps id("local-filter") mounted in only one place with zero jump or IME loss
+                page = page.child(div().w_full().h(cached_toolbar_h).no_shrink().margin(14.0, 0.0, 0.0, 0.0));
+                sticky_toolbar = Some(toolbar);
+            } else {
+                page = page.child(div().sensor(id("local-toolbar-box")).w_full().margin(14.0, 0.0, 0.0, 0.0).child(toolbar));
+            }
+        }
+
+        if !in_detail && reveal_t > 0.005 {
+            let mut compact_bg = div()
+                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .bg(if glass { GLASS_TINT } else { PANEL })
+                .opacity(reveal_t);
+            if glass {
+                compact_bg = compact_bg.glass(GLASS_BLUR, GLASS_SATURATION);
+            }
+            let compact_row = row()
+                .w_full()
+                .h(STICKY_COMPACT_H)
+                .no_shrink()
+                .gap(10.0)
+                .align_center()
+                .pad(4.0, frame.sticky_right, 8.0, frame.content_x)
+                .opacity(reveal_t)
+                .offset(0.0, (1.0 - reveal_t) * 8.0)
+                .child(text("Local", bold(15.0, TEXT).lines(1)).no_shrink())
+                .child(text(subtitle, font(12.0, TEXT_SECONDARY.with_alpha(TEXT_SECONDARY.a * scan_pulse)).lines(1)).grow(1.0).min_w(0.0));
+            let compact_shell = div()
+                .w_full()
+                .h(STICKY_COMPACT_H)
+                .no_shrink()
+                .child(compact_bg)
+                .child(compact_row)
+                .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(reveal_t * (1.0 - tab_bg_t)));
+
+            let tab_section = sticky_filter_bar.map(|fb| {
+                let mut tbg = div()
+                    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .bg(if glass { GLASS_TINT } else { PANEL })
+                    .opacity(tab_bg_t);
+                if glass {
+                    tbg = tbg.glass(GLASS_BLUR, GLASS_SATURATION);
+                }
+                div()
+                    .w_full()
+                    .no_shrink()
+                    .child(tbg)
+                    .child(fb.pad(0.0, frame.gutter, 0.0, frame.content_x))
+                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(tab_bg_t * (1.0 - toolbar_bg_t)))
+            });
+
+            let toolbar_section = sticky_toolbar.map(|tb| {
+                let mut sbg = div()
+                    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .bg(if glass { GLASS_TINT } else { PANEL })
+                    .opacity(toolbar_bg_t);
+                if glass {
+                    sbg = sbg.glass(GLASS_BLUR, GLASS_SATURATION);
+                }
+                div()
+                    .w_full()
+                    .no_shrink()
+                    .child(sbg)
+                    .child(tb.pad(4.0, frame.gutter, 6.0, frame.content_x))
+                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(BORDER_SUBTLE).opacity(toolbar_bg_t))
+            });
+
+            sticky_overlay = Some(
+                col()
+                    .absolute(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w_full()
+                    .child(compact_shell)
+                    .child_opt(tab_section)
+                    .child_opt(toolbar_section),
+            );
         }
 
         // body content
@@ -325,14 +431,18 @@ impl LocalPage {
                 }
                 1 => {
                     if let Some(album_name) = selected_album.as_deref() {
-                        album_detail(ui, covers, tracks, album_name, playing_id, usable, &mut action)
+                        let (el, detail_bar) = album_detail(ui, covers, tracks, album_name, playback, usable, detail_sticky_on, detail_t, frame, glass, &mut action);
+                        sticky_overlay = detail_bar;
+                        el
                     } else {
                         albums_grid(ui, covers, tracks, &filtered_indices, &mut open_album, &mut action)
                     }
                 }
                 _ => {
                     if let Some(artist_name) = selected_artist.as_deref() {
-                        artist_detail(ui, covers, tracks, artist_name, playing_id, usable, &mut action)
+                        let (el, detail_bar) = artist_detail(ui, covers, tracks, artist_name, playback, usable, detail_sticky_on, detail_t, frame, glass, &mut action);
+                        sticky_overlay = detail_bar;
+                        el
                     } else {
                         artists_list(ui, covers, tracks, &filtered_indices, &mut open_artist)
                     }
@@ -365,7 +475,7 @@ impl LocalPage {
             plus_menu(ui, right_x, top_y, menu_t, scanning)
         });
 
-        (div().w_full().h_full().child(page).child_opt(overlay), action)
+        (div().w_full().h_full().child(page).child_opt(sticky_overlay).child_opt(overlay), action)
     }
 }
 
@@ -691,15 +801,20 @@ fn albums_grid<'a>(
     tiles
 }
 
+#[allow(clippy::too_many_arguments)]
 fn album_detail<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     tracks: &[LocalTrack],
     album_name: &str,
-    playing_id: Option<&str>,
+    playback: PagePlayback<'_>,
     usable: f32,
+    sticky_on: bool,
+    sticky_t: f32,
+    frame: &Frame,
+    glass: bool,
     action: &mut LocalAction,
-) -> El<'a> {
+) -> (El<'a>, Option<El<'a>>) {
     let mut members: Vec<usize> = tracks
         .iter()
         .enumerate()
@@ -708,13 +823,25 @@ fn album_detail<'a>(
         .collect();
     members.sort_by_key(|&idx| (tracks[idx].track.unwrap_or(u32::MAX), tracks[idx].title.to_ascii_lowercase()));
 
-    if ui.clicked(id("local-detail-play")) && !members.is_empty() {
-        let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
-        *action = LocalAction::Play(songs, 0);
+    let mine = playback.playing_id.is_some_and(|pid| members.iter().any(|&i| tracks[i].id == pid));
+    let sounding_here = mine && playback.sounding;
+    let shuffle_here = mine && playback.shuffle;
+
+    if (ui.clicked(id("local-detail-play")) || ui.clicked(id("local-sticky-detail-play"))) && !members.is_empty() {
+        if mine {
+            *action = LocalAction::TogglePlay;
+        } else {
+            let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
+            *action = LocalAction::Play(songs, 0);
+        }
     }
-    if ui.clicked(id("local-detail-shuffle")) && !members.is_empty() {
-        let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
-        *action = LocalAction::Shuffle(songs);
+    if (ui.clicked(id("local-detail-shuffle")) || ui.clicked(id("local-sticky-detail-shuffle"))) && !members.is_empty() {
+        if mine {
+            *action = LocalAction::ToggleShuffle;
+        } else {
+            let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
+            *action = LocalAction::Shuffle(songs);
+        }
     }
 
     let art_id = members.iter().find(|&&idx| tracks[idx].has_art).map(|&idx| format!("local-art:{}", tracks[idx].id));
@@ -731,7 +858,8 @@ fn album_detail<'a>(
     };
     let artist = members.first().map(|&i| artist_label(&tracks[i])).unwrap_or("Unknown Artist");
 
-    col()
+    let sticky = sticky_on.then(|| detail_sticky_bar(ui, "Albums", album_name, sounding_here, shuffle_here, sticky_t, frame, glass));
+    let body = col()
         .w_full()
         .gap(16.0)
         .child(back_pill(ui, "Albums"))
@@ -748,10 +876,11 @@ fn album_detail<'a>(
                         .gap(6.0)
                         .child(text(album_name.to_string(), bold(24.0, TEXT).lines(2)))
                         .child(text(format!("{artist} · {}", song_count(members.len())), font(13.0, TEXT_SECONDARY)))
-                        .child(detail_actions(ui).margin(4.0, 0.0, 0.0, 0.0)),
+                        .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
                 ),
         )
-        .child(track_list(ui, covers, tracks, &members, playing_id, usable, "local-album-song", "local-album-more", action))
+        .child(track_list(ui, covers, tracks, &members, playback.playing_id, usable, "local-album-song", "local-album-more", action));
+    (body, sticky)
 }
 
 fn artists_list<'a>(
@@ -815,15 +944,20 @@ fn artists_list<'a>(
     list
 }
 
+#[allow(clippy::too_many_arguments)]
 fn artist_detail<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     tracks: &[LocalTrack],
     artist_name: &str,
-    playing_id: Option<&str>,
+    playback: PagePlayback<'_>,
     usable: f32,
+    sticky_on: bool,
+    sticky_t: f32,
+    frame: &Frame,
+    glass: bool,
     action: &mut LocalAction,
-) -> El<'a> {
+) -> (El<'a>, Option<El<'a>>) {
     let members: Vec<usize> = tracks
         .iter()
         .enumerate()
@@ -831,16 +965,29 @@ fn artist_detail<'a>(
         .map(|(i, _)| i)
         .collect();
 
-    if ui.clicked(id("local-detail-play")) && !members.is_empty() {
-        let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
-        *action = LocalAction::Play(songs, 0);
+    let mine = playback.playing_id.is_some_and(|pid| members.iter().any(|&i| tracks[i].id == pid));
+    let sounding_here = mine && playback.sounding;
+    let shuffle_here = mine && playback.shuffle;
+
+    if (ui.clicked(id("local-detail-play")) || ui.clicked(id("local-sticky-detail-play"))) && !members.is_empty() {
+        if mine {
+            *action = LocalAction::TogglePlay;
+        } else {
+            let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
+            *action = LocalAction::Play(songs, 0);
+        }
     }
-    if ui.clicked(id("local-detail-shuffle")) && !members.is_empty() {
-        let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
-        *action = LocalAction::Shuffle(songs);
+    if (ui.clicked(id("local-detail-shuffle")) || ui.clicked(id("local-sticky-detail-shuffle"))) && !members.is_empty() {
+        if mine {
+            *action = LocalAction::ToggleShuffle;
+        } else {
+            let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
+            *action = LocalAction::Shuffle(songs);
+        }
     }
 
-    col()
+    let sticky = sticky_on.then(|| detail_sticky_bar(ui, "Artists", artist_name, sounding_here, shuffle_here, sticky_t, frame, glass));
+    let body = col()
         .w_full()
         .gap(16.0)
         .child(back_pill(ui, "Artists"))
@@ -849,9 +996,10 @@ fn artist_detail<'a>(
                 .gap(6.0)
                 .child(text(artist_name.to_string(), bold(24.0, TEXT).lines(2)))
                 .child(text(song_count(members.len()), font(13.0, TEXT_SECONDARY)))
-                .child(detail_actions(ui).margin(4.0, 0.0, 0.0, 0.0)),
+                .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
         )
-        .child(track_list(ui, covers, tracks, &members, playing_id, usable, "local-artist-song", "local-artist-more", action))
+        .child(track_list(ui, covers, tracks, &members, playback.playing_id, usable, "local-artist-song", "local-artist-more", action));
+    (body, sticky)
 }
 
 fn folders_view<'a>(
@@ -1022,39 +1170,63 @@ fn back_pill<'a>(ui: &mut Ui, label: &'static str) -> El<'a> {
         .child(text(label, bold(13.0, TEXT)))
 }
 
-fn detail_actions<'a>(ui: &mut Ui) -> El<'a> {
-    let play = id("local-detail-play");
-    let shuf = id("local-detail-shuffle");
-    let shuf_lit = hover(ui, shuf);
+fn detail_actions<'a>(ui: &mut Ui, sounding: bool, shuffle: bool) -> El<'a> {
     row()
         .gap(8.0)
+        .align_center()
+        .child(play_pause_pill(ui, id("local-detail-play"), sounding, "Play", 34.0))
+        .child(shuffle_pill(ui, id("local-detail-shuffle"), shuffle, 34.0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detail_sticky_bar<'a>(ui: &mut Ui, back_label: &'static str, title: &str, sounding: bool, shuffle: bool, alpha: f32, frame: &Frame, glass: bool) -> El<'a> {
+    let interactive = alpha >= 0.35;
+    let sback_id = id("local-sticky-back");
+    let lit = if interactive { hover(ui, sback_id) } else { 0.0 };
+    let press = if interactive { bounce(ui, sback_id, 1.0, 0.94) } else { 1.0 };
+    let mut sback = row()
+        .h(30.0)
+        .px(10.0)
+        .gap(5.0)
+        .no_shrink()
+        .radius(15.0)
+        .align_center()
+        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
+        .stroke(1.0, BORDER_SUBTLE)
+        .scale(press)
+        .child(icon("arrowLeft", 12.5, TEXT))
+        .child(text(back_label, bold(12.5, TEXT)));
+    if interactive {
+        sback = sback.id(sback_id);
+    }
+    let splay = play_pause_pill_interactive(ui, interactive.then(|| id("local-sticky-detail-play")), sounding, "Play", 30.0);
+    let sshuffle = shuffle_pill_interactive(ui, interactive.then(|| id("local-sticky-detail-shuffle")), shuffle, 30.0);
+    let mut bg = div()
+        .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .bg(if glass { GLASS_TINT } else { PANEL })
+        .opacity(alpha);
+    if glass {
+        bg = bg.glass(GLASS_BLUR, GLASS_SATURATION);
+    }
+    col()
+        .absolute(Some(0.0), Some(0.0), None, Some(0.0))
+        .w_full()
+        .child(bg)
         .child(
             row()
-                .id(play)
-                .gap(7.0)
-                .px(16.0)
-                .h(34.0)
-                .radius(17.0)
+                .w_full()
+                .h(44.0)
+                .gap(10.0)
                 .align_center()
-                .bg(ACCENT)
-                .scale(bounce(ui, play, 1.0, 0.95))
-                .child(icon("play", 12.0, ACCENT_INK))
-                .child(text("Play", bold(13.0, ACCENT_INK))),
+                .pad(4.0, frame.sticky_right, 8.0, frame.content_x)
+                .opacity(alpha)
+                .offset(0.0, (1.0 - alpha) * 8.0)
+                .child(sback)
+                .child(text(title.to_string(), bold(15.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                .child(splay)
+                .child(sshuffle),
         )
-        .child(
-            row()
-                .id(shuf)
-                .gap(7.0)
-                .px(15.0)
-                .h(34.0)
-                .radius(17.0)
-                .align_center()
-                .bg(SURFACE.lerp(SURFACE_HOVER, shuf_lit))
-                .stroke(1.0, BORDER_SUBTLE)
-                .scale(bounce(ui, shuf, 1.0, 0.95))
-                .child(icon("shuffle", 13.0, TEXT))
-                .child(text("Shuffle", bold(13.0, TEXT))),
-        )
+        .child(div().w_full().h(1.0).no_shrink().bg(BORDER_SUBTLE).opacity(alpha))
 }
 
 fn matches_query(track: &LocalTrack, q: &str) -> bool {

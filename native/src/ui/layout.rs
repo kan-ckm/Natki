@@ -598,8 +598,8 @@ impl Engine {
 
 // the bar's shape: a thin pill at rest that widens under the pointer, inset from the view's edge
 const BAR_INSET: f32 = 4.0;
-const BAR_REST: f32 = 5.0;
-const BAR_WIDE: f32 = 8.0;
+const BAR_REST: f32 = 3.0;
+const BAR_WIDE: f32 = 6.0;
 // the strip that takes the pointer, wider than the bar so it's easy to catch
 const BAR_HIT: f32 = 14.0;
 const THUMB_MIN: f32 = 32.0;
