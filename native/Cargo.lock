@@ -3200,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "natki-native"
-version = "2.4.3"
+version = "2.5.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",
