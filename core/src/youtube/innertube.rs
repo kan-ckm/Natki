@@ -18,9 +18,40 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
+
+// how long the web player's live version and signature timestamp stay good, and how soon a failed lookup is retried
+const WEB_CONFIG_TTL: Duration = Duration::from_secs(6 * 3600);
+const WEB_CONFIG_RETRY: Duration = Duration::from_secs(120);
+
+static RE_CLIENT_VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)""#).expect("client version regex"));
+static RE_JS_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""jsUrl"\s*:\s*"([^"]+)""#).expect("js url regex"));
+static RE_SIGNATURE_TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:signatureTimestamp|sts)\s*:\s*(\d{5})").expect("sts regex"));
+
+// what music.youtube.com itself reports, the client version its player sends and the signature timestamp of the player script
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebPlayerConfig {
+    pub client_version: Option<String>,
+    pub signature_timestamp: Option<u64>,
+}
+
+struct CachedWebConfig {
+    config: WebPlayerConfig,
+    valid_until: std::time::Instant,
+}
+
+// the client version and player script path out of the music page's html
+fn parse_web_page(html: &str) -> (Option<String>, Option<String>) {
+    let version = RE_CLIENT_VERSION.captures(html).map(|c| c[1].to_string());
+    let js = RE_JS_URL.captures(html).map(|c| c[1].replace("\\/", "/"));
+    (version, js)
+}
+
+fn parse_signature_timestamp(js: &str) -> Option<u64> {
+    RE_SIGNATURE_TIMESTAMP.captures(js).and_then(|c| c[1].parse().ok())
+}
 
 const BOT_COOLDOWN_SECS: [u64; 3] = [45, 90, 180];
 const PARTIAL_STREAM_COOLDOWN_SECS: u64 = 60;
@@ -100,6 +131,8 @@ pub struct InnerTube {
     video_cache: RwLock<HashMap<String, CachedVideo>>,
     proxy_port: RwLock<u16>,
     last_http_error: std::sync::Mutex<Option<String>>,
+    last_playability: std::sync::Mutex<Option<String>>,
+    web_config: RwLock<Option<CachedWebConfig>>,
     last_retry_after: std::sync::Mutex<Option<u64>>,
     bot_cooldown: std::sync::Mutex<BotCooldown>,
     partial_stream_cooldowns: std::sync::Mutex<HashMap<String, std::time::Instant>>,
@@ -145,6 +178,8 @@ impl InnerTube {
             video_cache: RwLock::new(HashMap::new()),
             proxy_port: RwLock::new(0),
             last_http_error: std::sync::Mutex::new(None),
+            last_playability: std::sync::Mutex::new(None),
+            web_config: RwLock::new(None),
             last_retry_after: std::sync::Mutex::new(None),
             bot_cooldown: std::sync::Mutex::new(BotCooldown::default()),
             partial_stream_cooldowns: std::sync::Mutex::new(HashMap::new()),
@@ -227,6 +262,57 @@ impl InnerTube {
 
     pub fn take_last_http_error(&self) -> Option<String> {
         self.last_http_error.lock().ok().and_then(|mut g| g.take())
+    }
+
+    // why the last refused /player answer was refused, status and both reason lines, for the log
+    pub fn take_last_playability(&self) -> Option<String> {
+        self.last_playability.lock().ok().and_then(|mut g| g.take())
+    }
+
+    // the web player's live client version and signature timestamp, looked up at most every few hours and never blocking on a failure for long
+    pub async fn web_player_config(&self) -> WebPlayerConfig {
+        if let Some(cached) = self.web_config.read().await.as_ref() {
+            if cached.valid_until > std::time::Instant::now() {
+                return cached.config.clone();
+            }
+        }
+        let config = self.fetch_web_player_config().await;
+        let complete = config.client_version.is_some() && config.signature_timestamp.is_some();
+        *self.web_config.write().await = Some(CachedWebConfig {
+            config: config.clone(),
+            valid_until: std::time::Instant::now() + if complete { WEB_CONFIG_TTL } else { WEB_CONFIG_RETRY },
+        });
+        config
+    }
+
+    async fn fetch_web_player_config(&self) -> WebPlayerConfig {
+        let http = self.yt_http();
+        let get = |url: String| {
+            let http = http.clone();
+            async move {
+                http.get(url)
+                    .header("User-Agent", YouTubeClient::WEB_USER_AGENT)
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await
+                    .ok()?
+                    .error_for_status()
+                    .ok()?
+                    .text()
+                    .await
+                    .ok()
+            }
+        };
+        let Some(html) = get("https://music.youtube.com/".to_string()).await else {
+            return WebPlayerConfig::default();
+        };
+        let (client_version, js_path) = parse_web_page(&html);
+        let signature_timestamp = match js_path {
+            Some(path) => get(format!("https://music.youtube.com{path}")).await.and_then(|js| parse_signature_timestamp(&js)),
+            None => None,
+        };
+        WebPlayerConfig { client_version, signature_timestamp }
     }
 
     pub fn is_rate_limit_or_block_error(err: &str) -> bool {
@@ -822,6 +908,13 @@ impl InnerTube {
         }
 
         let locale = self.current_locale();
+        // a stale web client version is refused, so the player asks with the one music.youtube.com itself reports once it's known
+        let live_version = if endpoint == "player" && client.name == YouTubeClient::WEB_REMIX.name {
+            self.web_config.read().await.as_ref().and_then(|c| c.config.client_version.clone())
+        } else {
+            None
+        };
+        let client_version = live_version.as_deref().unwrap_or(client.version);
         let effective_visitor = auth
             .and_then(|a| a.visitor_data.as_deref())
             .filter(|s| !s.is_empty())
@@ -829,6 +922,9 @@ impl InnerTube {
 
         if let Some(obj) = body.as_object_mut() {
             obj.insert("context".to_string(), client.context_with_locale(effective_visitor, &locale));
+            if let Some(v) = live_version.as_deref() {
+                obj["context"]["client"]["clientVersion"] = json!(v);
+            }
         }
 
         let accept_lang = if locale.hl.eq_ignore_ascii_case("en") {
@@ -844,7 +940,7 @@ impl InnerTube {
             .header("Accept-Language", accept_lang)
             .header("X-Goog-Api-Format-Version", client.api_format_version)
             .header("X-YouTube-Client-Name", client.id)
-            .header("X-YouTube-Client-Version", client.version);
+            .header("X-YouTube-Client-Version", client_version);
 
         if client.send_origin_headers {
             req = req
@@ -2235,6 +2331,22 @@ impl InnerTube {
             let Some((info, size, _init_end)) =
                 self.pick_stream(&response, client, prefer_high_quality, quality, video_id, port)
             else {
+                // say why: formats may arrive as signatureCipher or SABR-only, which this client can't open
+                let sd = response.get("streamingData");
+                let fmts = sd.get("adaptiveFormats").array();
+                let with_url = fmts.iter().filter(|f| f.get("url").string().is_some()).count();
+                let ciphered = fmts.iter().filter(|f| f.get("signatureCipher").string().is_some() || f.get("cipher").string().is_some()).count();
+                let sabr = sd.get("serverAbrStreamingUrl").string().is_some();
+                if let Ok(mut guard) = self.last_playability.lock() {
+                    let line = format!("{} ok but formats={} url={with_url} cipher={ciphered} sabr={sabr}", client.name, fmts.len());
+                    match guard.as_mut() {
+                        Some(prev) => {
+                            prev.push_str(" | ");
+                            prev.push_str(&line);
+                        }
+                        None => *guard = Some(line),
+                    }
+                }
                 reasons.push(format!("{}: no playable stream found", client.name));
                 continue;
             };
@@ -2350,13 +2462,38 @@ impl InnerTube {
                 }
             }
         }
+        if client.name == YouTubeClient::WEB_REMIX.name {
+            // the web player always names the signature timestamp of the script it runs, and a player answer without it is refused
+            if let Some(sts) = self.web_player_config().await.signature_timestamp {
+                body["playbackContext"] = json!({ "contentPlaybackContext": { "signatureTimestamp": sts } });
+            }
+        }
         let response = self
             .post_with(&self.play_http(), "player", client, body, &[])
             .await?;
         let playability = response.get("playabilityStatus");
         let status = playability.get("status").string().unwrap_or_else(|| "UNKNOWN".to_string());
         if status != "OK" {
-            return Err(playability.get("reason").string().unwrap_or(status));
+            let reason = playability.get("reason").string();
+            let subreason = playability
+                .get("errorScreen")
+                .get("playerErrorMessageRenderer")
+                .get("subreason")
+                .get("simpleText")
+                .string();
+            let auth_sent = self.auth.read().map(|a| Self::should_attach_auth(client, "player", &a)).unwrap_or(false);
+            if let Ok(mut guard) = self.last_playability.lock() {
+                let line = format!("{} status={status} reason={:?} subreason={:?} auth={auth_sent}", client.name, reason, subreason);
+                // every client tried for one song, kept short so refusals from songs that played anyway never pile up
+                match guard.as_mut().filter(|prev| prev.len() < 600) {
+                    Some(prev) => {
+                        prev.push_str(" | ");
+                        prev.push_str(&line);
+                    }
+                    None => *guard = Some(line),
+                }
+            }
+            return Err(reason.unwrap_or(status));
         }
         Ok(response)
     }
@@ -3843,6 +3980,19 @@ mod tests {
         .unwrap();
         let order: Vec<&str> = it.stream_client_order().into_iter().map(|c| c.name).collect();
         assert_eq!(order, vec!["VISIONOS", "WEB_REMIX", "ANDROID_VR", "IOS"]);
+    }
+
+    #[test]
+    fn web_page_parsing_reads_live_version_player_path_and_signature_timestamp() {
+        let html = r#"..."INNERTUBE_CLIENT_VERSION":"1.20261213.16.00","x":1,"jsUrl":"\/s\/player\/e03ac44d\/player_es6.vflset\/en_US\/base.js"..."#;
+        let (version, js) = parse_web_page(html);
+        assert_eq!(version.as_deref(), Some("1.20261213.16.00"));
+        assert_eq!(js.as_deref(), Some("/s/player/e03ac44d/player_es6.vflset/en_US/base.js"));
+
+        assert_eq!(parse_signature_timestamp("var a={signatureTimestamp:20802,b:1}"), Some(20802));
+        assert_eq!(parse_signature_timestamp("sts:20802"), Some(20802));
+        assert_eq!(parse_signature_timestamp("no timestamp here"), None);
+        assert_eq!(parse_web_page("<html></html>"), (None, None));
     }
 
     #[test]

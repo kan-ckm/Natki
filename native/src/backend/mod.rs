@@ -4194,6 +4194,10 @@ async fn resolve_youtube_stream(
         Ok(Ok(info)) => return Ok((song.id.clone(), info)),
         Ok(Err(reason)) => {
             crate::diag::log(&format!("{log_prefix} for {}: {reason}", song.id));
+            // the refused answers' status and sub reason say far more than the one line the user sees
+            if let Some(detail) = innertube.take_last_playability() {
+                crate::diag::log(&format!("{log_prefix} detail for {}: {detail}", song.id));
+            }
             reason
         }
         Err(_) => {
