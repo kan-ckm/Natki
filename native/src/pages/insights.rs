@@ -1,4 +1,4 @@
-// Listening Insights & Recap dashboard with Liquid Droplet period tabs, Story slides, 2.5D spatial recap card, and 4:5 PNG export
+// Listening Insights & Recap dashboard with Liquid Droplet period tabs, Coming Soon Story tab, 2.5D spatial recap card, and 4:5 PNG export
 
 use crate::gfx::{Align, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::shell::settings_prefs::animations_enabled;
@@ -7,7 +7,6 @@ use crate::theme::{
     accent, accent_ink, bg, bold, border_glass, border_subtle, font, panel, panel_radius, pill_active, surface,
     surface_hover, text_color, text_secondary, text_tertiary,
 };
-use crate::ui::TextOp;
 use crate::ui::{col, div, droplet, icon, id, id_at, image, paint, row, text, text_raw, DropletStyle, El, Painter, Spring, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{ListeningInsights, PeriodStats};
@@ -32,38 +31,6 @@ impl InsightsTab {
             Self::Overview => "Overview",
             Self::Story => "Story",
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StorySlide {
-    #[default]
-    Spotlight,
-    TopTrack,
-    TopArtist,
-    Rhythm,
-}
-
-impl StorySlide {
-    pub const ALL: [Self; 4] = [Self::Spotlight, Self::TopTrack, Self::TopArtist, Self::Rhythm];
-
-    pub fn index(self) -> usize {
-        match self {
-            Self::Spotlight => 0,
-            Self::TopTrack => 1,
-            Self::TopArtist => 2,
-            Self::Rhythm => 3,
-        }
-    }
-
-    pub fn prev(self) -> Self {
-        let i = self.index();
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
-    }
-
-    pub fn next(self) -> Self {
-        let i = self.index();
-        Self::ALL[(i + 1) % Self::ALL.len()]
     }
 }
 
@@ -124,7 +91,6 @@ pub struct InsightsUi {
     pub open: bool,
     pub period: InsightsPeriod,
     pub tab: InsightsTab,
-    pub slide: StorySlide,
     spring_rx: Spring,
     spring_ry: Spring,
 }
@@ -135,7 +101,6 @@ impl Default for InsightsUi {
             open: false,
             period: InsightsPeriod::Month,
             tab: InsightsTab::Overview,
-            slide: StorySlide::Spotlight,
             spring_rx: Spring::at(0.0),
             spring_ry: Spring::at(0.0),
         }
@@ -195,35 +160,6 @@ pub fn clicks(shell: &mut Shell, ui: &Ui) {
         shell.pending_recap_export = true;
         return;
     }
-    if shell.insights_ui.tab == InsightsTab::Story {
-        for (i, slide) in StorySlide::ALL.into_iter().enumerate() {
-            if ui.clicked(id_at("ins-story-seg", i)) {
-                shell.insights_ui.slide = slide;
-                return;
-            }
-        }
-        if ui.clicked(id("ins-story-prev")) {
-            shell.insights_ui.slide = shell.insights_ui.slide.prev();
-            return;
-        }
-        if ui.clicked(id("ins-story-next")) {
-            shell.insights_ui.slide = shell.insights_ui.slide.next();
-            return;
-        }
-        for op in &ui.input.text_ops {
-            match op {
-                TextOp::MoveLeft { .. } => {
-                    shell.insights_ui.slide = shell.insights_ui.slide.prev();
-                    return;
-                }
-                TextOp::MoveRight { .. } => {
-                    shell.insights_ui.slide = shell.insights_ui.slide.next();
-                    return;
-                }
-                _ => {}
-            }
-        }
-    }
     if let Some(snap) = shell.library.snapshot() {
         if ui.clicked(id("ins-copy")) {
             let summary = format_summary(shell.insights_ui.period, &snap.insights);
@@ -235,22 +171,6 @@ pub fn clicks(shell: &mut Shell, ui: &Ui) {
             return;
         }
         let stats = shell.insights_ui.period.stats(&snap.insights);
-        if ui.clicked(id("ins-story-play")) {
-            if !stats.top_songs.is_empty() {
-                let songs: Vec<_> = stats.top_songs.iter().take(10).map(|e| e.song.clone()).collect();
-                shell.play_list(songs, 0);
-            }
-            return;
-        }
-        if ui.clicked(id("ins-story-artist")) {
-            if let Some(artist) = stats.top_artists.first().cloned() {
-                if let Some(aid) = artist.id {
-                    shell.insights_ui.close();
-                    shell.open_artist(aid, artist.name, None);
-                }
-            }
-            return;
-        }
         if let Some(i) = (0..stats.top_songs.len().min(10)).find(|i| ui.clicked(id_at("ins-song", *i))) {
             let songs: Vec<_> = stats.top_songs.iter().take(10).map(|e| e.song.clone()).collect();
             shell.insights_ui.close();
@@ -388,9 +308,8 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
     let insights = shell.library.snapshot().map(|s| s.insights.clone()).unwrap_or_default();
     let period = shell.insights_ui.period;
     let tab = shell.insights_ui.tab;
-    let slide = shell.insights_ui.slide;
     let stats = period.stats(&insights).clone();
-    let (vibe_title, vibe_desc) = listener_vibe(&stats, insights.streak_days);
+    let (vibe_title, _) = listener_vibe(&stats, insights.streak_days);
     let scale = scene.scale();
 
     // Header
@@ -568,7 +487,6 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         .map(|e| e.song.thumbnail.as_str())
         .or_else(|| stats.top_artists.first().and_then(|a| a.cover.as_deref()))
         .unwrap_or("");
-    let top_artist_url = stats.top_artists.first().and_then(|a| a.cover.as_deref()).unwrap_or("");
     if !top_cover_url.is_empty() {
         let _ = shell.images.get(&shell.backend, top_cover_url, EXPORT_ART_SIZE, EXPORT_ART_SIZE, EXPORT_SCALE);
     }
@@ -577,292 +495,34 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
     let streak_label = format!("{}d", insights.streak_days);
 
     let body = if tab == InsightsTab::Story {
-        let active_cover_url = match slide {
-            StorySlide::TopArtist if !top_artist_url.is_empty() => top_artist_url,
-            _ => top_cover_url,
-        };
-        let story_soft = if active_cover_url.is_empty() { None } else { shell.images.soft(&shell.backend, active_cover_url) };
-        let stage_art = if active_cover_url.is_empty() {
-            None
-        } else {
-            shell.images.get(&shell.backend, active_cover_url, 168.0, 168.0, scale)
-        };
-
-        let mut segs = row().w_full().gap(6.0);
-        for (i, s) in StorySlide::ALL.into_iter().enumerate() {
-            let fill = if s == slide {
-                accent()
-            } else if i < slide.index() {
-                accent().with_alpha(0.45)
-            } else {
-                surface_hover()
-            };
-            segs = segs.child(
-                div()
-                    .id(id_at("ins-story-seg", i))
-                    .grow(1.0)
-                    .w(0.0)
-                    .h(12.0)
-                    .justify_center()
-                    .child(div().w_full().h(4.0).radius(2.0).bg(fill)),
-            );
-        }
-
-        let vibe_badge = row()
-            .px(12.0)
-            .py(5.0)
-            .radius(999.0)
-            .bg(pill_active())
-            .stroke(1.0, border_subtle())
-            .child(text(vibe_title, bold(12.0, text_color()).lines(1)));
-
-        let stage_chip = |label: &'static str, value: String| -> El<'static> {
-            col()
-                .px(16.0)
-                .py(12.0)
-                .gap(2.0)
-                .radius(14.0)
-                .bg(bg().with_alpha(0.48))
-                .stroke(1.0, border_subtle())
-                .min_w(116.0)
-                .align_center()
-                .child(text_raw(value, bold(20.0, text_color()).tabular().lines(1)))
-                .child(text(label, font(11.0, text_secondary()).lines(1)))
-        };
-
-        let stage_inner: El<'static> = match slide {
-            StorySlide::Spotlight => col()
-                .w_full()
-                .grow(1.0)
-                .align_center()
-                .justify_center()
-                .gap(16.0)
-                .child(vibe_badge)
-                .child(
-                    col()
-                        .align_center()
-                        .gap(4.0)
-                        .child(text_raw(format!("{} min", stats.minutes), bold(52.0, text_color()).tabular().tracking(-0.04).lines(1)))
-                        .child(text_raw(format!("{} plays", stats.plays), bold(17.0, text_secondary()).tabular().lines(1))),
-                )
-                .child(text(vibe_desc, font(13.5, text_secondary()).align(Align::Center)))
-                .child(
-                    row()
-                        .gap(10.0)
-                        .wrap()
-                        .justify_center()
-                        .margin(6.0, 0.0, 0.0, 0.0)
-                        .child(stage_chip("Streak", streak_label))
-                        .child(stage_chip("Peak hour", peak_label))
-                        .child(stage_chip("Unique songs", stats.unique_songs.to_string()))
-                        .child(stage_chip("Unique artists", stats.unique_artists.to_string())),
-                ),
-            StorySlide::TopTrack => {
-                let top_song = stats.top_songs.first();
-                let play_id = id("ins-story-play");
-                let play_lit = hover(ui, play_id);
-                let play_press = bounce(ui, play_id, 1.0, 0.94);
-                col()
-                    .w_full()
-                    .grow(1.0)
-                    .align_center()
-                    .justify_center()
-                    .gap(14.0)
-                    .child(text("Top track", bold(13.0, text_secondary()).tracking(0.06)))
-                    .child(
-                        div()
-                            .size(168.0, 168.0)
-                            .radius(18.0)
-                            .no_shrink()
-                            .clip()
-                            .offset(tilt_x * 6.0, tilt_y * 4.5)
-                            .bg(surface())
-                            .stroke(1.0, border_glass())
-                            .shadow(12.0, 30.0, Color::BLACK.with_alpha(0.45))
-                            .child(match stage_art {
-                                Some(img) => image(img).size(168.0, 168.0).radius(18.0),
-                                None => row().size(168.0, 168.0).center().child(icon("music", 42.0, text_tertiary())),
-                            }),
-                    )
-                    .child(match top_song {
-                        Some(entry) => col()
-                            .align_center()
-                            .gap(6.0)
-                            .max_w(520.0)
-                            .child(text_raw(entry.song.title.clone(), bold(24.0, text_color()).align(Align::Center).lines(2)))
-                            .child(text_raw(entry.song.artist_names(), font(14.0, text_secondary()).align(Align::Center).lines(1)))
-                            .child(text_raw(format!("{} plays", entry.plays), bold(13.0, text_tertiary()).tabular().lines(1)))
-                            .child(
-                                row()
-                                    .id(play_id)
-                                    .h(36.0)
-                                    .px(18.0)
-                                    .gap(8.0)
-                                    .radius(999.0)
-                                    .margin(6.0, 0.0, 0.0, 0.0)
-                                    .align_center()
-                                    .bg(surface_hover().lerp(pill_active(), play_lit))
-                                    .stroke(1.0, border_glass())
-                                    .scale(play_press)
-                                    .child(icon("play", 13.0, accent()))
-                                    .child(text("Play now", bold(13.0, text_color()).lines(1))),
-                            ),
-                        None => text("No plays recorded yet in this period.", font(13.5, text_tertiary()).align(Align::Center)),
-                    })
-            }
-            StorySlide::TopArtist => {
-                let top_artist = stats.top_artists.first();
-                let open_id = id("ins-story-artist");
-                let open_lit = hover(ui, open_id);
-                let open_press = bounce(ui, open_id, 1.0, 0.94);
-                col()
-                    .w_full()
-                    .grow(1.0)
-                    .align_center()
-                    .justify_center()
-                    .gap(14.0)
-                    .child(text("Top artist", bold(13.0, text_secondary()).tracking(0.06)))
-                    .child(
-                        div()
-                            .size(168.0, 168.0)
-                            .radius(84.0)
-                            .no_shrink()
-                            .clip()
-                            .offset(tilt_x * 6.0, tilt_y * 4.5)
-                            .bg(surface())
-                            .stroke(1.0, border_glass())
-                            .shadow(12.0, 30.0, Color::BLACK.with_alpha(0.45))
-                            .child(match stage_art {
-                                Some(img) => image(img).size(168.0, 168.0).radius(84.0),
-                                None => row().size(168.0, 168.0).center().child(icon("artist", 42.0, text_tertiary())),
-                            }),
-                    )
-                    .child(match top_artist {
-                        Some(entry) => col()
-                            .align_center()
-                            .gap(6.0)
-                            .max_w(520.0)
-                            .child(text_raw(entry.name.clone(), bold(26.0, text_color()).align(Align::Center).lines(2)))
-                            .child(text_raw(format!("{} plays", entry.plays), bold(13.5, text_secondary()).tabular().lines(1)))
-                            .child_if(entry.id.is_some(), || {
-                                row()
-                                    .id(open_id)
-                                    .h(36.0)
-                                    .px(18.0)
-                                    .gap(8.0)
-                                    .radius(999.0)
-                                    .margin(6.0, 0.0, 0.0, 0.0)
-                                    .align_center()
-                                    .bg(surface_hover().lerp(pill_active(), open_lit))
-                                    .stroke(1.0, border_glass())
-                                    .scale(open_press)
-                                    .child(icon("artist", 13.0, accent()))
-                                    .child(text("Open artist", bold(13.0, text_color()).lines(1)))
-                            }),
-                        None => text("No artists recorded yet in this period.", font(13.5, text_tertiary()).align(Align::Center)),
-                    })
-            }
-            StorySlide::Rhythm => {
-                let hourly = stats.hourly;
-                let max_hour = hourly.iter().copied().max().unwrap_or(0);
-                col()
-                    .w_full()
-                    .grow(1.0)
-                    .align_center()
-                    .justify_center()
-                    .gap(16.0)
-                    .px(16.0)
-                    .child(vibe_badge)
-                    .child(
-                        col()
-                            .align_center()
-                            .gap(4.0)
-                            .child(text_raw(peak_label, bold(40.0, text_color()).tabular().lines(1)))
-                            .child(text(vibe_desc, font(13.0, text_secondary()).align(Align::Center))),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(640.0)
-                            .p(16.0)
-                            .radius(16.0)
-                            .bg(bg().with_alpha(0.46))
-                            .stroke(1.0, border_subtle())
-                            .child(rhythm_chart(hourly, max_hour, stats.peak_hour, 120.0, 6.0, 10.5)),
-                    )
-                    .child(
-                        row()
-                            .gap(10.0)
-                            .wrap()
-                            .justify_center()
-                            .child(stage_chip("Unique songs", stats.unique_songs.to_string()))
-                            .child(stage_chip("Unique artists", stats.unique_artists.to_string()))
-                            .child(stage_chip("Skips", stats.skips.to_string())),
-                    )
-            }
-        };
-
-        let prev_id = id("ins-story-prev");
-        let prev_lit = hover(ui, prev_id);
-        let prev_press = bounce(ui, prev_id, 1.0, 0.94);
-        let next_id = id("ins-story-next");
-        let next_lit = hover(ui, next_id);
-        let next_press = bounce(ui, next_id, 1.0, 0.94);
-
-        let nav_bar = row()
-            .w_full()
-            .justify_between()
-            .align_center()
-            .child(
-                row()
-                    .id(prev_id)
-                    .h(34.0)
-                    .px(14.0)
-                    .gap(6.0)
-                    .radius(999.0)
-                    .align_center()
-                    .bg(surface().lerp(surface_hover(), prev_lit))
-                    .stroke(1.0, border_subtle())
-                    .scale(prev_press)
-                    .child(icon("back", 12.0, text_color()))
-                    .child(text("Previous", bold(12.0, text_color()).lines(1))),
-            )
-            .child(text_raw(format!("{} / {}", slide.index() + 1, StorySlide::ALL.len()), bold(12.5, text_secondary()).tabular().lines(1)))
-            .child(
-                row()
-                    .id(next_id)
-                    .h(34.0)
-                    .px(14.0)
-                    .gap(6.0)
-                    .radius(999.0)
-                    .align_center()
-                    .bg(surface().lerp(surface_hover(), next_lit))
-                    .stroke(1.0, border_subtle())
-                    .scale(next_press)
-                    .child(text("Next", bold(12.0, text_color()).lines(1)))
-                    .child(icon("chevron", 12.0, text_color())),
-            );
-
         col()
             .grow(1.0)
             .min_h(0.0)
             .w_full()
             .pad(12.0, 20.0, 18.0, 20.0)
-            .gap(12.0)
-            .child(segs)
             .child(
-                div()
-                    .id(card_id)
+                col()
                     .grow(1.0)
                     .min_h(320.0)
                     .w_full()
                     .radius(20.0)
-                    .offset(tilt_x * 4.0, tilt_y * 3.0)
-                    .clip()
-                    .child(spatial_card_bg(story_soft, tilt_x, tilt_y, 20.0).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-                    .child(div().w_full().h_full().p(24.0).child(stage_inner)),
+                    .bg(surface())
+                    .stroke(1.0, border_subtle())
+                    .center()
+                    .gap(12.0)
+                    .p(24.0)
+                    .child(
+                        row()
+                            .size(52.0, 52.0)
+                            .radius(16.0)
+                            .bg(pill_active())
+                            .stroke(1.0, border_subtle())
+                            .center()
+                            .child(icon("sparkles", 24.0, accent())),
+                    )
+                    .child(text("Coming soon", bold(22.0, text_color()).lines(1)))
+                    .child(text("Recap stories are coming soon.", font(13.5, text_secondary()).align(Align::Center))),
             )
-            .child(nav_bar)
     } else {
         // Overview dashboard
         let card_soft = if top_cover_url.is_empty() { None } else { shell.images.soft(&shell.backend, top_cover_url) };
@@ -1425,14 +1085,6 @@ mod tests {
     fn export_dimensions_are_4_5() {
         assert_eq!((EXPORT_WIDTH, EXPORT_HEIGHT), (540.0, 675.0));
         assert_eq!(((EXPORT_WIDTH * EXPORT_SCALE) as u32, (EXPORT_HEIGHT * EXPORT_SCALE) as u32), (1080, 1350));
-    }
-
-    #[test]
-    fn story_slide_navigation_wraps_cleanly() {
-        assert_eq!(StorySlide::Spotlight.prev(), StorySlide::Rhythm);
-        assert_eq!(StorySlide::Rhythm.next(), StorySlide::Spotlight);
-        assert_eq!(StorySlide::TopTrack.next(), StorySlide::TopArtist);
-        assert_eq!(StorySlide::TopArtist.prev(), StorySlide::TopTrack);
     }
 
     #[test]

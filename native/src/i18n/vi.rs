@@ -1267,6 +1267,8 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Enter proxy address as host:port.", "Hãy nhập địa chỉ proxy theo dạng host:port."),
     ("Overview", "Tổng quan"),
     ("Story", "Câu chuyện"),
+    ("Coming soon", "Sắp ra mắt"),
+    ("Recap stories are coming soon.", "Tính năng Câu chuyện tổng kết sẽ sớm ra mắt."),
     ("Top track", "Bài hát nổi bật"),
     ("Play now", "Phát ngay"),
     ("Open artist", "Mở nghệ sĩ"),

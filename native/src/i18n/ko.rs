@@ -1049,6 +1049,8 @@ pub(super) const KO: &[(&str, &str)] = &[
     ("Enter proxy address as host:port.", "프록시 주소를 host:port 형식으로 입력하세요."),
     ("Overview", "개요"),
     ("Story", "스토리"),
+    ("Coming soon", "곧 공개"),
+    ("Recap stories are coming soon.", "요약 스토리는 곧 공개될 예정이에요."),
     ("Top track", "최애 트랙"),
     ("Play now", "지금 재생"),
     ("Open artist", "아티스트 열기"),
