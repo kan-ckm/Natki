@@ -7,12 +7,13 @@ use crate::backend::{LyricsPick, LyricsSource};
 use crate::gfx::{Color, Scene, TextSystem};
 use crate::theme::{accent, accent_ink, bold, font, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
-use crate::widgets::{bounce, hover};
+use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::lyrics::models::LyricsProvider;
 
 const WIDTH: f32 = 308.0;
 const ROW_H: f32 = 42.0;
 const OFFSET_H: f32 = 82.0;
+const URL_BOX_H: f32 = 48.0;
 
 // opens beside the button it came from and asks every source what it has for this song, once per song
 pub(super) fn open(shell: &mut Shell, anchor: Id) {
@@ -47,6 +48,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     if ui.clicked(id("lm-scrim")) {
         shell.lyrics_menu = None;
+        shell.lyrics_url_open = false;
         return;
     }
     let Some(song) = shell.current.clone() else { return };
@@ -79,11 +81,43 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     if ui.clicked(id("lm-import")) {
         shell.lyrics_menu = None;
+        shell.lyrics_url_open = false;
         shell.backend.import_lyrics(song);
+        return;
+    }
+    if ui.clicked(id("lm-import-paste")) {
+        match crate::system::paste_text() {
+            Some(raw) if !raw.trim().is_empty() => {
+                shell.lyrics_menu = None;
+                shell.lyrics_url_open = false;
+                shell.backend.import_lyrics_text(song, raw);
+            }
+            _ => {
+                shell.toast("Clipboard is empty. Copy lyrics text first.".into());
+            }
+        }
+        return;
+    }
+    if ui.clicked(id("lm-import-url")) {
+        shell.lyrics_url_open = !shell.lyrics_url_open;
+        return;
+    }
+    if shell.lyrics_url_open && ui.clicked(id("lm-url-go")) {
+        let trimmed = shell.lyrics_url_input.trim().to_string();
+        if trimmed.is_empty() {
+            shell.toast("Enter a lyrics URL first.".into());
+        } else {
+            shell.lyrics_url_busy = true;
+            shell.backend.import_lyrics_url(song, trimmed);
+            shell.lyrics_url_input.clear();
+            shell.lyrics_url_open = false;
+            shell.lyrics_menu = None;
+        }
         return;
     }
     if ui.clicked(id("lm-remove-import")) {
         shell.lyrics_menu = None;
+        shell.lyrics_url_open = false;
         shell.lyrics = LyricsState::Finding;
         shell.lyrics_source = None;
         shell.backend.remove_imported_lyrics(song);
@@ -91,6 +125,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     if ui.clicked(id("lm-order")) {
         shell.lyrics_menu = None;
+        shell.lyrics_url_open = false;
         shell.open_settings(Some("advanced"), None);
         return;
     }
@@ -159,9 +194,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let total_offset = shell.lyrics_offset_ms();
 
     let imported = matches!(&shell.lyrics, LyricsState::Found(l) if l.is_imported());
-    let extra_rows = 2.0 + if imported { 1.0 } else { 0.0 };
+    let extra_rows = 4.0 + if imported { 1.0 } else { 0.0 };
+    let url_extra = if shell.lyrics_url_open { URL_BOX_H } else { 0.0 };
     let list_h = ((lyric_mods.len() + order.len()) as f32 * ROW_H).min((h * 0.40).max(140.0));
-    let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 8.0 + extra_rows * ROW_H;
+    let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 8.0 + extra_rows * ROW_H + url_extra;
     let (rect, rise) = place(ui, shell.lyrics_menu_shown, None, w, h, WIDTH, ph);
 
     let header = row()
@@ -169,7 +205,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .px(6.0)
         .gap(12.0)
         .align_center()
-        .child(row().size(36.0, 36.0).radius(18.0).center().bg(Color::WHITE).child(icon("lyrics", 16.0, Color::BLACK)))
+        .child(row().size(36.0, 36.0).radius(18.0).center().bg(accent()).child(icon("lyrics", 16.0, accent_ink())))
         .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text("Lyrics", bold(15.0, text_color()))).child(text(current_name, font(12.5, text_secondary()).lines(1))));
 
     let step_btn = |ui: &mut Ui, btn_id: Id, label: &'static str, active: bool| -> El<'static> {
@@ -234,6 +270,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let auto_lit = hover(ui, auto_me);
     let auto_press = bounce(ui, auto_me, 1.0, 0.96);
     let auto_on = shell.lyrics_source.is_none();
+    let auto_t = ui.active_t(auto_me, auto_on);
+    let auto_fg = text_color().lerp(accent_ink(), auto_t);
     let auto = row()
         .id(auto_me)
         .h(58.0)
@@ -241,11 +279,11 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .gap(12.0)
         .radius(16.0)
         .align_center()
-        .bg(if auto_on { Color::WHITE.with_alpha(0.92) } else { surface().lerp(surface_hover(), auto_lit) })
+        .bg(surface().lerp(surface_hover(), auto_lit).lerp(accent(), auto_t))
         .scale(auto_press)
-        .child(icon("sparkles", 17.0, if auto_on { Color::BLACK } else { text_color() }))
-        .child(text("Automatic", bold(14.0, if auto_on { Color::BLACK } else { text_color() })).grow(1.0))
-        .child_if(auto_on, || icon("check", 15.0, Color::BLACK));
+        .child(icon("sparkles", 17.0, auto_fg))
+        .child(text("Automatic", bold(14.0, auto_fg)).grow(1.0))
+        .child_if(auto_on, || icon("check", 15.0, auto_fg));
 
     let picked = shell.lyrics_source.clone();
     let mut list = col().scroll_y(id("lm-list")).h(list_h).radius(16.0).bg(surface()).clip();
@@ -303,6 +341,60 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let import_me = id("lm-import");
     let import_lit = hover(ui, import_me);
+    let paste_me = id("lm-import-paste");
+    let paste_lit = hover(ui, paste_me);
+    let import_url_me = id("lm-import-url");
+    let import_url_lit = hover(ui, import_url_me);
+    let url_row = shell.lyrics_url_open.then(|| {
+        let (field, _, submitted) = text_field(
+            ui,
+            id("lm-url-input"),
+            &mut shell.lyrics_url_input,
+            TextFieldOpts {
+                placeholder: "Paste .lrc or .txt URL",
+                height: 32.0,
+                radius: 10.0,
+                font_size: 12.5,
+                max_len: 1024,
+                ..Default::default()
+            },
+        );
+        if submitted {
+            let trimmed = shell.lyrics_url_input.trim().to_string();
+            if let Some(song) = shell.current.clone() {
+                if trimmed.is_empty() {
+                    shell.toast("Enter a lyrics URL first.".into());
+                } else {
+                    shell.lyrics_url_busy = true;
+                    shell.backend.import_lyrics_url(song, trimmed);
+                    shell.lyrics_url_input.clear();
+                    shell.lyrics_url_open = false;
+                    shell.lyrics_menu = None;
+                }
+            }
+        }
+        let go_id = id("lm-url-go");
+        let go_lit = hover(ui, go_id);
+        let go_press = bounce(ui, go_id, 1.03, 0.94);
+        row()
+            .h(URL_BOX_H)
+            .px(12.0)
+            .gap(8.0)
+            .align_center()
+            .child(div().grow(1.0).min_w(0.0).child(field))
+            .child(
+                row()
+                    .id(go_id)
+                    .h(32.0)
+                    .px(12.0)
+                    .radius(10.0)
+                    .center()
+                    .no_shrink()
+                    .bg(accent().with_alpha(0.90 + 0.10 * go_lit))
+                    .scale(go_press)
+                    .child(text(if shell.lyrics_url_busy { "Loading..." } else { "Import" }, bold(12.0, accent_ink()))),
+            )
+    });
     let remove_me = id("lm-remove-import");
     let remove_lit = hover(ui, remove_me);
     let order_me = id("lm-order");
@@ -319,9 +411,32 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .gap(12.0)
                 .align_center()
                 .bg(surface_hover().with_alpha(import_lit))
-                .child(icon("plus", 15.0, Color::WHITE.with_alpha(0.85)))
-                .child(text("Import .lrc", font(13.5, text_color())).grow(1.0)),
+                .child(icon("plus", 15.0, text_color().with_alpha(0.85)))
+                .child(text("Import .lrc / .txt", font(13.5, text_color())).grow(1.0)),
         )
+        .child(
+            row()
+                .id(paste_me)
+                .h(ROW_H)
+                .px(14.0)
+                .gap(12.0)
+                .align_center()
+                .bg(surface_hover().with_alpha(paste_lit))
+                .child(icon("lyrics", 15.0, text_color().with_alpha(0.85)))
+                .child(text("Paste lyrics", font(13.5, text_color())).grow(1.0)),
+        )
+        .child(
+            row()
+                .id(import_url_me)
+                .h(ROW_H)
+                .px(14.0)
+                .gap(12.0)
+                .align_center()
+                .bg(surface_hover().with_alpha(import_url_lit))
+                .child(icon("link", 15.0, text_color().with_alpha(0.85)))
+                .child(text("Import from URL", font(13.5, text_color())).grow(1.0)),
+        )
+        .child_opt(url_row)
         .child_if(imported, || {
             row()
                 .id(remove_me)
@@ -330,8 +445,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .gap(12.0)
                 .align_center()
                 .bg(surface_hover().with_alpha(remove_lit))
-                .child(icon("close", 14.0, Color::WHITE.with_alpha(0.75)))
-                .child(text("Remove imported .lrc", font(13.5, text_secondary())).grow(1.0))
+                .child(icon("close", 14.0, text_secondary()))
+                .child(text("Remove imported lyrics", font(13.5, text_secondary())).grow(1.0))
         })
         .child(
             row()
@@ -341,7 +456,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .gap(12.0)
                 .align_center()
                 .bg(surface_hover().with_alpha(order_lit))
-                .child(icon("list", 15.0, Color::WHITE.with_alpha(0.85)))
+                .child(icon("list", 15.0, text_color().with_alpha(0.85)))
                 .child(text("Source order", font(13.5, text_color())).grow(1.0))
                 .child(icon("chevron", 13.0, text_secondary())),
         );

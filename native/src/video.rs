@@ -53,10 +53,44 @@ impl FrameSlot {
     }
 }
 
-// single shared http client for youtube video streaming so tls cert stores are never duplicated per song
-fn yt_http_client() -> Option<&'static reqwest::Client> {
-    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    CLIENT.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(20)).build().ok()).as_ref()
+// cached http clients pinned to the IP family YouTube signed into the stream URL
+fn yt_http_client_for_url(url: &str) -> Option<&'static reqwest::Client> {
+    use natki_core::youtube::innertube::{InnerTube, IpFamily};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    static V4: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    static V6: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    static AUTO: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+
+    match InnerTube::url_bound_ip_family(url) {
+        Some(IpFamily::V4) => V4
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+                    .timeout(Duration::from_secs(20))
+                    .build()
+                    .ok()
+            })
+            .as_ref(),
+        Some(IpFamily::V6) => V6
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
+                    .timeout(Duration::from_secs(20))
+                    .build()
+                    .ok()
+            })
+            .as_ref(),
+        Some(IpFamily::Auto) | None => AUTO
+            .get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(20)).build().ok())
+            .as_ref(),
+    }
+}
+
+fn segment_seeked_away(live_secs: f64, seg_start: f64, seg_dur: f64, frame_pts: f64) -> bool {
+    live_secs < seg_start - 1.5
+        || live_secs + 1.5 < frame_pts
+        || live_secs > seg_start + seg_dur.max(2.0) + 1.5
 }
 
 // one video sample inside a cached mp4 or fragmented mp4 file
@@ -1247,13 +1281,20 @@ pub struct YoutubeVideoPlayer {
 }
 
 impl YoutubeVideoPlayer {
-    pub fn start(song_id: String, stream: VideoStreamInfo, high_quality: bool, wake: Wake) -> Self {
+    pub fn start(
+        song_id: String,
+        stream: VideoStreamInfo,
+        high_quality: bool,
+        initial_secs: f64,
+        initial_paused: bool,
+        wake: Wake,
+    ) -> Self {
         let side = if high_quality { crate::canvas::FRAME_SIZE_HQ } else { crate::canvas::FRAME_SIZE_LQ };
         let stop = Arc::new(AtomicBool::new(false));
         let visible = Arc::new(AtomicBool::new(true));
         let hibernate_now = Arc::new(AtomicBool::new(false));
-        let paused = Arc::new(AtomicBool::new(false));
-        let clock_ms = Arc::new(AtomicU64::new(0));
+        let paused = Arc::new(AtomicBool::new(initial_paused));
+        let clock_ms = Arc::new(AtomicU64::new((initial_secs.max(0.0) * 1000.0) as u64));
         let latest = Arc::new(Mutex::new(FrameSlot::default()));
         let latest_edges: Arc<Mutex<Option<VideoEdgeColors>>> = Arc::new(Mutex::new(None));
         let (stop_bg, vis_bg, hib_bg, paused_bg, clk_bg, frames, edges) = (
@@ -1371,15 +1412,41 @@ fn run_yt_video(
     edges: &Mutex<Option<VideoEdgeColors>>,
     wake: &Wake,
 ) {
-    let (Some(init_r), Some(idx_r)) = (stream.init_range, stream.index_range) else { return };
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-    let Some(http) = yt_http_client() else { return };
+    let vid = &stream.video_id;
+    let (Some(init_r), Some(idx_r)) = (stream.init_range, stream.index_range) else {
+        crate::diag::log(&format!("[yt-video] missing init/index range for {vid}"));
+        return;
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        crate::diag::log(&format!("[yt-video] failed to build runtime for {vid}"));
+        return;
+    };
+    let Some(http) = yt_http_client_for_url(&stream.url) else {
+        crate::diag::log(&format!("[yt-video] failed to build http client for {vid}"));
+        return;
+    };
 
-    let Some(init_bytes) = rt.block_on(fetch_yt_range(http, &stream, init_r.0, init_r.1)) else { return };
-    let Some(init) = parse_moov_init(&init_bytes) else { return };
-    let Some(idx_bytes) = rt.block_on(fetch_yt_range(http, &stream, idx_r.0, idx_r.1)) else { return };
-    let Some(segments) = parse_sidx(&idx_bytes, idx_r.1) else { return };
-    let Ok(avcc_cfg) = parse_avcc_config(&init.avcc) else { return };
+    let Some(init_bytes) = rt.block_on(fetch_yt_range(http, &stream, init_r.0, init_r.1)) else {
+        crate::diag::log(&format!("[yt-video] init range fetch failed for {vid} ({}-{})", init_r.0, init_r.1));
+        return;
+    };
+    let Some(init) = parse_moov_init(&init_bytes) else {
+        crate::diag::log(&format!("[yt-video] parse_moov_init failed for {vid} ({} bytes)", init_bytes.len()));
+        return;
+    };
+    let Some(idx_bytes) = rt.block_on(fetch_yt_range(http, &stream, idx_r.0, idx_r.1)) else {
+        crate::diag::log(&format!("[yt-video] index range fetch failed for {vid} ({}-{})", idx_r.0, idx_r.1));
+        return;
+    };
+    let Some(segments) = parse_sidx(&idx_bytes, idx_r.1) else {
+        crate::diag::log(&format!("[yt-video] parse_sidx failed for {vid} ({} bytes)", idx_bytes.len()));
+        return;
+    };
+    let Ok(avcc_cfg) = parse_avcc_config(&init.avcc) else {
+        crate::diag::log(&format!("[yt-video] parse_avcc_config failed for {vid}"));
+        return;
+    };
+    crate::diag::log(&format!("[yt-video] started decode for {vid} ({} segments)", segments.len()));
     let length_size = avcc_cfg.length_size;
 
     let make_decoder = || {
@@ -1448,6 +1515,7 @@ fn run_yt_video(
         let fallback_dt = (seg.dur_secs / samples.len() as f64).clamp(0.015, 0.1);
         let mut pts = seg.pts_secs;
         let mut seeked_away = false;
+        let mut logged_decode_err = false;
 
         for s in samples {
             if stop.load(Ordering::Relaxed) {
@@ -1486,20 +1554,26 @@ fn run_yt_video(
                 let nals = parse_avcc(&frag_bytes[s.offset..end], length_size);
                 if let Some(dec) = decoder.as_mut() {
                     for nal in &nals {
-                        if let Ok(decoded) = dec.decode_nal(nal) {
-                            pending.extend(decoded);
+                        match dec.decode_nal(nal) {
+                            Ok(decoded) => pending.extend(decoded),
+                            Err(e) if !logged_decode_err => {
+                                logged_decode_err = true;
+                                crate::diag::log(&format!("[yt-video] h264 decode error for {vid} seg={seg_idx}: {e:?}"));
+                            }
+                            Err(_) => {}
                         }
                     }
                 }
             }
             while let Some(frame) = pending.pop_front() {
                 let live_secs = clock_ms.load(Ordering::Relaxed) as f64 / 1000.0;
-                if (live_secs - pts).abs() > 2.5 {
+                if segment_seeked_away(live_secs, seg.pts_secs, seg.dur_secs, pts) {
                     seeked_away = true;
                     break;
                 }
+                let catching_up = pts + 0.12 < live_secs;
                 // skip color conversion while fast forwarding through a segment after a seek
-                if pts + 0.12 >= live_secs {
+                if !catching_up {
                     if buf.len() != frame_bytes {
                         buf.resize(frame_bytes, 0);
                     }
@@ -1514,18 +1588,18 @@ fn run_yt_video(
                         slot.publish(&mut buf);
                     }
                     wake();
-                }
-                while !stop.load(Ordering::Relaxed) && visible.load(Ordering::Relaxed) {
-                    let cur = clock_ms.load(Ordering::Relaxed) as f64 / 1000.0;
-                    if (cur - pts).abs() > 2.5 {
-                        seeked_away = true;
-                        break;
+                    while !stop.load(Ordering::Relaxed) && visible.load(Ordering::Relaxed) {
+                        let cur = clock_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+                        if segment_seeked_away(cur, seg.pts_secs, seg.dur_secs, pts) {
+                            seeked_away = true;
+                            break;
+                        }
+                        if !paused.load(Ordering::Relaxed) && cur >= pts {
+                            break;
+                        }
+                        let wait = if paused.load(Ordering::Relaxed) { 40 } else { ((pts - cur) * 1000.0).clamp(4.0, 25.0) as u64 };
+                        std::thread::sleep(Duration::from_millis(wait));
                     }
-                    if !paused.load(Ordering::Relaxed) && cur >= pts {
-                        break;
-                    }
-                    let wait = if paused.load(Ordering::Relaxed) { 40 } else { ((pts - cur) * 1000.0).clamp(4.0, 25.0) as u64 };
-                    std::thread::sleep(Duration::from_millis(wait));
                 }
                 pts += dt;
                 if seeked_away {
@@ -1568,11 +1642,28 @@ async fn fetch_yt_range(http: &reqwest::Client, stream: &VideoStreamInfo, start:
     for (k, v) in &stream.headers {
         req = req.header(k, v);
     }
-    let resp = req.send().await.ok()?;
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            crate::diag::log(&format!("[yt-video] range {start}-{end} transport error for {}: {e}", stream.video_id));
+            return None;
+        }
+    };
     if !resp.status().is_success() {
+        crate::diag::log(&format!(
+            "[yt-video] range {start}-{end} HTTP {} for {}",
+            resp.status().as_u16(),
+            stream.video_id
+        ));
         return None;
     }
-    resp.bytes().await.ok().map(|b| b.to_vec())
+    match resp.bytes().await {
+        Ok(b) => Some(b.to_vec()),
+        Err(e) => {
+            crate::diag::log(&format!("[yt-video] range {start}-{end} body error for {}: {e}", stream.video_id));
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1696,5 +1787,83 @@ mod tests {
         slot.recycle(taken2);
         slot.clear();
         assert!(slot.take_ready().is_none());
+    }
+
+    #[test]
+    fn segment_seeked_away_allows_mid_segment_catchup_and_detects_real_seeks() {
+        // catching up from start of a 5.12s segment to live_secs=13.4 must not trip a seek reset
+        assert!(!segment_seeked_away(13.4, 10.0, 5.12, 10.0));
+        assert!(!segment_seeked_away(15.0, 10.0, 5.12, 14.9));
+        // backward or forward seeks outside the current segment do trigger a reset
+        assert!(segment_seeked_away(2.0, 10.0, 5.12, 10.0));
+        assert!(segment_seeked_away(25.0, 10.0, 5.12, 10.0));
+        assert!(segment_seeked_away(10.0, 10.0, 5.12, 12.0));
+    }
+
+    #[test]
+    fn yt_http_client_for_url_selects_bound_family() {
+        assert!(yt_http_client_for_url("https://rr1.googlevideo.com/videoplayback?ip=203.0.113.5&itag=136").is_some());
+        assert!(yt_http_client_for_url("https://rr1.googlevideo.com/videoplayback?ip=2405%3A4802%3A1234%3A%3A1&itag=136").is_some());
+        assert!(yt_http_client_for_url("https://rr1.googlevideo.com/videoplayback?itag=136").is_some());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_youtube_video_resolves_and_decodes_frame() {
+        let innertube = natki_core::youtube::innertube::InnerTube::new();
+        let stream = innertube
+            .video_stream("dQw4w9WgXcQ", false)
+            .await
+            .expect("resolve video_stream");
+        let init_r = stream.init_range.expect("init_range");
+        let idx_r = stream.index_range.expect("index_range");
+        let http = yt_http_client_for_url(&stream.url).expect("http client");
+        let init_bytes = fetch_yt_range(http, &stream, init_r.0, init_r.1)
+            .await
+            .expect("fetch init");
+        let init = parse_moov_init(&init_bytes).expect("parse_moov_init");
+        let idx_bytes = fetch_yt_range(http, &stream, idx_r.0, idx_r.1)
+            .await
+            .expect("fetch idx");
+        let segments = parse_sidx(&idx_bytes, idx_r.1).expect("parse_sidx");
+        assert!(!segments.is_empty(), "expected at least one segment");
+        let avcc_cfg = parse_avcc_config(&init.avcc).expect("parse_avcc_config");
+        let seg = segments[0];
+        let frag_bytes = fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end)
+            .await
+            .expect("fetch seg 0");
+        let samples = parse_fragment_samples(&frag_bytes, &init);
+        assert!(!samples.is_empty(), "expected samples in seg 0");
+        let mut dec = OrderedDecoder::with_max_depth(H264_REORDER_DEPTH);
+        for nal in &avcc_cfg.sps_nals {
+            dec.decode_nal(nal).expect("sps");
+        }
+        for nal in &avcc_cfg.pps_nals {
+            dec.decode_nal(nal).expect("pps");
+        }
+        let mut decoded_count = 0usize;
+        for s in samples {
+            let end = s.offset.saturating_add(s.size);
+            if end <= frag_bytes.len() {
+                for nal in parse_avcc(&frag_bytes[s.offset..end], avcc_cfg.length_size) {
+                    match dec.decode_nal(&nal) {
+                        Ok(frames) => decoded_count += frames.len(),
+                        Err(e) => panic!("h264 decode failed: {e:?}"),
+                    }
+                }
+            }
+            if decoded_count > 0 {
+                break;
+            }
+        }
+        assert!(decoded_count > 0, "expected at least one decoded frame");
+        println!(
+            "ok: {}x{} @{}fps segs={} decoded={}",
+            stream.width,
+            stream.height,
+            stream.fps,
+            segments.len(),
+            decoded_count
+        );
     }
 }

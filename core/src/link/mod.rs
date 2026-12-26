@@ -1029,6 +1029,52 @@ impl LinkHub {
                 }
                 Response::ok()
             }
+            "/lyrics" if req.method == "GET" => {
+                if !device.mirror_library {
+                    return Response::status(403, "library sharing is off");
+                }
+                let items: Vec<Value> = crate::offline::list_lyrics(&self.library.data_dir())
+                    .into_iter()
+                    .map(|(song_id, updated_at)| json!({ "songId": song_id, "updatedAt": updated_at }))
+                    .collect();
+                Response::json(&Value::Array(items))
+            }
+            "/lyrics" if req.method == "POST" => {
+                if !device.mirror_library {
+                    return Response::status(403, "library sharing is off");
+                }
+                let data_dir = self.library.data_dir();
+                let mut saved = 0usize;
+                if let Some(items) = req.json().get("items").and_then(|v| v.as_array()) {
+                    for item in items.iter().take(200) {
+                        let Some(song_id) = item.get("songId").and_then(|v| v.as_str()) else { continue };
+                        let Some(raw) = item.get("raw").and_then(|v| v.as_str()) else { continue };
+                        let updated_at = item.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+                        if matches!(crate::offline::save_lyrics_if_newer(&data_dir, song_id, raw, updated_at), Ok(true)) {
+                            saved += 1;
+                        }
+                    }
+                }
+                if saved > 0 {
+                    self.emit("lyrics://changed", Value::Null);
+                }
+                Response::json(&json!({ "saved": saved }))
+            }
+            p if p.starts_with("/lyrics/") && req.method == "GET" => {
+                if !device.mirror_library {
+                    return Response::status(403, "library sharing is off");
+                }
+                let song_id = &p["/lyrics/".len()..];
+                let data_dir = self.library.data_dir();
+                match crate::offline::load_lyrics(&data_dir, song_id) {
+                    Some(raw) => {
+                        let mtime = crate::offline::lyrics_mtime_ms(&data_dir, song_id).unwrap_or(0);
+                        Response::bytes(raw.into_bytes(), "text/plain; charset=utf-8")
+                            .with_header("X-Natki-Updated-At", &mtime.to_string())
+                    }
+                    None => Response::status(404, "no lyrics"),
+                }
+            }
             "/unlink" if req.method == "POST" => {
                 self.forget(&device.id).await;
                 Response::ok()
@@ -1352,6 +1398,10 @@ impl LinkHub {
         self.library.apply_changes(IncomingChanges { songs, plays, liked: ids("liked"), unliked: ids("unliked") }).await;
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.emit("library://changed", Value::Null);
+    }
+
+    pub fn bump(&self) {
+        self.revision.fetch_add(1, Ordering::Relaxed);
     }
 
     // devices
@@ -2134,6 +2184,10 @@ impl LinkHub {
             } else {
                 self.pull_files(id, &base, &live.key, None).await;
             }
+            let synced_lyrics = self.sync_lyrics_with_peer(id, &base, &live.key).await;
+            if synced_lyrics > 0 {
+                summary.push(format!("{synced_lyrics} lyrics"));
+            }
         } else {
             self.pull_files(id, &base, &live.key, None).await;
         }
@@ -2141,6 +2195,103 @@ impl LinkHub {
         self.with_device(id, |d| d.last_sync_at = now_ms()).await;
         self.prune_journal().await;
         Ok(summary.join(", "))
+    }
+
+    async fn sync_lyrics_with_peer(&self, id: &str, base: &str, key: &str) -> usize {
+        let Ok(resp) = self
+            .signed(&self.client, format!("{}/lyrics", base), (id, key), None)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+        else {
+            return 0;
+        };
+        if !resp.status().is_success() {
+            return 0;
+        }
+        let Ok(remote_list) = resp.json::<Vec<Value>>().await else {
+            return 0;
+        };
+        let mut remote_map: HashMap<String, i64> = HashMap::new();
+        for entry in remote_list {
+            if let Some(song_id) = entry.get("songId").and_then(|v| v.as_str()) {
+                let updated = entry.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+                remote_map.insert(song_id.to_string(), updated);
+            }
+        }
+
+        let data_dir = self.library.data_dir();
+        let local_map: HashMap<String, i64> = crate::offline::list_lyrics(&data_dir).into_iter().collect();
+
+        let mut pulled = 0usize;
+        for (song_id, remote_ms) in &remote_map {
+            let need_pull = local_map
+                .get(song_id)
+                .is_none_or(|&local_ms| *remote_ms > local_ms + 1000);
+            if !need_pull {
+                continue;
+            }
+            let Ok(r) = self
+                .signed(&self.client, format!("{}/lyrics/{}", base, song_id), (id, key), None)
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !r.status().is_success() {
+                continue;
+            }
+            let header_ms = r
+                .headers()
+                .get("x-natki-updated-at")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(*remote_ms);
+            if let Ok(text) = r.text().await {
+                if matches!(crate::offline::save_lyrics_if_newer(&data_dir, song_id, &text, header_ms), Ok(true)) {
+                    pulled += 1;
+                }
+            }
+        }
+
+        let mut push_batch: Vec<Value> = Vec::new();
+        let mut push_bytes = 0usize;
+        for (song_id, local_ms) in &local_map {
+            let need_push = remote_map
+                .get(song_id)
+                .is_none_or(|&remote_ms| *local_ms > remote_ms + 1000);
+            if !need_push {
+                continue;
+            }
+            let Some(raw) = crate::offline::load_lyrics(&data_dir, song_id) else {
+                continue;
+            };
+            if !push_batch.is_empty() && (push_batch.len() >= 50 || push_bytes + raw.len() > 700 * 1024) {
+                let body = json!({ "items": std::mem::take(&mut push_batch) });
+                push_bytes = 0;
+                let _ = self
+                    .signed(&self.client, format!("{}/lyrics", base), (id, key), Some(&body))
+                    .timeout(Duration::from_secs(20))
+                    .send()
+                    .await;
+            }
+            push_bytes += raw.len();
+            push_batch.push(json!({ "songId": song_id, "raw": raw, "updatedAt": *local_ms }));
+        }
+        if !push_batch.is_empty() {
+            let body = json!({ "items": push_batch });
+            let _ = self
+                .signed(&self.client, format!("{}/lyrics", base), (id, key), Some(&body))
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await;
+        }
+
+        if pulled > 0 {
+            self.emit("lyrics://changed", Value::Null);
+        }
+        pulled
     }
 
     // a phone's library folded into this one, over the wi-fi or out of its cloud backup, its plays counted only once

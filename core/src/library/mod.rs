@@ -22,6 +22,51 @@ pub struct LibrarySong {
     pub listened_ms: i64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaylistSource {
+    #[default]
+    Local,
+    YoutubeMusic,
+    Spotify,
+    AppleMusic,
+    Device,
+}
+
+impl PlaylistSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local",
+            Self::YoutubeMusic => "YouTube Music",
+            Self::Spotify => "Spotify",
+            Self::AppleMusic => "Apple Music",
+            Self::Device => "From devices",
+        }
+    }
+}
+
+pub fn infer_playlist_source(p: &LocalPlaylist) -> PlaylistSource {
+    if let Some(source) = p.source {
+        return source;
+    }
+    if let Some(desc) = p.description.as_deref() {
+        let lower = desc.to_ascii_lowercase();
+        if lower.contains("synced from spotify") || lower.contains("imported from spotify") {
+            return PlaylistSource::Spotify;
+        }
+        if lower.contains("synced from apple music") || lower.contains("imported from apple music") {
+            return PlaylistSource::AppleMusic;
+        }
+        if lower.contains("synced from youtube music") || lower.contains("imported from youtube music") {
+            return PlaylistSource::YoutubeMusic;
+        }
+    }
+    if p.id.starts_with("ytm-") {
+        return PlaylistSource::YoutubeMusic;
+    }
+    PlaylistSource::Local
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalPlaylist {
@@ -36,6 +81,8 @@ pub struct LocalPlaylist {
     // what it's about, the phone's playlist description
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PlaylistSource>,
     // keeps fields written by newer builds when this build saves the file back
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
@@ -417,6 +464,8 @@ pub struct PlaylistSummary {
     // a device's playlist the listener chose to see among their own playlists and in the sidebar
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_my_playlists: bool,
+    #[serde(default)]
+    pub source: PlaylistSource,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1052,6 +1101,17 @@ impl Library {
 
     // the id is picked before the playlist exists, so a generated cover previewed while it's being made looks the same once it's saved
     pub async fn create_playlist(&self, id: String, name: String, description: Option<String>, cover: Option<String>) -> LocalPlaylist {
+        self.create_playlist_with_source(id, name, description, cover, None).await
+    }
+
+    pub async fn create_playlist_with_source(
+        &self,
+        id: String,
+        name: String,
+        description: Option<String>,
+        cover: Option<String>,
+        source: Option<PlaylistSource>,
+    ) -> LocalPlaylist {
         let mut store = self.data.write().await;
         let playlist = LocalPlaylist {
             id,
@@ -1061,11 +1121,46 @@ impl Library {
             is_pinned: true,
             cover,
             description,
+            source,
             extra: HashMap::new(),
         };
         store.playlists.push(playlist.clone());
         self.save(&store).await;
         playlist
+    }
+
+    // persists inferred/store-matched platform sources for playlists created before the source field existed
+    pub async fn backfill_playlist_sources(
+        &self,
+        spotify_ids: &HashSet<String>,
+        apple_ids: &HashSet<String>,
+        ytm_ids: &HashSet<String>,
+    ) -> bool {
+        let mut store = self.data.write().await;
+        let mut changed = false;
+        for p in &mut store.playlists {
+            if p.source.is_some() {
+                continue;
+            }
+            let inferred = if spotify_ids.contains(&p.id) {
+                Some(PlaylistSource::Spotify)
+            } else if apple_ids.contains(&p.id) {
+                Some(PlaylistSource::AppleMusic)
+            } else if ytm_ids.contains(&p.id) {
+                Some(PlaylistSource::YoutubeMusic)
+            } else {
+                let by_meta = infer_playlist_source(p);
+                (by_meta != PlaylistSource::Local).then_some(by_meta)
+            };
+            if let Some(src) = inferred {
+                p.source = Some(src);
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(&store).await;
+        }
+        changed
     }
 
     // saves a generated style key or picked cover path, or clears it back to the songs'/original cover
@@ -1292,6 +1387,16 @@ impl Library {
                 obj.insert("playlistCoverData".into(), serde_json::Value::Object(cover_map));
             }
         }
+        let all_lyrics = crate::offline::load_all_lyrics(&self.data_dir());
+        if !all_lyrics.is_empty() {
+            let lyrics_map: serde_json::Map<String, serde_json::Value> = all_lyrics
+                .into_iter()
+                .map(|(song_id, (raw, _))| (song_id, serde_json::Value::String(raw)))
+                .collect();
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("importedLyrics".into(), serde_json::Value::Object(lyrics_map));
+            }
+        }
         serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
     }
 
@@ -1320,6 +1425,14 @@ impl Library {
                             c.custom_cover = Some(dest.to_string_lossy().into_owned());
                         }
                     }
+                }
+            }
+        }
+        if let Some(serde_json::Value::Object(lyrics_map)) = parsed.extra.remove("importedLyrics") {
+            let dir = self.data_dir();
+            for (song_id, value) in lyrics_map {
+                if let Some(text) = value.as_str() {
+                    let _ = crate::offline::save_lyrics(&dir, &song_id, text);
                 }
             }
         }
@@ -1381,6 +1494,7 @@ impl Library {
                     device_name: None,
                     device_id: None,
                     in_my_playlists: false,
+                    source: infer_playlist_source(p),
                 }
             })
             .collect();
@@ -1406,6 +1520,7 @@ impl Library {
                 device_name: Some(p.device_name.clone()),
                 device_id: Some(p.device_id.clone()),
                 in_my_playlists: store.shown_mirrored.contains(&p.id),
+                source: PlaylistSource::Device,
             })
             .collect();
 
@@ -1977,6 +2092,7 @@ mod tests {
                 is_pinned: false,
                 cover: None,
                 description: None,
+                source: None,
                 extra: HashMap::new(),
             });
         }
@@ -2142,6 +2258,63 @@ mod tests {
         assert_eq!(reopened.snapshot().await.liked_ids, vec!["d", "a", "b"]);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn export_and_import_json_roundtrips_imported_lyrics() {
+        let root = std::env::temp_dir().join(format!(
+            "natki-lib-lyrics-rt-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        let src = Library::open(src_dir.join("Library.json"));
+        crate::offline::save_lyrics(&src_dir, "song42", "[00:02.00]Synced line\n").unwrap();
+        let exported = src.export_json().await.unwrap();
+        assert!(exported.contains("\"importedLyrics\""));
+
+        let dst = Library::open(dst_dir.join("Library.json"));
+        dst.import_json(&exported).await.unwrap();
+        assert_eq!(
+            crate::offline::load_lyrics(&dst_dir, "song42").as_deref(),
+            Some("[00:02.00]Synced line\n")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn playlist_source_persists_infers_and_backfills() {
+        let root = std::env::temp_dir().join(format!(
+            "natki-lib-pl-src-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let lib = Library::open(root.join("Library.json"));
+        lib.create_playlist("local1".into(), "Mine".into(), None, None).await;
+        lib.create_playlist("sp-desc".into(), "Old Sp".into(), Some("Synced from Spotify".into()), None).await;
+        lib.create_playlist("am-desc".into(), "Old Am".into(), Some("Imported from Apple Music".into()), None).await;
+        lib.create_playlist("ytm-123".into(), "Old Ytm".into(), None, None).await;
+        lib.create_playlist("sp-map".into(), "Mapped Sp".into(), None, None).await;
+        lib.create_playlist_with_source("sp-exp".into(), "Explicit Sp".into(), None, None, Some(PlaylistSource::Spotify)).await;
+
+        let snap = lib.snapshot().await;
+        let src_of = |id: &str| snap.playlists.iter().find(|p| p.id == id).unwrap().source;
+        assert_eq!(src_of("local1"), PlaylistSource::Local);
+        assert_eq!(src_of("sp-desc"), PlaylistSource::Spotify);
+        assert_eq!(src_of("am-desc"), PlaylistSource::AppleMusic);
+        assert_eq!(src_of("ytm-123"), PlaylistSource::YoutubeMusic);
+        assert_eq!(src_of("sp-map"), PlaylistSource::Local);
+        assert_eq!(src_of("sp-exp"), PlaylistSource::Spotify);
+
+        let sp_ids: HashSet<String> = ["sp-map".to_string()].into_iter().collect();
+        let changed = lib.backfill_playlist_sources(&sp_ids, &HashSet::new(), &HashSet::new()).await;
+        assert!(changed);
+        let snap2 = lib.snapshot().await;
+        assert_eq!(snap2.playlists.iter().find(|p| p.id == "sp-map").unwrap().source, PlaylistSource::Spotify);
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

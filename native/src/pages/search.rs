@@ -1505,6 +1505,7 @@ mod tests {
                 device_name: None,
                 device_id: None,
                 in_my_playlists: false,
+                source: natki_core::library::PlaylistSource::Local,
             }],
             on_repeat: None,
             forgotten_favorites: vec![],

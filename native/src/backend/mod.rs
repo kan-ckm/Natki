@@ -140,6 +140,8 @@ pub enum Reply {
     Image { key: String, pixels: Option<Pixels> },
     // the lyrics found, and every source that answered, for the source picker
     Lyrics { song_id: String, lyrics: Option<Lyrics>, picked: Option<LyricsSource> },
+    // peer devices synced newer imported lyrics into offline/lyrics/
+    LyricsSynced,
     // which sources have lyrics for a song and how well timed they are (3 word, 2 line, 1 plain)
     LyricsScan { song_id: String, found: Vec<(LyricsProvider, i32)>, module_found: Vec<(String, i32)>, recovered: Option<Lyrics> },
     Canvas { song_id: String, clip: Option<PathBuf> },
@@ -359,6 +361,8 @@ enum Request {
     Lyrics(SongItem, LyricsPick),
     LyricsScan(SongItem),
     ImportLyrics(SongItem),
+    ImportLyricsText { song: SongItem, raw: String },
+    ImportLyricsUrl { song: SongItem, url: String },
     RemoveImportedLyrics(SongItem),
     SetLyricsOffset { song_id: String, offset_ms: i32 },
     Canvas { song: SongItem, high_quality: bool },
@@ -535,6 +539,8 @@ impl Backend {
                     let ev_wake = wake.clone();
                     let ev_req = req_loop.clone();
                     let ev_lib = lib_outgoing.clone();
+                    let ev_lyrics = lyrics.clone();
+                    let ev_out = outgoing.clone();
                     let lib_for_ev = library.clone();
                     link.start(env!("CARGO_PKG_VERSION"), move |event, payload| {
                         match event {
@@ -563,6 +569,17 @@ impl Backend {
                             }
                             "library://changed" => {
                                 let _ = ev_req.send(Request::Library);
+                            }
+                            "lyrics://changed" => {
+                                let lyrics_srv = ev_lyrics.clone();
+                                let out = ev_out.clone();
+                                let wake = ev_wake.clone();
+                                tokio::spawn(async move {
+                                    lyrics_srv.clear_all().await;
+                                    if out.send(Reply::LyricsSynced).is_ok() {
+                                        wake();
+                                    }
+                                });
                             }
                             "settings://changed" => {
                                 let _ = ev_req.send(Request::GetSettings);
@@ -640,6 +657,16 @@ impl Backend {
                     let ytmusic = YouTubeMusicStore::open(&library.data_dir());
                     let ytmusic_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let ytmusic_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
+                    if library
+                        .backfill_playlist_sources(
+                            &spotify.synced_local_playlist_ids(),
+                            &apple.synced_local_playlist_ids(),
+                            &ytmusic.synced_local_playlist_ids(),
+                        )
+                        .await
+                    {
+                        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                    }
                     let mcp_host = Arc::new(tokio::sync::Mutex::new(crate::mcp::McpHost::new(
                         innertube.clone(),
                         library.clone(),
@@ -926,7 +953,6 @@ impl Backend {
                                     let picked = crate::system::pick_file("Import lyrics", "Lyrics files", &["lrc", "txt"]).await;
                                     if let Some(path) = picked {
                                         let song_id = song.id.clone();
-                                        let title = song.title.clone();
                                         let data_dir = library.data_dir();
                                         let res = tokio::task::spawn_blocking(move || {
                                             let len = std::fs::metadata(&path).map_err(|_| "Couldn't read that lyrics file.".to_string())?.len();
@@ -934,32 +960,43 @@ impl Backend {
                                                 return Err("That lyrics file is too large.".to_string());
                                             }
                                             let raw = std::fs::read_to_string(&path).map_err(|_| "Couldn't read that lyrics file.".to_string())?;
-                                            let mut parsed = natki_core::lyrics::parser::LyricsParser::parse(&raw, LyricsProvider::Module)
-                                                .filter(|l| !l.lines.is_empty())
-                                                .ok_or_else(|| "That lyrics file is empty.".to_string())?;
-                                            offline::save_lyrics(&data_dir, &song_id, &raw)?;
-                                            parsed.provider_name = IMPORTED_LYRICS_NAME.into();
-                                            Ok(parsed)
+                                            offline::import_lyrics_raw(&data_dir, &song_id, &raw)
                                         })
                                         .await
                                         .unwrap_or_else(|_| Err("Couldn't read that lyrics file.".to_string()));
-                                        match res {
-                                            Ok(mut found) => {
-                                                lyrics.forget(&song.id).await;
-                                                romanize_lyrics(&mut found).await;
-                                                let _ = outgoing.send(Reply::Toast(format!("Imported lyrics for {title}.")));
-                                                Some(Reply::Lyrics { song_id: song.id, lyrics: Some(found), picked: None })
-                                            }
-                                            Err(message) => Some(Reply::Toast(message)),
-                                        }
+                                        finish_imported_lyrics(song, res, &lyrics, &link, &outgoing).await
                                     } else {
                                         None
                                     }
+                                }
+                                Request::ImportLyricsText { song, raw } => {
+                                    let song_id = song.id.clone();
+                                    let data_dir = library.data_dir();
+                                    let res = tokio::task::spawn_blocking(move || offline::import_lyrics_raw(&data_dir, &song_id, &raw))
+                                        .await
+                                        .unwrap_or_else(|_| Err("Couldn't save those lyrics.".to_string()));
+                                    finish_imported_lyrics(song, res, &lyrics, &link, &outgoing).await
+                                }
+                                Request::ImportLyricsUrl { song, url } => {
+                                    let song_id = song.id.clone();
+                                    let fetched = offline::fetch_lyrics_url(&innertube.http, &url).await;
+                                    let res = match fetched {
+                                        Ok(raw) => {
+                                            let data_dir = library.data_dir();
+                                            let sid = song_id.clone();
+                                            tokio::task::spawn_blocking(move || offline::import_lyrics_raw(&data_dir, &sid, &raw))
+                                                .await
+                                                .unwrap_or_else(|_| Err("Couldn't save those lyrics.".to_string()))
+                                        }
+                                        Err(e) => Err(e),
+                                    };
+                                    finish_imported_lyrics(song, res, &lyrics, &link, &outgoing).await
                                 }
                                 Request::RemoveImportedLyrics(song) => {
                                     let song_id = song.id.clone();
                                     let removed = offline::remove_lyrics(&library.data_dir(), &song_id);
                                     if removed {
+                                        link.bump();
                                         let _ = outgoing.send(Reply::Toast("Removed imported lyrics.".into()));
                                     }
                                     lyrics.forget(&song_id).await;
@@ -1899,8 +1936,23 @@ impl Backend {
                                 Request::VideoStream { song, high_quality } => {
                                     let song_id = song.id.clone();
                                     let stream = match innertube.find_music_video_id(&song).await {
-                                        Some(vid) => innertube.video_stream(&vid, high_quality).await.ok(),
-                                        None => None,
+                                        Some(vid) => match innertube.video_stream(&vid, high_quality).await {
+                                            Ok(info) => {
+                                                crate::diag::log(&format!(
+                                                    "[yt-video] resolved {song_id} -> {vid} ({}x{} @{}fps)",
+                                                    info.width, info.height, info.fps
+                                                ));
+                                                Some(info)
+                                            }
+                                            Err(err) => {
+                                                crate::diag::log(&format!("[yt-video] stream failed for {song_id} (vid={vid}): {err}"));
+                                                None
+                                            }
+                                        },
+                                        None => {
+                                            crate::diag::log(&format!("[yt-video] no music video id found for {song_id} (type={:?})", song.music_video_type));
+                                            None
+                                        }
                                     };
                                     Some(Reply::VideoStream { song_id, stream })
                                 }
@@ -2710,7 +2762,13 @@ impl Backend {
                                                     let mut undo = UndoBatch::default();
                                                     if existing_local.is_none() {
                                                         svc.library
-                                                            .create_playlist(pid.clone(), title.clone(), Some("Imported from YouTube Music".into()), None)
+                                                            .create_playlist_with_source(
+                                                                pid.clone(),
+                                                                title.clone(),
+                                                                Some("Imported from YouTube Music".into()),
+                                                                None,
+                                                                Some(natki_core::library::PlaylistSource::YoutubeMusic),
+                                                            )
                                                             .await;
                                                         undo.created_playlist_ids.push(pid.clone());
                                                     }
@@ -2838,6 +2896,14 @@ impl Backend {
 
     pub fn import_lyrics(&self, song: SongItem) {
         let _ = self.requests.send(Request::ImportLyrics(song));
+    }
+
+    pub fn import_lyrics_text(&self, song: SongItem, raw: String) {
+        let _ = self.requests.send(Request::ImportLyricsText { song, raw });
+    }
+
+    pub fn import_lyrics_url(&self, song: SongItem, url: String) {
+        let _ = self.requests.send(Request::ImportLyricsUrl { song, url });
     }
 
     pub fn remove_imported_lyrics(&self, song: SongItem) {
@@ -3380,6 +3446,26 @@ impl Backend {
 
     pub fn ytmusic_fetch_remote_tracks(&self, collection_id: String) {
         let _ = self.requests.send(Request::YtMusicFetchRemoteTracks { collection_id });
+    }
+}
+
+async fn finish_imported_lyrics(
+    song: SongItem,
+    res: Result<Lyrics, String>,
+    lyrics: &LyricsService,
+    link: &LinkHub,
+    outgoing: &mpsc::Sender<Reply>,
+) -> Option<Reply> {
+    match res {
+        Ok(mut found) => {
+            let title = song.title.clone();
+            lyrics.forget(&song.id).await;
+            romanize_lyrics(&mut found).await;
+            link.bump();
+            let _ = outgoing.send(Reply::Toast(format!("Imported lyrics for {title}.")));
+            Some(Reply::Lyrics { song_id: song.id, lyrics: Some(found), picked: None })
+        }
+        Err(message) => Some(Reply::Toast(message)),
     }
 }
 

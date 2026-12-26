@@ -13,7 +13,7 @@ use crate::ui::{col, div, droplet, icon, id, id_at, image, row, sub, text, text_
 use crate::widgets::{bounce, hover};
 
 pub(crate) const MIN_W: f32 = 220.0;
-pub(crate) const MIN_H: f32 = 80.0;
+pub(crate) const MIN_H: f32 = 68.0;
 pub(crate) const MAX_W: f32 = 560.0;
 pub(crate) const MAX_H: f32 = 560.0;
 pub(crate) const SQUARE_MIN_H: f32 = 156.0;
@@ -75,6 +75,48 @@ fn composite_curtain(veil: Color, black_alpha: f32) -> Color {
 
 pub(crate) fn is_square(_w: f32, h: f32) -> bool {
     h >= SQUARE_MIN_H
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MiniLyricsMetrics {
+    compact: bool,
+    size: f32,
+    gap: f32,
+    pad: (f32, f32, f32, f32),
+    follow_at: f32,
+    edge_fade: bool,
+}
+
+fn mini_lyrics_metrics(w: f32, h: f32) -> MiniLyricsMetrics {
+    let body_h = (h - 46.0 - 54.0).max(0.0);
+    let compact = w < 268.0 || body_h < 132.0;
+    if !compact {
+        let size = (w * 0.052).clamp(15.0, 19.5);
+        let pad_right = (size * 1.15).max(20.0);
+        let pad_bottom = (h * 0.32).clamp(48.0, 110.0);
+        return MiniLyricsMetrics {
+            compact: false,
+            size,
+            gap: 9.0,
+            pad: (16.0, pad_right, pad_bottom, 14.0),
+            follow_at: 0.36,
+            edge_fade: true,
+        };
+    }
+    let size = (w.min(body_h * 2.1) * 0.058).clamp(12.5, 15.0);
+    let gap = (body_h * 0.055).clamp(5.0, 8.0);
+    let pad_top = (body_h * 0.10).clamp(6.0, 12.0);
+    let pad_right = (size * 1.05).max(14.0);
+    let pad_bottom = (body_h * 0.30).clamp(16.0, 48.0);
+    let follow_at = if body_h < 90.0 { 0.16 } else { 0.24 };
+    MiniLyricsMetrics {
+        compact: true,
+        size,
+        gap,
+        pad: (pad_top, pad_right, pad_bottom, 10.0),
+        follow_at,
+        edge_fade: body_h >= 105.0,
+    }
 }
 
 fn should_wheel_adjust_volume(lyrics_open: bool, square: bool) -> bool {
@@ -189,7 +231,8 @@ fn draw_bar(
     scene.push_clip(full, radius);
     scene.fill(full, radius, bg);
 
-    let art_s = (h - 38.0).clamp(40.0, 88.0);
+    let compact_h = h <= 80.0;
+    let art_s = (h - if compact_h { 32.0 } else { 38.0 }).clamp(34.0, 84.0);
     let cover = cover_fade::cover(ui, id("mini-bar-cover"), url, anim, |u| shell.images.get(&shell.backend, u, art_s, art_s, scale));
     let art_base = cover.stack(
         art_s,
@@ -232,27 +275,29 @@ fn draw_bar(
         ),
     };
 
+    let top_h = if compact_h { 18.0 } else { 20.0 };
     let tools_alpha = 0.55 + 0.45 * ui.flag(id("mini-bar-tools"), window_hovered, if anim { 0.18 } else { 0.0 });
     let top_row = row()
         .w_full()
-        .h(20.0)
-        .px(8.0)
+        .h(top_h)
+        .px(if compact_h { 6.0 } else { 8.0 })
         .align_center()
         .justify_end()
         .gap(2.0)
         .opacity(tools_alpha)
-        .child(utility_button(ui, id("mini-lyrics"), "lyrics", 20.0, shell.mini_lyrics_open, text_secondary(), text_color()))
-        .child(utility_button(ui, id("mini-queue"), "queue", 20.0, shell.mini_queue_open, text_secondary(), text_color()))
-        .child(utility_button(ui, id("mini-shape"), "grid", 20.0, false, text_secondary(), text_color()))
-        .child(utility_button(ui, id("mini-pin"), "pin", 20.0, shell.mini_pinned, text_secondary(), text_color()))
-        .child(utility_button(ui, id("mini-expand"), "expand", 20.0, false, text_secondary(), text_color()));
+        .child(utility_button(ui, id("mini-lyrics"), "lyrics", top_h, shell.mini_lyrics_open, text_secondary(), text_color()))
+        .child(utility_button(ui, id("mini-queue"), "queue", top_h, shell.mini_queue_open, text_secondary(), text_color()))
+        .child(utility_button(ui, id("mini-shape"), "grid", top_h, false, text_secondary(), text_color()))
+        .child(utility_button(ui, id("mini-pin"), "pin", top_h, shell.mini_pinned, text_secondary(), text_color()))
+        .child(utility_button(ui, id("mini-expand"), "expand", top_h, false, text_secondary(), text_color()));
 
+    let like_s = if compact_h { 24.0 } else { 28.0 };
     let like_id = id("mini-like");
     let like_lit = hover(ui, like_id);
     let like_press = bounce(ui, like_id, 1.0, 0.90);
     let like_btn = row()
         .id(like_id)
-        .size(28.0, 28.0)
+        .size(like_s, like_s)
         .radius(7.0)
         .center()
         .no_shrink()
@@ -261,37 +306,39 @@ fn draw_bar(
         .opacity(if has_song { 1.0 } else { 0.35 })
         .child(icon(
             if liked { "heartFilled" } else { "heart" },
-            14.0,
+            if compact_h { 13.0 } else { 14.0 },
             if liked { accent() } else { text_secondary().lerp(text_color(), like_lit) },
         ));
 
+    let play_s = if compact_h { 28.0 } else { 32.0 };
     let play_id = id("mini-play");
     let play_lit = hover(ui, play_id);
     let play_press = bounce(ui, play_id, 1.0, 0.92);
     let play_btn = row()
         .id(play_id)
-        .size(32.0, 32.0)
-        .radius(16.0)
+        .size(play_s, play_s)
+        .radius(play_s * 0.5)
         .center()
         .no_shrink()
         .bg(accent().with_alpha(0.92 + 0.08 * play_lit))
         .scale(play_press)
-        .child(play_glyph(ui, play_id, shell.playing(), (12.0, 14.0), accent_ink()));
+        .child(play_glyph(ui, play_id, shell.playing(), if compact_h { (10.5, 12.5) } else { (12.0, 14.0) }, accent_ink()));
 
+    let skip_s = if compact_h { 24.0 } else { 28.0 };
     let controls = row()
-        .gap(3.0)
+        .gap(if compact_h { 2.0 } else { 3.0 })
         .align_center()
         .no_shrink()
-        .child_if(w >= 320.0, || like_btn)
-        .child_if(w >= 260.0, || mini_skip_button(ui, id("mini-prev"), true, 28.0, text_secondary(), text_color(), surface_hover()))
+        .child_if(w >= 296.0, || like_btn)
+        .child_if(w >= 250.0, || mini_skip_button(ui, id("mini-prev"), true, skip_s, text_secondary(), text_color(), surface_hover()))
         .child(play_btn)
-        .child_if(w >= 260.0, || mini_skip_button(ui, id("mini-next"), false, 28.0, text_secondary(), text_color(), surface_hover()));
+        .child_if(w >= 250.0, || mini_skip_button(ui, id("mini-next"), false, skip_s, text_secondary(), text_color(), surface_hover()));
 
     let middle = row()
         .grow(1.0)
         .w_full()
-        .px(10.0)
-        .gap(10.0)
+        .px(if compact_h { 8.0 } else { 10.0 })
+        .gap(if compact_h { 8.0 } else { 10.0 })
         .align_center()
         .child(art)
         .child(
@@ -299,9 +346,9 @@ fn draw_bar(
                 .grow(1.0)
                 .w(0.0)
                 .min_w(0.0)
-                .gap(2.0)
-                .child(text_raw(title, bold(13.5, title_color).lines(1)))
-                .child(text_raw(subtitle, font(11.5, subtitle_color).lines(1))),
+                .gap(if compact_h { 1.0 } else { 2.0 })
+                .child(text_raw(title, bold(if compact_h { 12.5 } else { 13.5 }, title_color).lines(1)))
+                .child(text_raw(subtitle, font(if compact_h { 11.0 } else { 11.5 }, subtitle_color).lines(1))),
         )
         .child(controls);
 
@@ -310,18 +357,20 @@ fn draw_bar(
     let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     let seek = id("mini-seek");
     let seek_lit = player::seek_lit(ui, seek, anim);
+    let seek_h = if compact_h { 10.0 } else { 12.0 };
     let seek_row = row()
         .w_full()
-        .h(12.0)
-        .px(10.0)
+        .h(seek_h)
+        .px(if compact_h { 8.0 } else { 10.0 })
         .align_center()
-        .child(player::seek_track(seek, 12.0, 2.5, 2.0, progress, seek_lit, 0.16, 0.92));
+        .child(player::seek_track(seek, seek_h, 2.5, 2.0, progress, seek_lit, 0.16, 0.92));
 
+    let root_pad = if compact_h { 2.0 } else { 3.0 };
     // root intentionally has no .id(...) so empty areas drag the OS window
     let root = col()
         .w_full()
         .h_full()
-        .pad(3.0, 0.0, 3.0, 0.0)
+        .pad(root_pad, 0.0, root_pad, 0.0)
         .child(top_row)
         .child(middle)
         .child(seek_row);
@@ -348,6 +397,7 @@ fn draw_square(
     let scale = scene.scale();
     let full = Rect::new(0.0, 0.0, w, h);
     let radius = if transparent { panel_radius() } else { 0.0 };
+    let compact_sq = w < 268.0 || h < 268.0;
 
     let panel_open = shell.mini_lyrics_open || shell.mini_queue_open;
     let lyr_dur = if !anim {
@@ -429,8 +479,8 @@ fn draw_square(
                     .w_full()
                     .pad(0.0, 12.0, 10.0, 12.0)
                     .gap(2.0)
-                    .child(text_raw(title.clone(), bold(14.0, Color::WHITE).lines(1)))
-                    .child(text_raw(artist.clone(), font(12.0, Color::WHITE.with_alpha(0.76)).lines(1))),
+                    .child(text_raw(title.clone(), bold(if compact_sq { 13.5 } else { 14.0 }, Color::WHITE).lines(1)))
+                    .child(text_raw(artist.clone(), font(if compact_sq { 11.5 } else { 12.0 }, Color::WHITE.with_alpha(0.76)).lines(1))),
             );
         ui.render(scene, text_system, rest_info, full);
         scene.fill(Rect::new(0.0, h - 2.5, w, 2.5), 0.0, Color::WHITE.with_alpha(0.22 * rest_alpha));
@@ -448,12 +498,13 @@ fn draw_square(
         let next_c = if live_cover { id("mini-next") } else { sub(id("mini-next"), 99) };
         let seek_c = if live_cover { seek_id } else { sub(seek_id, 99) };
 
+        let like_s = if compact_sq { 28.0 } else { 30.0 };
         let like_lit = hover(ui, like_c);
         let like_press = bounce(ui, like_c, 1.0, 0.90);
         let mut like_btn = row()
             .id(like_c)
-            .size(30.0, 30.0)
-            .radius(15.0)
+            .size(like_s, like_s)
+            .radius(like_s * 0.5)
             .center()
             .no_shrink()
             .bg(chip_bg.lerp(surface_hover(), 0.65 * like_lit))
@@ -462,7 +513,7 @@ fn draw_square(
             .opacity(if has_song { 1.0 } else { 0.40 })
             .child(icon(
                 if liked { "heartFilled" } else { "heart" },
-                14.0,
+                if compact_sq { 13.0 } else { 14.0 },
                 if liked { accent() } else { Color::WHITE.with_alpha(0.84 + 0.16 * like_lit) },
             ));
         if glass_on {
@@ -472,37 +523,39 @@ fn draw_square(
         // share the exact 46px header centerline with the top-right capsule while hovering the cover
         let top_left = row().w_full().h(46.0).px(10.0).align_center().offset(0.0, offsets.capsule_dy).child(like_btn);
 
+        let play_s = if compact_sq { 44.0 } else { 52.0 };
         let play_lit = hover(ui, play_c);
         let play_press = bounce(ui, play_c, 1.04, 0.90);
         let play_btn = row()
             .id(play_c)
-            .size(52.0, 52.0)
-            .radius(26.0)
+            .size(play_s, play_s)
+            .radius(play_s * 0.5)
             .center()
             .no_shrink()
             .bg(accent().with_alpha(0.92 + 0.08 * play_lit))
             .shadow(6.0, 18.0, Color::BLACK.with_alpha(0.35 * cover_hud_alpha))
             .scale(play_press)
-            .child(play_glyph(ui, play_c, shell.playing(), (19.0, 22.0), accent_ink()));
+            .child(play_glyph(ui, play_c, shell.playing(), if compact_sq { (16.0, 19.0) } else { (19.0, 22.0) }, accent_ink()));
 
+        let skip_s = if compact_sq { 34.0 } else { 38.0 };
         let center = row()
             .grow(1.0)
             .w_full()
             .align_center()
             .justify_center()
-            .gap(14.0)
+            .gap(if compact_sq { 10.0 } else { 14.0 })
             .scale(0.94 + 0.06 * hud)
-            .child(mini_skip_button(ui, prev_c, true, 38.0, Color::WHITE, Color::WHITE, Color::WHITE.with_alpha(0.16)))
+            .child(mini_skip_button(ui, prev_c, true, skip_s, Color::WHITE, Color::WHITE, Color::WHITE.with_alpha(0.16)))
             .child(play_btn)
-            .child(mini_skip_button(ui, next_c, false, 38.0, Color::WHITE, Color::WHITE, Color::WHITE.with_alpha(0.16)));
+            .child(mini_skip_button(ui, next_c, false, skip_s, Color::WHITE, Color::WHITE, Color::WHITE.with_alpha(0.16)));
 
         let seek_lit = player::seek_lit(ui, seek_c, anim);
         let bottom = col()
             .w_full()
             .pad(0.0, 12.0, 10.0, 12.0)
             .gap(2.0)
-            .child(text_raw(title.clone(), bold(14.5, Color::WHITE).lines(1)))
-            .child(text_raw(artist.clone(), font(12.0, Color::WHITE.with_alpha(0.78)).lines(1)))
+            .child(text_raw(title.clone(), bold(if compact_sq { 13.5 } else { 14.5 }, Color::WHITE).lines(1)))
+            .child(text_raw(artist.clone(), font(if compact_sq { 11.5 } else { 12.0 }, Color::WHITE.with_alpha(0.78)).lines(1)))
             .child(div().w_full().pad(3.0, 0.0, 0.0, 0.0).child(player::seek_track(seek_c, 14.0, 3.0, 2.0, progress, seek_lit, 0.28, 0.96)))
             .child(
                 row()
@@ -554,8 +607,8 @@ fn draw_square(
         scene.pop_clip();
     }
 
-    let btn_size = 26.0 - 2.0 * lyr_t;
-    let show_shape = w >= 260.0;
+    let btn_size = if w < 268.0 { 23.0 - 1.0 * lyr_t } else { 26.0 - 2.0 * lyr_t };
+    let show_shape = w >= 230.0;
 
     // Layer 3: drawer header, scrollable body (lyrics or queue), and footer rising in lockstep with the dark curtain
     if lyr_t > 0.01 {
@@ -600,22 +653,21 @@ fn draw_square(
 
         let drawer_body = match shell.mini_last_tab {
             MiniTab::Lyrics => {
-                let size = (w * 0.052).clamp(15.0, 19.5);
-                let pad_right = (size * 1.15).max(20.0);
-                let pad_bottom = (h * 0.32).clamp(48.0, 110.0);
+                let m = mini_lyrics_metrics(w, h);
                 let look = lyrics::LyricsLook {
                     view: id("mini-lyrics-scroll"),
-                    size,
-                    gap: 9.0,
-                    pad: (16.0, pad_right, pad_bottom, 14.0),
-                    follow_at: 0.36,
+                    size: m.size,
+                    gap: m.gap,
+                    pad: m.pad,
+                    follow_at: m.follow_at,
                     blur_step: 0.9,
-                    blur_enabled: element_blur_enabled(&shell.settings),
+                    blur_enabled: !m.compact && element_blur_enabled(&shell.settings),
                     high_bloom: high_bloom_enabled(&shell.settings),
                     romanize: romanize_enabled(&shell.settings),
                     animations: anim,
-                    bloom_shader: shell.lyrics_bloom.clone(),
-                    edge_fade: true,
+                    bloom_shader: (!m.compact).then(|| shell.lyrics_bloom.clone()).flatten(),
+                    edge_fade: m.edge_fade,
+                    compact: m.compact,
                 };
                 if !live_cover {
                     if let Some(t) = lyrics::clicked_time(ui, &look, &shell.lyrics) {
@@ -885,10 +937,10 @@ mod tests {
 
     #[test]
     fn shape_threshold_switches_cleanly_at_square_min_h() {
-        assert!(!is_square(380.0, 92.0));
+        assert!(!is_square(304.0, 74.0));
         assert!(!is_square(300.0, 155.0));
         assert!(is_square(300.0, 156.0));
-        assert!(is_square(300.0, 300.0));
+        assert!(is_square(240.0, 240.0));
     }
 
     #[test]
@@ -955,5 +1007,23 @@ mod tests {
         assert!((r5 - r4 - 26.0).abs() < 1e-4);
         assert!(r4 > 4.0 * 24.0 + 18.0);
         assert!(r5 > 5.0 * 24.0 + 20.0);
+    }
+
+    #[test]
+    fn mini_lyrics_metrics_switches_to_compact_only_for_small_windows() {
+        let tiny = mini_lyrics_metrics(220.0, 156.0);
+        assert!(tiny.compact);
+        assert!(!tiny.edge_fade);
+        assert!(tiny.pad.2 <= 48.0);
+        assert!(tiny.size >= 12.5 && tiny.size <= 15.0);
+
+        let narrow = mini_lyrics_metrics(250.0, 180.0);
+        assert!(narrow.compact);
+
+        let normal = mini_lyrics_metrics(300.0, 300.0);
+        assert!(!normal.compact);
+        assert!(normal.edge_fade);
+        assert!((normal.size - (300.0 * 0.052)).abs() < 1e-4);
+        assert_eq!(normal.follow_at, 0.36);
     }
 }

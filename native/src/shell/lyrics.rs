@@ -57,6 +57,8 @@ pub(crate) struct LyricsLook {
     pub bloom_shader: Option<Rc<RuntimeShader>>,
     // rows fade out softly toward the view's top and bottom instead of running to its edges
     pub edge_fade: bool,
+    // restrained mode for very small miniplayer viewports (no blur/bloom/stagger lag, gentler scale)
+    pub compact: bool,
 }
 
 // the auto scroll in flight and each row's trail behind it, kept between frames
@@ -116,6 +118,11 @@ pub(crate) fn clicked_time(ui: &Ui, look: &LyricsLook, state: &LyricsState) -> O
     None
 }
 
+// prevents single-line snaps when view_h shrinks below ~12 lines in very small miniplayer windows
+fn follow_jump_threshold(view_h: f32, font_size: f32) -> f32 {
+    (view_h * 0.8).max(font_size * 12.0)
+}
+
 // glides the sung line to where the look wants it on the phone's recenter curve, rows below holding back and catching up one after another
 pub(crate) fn follow(ui: &mut Ui, look: &LyricsLook, state: &LyricsState, sung: Option<usize>) {
     let rows = match state {
@@ -127,17 +134,25 @@ pub(crate) fn follow(ui: &mut Ui, look: &LyricsLook, state: &LyricsState, sung: 
     let offset = ui.scroll_offset(look.view);
     let place = sung.and_then(|s| Some((s, ui.rect(line_id(look, s))?, ui.rect(look.view)?)));
     let mut f = std::mem::take(ui.memory::<Follow>(follow_id(look)));
-    f.lags.resize(rows, (0.0, 0.0));
+    if look.compact {
+        f.lags.clear();
+    } else {
+        f.lags.resize(rows, (0.0, 0.0));
+    }
 
     let let_go = f.held && !hands_off;
     f.held = hands_off;
+
+    let jump_threshold = place.map_or(0.0, |(_, _, view)| follow_jump_threshold(view.h, look.size));
+    let retarget_eps = if look.compact { 6.0 } else { 2.0 };
+    let recenter_secs = if look.compact { 0.42 } else { RECENTER_SECS };
 
     if let Some((sung, line, view)) = place {
         let lag = f.lags.get(sung).map_or(0.0, |l| l.0);
         let target = (line.y - lag - view.y + f.drawn_at - view.h * look.follow_at).max(0.0);
         // a far jump snaps, but never while someone is reading elsewhere, and letting go glides back instead
-        let jump = !hands_off && !let_go && (!look.animations || f.line.is_none() || (target - offset).abs() > view.h * 0.8);
-        if f.line != Some(sung) || (target - f.to).abs() > 2.0 || let_go {
+        let jump = !hands_off && !let_go && (!look.animations || f.line.is_none() || (target - offset).abs() > jump_threshold);
+        if f.line != Some(sung) || (target - f.to).abs() > retarget_eps || let_go {
             f.from = if jump { target } else { offset };
             f.to = target;
             f.start = now;
@@ -148,14 +163,14 @@ pub(crate) fn follow(ui: &mut Ui, look: &LyricsLook, state: &LyricsState, sung: 
             }
         }
         if !hands_off {
-            let u = if !look.animations { 1.0 } else { ((now - f.start) / RECENTER_SECS).clamp(0.0, 1.0) };
+            let u = if !look.animations { 1.0 } else { ((now - f.start) / recenter_secs).clamp(0.0, 1.0) };
             let v = f.from + (f.to - f.from) * Curve::Recenter.at(u);
             let moved = v - offset;
             // the chain trail is for stepping a line or two, a long glide back would stretch the rows apart
-            let short = (f.to - f.from).abs() < view.h * 0.8;
+            let short = (f.to - f.from).abs() < jump_threshold;
             if moved.abs() > 0.01 {
                 ui.scroll_to(look.view, v);
-                if look.animations && short {
+                if look.animations && short && !look.compact {
                     // rows below the sung line stay where they were for a moment, so the list follows through like a chain
                     for lag in f.lags.iter_mut().skip(sung + 1).take(STAGGER_ROWS * 2) {
                         lag.0 += moved;
@@ -245,10 +260,17 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
 
     // while the user manually scrolls, hold every line sharp so they can read anywhere in the song
     let hold_sharp = ui.scrolled_recently(look.view, HANDS_OFF);
-    let blur_on = look.blur_enabled && !hold_sharp;
+    let blur_on = look.blur_enabled && !hold_sharp && !look.compact;
     let (near_blur, far_blur) = inactive_blurs(look.blur_step, blur_on);
     let anim_dur = |d: f32| if look.animations { d } else { 0.0 };
     let dt = ui.dt().clamp(0.0, 0.064);
+
+    let (active_scale, upcoming_scale, past_scale, default_scale) = if look.compact {
+        (1.02, 0.99, 0.97, 0.98)
+    } else {
+        (ACTIVE_SCALE, UPCOMING_SCALE, PAST_SCALE, DEFAULT_SCALE)
+    };
+    let bloom_shader = if look.compact { None } else { look.bloom_shader.clone() };
 
     // lines past the blur's reach share one layer at the furthest blur on each side
     let make_far = |alpha: f32| {
@@ -262,7 +284,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
     let (mut before, mut after) = (make_far(PAST_ALPHA), make_far(RESTING_ALPHA));
     let (mut any_before, mut any_after) = (false, false);
     let mut near = Vec::new();
-    let drop = DROP_EM * size;
+    let drop = if look.compact { 0.0 } else { DROP_EM * size };
     let word_synced = found.sync_raw >= 3;
 
     for (i, line) in lines.iter().copied().enumerate() {
@@ -275,23 +297,23 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         let edge = edge_alpha(ui, look, me, d.abs() <= NEAR);
         let resting = |scale: f32, dy: f32| div().id(me).w_full().scale(scale).pivot(pivot_x, 0.5).offset(0.0, dy).opacity(edge).child(plain_line(i, line));
         if d < -NEAR {
-            before = before.child(resting(PAST_SCALE, lag(i)));
+            before = before.child(resting(past_scale, lag(i)));
             any_before = true;
             continue;
         }
         if d > NEAR {
-            after = after.child(resting(DEFAULT_SCALE, lag(i) + waiting)).child_opt(interlude);
+            after = after.child(resting(default_scale, lag(i) + waiting)).child_opt(interlude);
             any_after = true;
             continue;
         }
 
         // the phone's resting targets, scale and alpha run 600ms and blur 350ms, all on FastOutSlowIn
         let (target_alpha, target_scale, target_blur) = match d {
-            0 => (1.0, ACTIVE_SCALE, 0.0),
-            1 => (UPCOMING_ALPHA, UPCOMING_SCALE, near_blur),
-            -1 => (PAST_ALPHA, PAST_SCALE, near_blur),
-            _ if d < 0 => (PAST_ALPHA, PAST_SCALE, far_blur),
-            _ => (RESTING_ALPHA, DEFAULT_SCALE, far_blur),
+            0 => (1.0, active_scale, 0.0),
+            1 => (UPCOMING_ALPHA, upcoming_scale, near_blur),
+            -1 => (PAST_ALPHA, past_scale, near_blur),
+            _ if d < 0 => (PAST_ALPHA, past_scale, far_blur),
+            _ => (RESTING_ALPHA, default_scale, far_blur),
         };
         let alpha = ui.anim(sub(me, 1), target_alpha, anim_dur(LOOK_SECS), Curve::FastOutSlowIn);
         let blur = ui.anim(sub(me, 2), target_blur, anim_dur(BLUR_SECS), Curve::FastOutSlowIn);
@@ -309,12 +331,12 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
             && wave_amp < 0.01
             && backing_pres < 0.01;
         if d == -NEAR && settled {
-            before = before.child(resting(PAST_SCALE, lag(i)));
+            before = before.child(resting(past_scale, lag(i)));
             any_before = true;
             continue;
         }
         if d == NEAR && settled {
-            after = after.child(resting(DEFAULT_SCALE, lag(i) + waiting)).child_opt(interlude);
+            after = after.child(resting(default_scale, lag(i) + waiting)).child_opt(interlude);
             any_after = true;
             continue;
         }
@@ -329,7 +351,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
             }
             let rd = readings_for(part, size, look.romanize);
             let style = rd.as_ref().map_or_else(words, |rd| roomy(words(), rd));
-            sung_words(lead_text, side, style, frame, scale, look.bloom_shader.clone(), look.high_bloom, true, rd)
+            sung_words(lead_text, side, style, frame, scale, bloom_shader.clone(), look.high_bloom, !look.compact, rd)
         } else if let Some(rd) = readings_for(part, size, look.romanize) {
             read_line(lead_text, roomy(words(), &rd).align(side), rd)
         } else {
@@ -938,5 +960,11 @@ mod tests {
         assert_eq!(effective_edge_alpha(0.25, 0.0, false), 0.25);
         assert!((effective_edge_alpha(0.2, 0.5, false) - 0.6).abs() < 0.001);
         assert_eq!(effective_edge_alpha(0.25, 1.0, true), 0.25);
+    }
+
+    #[test]
+    fn follow_jump_threshold_prevents_single_line_snap_in_tiny_viewport() {
+        assert!((follow_jump_threshold(56.0, 13.0) - 156.0).abs() < 0.001);
+        assert!((follow_jump_threshold(400.0, 20.0) - 320.0).abs() < 0.001);
     }
 }

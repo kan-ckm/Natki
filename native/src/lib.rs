@@ -687,11 +687,22 @@ impl ApplicationHandler for App {
                     let composing = r.ui.input.has_preedit();
                     if composing {
                         match &event.logical_key {
-                            Key::Named(NamedKey::Backspace | NamedKey::Enter | NamedKey::Escape) => return,
+                            Key::Named(
+                                NamedKey::Backspace
+                                | NamedKey::Delete
+                                | NamedKey::ArrowLeft
+                                | NamedKey::ArrowRight
+                                | NamedKey::Home
+                                | NamedKey::End
+                                | NamedKey::Enter
+                                | NamedKey::Escape,
+                            ) => return,
                             Key::Character(c) if c == "\n" || c == "\r" => return,
                             _ => {}
                         }
                     } else {
+                        let shift = r.modifiers.shift_key();
+                        let word = if cfg!(target_os = "macos") { alt } else { ctrl };
                         match &event.logical_key {
                             Key::Named(NamedKey::ArrowUp) if r.shell.palette_ui.open => {
                                 r.shell.palette_ui.move_selection(-1);
@@ -704,7 +715,32 @@ impl ApplicationHandler for App {
                                 return;
                             }
                             Key::Named(NamedKey::Backspace) => {
-                                r.ui.input.push_backspace();
+                                r.ui.input.push_op(ui::TextOp::Backspace { word });
+                                r.dirty = true;
+                                return;
+                            }
+                            Key::Named(NamedKey::Delete) => {
+                                r.ui.input.push_op(ui::TextOp::Delete { word });
+                                r.dirty = true;
+                                return;
+                            }
+                            Key::Named(NamedKey::ArrowLeft) => {
+                                r.ui.input.push_op(ui::TextOp::MoveLeft { word, extend: shift });
+                                r.dirty = true;
+                                return;
+                            }
+                            Key::Named(NamedKey::ArrowRight) => {
+                                r.ui.input.push_op(ui::TextOp::MoveRight { word, extend: shift });
+                                r.dirty = true;
+                                return;
+                            }
+                            Key::Named(NamedKey::Home) => {
+                                r.ui.input.push_op(ui::TextOp::MoveHome { extend: shift });
+                                r.dirty = true;
+                                return;
+                            }
+                            Key::Named(NamedKey::End) => {
+                                r.ui.input.push_op(ui::TextOp::MoveEnd { extend: shift });
                                 r.dirty = true;
                                 return;
                             }
@@ -2444,7 +2480,7 @@ fn window_icon() -> Option<winit::window::Icon> {
 }
 
 // writes startup gpu info and panics to natki.log and shows a dialog on windows if the window cannot open
-mod diag {
+pub(crate) mod diag {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::path::PathBuf;

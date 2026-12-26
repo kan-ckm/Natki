@@ -12,7 +12,7 @@ use crate::gfx::{Color, Rect};
 use crate::theme::{bold, font, accent, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, row, sub, text, text_raw, Curve, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
-use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
+use natki_core::library::{LibrarySnapshot, PlaylistSource, PlaylistSummary, SavedCollection, SavedCollectionKind};
 use natki_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
 use natki_core::youtube::search::fold_phrase;
 use std::collections::{HashMap, HashSet};
@@ -125,22 +125,26 @@ pub const FILTERS: [&str; 6] = ["All", "Playlists", "Liked", "Downloaded", "Hist
 pub enum PlaylistFilter {
     #[default]
     All,
-    Yours,
-    Pinned,
-    Saved,
-    Albums,
+    Local,
+    YoutubeMusic,
+    Spotify,
+    AppleMusic,
     Devices,
+    Pinned,
+    Albums,
 }
 
 impl PlaylistFilter {
     fn label(self) -> &'static str {
         match self {
             Self::All => "All",
-            Self::Yours => "Yours",
-            Self::Pinned => "Pinned",
-            Self::Saved => "Saved",
-            Self::Albums => "Albums",
+            Self::Local => "Local",
+            Self::YoutubeMusic => "YouTube Music",
+            Self::Spotify => "Spotify",
+            Self::AppleMusic => "Apple Music",
             Self::Devices => "From devices",
+            Self::Pinned => "Pinned",
+            Self::Albums => "Albums",
         }
     }
 }
@@ -485,28 +489,52 @@ impl LibraryPage {
                 LibraryAction::DownloadAllLibrary
             };
         }
-        let has_in_mine_devices = self.snapshot.as_ref().is_some_and(|s| s.device_playlists.iter().any(|p| p.in_my_playlists));
+        let has_local = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.playlists.iter().any(|p| p.source == PlaylistSource::Local));
+        let has_ytm = self.snapshot.as_ref().is_some_and(|s| {
+            s.playlists.iter().any(|p| p.source == PlaylistSource::YoutubeMusic)
+                || s.saved_collections.iter().any(|c| c.kind == SavedCollectionKind::Playlist)
+        });
+        let has_spotify = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.playlists.iter().any(|p| p.source == PlaylistSource::Spotify));
+        let has_apple = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.playlists.iter().any(|p| p.source == PlaylistSource::AppleMusic));
+        let has_devices = self.snapshot.as_ref().is_some_and(|s| !s.device_playlists.is_empty());
         let has_pinned = self
             .snapshot
             .as_ref()
             .is_some_and(|s| s.playlists.iter().any(|p| p.is_pinned) || s.saved_collections.iter().any(|c| c.is_pinned));
-        let has_saved = self.snapshot.as_ref().is_some_and(|s| !s.saved_collections.is_empty());
         let has_albums = self
             .snapshot
             .as_ref()
             .is_some_and(|s| s.saved_collections.iter().any(|c| c.kind == SavedCollectionKind::Album));
-        let mut playlist_filter_options = vec![PlaylistFilter::All, PlaylistFilter::Yours];
+        let mut playlist_filter_options = vec![PlaylistFilter::All];
+        if has_local || self.snapshot.as_ref().is_some_and(|s| !s.playlists.is_empty()) {
+            playlist_filter_options.push(PlaylistFilter::Local);
+        }
+        if has_ytm {
+            playlist_filter_options.push(PlaylistFilter::YoutubeMusic);
+        }
+        if has_spotify {
+            playlist_filter_options.push(PlaylistFilter::Spotify);
+        }
+        if has_apple {
+            playlist_filter_options.push(PlaylistFilter::AppleMusic);
+        }
+        if has_devices {
+            playlist_filter_options.push(PlaylistFilter::Devices);
+        }
         if has_pinned {
             playlist_filter_options.push(PlaylistFilter::Pinned);
         }
-        if has_saved {
-            playlist_filter_options.push(PlaylistFilter::Saved);
-        }
         if has_albums {
             playlist_filter_options.push(PlaylistFilter::Albums);
-        }
-        if has_in_mine_devices {
-            playlist_filter_options.push(PlaylistFilter::Devices);
         }
 
         let mut playlist_search_el = None;
@@ -861,9 +889,14 @@ impl LibraryPage {
                     this.playlist_sort,
                     this.playlist_sort_desc,
                 );
-                let total_pl = snap.playlists.len()
-                    + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()
-                    + snap.saved_collections.len();
+                let total_pl = match this.playlist_filter {
+                    PlaylistFilter::Devices => snap.device_playlists.len(),
+                    _ => {
+                        snap.playlists.len()
+                            + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()
+                            + snap.saved_collections.len()
+                    }
+                };
                 let shown_pl = pl_indices.len() + dev_indices.len() + saved_indices.len();
                 if let Some(search) = playlist_search_el {
                     let chip_labels: Vec<&'static str> = playlist_filter_options.iter().map(|o| o.label()).collect();
@@ -897,38 +930,133 @@ impl LibraryPage {
                 }
 
                 let show_liked = this.playlist_filter == PlaylistFilter::All && query_folded.is_empty();
-                let show_new = matches!(this.playlist_filter, PlaylistFilter::All | PlaylistFilter::Yours) && query_folded.is_empty();
-                let has_main_tiles = show_liked || show_new || !pl_indices.is_empty() || !dev_indices.is_empty();
-                if has_main_tiles {
-                    let mut tiles = row().wrap().align_start().gap(TILE_GAP).margin(16.0, 0.0, 0.0, 0.0);
-                    if show_liked {
-                        tiles = tiles.child(liked_tile(ui, covers, snap, &mut action));
+                let show_new = matches!(this.playlist_filter, PlaylistFilter::All | PlaylistFilter::Local) && query_folded.is_empty();
+                let mut any_rendered = false;
+
+                if this.playlist_filter == PlaylistFilter::All {
+                    let local_idx: Vec<usize> = pl_indices.iter().copied().filter(|&i| snap.playlists[i].source == PlaylistSource::Local).collect();
+                    let ytm_idx: Vec<usize> = pl_indices.iter().copied().filter(|&i| snap.playlists[i].source == PlaylistSource::YoutubeMusic).collect();
+                    let sp_idx: Vec<usize> = pl_indices.iter().copied().filter(|&i| snap.playlists[i].source == PlaylistSource::Spotify).collect();
+                    let am_idx: Vec<usize> = pl_indices.iter().copied().filter(|&i| snap.playlists[i].source == PlaylistSource::AppleMusic).collect();
+                    let saved_pl_idx: Vec<usize> = saved_indices.iter().copied().filter(|&i| snap.saved_collections[i].kind == SavedCollectionKind::Playlist).collect();
+                    let saved_alb_idx: Vec<usize> = saved_indices.iter().copied().filter(|&i| snap.saved_collections[i].kind == SavedCollectionKind::Album).collect();
+
+                    let has_local_grp = show_liked || show_new || !local_idx.is_empty();
+                    let has_ytm_grp = !ytm_idx.is_empty() || !saved_pl_idx.is_empty();
+                    let has_sp_grp = !sp_idx.is_empty();
+                    let has_am_grp = !am_idx.is_empty();
+                    let has_dev_grp = !dev_indices.is_empty();
+                    let group_count = usize::from(has_local_grp)
+                        + usize::from(has_ytm_grp)
+                        + usize::from(has_sp_grp)
+                        + usize::from(has_am_grp)
+                        + usize::from(has_dev_grp);
+                    let show_group_headers = group_count >= 2;
+
+                    if has_local_grp {
+                        let mut tiles = row().wrap().align_start().gap(TILE_GAP);
+                        if show_liked {
+                            tiles = tiles.child(liked_tile(ui, covers, snap, &mut action));
+                        }
+                        if show_new {
+                            tiles = tiles.child(new_tile(ui));
+                        }
+                        for i in local_idx {
+                            tiles = tiles.child(this.tile(ui, covers, &snap.playlists[i], i, &mut action));
+                        }
+                        if show_group_headers {
+                            page = page.child(source_heading("music", "Local")).child(tiles);
+                        } else {
+                            page = page.child(tiles.margin(16.0, 0.0, 0.0, 0.0));
+                        }
+                        any_rendered = true;
                     }
-                    if show_new {
-                        tiles = tiles.child(new_tile(ui));
+                    if has_ytm_grp {
+                        let mut tiles = row().wrap().align_start().gap(TILE_GAP);
+                        for i in ytm_idx {
+                            tiles = tiles.child(this.tile(ui, covers, &snap.playlists[i], i, &mut action));
+                        }
+                        for i in saved_pl_idx {
+                            tiles = tiles.child(this.saved_tile(ui, covers, SavedTileSpec { saved: &snap.saved_collections[i], index: i, id_prefix: "lib-saved", more_prefix: "lib-saved-more" }, &mut action));
+                        }
+                        if show_group_headers {
+                            page = page.child(source_heading("youtubeMusic", "YouTube Music")).child(tiles);
+                        } else {
+                            page = page.child(tiles.margin(if any_rendered { 0.0 } else { 16.0 }, 0.0, 0.0, 0.0));
+                        }
+                        any_rendered = true;
                     }
-                    for i in pl_indices {
-                        tiles = tiles.child(this.tile(ui, covers, &snap.playlists[i], i, &mut action));
+                    if has_sp_grp {
+                        let mut tiles = row().wrap().align_start().gap(TILE_GAP);
+                        for i in sp_idx {
+                            tiles = tiles.child(this.tile(ui, covers, &snap.playlists[i], i, &mut action));
+                        }
+                        if show_group_headers {
+                            page = page.child(source_heading("spotify", "Spotify")).child(tiles);
+                        } else {
+                            page = page.child(tiles.margin(if any_rendered { 0.0 } else { 16.0 }, 0.0, 0.0, 0.0));
+                        }
+                        any_rendered = true;
                     }
-                    // a device's playlists the listener chose to keep among their own, still read-only and labelled with the device
-                    for i in dev_indices {
-                        let choice = this.device_choices.get(i).and_then(Option::as_ref);
-                        tiles = tiles.child(device_tile(ui, covers, &snap.device_playlists[i], choice, i, &mut action));
+                    if has_am_grp {
+                        let mut tiles = row().wrap().align_start().gap(TILE_GAP);
+                        for i in am_idx {
+                            tiles = tiles.child(this.tile(ui, covers, &snap.playlists[i], i, &mut action));
+                        }
+                        if show_group_headers {
+                            page = page.child(source_heading("appleMusic", "Apple Music")).child(tiles);
+                        } else {
+                            page = page.child(tiles.margin(if any_rendered { 0.0 } else { 16.0 }, 0.0, 0.0, 0.0));
+                        }
+                        any_rendered = true;
                     }
-                    page = page.child(tiles);
-                }
-                if !saved_indices.is_empty() {
-                    let mut saved_tiles = row().wrap().align_start().gap(TILE_GAP);
-                    for i in saved_indices {
-                        saved_tiles = saved_tiles.child(this.saved_tile(ui, covers, SavedTileSpec { saved: &snap.saved_collections[i], index: i, id_prefix: "lib-saved", more_prefix: "lib-saved-more" }, &mut action));
+                    if has_dev_grp {
+                        let mut tiles = row().wrap().align_start().gap(TILE_GAP);
+                        for i in dev_indices {
+                            let choice = this.device_choices.get(i).and_then(Option::as_ref);
+                            tiles = tiles.child(device_tile(ui, covers, &snap.device_playlists[i], choice, i, &mut action));
+                        }
+                        if show_group_headers {
+                            page = page.child(source_heading("phone", "From devices")).child(tiles);
+                        } else {
+                            page = page.child(tiles.margin(if any_rendered { 0.0 } else { 16.0 }, 0.0, 0.0, 0.0));
+                        }
+                        any_rendered = true;
                     }
+                    if !saved_alb_idx.is_empty() {
+                        let mut alb_tiles = row().wrap().align_start().gap(TILE_GAP);
+                        for i in saved_alb_idx {
+                            alb_tiles = alb_tiles.child(this.saved_tile(ui, covers, SavedTileSpec { saved: &snap.saved_collections[i], index: i, id_prefix: "lib-saved", more_prefix: "lib-saved-more" }, &mut action));
+                        }
+                        if any_rendered {
+                            page = page.child(source_heading("album", "Albums")).child(alb_tiles);
+                        } else {
+                            page = page.child(alb_tiles.margin(16.0, 0.0, 0.0, 0.0));
+                        }
+                        any_rendered = true;
+                    }
+                } else {
+                    let has_main_tiles = show_liked || show_new || !pl_indices.is_empty() || !dev_indices.is_empty() || !saved_indices.is_empty();
                     if has_main_tiles {
-                        page = page.child(heading("Saved")).child(saved_tiles);
-                    } else {
-                        page = page.child(saved_tiles.margin(16.0, 0.0, 0.0, 0.0));
+                        let mut tiles = row().wrap().align_start().gap(TILE_GAP).margin(16.0, 0.0, 0.0, 0.0);
+                        if show_new {
+                            tiles = tiles.child(new_tile(ui));
+                        }
+                        for i in pl_indices {
+                            tiles = tiles.child(this.tile(ui, covers, &snap.playlists[i], i, &mut action));
+                        }
+                        for i in dev_indices {
+                            let choice = this.device_choices.get(i).and_then(Option::as_ref);
+                            tiles = tiles.child(device_tile(ui, covers, &snap.device_playlists[i], choice, i, &mut action));
+                        }
+                        for i in saved_indices {
+                            tiles = tiles.child(this.saved_tile(ui, covers, SavedTileSpec { saved: &snap.saved_collections[i], index: i, id_prefix: "lib-saved", more_prefix: "lib-saved-more" }, &mut action));
+                        }
+                        page = page.child(tiles);
+                        any_rendered = true;
                     }
                 }
-                if !has_main_tiles && saved_indices_empty_check(&snap.saved_collections, &query_folded, this.playlist_filter) {
+                if !any_rendered && saved_indices_empty_check(&snap.saved_collections, &query_folded, this.playlist_filter) {
                     let empty_clear_id = id("lib-pl-empty-reset");
                     let empty_clear_lit = hover(ui, empty_clear_id);
                     page = page.child(
@@ -1479,6 +1607,15 @@ impl LibraryPage {
 
 fn heading<'a>(words: &'static str) -> El<'a> {
     text(words, bold(18.0, text_secondary())).margin(22.0, 0.0, 10.0, 0.0)
+}
+
+fn source_heading<'a>(glyph: &'static str, words: &'static str) -> El<'a> {
+    row()
+        .gap(7.0)
+        .align_center()
+        .margin(22.0, 0.0, 10.0, 0.0)
+        .child(icon(glyph, 16.0, text_secondary()))
+        .child(text(words, bold(18.0, text_secondary())))
 }
 
 // compact bento recap card: plays, minutes, top artists and small stacked covers
@@ -2059,7 +2196,7 @@ fn saved_tile<'a>(
         .align_center()
         .margin(2.0, 0.0, 0.0, 0.0)
         .child_if(saved.is_pinned, || icon("pin", 11.0, text_secondary()))
-        .child(icon("heartFilled", 10.0, text_secondary()))
+        .child(icon("youtubeMusic", 11.0, text_secondary()))
         .child(text(label.to_string(), font(11.5, text_secondary()).lines(1)));
     col()
         .id(me)
@@ -2124,11 +2261,25 @@ fn playlist_tile<'a>(
         .child(artwork::artwork(covers, artwork::summary_art(playlist, choice), Shape::Rounded(ART_RADIUS), ART_SIZE, ART_SIZE))
         .child(more_btn);
 
+    let source_icon = match playlist.source {
+        PlaylistSource::Spotify => Some("spotify"),
+        PlaylistSource::AppleMusic => Some("appleMusic"),
+        PlaylistSource::YoutubeMusic => Some("youtubeMusic"),
+        PlaylistSource::Device => Some("phone"),
+        PlaylistSource::Local => None,
+    };
+    let sub_label = if playlist.source == PlaylistSource::Local {
+        song_count(playlist.song_ids.len())
+    } else {
+        format!("{} · {}", playlist.source.label(), song_count(playlist.song_ids.len()))
+    };
     let sub_row = row()
         .gap(5.0)
+        .align_center()
         .margin(2.0, 0.0, 0.0, 0.0)
         .child_if(playlist.is_pinned, || icon("pin", 11.0, text_secondary()))
-        .child(text(song_count(playlist.song_ids.len()), font(11.5, text_secondary()).lines(1)));
+        .child_opt(source_icon.map(|g| icon(g, 11.0, text_secondary())))
+        .child(text(sub_label, font(11.5, text_secondary()).lines(1)));
 
     col()
         .id(me)
@@ -2478,16 +2629,27 @@ fn filter_and_sort_playlists(
     desc: bool,
 ) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
     let mut pl_idx: Vec<usize> = match filter {
-        PlaylistFilter::All | PlaylistFilter::Yours => playlists.iter().enumerate().filter(|(_, p)| playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::All => playlists.iter().enumerate().filter(|(_, p)| playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::Local => playlists.iter().enumerate().filter(|(_, p)| p.source == PlaylistSource::Local && playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::YoutubeMusic => playlists.iter().enumerate().filter(|(_, p)| p.source == PlaylistSource::YoutubeMusic && playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::Spotify => playlists.iter().enumerate().filter(|(_, p)| p.source == PlaylistSource::Spotify && playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::AppleMusic => playlists.iter().enumerate().filter(|(_, p)| p.source == PlaylistSource::AppleMusic && playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
         PlaylistFilter::Pinned => playlists.iter().enumerate().filter(|(_, p)| p.is_pinned && playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
-        PlaylistFilter::Saved | PlaylistFilter::Albums | PlaylistFilter::Devices => Vec::new(),
+        PlaylistFilter::Albums | PlaylistFilter::Devices => Vec::new(),
     };
     let mut dev_idx: Vec<usize> = match filter {
-        PlaylistFilter::All | PlaylistFilter::Devices => device_playlists.iter().enumerate().filter(|(_, p)| p.in_my_playlists && playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
-        PlaylistFilter::Yours | PlaylistFilter::Pinned | PlaylistFilter::Saved | PlaylistFilter::Albums => Vec::new(),
+        PlaylistFilter::All => device_playlists.iter().enumerate().filter(|(_, p)| p.in_my_playlists && playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::Devices => device_playlists.iter().enumerate().filter(|(_, p)| playlist_matches_query(p, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::Local | PlaylistFilter::YoutubeMusic | PlaylistFilter::Spotify | PlaylistFilter::AppleMusic | PlaylistFilter::Pinned | PlaylistFilter::Albums => Vec::new(),
     };
     let mut saved_idx: Vec<usize> = match filter {
-        PlaylistFilter::All | PlaylistFilter::Saved => saved_collections.iter().enumerate().filter(|(_, c)| saved_matches_query(c, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::All => saved_collections.iter().enumerate().filter(|(_, c)| saved_matches_query(c, query_folded)).map(|(i, _)| i).collect(),
+        PlaylistFilter::YoutubeMusic => saved_collections
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.kind == SavedCollectionKind::Playlist && saved_matches_query(c, query_folded))
+            .map(|(i, _)| i)
+            .collect(),
         PlaylistFilter::Albums => saved_collections
             .iter()
             .enumerate()
@@ -2495,7 +2657,7 @@ fn filter_and_sort_playlists(
             .map(|(i, _)| i)
             .collect(),
         PlaylistFilter::Pinned => saved_collections.iter().enumerate().filter(|(_, c)| c.is_pinned && saved_matches_query(c, query_folded)).map(|(i, _)| i).collect(),
-        PlaylistFilter::Yours | PlaylistFilter::Devices => Vec::new(),
+        PlaylistFilter::Local | PlaylistFilter::Spotify | PlaylistFilter::AppleMusic | PlaylistFilter::Devices => Vec::new(),
     };
 
     let sort_summaries = |indices: &mut Vec<usize>, list: &[PlaylistSummary]| {
@@ -2535,6 +2697,21 @@ mod tests {
     use super::*;
 
     fn make_pl(id: &str, name: &str, created_at: i64, songs: usize, pinned: bool, desc: Option<&str>, device: Option<&str>, in_mine: bool) -> PlaylistSummary {
+        make_pl_src(id, name, created_at, songs, pinned, desc, device, in_mine, if device.is_some() { PlaylistSource::Device } else { PlaylistSource::Local })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_pl_src(
+        id: &str,
+        name: &str,
+        created_at: i64,
+        songs: usize,
+        pinned: bool,
+        desc: Option<&str>,
+        device: Option<&str>,
+        in_mine: bool,
+        source: PlaylistSource,
+    ) -> PlaylistSummary {
         PlaylistSummary {
             id: id.into(),
             name: name.into(),
@@ -2547,6 +2724,7 @@ mod tests {
             device_name: device.map(str::to_string),
             device_id: device.map(|_| "dev-1".into()),
             in_my_playlists: in_mine,
+            source,
         }
     }
 
@@ -2602,8 +2780,27 @@ mod tests {
 
         let (pl, dev, sv) = filter_and_sort_playlists(&playlists, &devices, &saved, "", PlaylistFilter::Devices, PlaylistSort::Recent, false);
         assert_eq!(pl, Vec::<usize>::new());
-        assert_eq!(dev, vec![0]); // d2 excluded because in_my_playlists = false
+        assert_eq!(dev, vec![1, 0]); // Devices tab shows all device playlists, newest created_at first
         assert!(sv.is_empty());
+
+        let mixed = vec![
+            make_pl_src("loc1", "Mine", 10, 1, false, None, None, false, PlaylistSource::Local),
+            make_pl_src("sp1", "Sp Mix", 20, 2, false, None, None, false, PlaylistSource::Spotify),
+            make_pl_src("am1", "Am Mix", 30, 3, false, None, None, false, PlaylistSource::AppleMusic),
+            make_pl_src("ytm1", "Ytm Mix", 40, 4, false, None, None, false, PlaylistSource::YoutubeMusic),
+        ];
+        let (pl, _, sv) = filter_and_sort_playlists(&mixed, &devices, &saved, "", PlaylistFilter::Local, PlaylistSort::Recent, false);
+        assert_eq!(pl, vec![0]);
+        assert!(sv.is_empty());
+        let (pl, _, sv) = filter_and_sort_playlists(&mixed, &devices, &saved, "", PlaylistFilter::Spotify, PlaylistSort::Recent, false);
+        assert_eq!(pl, vec![1]);
+        assert!(sv.is_empty());
+        let (pl, _, sv) = filter_and_sort_playlists(&mixed, &devices, &saved, "", PlaylistFilter::AppleMusic, PlaylistSort::Recent, false);
+        assert_eq!(pl, vec![2]);
+        assert!(sv.is_empty());
+        let (pl, _, sv) = filter_and_sort_playlists(&mixed, &devices, &saved, "", PlaylistFilter::YoutubeMusic, PlaylistSort::Recent, false);
+        assert_eq!(pl, vec![3]);
+        assert_eq!(sv, vec![1, 0]);
 
         let mut saved_with_album = saved.clone();
         saved_with_album.push(SavedCollection { kind: SavedCollectionKind::Album, ..make_saved("alb1", "Midnights", 300, false, None) });

@@ -1,8 +1,8 @@
 // the small pieces every screen shares, like button feel, icon buttons, toggle switches, sliders and text fields
 
-use crate::gfx::Color;
+use crate::gfx::{Color, Rect};
 use crate::theme::{accent, accent_ink, bold, font, border_subtle, HOVER, pill_active, surface_hover, text_color, text_secondary};
-use crate::ui::{col, div, droplet, icon, id, id_at, row, sub, text, Curve, DropletStyle, El, Id, Ui};
+use crate::ui::{div, droplet, icon, id, id_at, paint, row, sub, text, x_for_cursor, Curve, DropletStyle, El, Id, Ui};
 
 // buttons grow a little under the pointer and shrink a little while held
 pub fn bounce(ui: &mut Ui, me: Id, hover: f32, press: f32) -> f32 {
@@ -162,7 +162,9 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
     let focused = ui.is_focused(me);
     let preedit = if focused { ui.ime_preedit().to_string() } else { String::new() };
     let focus_t = ui.flag(sub(me, 11), focused, 0.18);
-    let selected = ui.text_is_selected(me);
+    let cursor = ui.text_cursor(me, value);
+    let selection = ui.text_selection(me, value);
+    let layout_cell = ui.text_field_layout(me);
     let h = hover(ui, me);
     let bg = match opts.bg {
         Some(c) => Color::rgba(
@@ -173,37 +175,112 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         ),
         None => Color::WHITE.with_alpha(0.10 + 0.03 * h * (1.0 - focus_t) + 0.05 * focus_t),
     };
-    let caret_on = focused && preedit.is_empty() && ((ui.time() * 2.0) as i32 % 2 == 0);
-    let content = if !preedit.is_empty() {
-        let composing = col()
-            .no_shrink()
-            .child(text(preedit.clone(), font(opts.font_size, text_color().with_alpha(0.9)).tracking(opts.tracking).lines(1)))
-            .child(div().w_full().h(1.5).bg(text_color().with_alpha(0.65)));
-        let mut line = row().align_center().min_w(0.0);
-        if !value.is_empty() && !selected {
-            line = line.child(text(value.clone(), font(opts.font_size, text_color()).tracking(opts.tracking).lines(1)));
-        }
-        line.child(composing)
-    } else if value.is_empty() {
-        let placeholder = crate::i18n::tr(opts.placeholder.into());
-        let label = if caret_on { format!("|{placeholder}") } else { placeholder.into_owned() };
-        text(label, font(opts.font_size, Color::WHITE.with_alpha(0.42 + 0.08 * focus_t)).tracking(0.0).lines(1))
+    let caret_on = focused && preedit.is_empty() && (((ui.text_blink_since(me) * 2.0) as i32) % 2 == 0);
+    let has_preedit = !preedit.is_empty();
+    let value_owned = value.clone();
+    let placeholder_owned = if value_owned.is_empty() && preedit.is_empty() {
+        crate::i18n::tr(opts.placeholder.into()).into_owned()
     } else {
-        let shown = if caret_on && !selected {
-            format!("{value}|")
-        } else {
-            value.clone()
-        };
-        let content = text(
-            shown,
-            font(opts.font_size, text_color()).tracking(opts.tracking).lines(1),
-        );
-        if selected {
-            content.bg(Color::WHITE.with_alpha(0.24)).radius(2.0)
-        } else {
-            content
-        }
+        String::new()
     };
+    let fg = text_color();
+    let sel_bg = accent().with_alpha(0.32);
+    let placeholder_fg = Color::WHITE.with_alpha(0.42 + 0.08 * focus_t);
+    let font_size = opts.font_size;
+    let tracking = opts.tracking;
+
+    let content = paint(move |p, rect| {
+        let unwrapped = font(font_size, fg).tracking(tracking);
+        let line_h = p.text.measure("Ag", &unwrapped).1.max(font_size * 1.2);
+        let text_y = rect.y + (rect.h - line_h) * 0.5;
+        let caret_h = (font_size * 1.18).min(rect.h - 6.0).max(10.0);
+        let caret_y = rect.y + (rect.h - caret_h) * 0.5;
+
+        let stops = if value_owned.is_empty() {
+            vec![(0, 0.0)]
+        } else {
+            p.text.char_x_stops(&value_owned, &unwrapped)
+        };
+        let total_w = stops.last().map_or(0.0, |(_, x)| *x);
+
+        let mut scroll_x = if focused { layout_cell.borrow().scroll_x } else { 0.0 };
+        if !focused {
+            scroll_x = 0.0;
+        } else {
+            let max_scroll = (total_w - rect.w + 4.0).max(0.0);
+            let focus_x = if preedit.is_empty() {
+                x_for_cursor(&stops, cursor)
+            } else {
+                let range = selection.clone().unwrap_or(cursor..cursor);
+                let combined = format!("{}{}{}", &value_owned[..range.start], preedit, &value_owned[range.end..]);
+                let pre_stops = p.text.char_x_stops(&combined, &unwrapped);
+                x_for_cursor(&pre_stops, range.start + preedit.len())
+            };
+            let max_pre_scroll = if preedit.is_empty() {
+                max_scroll
+            } else {
+                let range = selection.clone().unwrap_or(cursor..cursor);
+                let combined = format!("{}{}{}", &value_owned[..range.start], preedit, &value_owned[range.end..]);
+                let pre_w = p.text.measure(&combined, &unwrapped).0;
+                (pre_w - rect.w + 4.0).max(0.0)
+            };
+            if focus_x < scroll_x + 2.0 {
+                scroll_x = (focus_x - 2.0).max(0.0);
+            } else if focus_x > scroll_x + rect.w - 4.0 {
+                scroll_x = focus_x - rect.w + 4.0;
+            }
+            scroll_x = scroll_x.clamp(0.0, max_pre_scroll);
+        }
+
+        {
+            let mut layout = layout_cell.borrow_mut();
+            layout.text_x = rect.x;
+            layout.text_w = rect.w;
+            layout.scroll_x = scroll_x;
+            layout.stops = stops.clone();
+        }
+
+        p.scene.push_clip(rect, 0.0);
+        if !preedit.is_empty() {
+            let range = selection.clone().unwrap_or(cursor..cursor);
+            let prefix = &value_owned[..range.start];
+            let suffix = &value_owned[range.end..];
+            let combined = format!("{prefix}{preedit}{suffix}");
+            let pre_stops = p.text.char_x_stops(&combined, &unwrapped);
+            let px0 = rect.x + x_for_cursor(&pre_stops, range.start) - scroll_x;
+            let px1 = rect.x + x_for_cursor(&pre_stops, range.start + preedit.len()) - scroll_x;
+            p.scene.text(p.text, &combined, rect.x - scroll_x, text_y, &unwrapped);
+            p.scene.fill(Rect::new(px0, text_y + line_h - 1.5, (px1 - px0).max(1.0), 1.5), 0.0, fg.with_alpha(0.65));
+        } else if value_owned.is_empty() {
+            let ph_style = font(font_size, placeholder_fg).tracking(0.0).lines(1).wrap(rect.w + 0.01);
+            p.scene.text(p.text, &placeholder_owned, rect.x, text_y, &ph_style);
+            if caret_on {
+                p.scene.fill(Rect::new(rect.x, caret_y, 1.5, caret_h), 0.75, fg);
+            }
+        } else {
+            if let Some(sel) = &selection {
+                let x0 = rect.x + x_for_cursor(&stops, sel.start) - scroll_x;
+                let x1 = rect.x + x_for_cursor(&stops, sel.end) - scroll_x;
+                if x1 > x0 {
+                    p.scene.fill(Rect::new(x0, caret_y - 1.0, x1 - x0, caret_h + 2.0), 3.0, sel_bg);
+                }
+            }
+            if focused {
+                p.scene.text(p.text, &value_owned, rect.x - scroll_x, text_y, &unwrapped);
+            } else {
+                let elided = unwrapped.clone().lines(1).wrap(rect.w + 0.01);
+                p.scene.text(p.text, &value_owned, rect.x, text_y, &elided);
+            }
+            if caret_on && selection.is_none() {
+                let caret_x = (rect.x + x_for_cursor(&stops, cursor) - scroll_x).clamp(rect.x, (rect.right() - 1.5).max(rect.x));
+                p.scene.fill(Rect::new(caret_x, caret_y, 1.5, caret_h), 0.75, fg);
+            }
+        }
+        p.scene.pop_clip();
+    })
+    .grow(1.0)
+    .min_w(0.0)
+    .h_full();
     let mut field = row()
         .id(me)
         .w_full()
@@ -219,8 +296,8 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
     if let Some(ic) = opts.icon {
         field = field.child(icon(ic, opts.icon_size, Color::WHITE.with_alpha(0.52 + 0.22 * focus_t)));
     }
-    field = field.child(div().grow(1.0).min_w(0.0).child(content));
-    if opts.clearable && (!value.is_empty() || !preedit.is_empty()) {
+    field = field.child(content);
+    if opts.clearable && (!value.is_empty() || has_preedit) {
         field = field.child(icon_button(ui, clear_id, "close", (11.0, 11.0), 22.0, 0.7));
     }
     (field, edited || cleared, submitted)

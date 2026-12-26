@@ -19,7 +19,7 @@ const PARTIAL_STREAM_COOLDOWN_SECS: u64 = 60;
 const IP_FLIP_COOLDOWN_SECS: u64 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum IpFamily {
+pub enum IpFamily {
     Auto,
     V4,
     V6,
@@ -94,7 +94,7 @@ impl InnerTube {
         lower.contains("not a bot") || lower.contains("checking this isn't a bot")
     }
 
-    fn url_bound_ip_family(stream_url: &str) -> Option<IpFamily> {
+    pub fn url_bound_ip_family(stream_url: &str) -> Option<IpFamily> {
         let parsed = url::Url::parse(stream_url).ok()?;
         let ip_str = parsed
             .query_pairs()
@@ -1609,8 +1609,18 @@ impl InnerTube {
 
     // ipad links answer 403 past their first megabyte, and webkit then plays silence until the song's full length
     async fn serves_whole_song(&self, info: &StreamInfo, size: Option<u64>) -> Result<(), String> {
+        self.probe_whole_url(&info.url, &info.headers, size).await
+    }
+
+    // aligns the CDN probe client with the URL-bound IP family and verifies bytes past the first megabyte
+    async fn probe_whole_url(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+        size: Option<u64>,
+    ) -> Result<(), String> {
         let active = self.active_ip_family();
-        let bound = Self::url_bound_ip_family(&info.url);
+        let bound = Self::url_bound_ip_family(url);
         // Align CDN probe and subsequent streaming sockets with the IP family YouTube signed into the URL
         if active == IpFamily::Auto {
             if let Some(b) = bound {
@@ -1628,10 +1638,10 @@ impl InnerTube {
         };
         let mut req = self
             .play_http()
-            .get(&info.url)
+            .get(url)
             .header("Range", format!("bytes={}-{}", byte, byte))
             .timeout(Duration::from_secs(8));
-        for (k, v) in &info.headers {
+        for (k, v) in headers {
             req = req.header(k, v);
         }
         match req.send().await {
@@ -1816,29 +1826,111 @@ impl InnerTube {
         if song.is_video() {
             return Some(song.id.clone());
         }
-        let artist = song.artist_names();
-        if song.title.trim().is_empty() || artist.trim().is_empty() {
+        let title = song.title.trim();
+        if title.is_empty() {
             return None;
         }
-        let found = self.search(&format!("{} {}", song.title, artist), "videos").await.ok()?;
+        let artist = song.artist_names();
+        let query = if artist.trim().is_empty() {
+            title.to_string()
+        } else {
+            format!("{title} {artist}")
+        };
+        let found = self.search(&query, "videos").await.ok()?;
         pick_best_music_video_id(song, &found.items)
     }
 
     // resolves an adaptive h.264 mp4 video stream for pure rust playback in the player cover
     pub async fn video_stream(&self, video_id: &str, high_quality: bool) -> Result<VideoStreamInfo, String> {
-        if self.bot_cooldown_remaining().is_some() {
-            return Err("YouTube is checking this isn't a bot.".into());
+        if let Some(rem) = self.bot_cooldown_remaining() {
+            return Err(format!(
+                "YouTube is checking this isn't a bot. Wait {}s.",
+                rem.as_secs().max(1)
+            ));
         }
         let max_height = if high_quality { 720 } else { 480 };
-        let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
-        for client in &clients {
-            let Ok(response) = self.player_with_retry(client, video_id).await else { continue };
-            let Some(picked) = self.pick_video_stream(&response, client, video_id, max_height) else { continue };
-            if self.serves_whole_url(&picked.url, &picked.headers, picked.content_length).await {
-                return Ok(picked);
+        match self.try_video_clients(video_id, max_height).await {
+            Ok(info) => Ok(info),
+            Err((err, partial_hits, reason_count)) => {
+                let all_partial = partial_hits > 0 && partial_hits == reason_count;
+                let is_bot_check = Self::is_bot_check_error(&err);
+                if is_bot_check || all_partial {
+                    if let Some(alt) = self.next_alternate_family() {
+                        let prev = self.active_ip_family();
+                        self.switch_ip_family(alt).await;
+                        match self.try_video_clients(video_id, max_height).await {
+                            Ok(info) => return Ok(info),
+                            Err((alt_err, _, _)) => {
+                                if let Ok(mut guard) = self.ip_family.lock() {
+                                    guard.flip_cooldown_until = Some(
+                                        std::time::Instant::now()
+                                            + Duration::from_secs(IP_FLIP_COOLDOWN_SECS),
+                                    );
+                                }
+                                self.switch_ip_family(prev).await;
+                                if Self::is_bot_check_error(&alt_err) {
+                                    self.record_bot_check();
+                                    return Err(alt_err);
+                                }
+                                return Err(err);
+                            }
+                        }
+                    }
+                    if is_bot_check {
+                        self.record_bot_check();
+                    } else if all_partial {
+                        self.reset_visitor_data().await;
+                        self.own_visitor_ids.write().await.clear();
+                        match self.try_video_clients(video_id, max_height).await {
+                            Ok(info) => return Ok(info),
+                            Err((retry_err, _, _)) => return Err(retry_err),
+                        }
+                    }
+                }
+                Err(err)
             }
         }
-        Err("Couldn't find a playable H.264 video stream.".into())
+    }
+
+    async fn try_video_clients(
+        &self,
+        video_id: &str,
+        max_height: u32,
+    ) -> Result<VideoStreamInfo, (String, usize, usize)> {
+        let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
+        let mut reasons = Vec::new();
+        let mut partial_hits = 0usize;
+        for client in &clients {
+            let response = match self.player_with_retry(client, video_id).await {
+                Ok(r) => r,
+                Err(e) => {
+                    reasons.push(format!("{}: {e}", client.name));
+                    if Self::is_bot_check_error(&e) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let Some(picked) = self.pick_video_stream(&response, client, video_id, max_height) else {
+                reasons.push(format!("{}: no playable h264 format", client.name));
+                continue;
+            };
+            match self.probe_whole_url(&picked.url, &picked.headers, picked.content_length).await {
+                Ok(()) => return Ok(picked),
+                Err(detail) => {
+                    partial_hits += 1;
+                    reasons.push(format!(
+                        "{}: probe failed ({}x{}, {detail})",
+                        client.name, picked.width, picked.height
+                    ));
+                }
+            }
+        }
+        Err((
+            format!("Couldn't find a playable H.264 video stream ({})", reasons.join(" | ")),
+            partial_hits,
+            reasons.len(),
+        ))
     }
 
     fn pick_video_stream(
@@ -1848,6 +1940,12 @@ impl InnerTube {
         video_id: &str,
         max_height: u32,
     ) -> Option<VideoStreamInfo> {
+        let range_of = |obj: &Json, name: &str| -> Option<(u64, u64)> {
+            let r = obj.get(name);
+            let s = r.get("start").int().and_then(|v| u64::try_from(v).ok())?;
+            let e = r.get("end").int().and_then(|v| u64::try_from(v).ok())?;
+            (e >= s).then_some((s, e))
+        };
         let formats = response.get("streamingData").get("adaptiveFormats").array();
         let mut h264: Vec<(u32, u32, &Json)> = formats
             .iter()
@@ -1857,6 +1955,8 @@ impl InnerTube {
                     return None;
                 }
                 let _url = f.get("url").string()?;
+                range_of(f, "initRange")?;
+                range_of(f, "indexRange")?;
                 let h = f.get("height").int().and_then(|v| u32::try_from(v).ok())?;
                 let br = f.get("bitrate").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
                 (h >= 240).then_some((h, br, f))
@@ -1877,12 +1977,6 @@ impl InnerTube {
         let width = f.get("width").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
         let height = chosen.0;
         let fps = f.get("fps").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(30);
-        let range = |name: &str| -> Option<(u64, u64)> {
-            let obj = f.get(name);
-            let s = obj.get("start").int().and_then(|v| u64::try_from(v).ok())?;
-            let e = obj.get("end").int().and_then(|v| u64::try_from(v).ok())?;
-            (e >= s).then_some((s, e))
-        };
         let duration = f
             .get("approxDurationMs")
             .double()
@@ -1895,31 +1989,11 @@ impl InnerTube {
             width,
             height,
             fps,
-            init_range: range("initRange"),
-            index_range: range("indexRange"),
+            init_range: range_of(f, "initRange"),
+            index_range: range_of(f, "indexRange"),
             content_length: f.get("contentLength").int().and_then(|v| u64::try_from(v).ok()),
             duration,
         })
-    }
-
-    // checks that a stream url serves bytes near the end instead of cutting off after the first megabyte
-    async fn serves_whole_url(&self, url: &str, headers: &HashMap<String, String>, size: Option<u64>) -> bool {
-        let (byte, size_known) = match size {
-            Some(s) if s > 1 => (s - 1, true),
-            _ => (2 * 1024 * 1024, false),
-        };
-        let mut req = self
-            .http
-            .get(url)
-            .header("Range", format!("bytes={byte}-{byte}"))
-            .timeout(Duration::from_secs(8));
-        for (k, v) in headers {
-            req = req.header(k, v);
-        }
-        match req.send().await {
-            Ok(resp) => resp.status().is_success() || (!size_known && resp.status().as_u16() == 416),
-            Err(_) => false,
-        }
     }
 
     pub async fn transcript(&self, video_id: &str) -> Result<Option<String>, String> {

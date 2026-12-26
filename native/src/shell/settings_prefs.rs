@@ -464,12 +464,23 @@ pub(crate) fn background_restriction_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["behavior", "backgroundRestriction"], true)
 }
 
-pub(crate) const MINI_DEFAULT_BAR: (f32, f32) = (380.0, 92.0);
-pub(crate) const MINI_DEFAULT_SQUARE: (f32, f32) = (300.0, 300.0);
+pub(crate) const MINI_DEFAULT_BAR: (f32, f32) = (304.0, 74.0);
+pub(crate) const MINI_DEFAULT_SQUARE: (f32, f32) = (240.0, 240.0);
+const MINI_SIZE_VERSION: i64 = 2;
 
 pub(crate) fn mini_player_size(s: &AppSettings) -> (f32, f32) {
+    let ver = pref_f32(s, &["miniPlayer", "sizeVersion"], 1.0) as i64;
     let w = pref_f32(s, &["miniPlayer", "width"], MINI_DEFAULT_BAR.0);
     let h = pref_f32(s, &["miniPlayer", "height"], MINI_DEFAULT_BAR.1);
+    if ver < MINI_SIZE_VERSION {
+        // migrate exact legacy defaults so existing users get the compact Spotify-sized miniplayer without losing custom resizes
+        if (w - 380.0).abs() < 1.5 && (h - 92.0).abs() < 1.5 {
+            return MINI_DEFAULT_BAR;
+        }
+        if (w - 300.0).abs() < 1.5 && ((h - 300.0).abs() < 1.5 || (h - 320.0).abs() < 1.5) {
+            return MINI_DEFAULT_SQUARE;
+        }
+    }
     super::mini_player::clamp_size(w, h)
 }
 
@@ -481,6 +492,7 @@ pub(crate) fn set_mini_player_size(s: &mut AppSettings, w: f32, h: f32) {
     let (cw, ch) = super::mini_player::clamp_size(w, h);
     set_pref(s, &["miniPlayer", "width"], json!(cw.round()));
     set_pref(s, &["miniPlayer", "height"], json!(ch.round()));
+    set_pref(s, &["miniPlayer", "sizeVersion"], json!(MINI_SIZE_VERSION));
 }
 
 pub(crate) fn set_mini_player_pinned(s: &mut AppSettings, pinned: bool) {
@@ -618,9 +630,31 @@ mod tests {
         assert_eq!(mini_player_size(&s), MINI_DEFAULT_BAR);
         assert!(mini_player_pinned(&s));
         set_mini_player_size(&mut s, 900.0, 20.0);
-        assert_eq!(mini_player_size(&s), (560.0, 80.0));
+        assert_eq!(mini_player_size(&s), (560.0, super::super::mini_player::MIN_H));
         set_mini_player_pinned(&mut s, false);
         assert!(!mini_player_pinned(&s));
+    }
+
+    #[test]
+    fn mini_player_migrates_legacy_defaults_but_preserves_custom_and_v2_sizes() {
+        let mut s = AppSettings::default();
+        set_pref(&mut s, &["miniPlayer", "width"], json!(380.0));
+        set_pref(&mut s, &["miniPlayer", "height"], json!(92.0));
+        assert_eq!(mini_player_size(&s), MINI_DEFAULT_BAR);
+
+        set_pref(&mut s, &["miniPlayer", "width"], json!(300.0));
+        set_pref(&mut s, &["miniPlayer", "height"], json!(300.0));
+        assert_eq!(mini_player_size(&s), MINI_DEFAULT_SQUARE);
+
+        set_pref(&mut s, &["miniPlayer", "height"], json!(320.0));
+        assert_eq!(mini_player_size(&s), MINI_DEFAULT_SQUARE);
+
+        set_pref(&mut s, &["miniPlayer", "width"], json!(340.0));
+        set_pref(&mut s, &["miniPlayer", "height"], json!(280.0));
+        assert_eq!(mini_player_size(&s), (340.0, 280.0));
+
+        set_mini_player_size(&mut s, 380.0, 92.0);
+        assert_eq!(mini_player_size(&s), (380.0, 92.0));
     }
 
     #[test]

@@ -119,6 +119,13 @@ impl SyncStore {
         }
     }
 
+    pub(super) fn playlist_source(&self) -> natki_core::library::PlaylistSource {
+        match self {
+            Self::Spotify(_) => natki_core::library::PlaylistSource::Spotify,
+            Self::AppleMusic(_) => natki_core::library::PlaylistSource::AppleMusic,
+        }
+    }
+
     pub(super) fn new_playlist_id(&self) -> String {
         match self {
             Self::Spotify(_) => spotify::new_playlist_id(),
@@ -465,7 +472,15 @@ pub(super) async fn run_sync_list_import(item: SyncListImport, store: &SyncStore
         } else if let Some(pid) = target_pl {
             let created = existing_pl.is_none();
             if created {
-                svc.library.create_playlist(pid.clone(), title.clone(), Some(store.imported_desc().into()), None).await;
+                svc.library
+                    .create_playlist_with_source(
+                        pid.clone(),
+                        title.clone(),
+                        Some(store.imported_desc().into()),
+                        None,
+                        Some(store.playlist_source()),
+                    )
+                    .await;
                 undo.created_playlist_ids.push(pid.clone());
             }
             let added_ids = svc.library.add_all_to_playlist_returning_new(matched_songs.clone(), &pid).await;
@@ -614,7 +629,15 @@ pub(super) async fn run_spotify_account_sync(full: bool, silent_if_empty: bool, 
                     all_unmatched.extend(miss);
                     if !matched.is_empty() {
                         if !existing_local_alive {
-                            svc.library.create_playlist(local_id.clone(), pl.name.clone(), Some("Synced from Spotify".into()), None).await;
+                            svc.library
+                                .create_playlist_with_source(
+                                    local_id.clone(),
+                                    pl.name.clone(),
+                                    Some("Synced from Spotify".into()),
+                                    None,
+                                    Some(natki_core::library::PlaylistSource::Spotify),
+                                )
+                                .await;
                             undo.created_playlist_ids.push(local_id.clone());
                         }
                         let added_ids = svc.library.add_all_to_playlist_returning_new(matched.clone(), &local_id).await;
@@ -826,7 +849,15 @@ pub(super) async fn run_apple_account_sync(full: bool, silent_if_empty: bool, st
                     all_unmatched.extend(miss);
                     if !matched.is_empty() {
                         if !existing_local_alive {
-                            svc.library.create_playlist(local_id.clone(), pl.name.clone(), Some("Synced from Apple Music".into()), None).await;
+                            svc.library
+                                .create_playlist_with_source(
+                                    local_id.clone(),
+                                    pl.name.clone(),
+                                    Some("Synced from Apple Music".into()),
+                                    None,
+                                    Some(natki_core::library::PlaylistSource::AppleMusic),
+                                )
+                                .await;
                             undo.created_playlist_ids.push(local_id.clone());
                         }
                         let added_ids = svc.library.add_all_to_playlist_returning_new(matched.clone(), &local_id).await;
@@ -1050,7 +1081,13 @@ pub(super) async fn run_ytmusic_account_sync(full: bool, silent_if_empty: bool, 
                     };
                     if !existing_local_alive {
                         svc.library
-                            .create_playlist(local_id.clone(), pl.name.clone(), Some("Synced from YouTube Music".into()), None)
+                            .create_playlist_with_source(
+                                local_id.clone(),
+                                pl.name.clone(),
+                                Some("Synced from YouTube Music".into()),
+                                None,
+                                Some(natki_core::library::PlaylistSource::YoutubeMusic),
+                            )
                             .await;
                         undo.created_playlist_ids.push(local_id.clone());
                     }

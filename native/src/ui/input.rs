@@ -4,7 +4,12 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextOp {
     Insert(String),
-    Backspace,
+    Backspace { word: bool },
+    Delete { word: bool },
+    MoveLeft { word: bool, extend: bool },
+    MoveRight { word: bool, extend: bool },
+    MoveHome { extend: bool },
+    MoveEnd { extend: bool },
 }
 
 #[derive(Default, Debug)]
@@ -92,7 +97,11 @@ impl Input {
     }
 
     pub fn push_backspace(&mut self) {
-        self.text_ops.push(TextOp::Backspace);
+        self.text_ops.push(TextOp::Backspace { word: false });
+    }
+
+    pub fn push_op(&mut self, op: TextOp) {
+        self.text_ops.push(op);
     }
 
     pub fn has_preedit(&self) -> bool {

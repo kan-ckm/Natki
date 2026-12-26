@@ -318,6 +318,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             animations: anim,
             bloom_shader: shell.lyrics_bloom.clone(),
             edge_fade: square,
+            compact: false,
             };
         if let Some(t) = lyrics::clicked_time(ui, &look, &shell.lyrics) {
             shell.seek_to_lyric(t);

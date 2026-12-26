@@ -223,6 +223,150 @@ pub fn remove_lyrics(data_dir: &Path, song_id: &str) -> bool {
     fs::remove_file(&path).is_ok()
 }
 
+pub fn import_lyrics_raw(data_dir: &Path, song_id: &str, raw: &str) -> Result<crate::lyrics::models::Lyrics, String> {
+    if raw.len() > MAX_LYRICS_BYTES {
+        return Err("That lyrics file is too large.".into());
+    }
+    let clean = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut parsed = crate::lyrics::parser::LyricsParser::parse(clean, crate::lyrics::models::LyricsProvider::Module)
+        .filter(|l| !l.lines.is_empty())
+        .ok_or_else(|| "That lyrics file is empty.".to_string())?;
+    save_lyrics(data_dir, song_id, clean)?;
+    parsed.provider_name = crate::lyrics::models::IMPORTED_LYRICS_NAME.into();
+    Ok(parsed)
+}
+
+pub fn validate_lyrics_url(raw_url: &str) -> Result<url::Url, String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a lyrics URL first.".into());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "That doesn't look like a valid URL.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("Lyrics URL must start with http:// or https://.".into());
+    }
+    Ok(parsed)
+}
+
+pub async fn fetch_lyrics_url(http: &reqwest::Client, raw_url: &str) -> Result<String, String> {
+    let url = validate_lyrics_url(raw_url)?;
+    let mut resp = http
+        .get(url)
+        .header("Accept", "text/plain, */*;q=0.8")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't download lyrics ({e})."))?;
+    if !resp.status().is_success() {
+        return Err(format!("Couldn't download lyrics (HTTP {}).", resp.status().as_u16()));
+    }
+    if let Some(ct) = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    {
+        let lower = ct.to_ascii_lowercase();
+        if lower.starts_with("text/html") || lower.starts_with("application/xhtml") {
+            return Err("That URL returned a web page, not a .lrc or .txt lyrics file.".into());
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Couldn't download lyrics ({e})."))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_LYRICS_BYTES {
+            return Err("That lyrics file is too large.".into());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(buf).map_err(|_| "That URL didn't return UTF-8 text lyrics.".to_string())?;
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let head = clean.trim_start().to_ascii_lowercase();
+    if head.starts_with("<!doctype html") || head.starts_with("<html") {
+        return Err("That URL returned a web page, not a .lrc or .txt lyrics file.".into());
+    }
+    if clean.trim().is_empty() {
+        return Err("That lyrics file is empty.".into());
+    }
+    Ok(clean.to_string())
+}
+
+pub fn lyrics_mtime_ms(data_dir: &Path, song_id: &str) -> Option<i64> {
+    let meta = fs::metadata(lyrics_path(data_dir, song_id)).ok()?;
+    let modified = meta.modified().ok()?;
+    modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+}
+
+pub fn list_lyrics(data_dir: &Path) -> Vec<(String, i64)> {
+    let dir = data_dir.join("offline").join("lyrics");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if out.len() >= 2000 {
+            break;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("lrc") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_LYRICS_BYTES as u64 {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        out.push((stem.to_string(), mtime));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+pub fn load_all_lyrics(data_dir: &Path) -> HashMap<String, (String, i64)> {
+    let mut map = HashMap::new();
+    for (id, mtime) in list_lyrics(data_dir) {
+        if let Some(raw) = load_lyrics(data_dir, &id) {
+            map.insert(id, (raw, mtime));
+        }
+    }
+    map
+}
+
+pub fn save_lyrics_if_newer(
+    data_dir: &Path,
+    song_id: &str,
+    raw: &str,
+    remote_updated_ms: i64,
+) -> Result<bool, String> {
+    if let Some(local_ms) = lyrics_mtime_ms(data_dir, song_id) {
+        if remote_updated_ms <= local_ms + 1000 {
+            return Ok(false);
+        }
+    }
+    let clean = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let parsed = crate::lyrics::parser::LyricsParser::parse(clean, crate::lyrics::models::LyricsProvider::Module)
+        .filter(|l| !l.lines.is_empty())
+        .ok_or_else(|| "That lyrics file is empty.".to_string())?;
+    let _ = parsed;
+    save_lyrics(data_dir, song_id, clean)?;
+    Ok(true)
+}
+
 pub fn sanitize_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(MAX_NAME_LEN));
     let mut prev_space = false;
@@ -1386,6 +1530,51 @@ mod tests {
         assert!(remove_lyrics(&root, "gz_s6Wmuzl0"));
         assert!(!remove_lyrics(&root, "gz_s6Wmuzl0"));
         assert_eq!(load_lyrics(&root, "gz_s6Wmuzl0"), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validates_lyrics_urls_imports_raw_and_merges_newer() {
+        assert!(validate_lyrics_url("").is_err());
+        assert!(validate_lyrics_url("ftp://example.com/a.lrc").is_err());
+        assert!(validate_lyrics_url("file:///etc/passwd").is_err());
+        assert!(validate_lyrics_url("https://example.com/song.lrc").is_ok());
+        assert!(validate_lyrics_url("  http://example.com/song.txt  ").is_ok());
+
+        let root = std::env::temp_dir().join(format!(
+            "natki-offline-lyrics-sync-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let parsed = import_lyrics_raw(&root, "abc_1", "[00:01.00]First\n").unwrap();
+        assert!(parsed.is_imported());
+        assert_eq!(list_lyrics(&root).len(), 1);
+        let all = load_all_lyrics(&root);
+        assert_eq!(all.get("abc_1").map(|(s, _)| s.as_str()), Some("[00:01.00]First\n"));
+
+        let local_ms = lyrics_mtime_ms(&root, "abc_1").unwrap();
+        // equal or older within 1s must not overwrite
+        assert_eq!(save_lyrics_if_newer(&root, "abc_1", "[00:01.00]Older\n", local_ms + 500).unwrap(), false);
+        assert_eq!(load_lyrics(&root, "abc_1").as_deref(), Some("[00:01.00]First\n"));
+        // invalid/empty rejected
+        assert!(save_lyrics_if_newer(&root, "abc_1", "   \n", local_ms + 10_000).is_err());
+        // strictly newer (> 1s) overwrites
+        assert_eq!(save_lyrics_if_newer(&root, "abc_1", "[00:01.00]Newer\n", local_ms + 5_000).unwrap(), true);
+        assert_eq!(load_lyrics(&root, "abc_1").as_deref(), Some("[00:01.00]Newer\n"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn import_lyrics_raw_accepts_plain_copied_vietnamese_lyrics() {
+        let root = temp_root("plain-copied-lyrics");
+        let raw = "Winnodamidside boy\nOh-oh\nUh-uh (Hustlang)\n\nEm nói em sẽ làm đau anh\nVết thương đó chưa mau lành\n";
+        let parsed = import_lyrics_raw(&root, "vn_song_1", raw).expect("plain text lyrics should import");
+        assert!(parsed.is_imported());
+        assert!(!parsed.is_synced);
+        assert_eq!(parsed.sync, crate::lyrics::models::LyricsSync::Plain);
+        assert!(parsed.lines.iter().any(|l| l.text == "Winnodamidside boy"));
+        assert!(parsed.lines.iter().any(|l| l.text == "Uh-uh (Hustlang)"));
+        assert!(parsed.lines.iter().any(|l| l.text == "Em nói em sẽ làm đau anh"));
+        assert_eq!(load_lyrics(&root, "vn_song_1").as_deref(), Some(raw));
         let _ = fs::remove_dir_all(&root);
     }
 

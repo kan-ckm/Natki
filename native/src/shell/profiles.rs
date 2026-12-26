@@ -753,11 +753,16 @@ fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked:
                     shell.pin_digit(c);
                 }
             }
-            TextOp::Backspace => {
+            TextOp::Backspace { .. } => {
                 if !shell.profiles.checking {
                     shell.profiles.pin.pop();
                 }
             }
+            TextOp::Delete { .. }
+            | TextOp::MoveLeft { .. }
+            | TextOp::MoveRight { .. }
+            | TextOp::MoveHome { .. }
+            | TextOp::MoveEnd { .. } => {}
         }
     }
     if ui.clicked(id("pin-del")) && !shell.profiles.checking {

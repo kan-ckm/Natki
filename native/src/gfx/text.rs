@@ -310,6 +310,89 @@ impl TextSystem {
         laid
     }
 
+    // sorted (byte_offset, x) stops for every utf-8 char boundary in a single unwrapped line of text
+    pub fn char_x_stops(&mut self, text: &str, style: &TextStyle) -> Vec<(usize, f32)> {
+        if text.is_empty() {
+            return vec![(0, 0.0)];
+        }
+        let mut flat = style.clone();
+        flat.max_width = None;
+        flat.max_lines = None;
+        let laid = self.layout(text, &flat, 1.0);
+        let total_w = laid.width.max(0.0);
+
+        let mut spans: Vec<(usize, f32, f32)> = Vec::new();
+        for g in &laid.glyphs {
+            let l = g.left.max(0.0);
+            let r = (g.left + g.advance).max(l);
+            if let Some(last) = spans.iter_mut().find(|(s, _, _)| *s == g.start) {
+                last.1 = last.1.min(l);
+                last.2 = last.2.max(r);
+            } else {
+                spans.push((g.start, l, r));
+            }
+        }
+        spans.sort_by_key(|(s, _, _)| *s);
+
+        let mut bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        bounds.push(text.len());
+        let mut stops: Vec<(usize, f32)> = Vec::with_capacity(bounds.len());
+
+        let mut cur_x = 0.0f32;
+        if spans.is_empty() {
+            stops.push((0, 0.0));
+            for &b in bounds.iter().skip(1) {
+                let frac = b as f32 / text.len().max(1) as f32;
+                let x = (total_w * frac).max(cur_x);
+                cur_x = x;
+                stops.push((b, x));
+            }
+            return stops;
+        }
+
+        let mut bi = 0usize;
+        for (si, &(s_start, s_left, s_right)) in spans.iter().enumerate() {
+            // boundaries before the first glyph cluster start at 0 (or previous right edge)
+            while bi < bounds.len() && bounds[bi] < s_start {
+                let x = cur_x.max(0.0);
+                stops.push((bounds[bi], x));
+                bi += 1;
+            }
+            let s_end = spans.get(si + 1).map_or(text.len(), |(next, _, _)| *next);
+            let group_start = bi;
+            while bi < bounds.len() && bounds[bi] < s_end {
+                bi += 1;
+            }
+            let count = bi.saturating_sub(group_start);
+            let left = s_left.max(cur_x);
+            let right = s_right.max(left);
+            if count > 0 {
+                for k in 0..count {
+                    let frac = k as f32 / count as f32;
+                    let x = (left + (right - left) * frac).max(cur_x);
+                    cur_x = x;
+                    stops.push((bounds[group_start + k], x));
+                }
+            }
+            cur_x = right.max(cur_x);
+        }
+        while bi < bounds.len() {
+            let b = bounds[bi];
+            let x = if b == text.len() { total_w.max(cur_x) } else { cur_x };
+            cur_x = x;
+            stops.push((b, x));
+            bi += 1;
+        }
+        if let Some(last) = stops.last_mut() {
+            if last.0 == text.len() {
+                last.1 = total_w.max(last.1);
+            }
+        } else {
+            stops.push((text.len(), total_w));
+        }
+        stops
+    }
+
     // where a glyph sits in the atlas, drawn the first time it's asked for, none for blank ones like spaces
     pub(crate) fn glyph(&mut self, key: CacheKey) -> Option<GlyphSlot> {
         if let Some(slot) = self.glyphs.get(&key) {
@@ -713,5 +796,29 @@ mod tests {
         assert!(w_wide < 32.0, "4-char clock {w_wide} should fit in pill 32px slot");
         assert!(w_10 < 38.0, "5-char clock {w_10} should fit in pill 38px slot");
         assert!(w_100 < 46.0, "6-char clock {w_100} should fit in pill 46px slot");
+    }
+
+    #[test]
+    fn char_x_stops_cover_utf8_boundaries_monotonically() {
+        let mut ts = TextSystem::new();
+        let style = TextStyle::new(13.5, Weight::SemiBold, Color::WHITE).tracking(-0.02);
+        assert_eq!(ts.char_x_stops("", &style), vec![(0, 0.0)]);
+
+        for sample in ["hello", "hello world", "Em nói em sẽ làm đau anh"] {
+            let stops = ts.char_x_stops(sample, &style);
+            let expected_len = sample.chars().count() + 1;
+            assert_eq!(stops.len(), expected_len, "stop count mismatch for {sample:?}");
+            assert_eq!(stops.first().map(|(b, _)| *b), Some(0));
+            assert_eq!(stops.last().map(|(b, _)| *b), Some(sample.len()));
+            for (b, _) in &stops {
+                assert!(sample.is_char_boundary(*b), "invalid utf8 boundary {b} for {sample:?}");
+            }
+            for pair in stops.windows(2) {
+                assert!(pair[1].0 > pair[0].0, "byte offsets must strictly increase for {sample:?}");
+                assert!(pair[1].1 >= pair[0].1, "x stops must be monotonic for {sample:?}");
+            }
+            let total = ts.measure(sample, &style).0;
+            assert!(stops.last().unwrap().1 >= total - 0.5, "last stop should reach measured width for {sample:?}");
+        }
     }
 }

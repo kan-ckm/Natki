@@ -187,6 +187,9 @@ pub struct Shell {
     // the lyrics source picker, the button it opened from, and that button kept while the picker fades out
     lyrics_menu: Option<Id>,
     lyrics_menu_shown: Id,
+    pub(crate) lyrics_url_open: bool,
+    pub(crate) lyrics_url_input: String,
+    pub(crate) lyrics_url_busy: bool,
     // per-song lyrics timing offsets in milliseconds, mirrored from the library snapshot
     pub(crate) lyrics_offsets: HashMap<String, i32>,
     // replies that need the gpu, kept until the window draws again
@@ -434,6 +437,9 @@ impl Shell {
             lyrics_scanning: false,
             lyrics_menu: None,
             lyrics_menu_shown: id("fp-lyrics-src"),
+            lyrics_url_open: false,
+            lyrics_url_input: String::new(),
+            lyrics_url_busy: false,
             lyrics_offsets: HashMap::new(),
             deferred: Vec::new(),
             toast: None,
@@ -766,7 +772,10 @@ impl Shell {
         settings_prefs::set_mini_player_lyrics(&mut self.settings, self.mini_lyrics_open);
         if self.mini_lyrics_open && !mini_player::is_square(cur_w, cur_h) {
             self.mini_last_bar_size = mini_player::clamp_size(cur_w, cur_h);
-            let target = mini_player::clamp_size(self.mini_last_square_size.0.max(300.0), self.mini_last_square_size.1.max(320.0));
+            let target = mini_player::clamp_size(
+                self.mini_last_square_size.0.max(settings_prefs::MINI_DEFAULT_SQUARE.0),
+                self.mini_last_square_size.1.max(settings_prefs::MINI_DEFAULT_SQUARE.1),
+            );
             self.mini_last_size = target;
             settings_prefs::set_mini_player_size(&mut self.settings, target.0, target.1);
             self.window_request = Some(WindowRequest::ResizeMiniPlayer {
@@ -785,7 +794,10 @@ impl Shell {
             self.mini_last_tab = mini_player::MiniTab::Queue;
             if !mini_player::is_square(cur_w, cur_h) {
                 self.mini_last_bar_size = mini_player::clamp_size(cur_w, cur_h);
-                let target = mini_player::clamp_size(self.mini_last_square_size.0.max(300.0), self.mini_last_square_size.1.max(320.0));
+                let target = mini_player::clamp_size(
+                    self.mini_last_square_size.0.max(settings_prefs::MINI_DEFAULT_SQUARE.0),
+                    self.mini_last_square_size.1.max(settings_prefs::MINI_DEFAULT_SQUARE.1),
+                );
                 self.mini_last_size = target;
                 settings_prefs::set_mini_player_size(&mut self.settings, target.0, target.1);
                 self.window_request = Some(WindowRequest::ResizeMiniPlayer {
@@ -931,7 +943,14 @@ impl Shell {
                         self.yt_ambient.reset();
                         if let Some(info) = stream {
                             let hq = settings_prefs::canvas_high_quality(&self.settings);
-                            self.yt_video = Some(crate::video::YoutubeVideoPlayer::start(song_id, info, hq, self.wake.clone()));
+                            self.yt_video = Some(crate::video::YoutubeVideoPlayer::start(
+                                song_id,
+                                info,
+                                hq,
+                                self.position(),
+                                !self.playing(),
+                                self.wake.clone(),
+                            ));
                         }
                     }
                 }
@@ -1049,9 +1068,17 @@ impl Shell {
                 }
             }
             Reply::Lyrics { song_id, lyrics, picked } => {
+                self.lyrics_url_busy = false;
                 if self.current.as_ref().is_some_and(|s| s.id == song_id) {
                     self.lyrics = lyrics.map_or(LyricsState::Missing, LyricsState::Found);
                     self.lyrics_source = picked;
+                }
+            }
+            Reply::LyricsSynced => {
+                if self.lyrics_source.is_none() {
+                    if let Some(song) = self.current.clone() {
+                        self.backend.lyrics(song, crate::backend::LyricsPick::Usual);
+                    }
                 }
             }
             Reply::LyricsScan { song_id, found, module_found, recovered } => {
@@ -1162,6 +1189,7 @@ impl Shell {
             Reply::Outputs(list) => self.accept_outputs(list),
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             Reply::Toast(msg) => {
+                self.lyrics_url_busy = false;
                 self.modules.adding = false;
                 self.toast(msg);
             }
@@ -1575,7 +1603,7 @@ impl Shell {
             // a 2px progress line moves less than a pixel every 250ms, so 4hz looks identical and keeps idle gpu near zero
             push(Duration::from_millis(250));
         }
-        if !self.full_open && ui.has_focus() {
+        if ui.has_focus() {
             push(Duration::from_millis(500));
         }
         if self.sleep_timer.is_running() {
@@ -2083,6 +2111,7 @@ impl Shell {
         } else if self.sheet.step_back() {
         } else if self.lyrics_menu.is_some() {
             self.lyrics_menu = None;
+            self.lyrics_url_open = false;
         } else if self.queue_open {
             self.queue_open = false;
         } else if self.full_open && self.lyrics_open && self.phone {

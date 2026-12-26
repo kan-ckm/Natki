@@ -154,6 +154,7 @@ fn pane_lyrics(shell: &Shell) -> lyrics::LyricsLook {
         animations: animations_enabled(&shell.settings),
         bloom_shader: shell.lyrics_bloom.clone(),
         edge_fade: false,
+        compact: false,
     }
 }
 

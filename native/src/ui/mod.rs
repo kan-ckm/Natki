@@ -21,8 +21,10 @@ pub use layout::{col, div, icon, image, paint, row, text, text_paint, text_raw, 
 
 use crate::gfx::{Rect, Scene, TextSystem};
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use unicode_normalization::char::is_combining_mark;
 
 pub type Id = u64;
@@ -113,6 +115,21 @@ const SWIPE_PAUSE: f32 = 0.25;
 // how far a swipe travels before it picks sideways or up and down for good
 const AXIS_SLOP: f32 = 4.0;
 
+#[derive(Default, Debug)]
+pub(crate) struct TextFieldLayout {
+    pub text_x: f32,
+    pub text_w: f32,
+    pub scroll_x: f32,
+    pub stops: Vec<(usize, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct TextEditState {
+    cursor: usize,
+    anchor: Option<usize>,
+    blink_reset: f32,
+}
+
 pub struct Ui {
     pub input: Input,
     pub icons: Icons,
@@ -122,7 +139,8 @@ pub struct Ui {
     active: Option<Id>,
     clicked: Option<Id>,
     focused: Option<Id>,
-    selected_text: Option<Id>,
+    text_state: TextEditState,
+    text_dragging: bool,
     // what a right click landed on this frame
     context: Option<Id>,
     // a sideways two finger swipe nothing else took, how far it's gone, when it last moved, and whether it already went back
@@ -167,7 +185,8 @@ impl Ui {
             active: None,
             clicked: None,
             focused: None,
-            selected_text: None,
+            text_state: TextEditState::default(),
+            text_dragging: false,
             context: None,
             swipe: 0.0,
             swipe_at: 0.0,
@@ -218,7 +237,8 @@ impl Ui {
             self.active = self.hot;
             if self.focused.is_some() && self.hot != self.focused {
                 self.focused = None;
-                self.selected_text = None;
+                self.text_state = TextEditState::default();
+                self.text_dragging = false;
                 self.input.preedit.clear();
             }
         }
@@ -357,14 +377,16 @@ impl Ui {
     pub fn focus(&mut self, id: Id) {
         if self.focused != Some(id) {
             self.input.preedit.clear();
+            self.text_state = TextEditState { cursor: usize::MAX, anchor: None, blink_reset: self.time };
+            self.text_dragging = false;
         }
         self.focused = Some(id);
-        self.selected_text = None;
     }
 
     pub fn blur(&mut self) {
         self.focused = None;
-        self.selected_text = None;
+        self.text_state = TextEditState::default();
+        self.text_dragging = false;
         self.input.preedit.clear();
     }
 
@@ -388,73 +410,142 @@ impl Ui {
         self.input.preedit.clear();
     }
 
-    pub(crate) fn text_is_selected(&self, id: Id) -> bool {
-        self.selected_text == Some(id)
+    pub(crate) fn text_field_layout(&mut self, id: Id) -> Rc<RefCell<TextFieldLayout>> {
+        self.memory::<Rc<RefCell<TextFieldLayout>>>(sub(id, 78)).clone()
     }
 
-    // focus, selection edits and enter for a one line text field, giving back whether it changed and whether it was submitted
+    pub(crate) fn text_cursor(&self, id: Id, value: &str) -> usize {
+        if self.focused == Some(id) {
+            clamp_to_boundary(value, self.text_state.cursor)
+        } else {
+            value.len()
+        }
+    }
+
+    pub(crate) fn text_selection(&self, id: Id, value: &str) -> Option<Range<usize>> {
+        if self.focused != Some(id) {
+            return None;
+        }
+        selection_range(value, self.text_state.cursor, self.text_state.anchor)
+    }
+
+    pub(crate) fn text_blink_since(&self, id: Id) -> f32 {
+        if self.focused == Some(id) {
+            (self.time - self.text_state.blink_reset).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn text_is_selected(&self, id: Id) -> bool {
+        self.focused == Some(id) && self.text_state.anchor.is_some_and(|a| a != self.text_state.cursor)
+    }
+
+    // focus, caret positioning, selection edits and enter for a one line text field, giving back whether it changed and whether it was submitted
     pub fn edit_text(&mut self, id: Id, value: &mut String, max_len: usize, digits_only: bool) -> (bool, bool) {
+        let layout_cell = self.text_field_layout(id);
+        let hit_pos = |px: f32, val: &str| -> usize {
+            let layout = layout_cell.borrow();
+            if layout.stops.is_empty() {
+                return val.len();
+            }
+            let local_x = px - layout.text_x + layout.scroll_x;
+            cursor_from_x(&layout.stops, local_x)
+        };
+
         if self.active == Some(id) && self.input.pressed {
             if self.focused != Some(id) {
                 self.input.preedit.clear();
             }
             self.focused = Some(id);
-            self.selected_text = None;
+            let pos = self.input.pointer.map_or(value.len(), |(px, _)| hit_pos(px, value));
+            let pos = clamp_to_boundary(value, pos);
+            self.text_state = TextEditState { cursor: pos, anchor: Some(pos), blink_reset: self.time };
+            self.text_dragging = true;
         }
         if self.focused != Some(id) {
             return (false, false);
+        }
+        if self.text_dragging && self.active == Some(id) && self.input.down && !self.input.pressed {
+            if let Some((px, _)) = self.input.pointer {
+                let pos = clamp_to_boundary(value, hit_pos(px, value));
+                if pos != self.text_state.cursor {
+                    self.text_state.cursor = pos;
+                    self.text_state.blink_reset = self.time;
+                }
+            }
+        }
+        if !self.input.down && self.text_dragging {
+            self.text_dragging = false;
+            if self.text_state.anchor == Some(self.text_state.cursor) {
+                self.text_state.anchor = None;
+            }
         }
         if self.input.escape {
             self.blur();
             return (false, false);
         }
 
-        let mut selected = if self.selected_text == Some(id) {
-            select_all_range(value)
-        } else {
-            None
-        };
+        self.text_state.cursor = clamp_to_boundary(value, self.text_state.cursor);
+        self.text_state.anchor = self.text_state.anchor.map(|a| clamp_to_boundary(value, a));
+        if self.text_state.anchor == Some(self.text_state.cursor) && !self.text_dragging {
+            self.text_state.anchor = None;
+        }
+
         if self.input.select_all {
-            selected = select_all_range(value);
-            self.selected_text = selected.as_ref().map(|_| id);
+            if let Some(r) = select_all_range(value) {
+                self.text_state.anchor = Some(r.start);
+                self.text_state.cursor = r.end;
+            } else {
+                self.text_state.anchor = None;
+                self.text_state.cursor = 0;
+            }
+            self.text_state.blink_reset = self.time;
         }
 
         let mut changed = false;
+        let mut cursor = self.text_state.cursor;
+        let mut anchor = self.text_state.anchor;
 
         #[cfg(not(target_os = "android"))]
         if self.input.copy || self.input.cut {
-            if let Some(range) = selected.clone() {
+            if let Some(range) = selection_range(value, cursor, anchor) {
                 let copied = crate::system::copy_text(value[range.clone()].to_string());
                 if self.input.cut && copied {
-                    let edited = apply_text_edit(value, Some(range), "", usize::MAX, false);
+                    let (edited, next_cursor) = apply_text_edit(value, range, "", max_len.max(value.len()), false);
                     changed |= edited != *value;
                     *value = edited;
-                    selected = None;
-                    self.selected_text = None;
+                    cursor = next_cursor;
+                    anchor = None;
+                    self.text_state.blink_reset = self.time;
                 }
             }
         }
 
         let ops = std::mem::take(&mut self.input.text_ops);
         if !ops.is_empty() {
-            let had_selection = selected.is_some();
-            if apply_text_ops(value, &mut selected, &ops, max_len, digits_only) {
+            if apply_text_ops(value, &mut cursor, &mut anchor, &ops, max_len, digits_only) {
                 changed = true;
             }
-            if had_selection || selected.is_none() {
-                self.selected_text = None;
-            }
+            self.text_state.blink_reset = self.time;
         }
         if self.input.paste {
             if let Some(text) = crate::system::paste_text() {
-                let edited = apply_text_edit(value, selected.clone(), &text, max_len, digits_only);
+                let range = selection_range(value, cursor, anchor).unwrap_or(cursor..cursor);
+                let (edited, next_cursor) = apply_text_edit(value, range, &text, max_len, digits_only);
                 changed |= edited != *value;
                 *value = edited;
-                if selected.is_some() {
-                    self.selected_text = None;
-                }
+                cursor = next_cursor;
+                anchor = None;
+                self.text_state.blink_reset = self.time;
             }
         }
+
+        self.text_state.cursor = clamp_to_boundary(value, cursor);
+        self.text_state.anchor = anchor
+            .map(|a| clamp_to_boundary(value, a))
+            .filter(|&a| self.text_dragging || a != self.text_state.cursor);
+
         let submitted = self.input.enter;
         (changed, submitted)
     }
@@ -650,65 +741,249 @@ impl Ui {
     }
 }
 
+fn clamp_to_boundary(value: &str, idx: usize) -> usize {
+    let mut i = idx.min(value.len());
+    while i > 0 && !value.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn selection_range(value: &str, cursor: usize, anchor: Option<usize>) -> Option<Range<usize>> {
+    let a = clamp_to_boundary(value, anchor?);
+    let c = clamp_to_boundary(value, cursor);
+    (a != c).then(|| a.min(c)..a.max(c))
+}
+
 fn select_all_range(value: &str) -> Option<Range<usize>> {
     (!value.is_empty()).then_some(0..value.len())
 }
 
+// maps a local horizontal x offset onto the closest utf-8 char boundary using precomputed midpoint thresholds
+pub(crate) fn cursor_from_x(stops: &[(usize, f32)], x: f32) -> usize {
+    let Some(&(first_b, _)) = stops.first() else { return 0 };
+    if x <= stops[0].1 {
+        return first_b;
+    }
+    for pair in stops.windows(2) {
+        let (b0, x0) = pair[0];
+        let (b1, x1) = pair[1];
+        if x < x1 {
+            let mid = (x0 + x1) * 0.5;
+            return if x < mid { b0 } else { b1 };
+        }
+    }
+    stops.last().map_or(first_b, |(b, _)| *b)
+}
+
+pub(crate) fn x_for_cursor(stops: &[(usize, f32)], cursor: usize) -> f32 {
+    if stops.is_empty() {
+        return 0.0;
+    }
+    for &(b, x) in stops {
+        if b == cursor {
+            return x;
+        }
+        if b > cursor {
+            return x;
+        }
+    }
+    stops.last().map_or(0.0, |(_, x)| *x)
+}
+
+fn prev_grapheme(value: &str, cursor: usize) -> usize {
+    let end = clamp_to_boundary(value, cursor);
+    let mut iter = value[..end].char_indices().rev();
+    let Some((mut start, ch)) = iter.next() else { return 0 };
+    if is_combining_mark(ch) {
+        for (i, c) in iter {
+            start = i;
+            if !is_combining_mark(c) {
+                break;
+            }
+        }
+    }
+    start
+}
+
+fn next_grapheme(value: &str, cursor: usize) -> usize {
+    let start = clamp_to_boundary(value, cursor);
+    let mut iter = value[start..].char_indices();
+    let Some((_, first)) = iter.next() else { return value.len() };
+    let mut end = start + first.len_utf8();
+    for (rel, c) in iter {
+        if !is_combining_mark(c) {
+            break;
+        }
+        end = start + rel + c.len_utf8();
+    }
+    end
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || is_combining_mark(c)
+}
+
+fn prev_word(value: &str, cursor: usize) -> usize {
+    let end = clamp_to_boundary(value, cursor);
+    let mut iter = value[..end].char_indices().rev().peekable();
+    while let Some(&(_, c)) = iter.peek() {
+        if is_word_char(c) {
+            break;
+        }
+        iter.next();
+    }
+    let mut pos = end;
+    for (i, c) in iter {
+        if !is_word_char(c) {
+            break;
+        }
+        pos = i;
+    }
+    pos
+}
+
+fn next_word(value: &str, cursor: usize) -> usize {
+    let start = clamp_to_boundary(value, cursor);
+    let mut iter = value[start..].char_indices().peekable();
+    while let Some(&(_, c)) = iter.peek() {
+        if is_word_char(c) {
+            break;
+        }
+        iter.next();
+    }
+    for (rel, c) in iter {
+        if !is_word_char(c) {
+            return start + rel;
+        }
+    }
+    value.len()
+}
+
 fn apply_text_edit(
     value: &str,
-    selected: Option<Range<usize>>,
+    range: Range<usize>,
     inserted: &str,
     max_len: usize,
     digits_only: bool,
-) -> String {
-    let range = selected.unwrap_or(value.len()..value.len());
-    let prefix = &value[..range.start];
-    let suffix = &value[range.end..];
+) -> (String, usize) {
+    let start = clamp_to_boundary(value, range.start.min(range.end));
+    let end = clamp_to_boundary(value, range.start.max(range.end));
+    let prefix = &value[..start];
+    let suffix = &value[end..];
     let available = max_len.saturating_sub(prefix.chars().count() + suffix.chars().count());
     let insertion: String = inserted
         .chars()
         .filter(|ch| !ch.is_control() && (!digits_only || ch.is_ascii_digit()))
         .take(available)
         .collect();
-    format!("{prefix}{insertion}{suffix}")
+    let next_cursor = prefix.len() + insertion.len();
+    (format!("{prefix}{insertion}{suffix}"), next_cursor)
+}
+
+fn apply_move(cursor: &mut usize, anchor: &mut Option<usize>, target: usize, extend: bool) {
+    if extend {
+        if anchor.is_none() {
+            *anchor = Some(*cursor);
+        }
+        *cursor = target;
+        if *anchor == Some(*cursor) {
+            *anchor = None;
+        }
+    } else {
+        *cursor = target;
+        *anchor = None;
+    }
 }
 
 fn apply_text_ops(
     value: &mut String,
-    selected: &mut Option<Range<usize>>,
+    cursor: &mut usize,
+    anchor: &mut Option<usize>,
     ops: &[TextOp],
     max_len: usize,
     digits_only: bool,
 ) -> bool {
     let mut changed = false;
     for op in ops {
-        let edited = match op {
-            TextOp::Backspace => backspaced_text(value, selected.take()),
-            TextOp::Insert(text) => apply_text_edit(value, selected.take(), text, max_len, digits_only),
-        };
-        if edited != *value {
-            *value = edited;
-            changed = true;
+        *cursor = clamp_to_boundary(value, *cursor);
+        *anchor = anchor.map(|a| clamp_to_boundary(value, a));
+        let sel = selection_range(value, *cursor, *anchor);
+        match op {
+            TextOp::MoveLeft { word, extend } => {
+                if !extend {
+                    if let Some(r) = sel {
+                        *cursor = r.start;
+                        *anchor = None;
+                        continue;
+                    }
+                }
+                let target = if *word { prev_word(value, *cursor) } else { prev_grapheme(value, *cursor) };
+                apply_move(cursor, anchor, target, *extend);
+            }
+            TextOp::MoveRight { word, extend } => {
+                if !extend {
+                    if let Some(r) = sel {
+                        *cursor = r.end;
+                        *anchor = None;
+                        continue;
+                    }
+                }
+                let target = if *word { next_word(value, *cursor) } else { next_grapheme(value, *cursor) };
+                apply_move(cursor, anchor, target, *extend);
+            }
+            TextOp::MoveHome { extend } => {
+                apply_move(cursor, anchor, 0, *extend);
+            }
+            TextOp::MoveEnd { extend } => {
+                let end = value.len();
+                apply_move(cursor, anchor, end, *extend);
+            }
+            TextOp::Backspace { word } => {
+                let range = sel.unwrap_or_else(|| {
+                    let start = if *word { prev_word(value, *cursor) } else { prev_grapheme(value, *cursor) };
+                    start..*cursor
+                });
+                let (edited, next_cursor) = apply_text_edit(value, range, "", max_len.max(value.len()), false);
+                if edited != *value {
+                    *value = edited;
+                    changed = true;
+                }
+                *cursor = next_cursor;
+                *anchor = None;
+            }
+            TextOp::Delete { word } => {
+                let range = sel.unwrap_or_else(|| {
+                    let end = if *word { next_word(value, *cursor) } else { next_grapheme(value, *cursor) };
+                    *cursor..end
+                });
+                let (edited, next_cursor) = apply_text_edit(value, range, "", max_len.max(value.len()), false);
+                if edited != *value {
+                    *value = edited;
+                    changed = true;
+                }
+                *cursor = next_cursor;
+                *anchor = None;
+            }
+            TextOp::Insert(text) => {
+                let range = sel.unwrap_or(*cursor..*cursor);
+                let (edited, next_cursor) = apply_text_edit(value, range, text, max_len, digits_only);
+                if edited != *value {
+                    *value = edited;
+                    changed = true;
+                }
+                *cursor = next_cursor;
+                *anchor = None;
+            }
         }
     }
     changed
 }
 
+#[cfg(test)]
 fn backspaced_text(value: &str, selected: Option<Range<usize>>) -> String {
-    let selected = selected.or_else(|| {
-        let mut iter = value.char_indices().rev();
-        let (mut start, ch) = iter.next()?;
-        if is_combining_mark(ch) {
-            for (i, c) in iter {
-                start = i;
-                if !is_combining_mark(c) {
-                    break;
-                }
-            }
-        }
-        Some(start..value.len())
-    });
-    apply_text_edit(value, selected, "", usize::MAX, false)
+    let range = selected.unwrap_or_else(|| prev_grapheme(value, value.len())..value.len());
+    apply_text_edit(value, range, "", usize::MAX, false).0
 }
 
 #[cfg(test)]
@@ -732,19 +1007,19 @@ mod tests {
 
     #[test]
     fn typing_replaces_selected_text() {
-        assert_eq!(apply_text_edit("hello", Some(1..4), "i", 80, false), "hio");
+        assert_eq!(apply_text_edit("hello", 1..4, "i", 80, false), ("hio".to_string(), 2));
     }
 
     #[test]
     fn empty_insertion_deletes_selected_text() {
-        assert_eq!(apply_text_edit("hello", Some(1..4), "", 80, false), "ho");
+        assert_eq!(apply_text_edit("hello", 1..4, "", 80, false), ("ho".to_string(), 1));
     }
 
     #[test]
     fn paste_replaces_selected_text() {
         assert_eq!(
-            apply_text_edit("search", Some(0..6), "music", 80, false),
-            "music"
+            apply_text_edit("search", 0..6, "music", 80, false),
+            ("music".to_string(), 5)
         );
     }
 
@@ -756,9 +1031,9 @@ mod tests {
     #[test]
     fn selection_ranges_are_utf8_safe() {
         let value = "café 🎵";
-        let selection = select_all_range(value);
-        assert_eq!(selection, Some(0..value.len()));
-        assert_eq!(apply_text_edit(value, selection, "曲", 80, false), "曲");
+        let selection = select_all_range(value).unwrap();
+        assert_eq!(selection, 0..value.len());
+        assert_eq!(apply_text_edit(value, selection, "曲", 80, false), ("曲".to_string(), "曲".len()));
     }
 
     #[test]
@@ -795,17 +1070,19 @@ mod tests {
     #[test]
     fn interleaved_text_ops_preserve_vietnamese_ime_order() {
         let mut value = String::new();
-        let mut selected = None;
+        let mut cursor = 0;
+        let mut anchor = None;
         let ops = vec![
             TextOp::Insert("vie".into()),
-            TextOp::Backspace,
+            TextOp::Backspace { word: false },
             TextOp::Insert("êt".into()),
-            TextOp::Backspace,
-            TextOp::Backspace,
+            TextOp::Backspace { word: false },
+            TextOp::Backspace { word: false },
             TextOp::Insert("ệt".into()),
         ];
-        assert!(apply_text_ops(&mut value, &mut selected, &ops, 80, false));
+        assert!(apply_text_ops(&mut value, &mut cursor, &mut anchor, &ops, 80, false));
         assert_eq!(value, "việt");
+        assert_eq!(cursor, value.len());
     }
 
     #[test]
@@ -818,10 +1095,85 @@ mod tests {
     #[test]
     fn selection_insert_then_backspace_in_same_frame() {
         let mut value = "hello".to_string();
-        let mut selected = Some(0..5);
-        let ops = vec![TextOp::Insert("ab".into()), TextOp::Backspace];
-        assert!(apply_text_ops(&mut value, &mut selected, &ops, 80, false));
+        let mut cursor = 5;
+        let mut anchor = Some(0);
+        let ops = vec![TextOp::Insert("ab".into()), TextOp::Backspace { word: false }];
+        assert!(apply_text_ops(&mut value, &mut cursor, &mut anchor, &ops, 80, false));
         assert_eq!(value, "a");
-        assert!(selected.is_none());
+        assert_eq!(cursor, 1);
+        assert!(anchor.is_none());
+    }
+
+    #[test]
+    fn middle_cursor_navigation_delete_word_and_selection_edits() {
+        let mut value = "em nói đau".to_string();
+        let mut cursor = value.len();
+        let mut anchor = None;
+
+        // move left by word then delete previous word ("nói")
+        apply_text_ops(
+            &mut value,
+            &mut cursor,
+            &mut anchor,
+            &[TextOp::MoveLeft { word: true, extend: false }, TextOp::Backspace { word: true }],
+            80,
+            false,
+        );
+        assert_eq!(value, "em đau");
+
+        // move home, forward one word, insert Vietnamese word in the middle
+        apply_text_ops(
+            &mut value,
+            &mut cursor,
+            &mut anchor,
+            &[
+                TextOp::MoveHome { extend: false },
+                TextOp::MoveRight { word: true, extend: false },
+                TextOp::Insert(" rất".into()),
+            ],
+            80,
+            false,
+        );
+        assert_eq!(value, "em rất đau");
+
+        // forward delete removes the next space, then shift+end selects tail and replaces it
+        apply_text_ops(
+            &mut value,
+            &mut cursor,
+            &mut anchor,
+            &[
+                TextOp::Delete { word: false },
+                TextOp::MoveEnd { extend: true },
+                TextOp::Insert(" vui".into()),
+            ],
+            80,
+            false,
+        );
+        assert_eq!(value, "em rất vui");
+
+        // IME interleaved backspace + insert in the middle of the string
+        apply_text_ops(
+            &mut value,
+            &mut cursor,
+            &mut anchor,
+            &[
+                TextOp::MoveLeft { word: true, extend: false },
+                TextOp::MoveLeft { word: false, extend: false },
+                TextOp::Backspace { word: false },
+                TextOp::Insert("ất".into()),
+            ],
+            80,
+            false,
+        );
+        assert_eq!(value, "em rấất vui");
+
+        // midpoint hit testing
+        let stops = vec![(0, 0.0), (1, 10.0), (2, 20.0), (3, 30.0)];
+        assert_eq!(cursor_from_x(&stops, -5.0), 0);
+        assert_eq!(cursor_from_x(&stops, 4.9), 0);
+        assert_eq!(cursor_from_x(&stops, 5.1), 1);
+        assert_eq!(cursor_from_x(&stops, 24.0), 2);
+        assert_eq!(cursor_from_x(&stops, 26.0), 3);
+        assert_eq!(cursor_from_x(&stops, 99.0), 3);
     }
 }

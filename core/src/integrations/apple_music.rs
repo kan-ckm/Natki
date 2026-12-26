@@ -375,6 +375,16 @@ impl AppleMusicStore {
         self.data.lock().unwrap_or_else(|e| e.into_inner()).playlist_map.get(apple_id).cloned()
     }
 
+    pub fn synced_local_playlist_ids(&self) -> std::collections::HashSet<String> {
+        self.data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .playlist_map
+            .values()
+            .map(|e| e.local_playlist_id.clone())
+            .collect()
+    }
+
     pub fn put_playlist(&self, entry: SyncedApplePlaylist) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         data.playlist_map.insert(entry.apple_id.clone(), entry);

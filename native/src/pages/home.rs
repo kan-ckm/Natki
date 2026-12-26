@@ -654,8 +654,8 @@ mod tests {
             liked_songs: vec![song("l1")],
             recent_songs: vec![song("r1")],
             playlists: vec![
-                PlaylistSummary { id: "p1".into(), name: "Gym".into(), created_at: 1, song_ids: vec!["r1".into()], is_pinned: true, covers: vec!["https://covers/r1".into()], cover: Some("bl".into()), description: None, device_name: None, device_id: None, in_my_playlists: false },
-                PlaylistSummary { id: "p2".into(), name: "Chill".into(), created_at: 2, song_ids: vec![], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, in_my_playlists: false },
+                PlaylistSummary { id: "p1".into(), name: "Gym".into(), created_at: 1, song_ids: vec!["r1".into()], is_pinned: true, covers: vec!["https://covers/r1".into()], cover: Some("bl".into()), description: None, device_name: None, device_id: None, in_my_playlists: false, source: natki_core::library::PlaylistSource::Local },
+                PlaylistSummary { id: "p2".into(), name: "Chill".into(), created_at: 2, song_ids: vec![], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, in_my_playlists: false, source: natki_core::library::PlaylistSource::Local },
             ],
             on_repeat: None,
             forgotten_favorites: vec![song("f1")],
@@ -708,8 +708,8 @@ mod tests {
             liked_songs: vec![song("off1")],
             recent_songs: vec![song("off1"), song("online_only"), local_song],
             playlists: vec![
-                PlaylistSummary { id: "p_ok".into(), name: "Offline Mix".into(), created_at: 1, song_ids: vec!["off1".into()], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, in_my_playlists: false },
-                PlaylistSummary { id: "p_empty".into(), name: "Online Only".into(), created_at: 2, song_ids: vec!["online_only".into()], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, in_my_playlists: false },
+                PlaylistSummary { id: "p_ok".into(), name: "Offline Mix".into(), created_at: 1, song_ids: vec!["off1".into()], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, in_my_playlists: false, source: natki_core::library::PlaylistSource::Local },
+                PlaylistSummary { id: "p_empty".into(), name: "Online Only".into(), created_at: 2, song_ids: vec!["online_only".into()], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, in_my_playlists: false, source: natki_core::library::PlaylistSource::Local },
             ],
             on_repeat: None,
             forgotten_favorites: vec![],

@@ -245,6 +245,7 @@ fn lyrics_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         animations: animations_enabled(&shell.settings),
         bloom_shader: shell.lyrics_bloom.clone(),
         edge_fade: false,
+        compact: false,
     };
     if let Some(t) = lyrics::clicked_time(ui, &look, &shell.lyrics) {
         shell.seek_to_lyric(t);

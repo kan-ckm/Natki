@@ -1150,5 +1150,16 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Search liked songs...", "Tìm trong bài đã thích..."),
     ("Search downloads...", "Tìm trong bài đã tải..."),
     ("Search history...", "Tìm trong lịch sử nghe..."),
+    ("Import from URL", "Nhập từ URL"),
+    ("Paste .lrc or .txt URL", "Dán URL .lrc hoặc .txt"),
+    ("Enter a lyrics URL first.", "Hãy nhập URL lời bài hát trước."),
+    ("That doesn't look like a valid URL.", "URL không hợp lệ."),
+    ("Lyrics URL must start with http:// or https://.", "URL lời bài hát phải bắt đầu bằng http:// hoặc https://."),
+    ("That URL returned a web page, not a .lrc or .txt lyrics file.", "URL trả về trang web, không phải file lời .lrc hoặc .txt."),
+    ("That URL didn't return UTF-8 text lyrics.", "URL không trả về lời bài hát văn bản UTF-8."),
+    ("Import .lrc / .txt", "Nhập .lrc / .txt"),
+    ("Paste lyrics", "Dán lời bài hát"),
+    ("Remove imported lyrics", "Gỡ lời đã nhập"),
+    ("Clipboard is empty. Copy lyrics text first.", "Bộ nhớ tạm trống. Hãy sao chép lời bài hát trước."),
 ];
 

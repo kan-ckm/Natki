@@ -928,5 +928,18 @@ pub(super) const KO: &[(&str, &str)] = &[
     ("Search liked songs...", "좋아요 곡 검색..."),
     ("Search downloads...", "다운로드 곡 검색..."),
     ("Search history...", "재생 기록 검색..."),
+    ("Import from URL", "URL에서 가져오기"),
+    ("Paste .lrc or .txt URL", ".lrc 또는 .txt URL 붙여넣기"),
+    ("Enter a lyrics URL first.", "먼저 가사 URL을 입력해 주세요."),
+    ("That doesn't look like a valid URL.", "올바른 URL 형식이 아닙니다."),
+    ("Lyrics URL must start with http:// or https://.", "가사 URL은 http:// 또는 https://로 시작해야 합니다."),
+    ("That URL returned a web page, not a .lrc or .txt lyrics file.", "웹 페이지가 반환되었습니다(.lrc/.txt 가사 파일 아님)."),
+    ("That URL didn't return UTF-8 text lyrics.", "UTF-8 텍스트 가사를 받지 못했습니다."),
+    ("Couldn't save those lyrics.", "가사를 저장할 수 없습니다."),
+    ("Loading...", "불러오는 중..."),
+    ("Import .lrc / .txt", ".lrc / .txt 가져오기"),
+    ("Paste lyrics", "가사 붙여넣기"),
+    ("Remove imported lyrics", "가져온 가사 제거"),
+    ("Clipboard is empty. Copy lyrics text first.", "클립보드가 비어 있습니다. 먼저 가사를 복사해 주세요."),
 ];
 

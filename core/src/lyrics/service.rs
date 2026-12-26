@@ -140,6 +140,11 @@ impl LyricsService {
         n
     }
 
+    pub async fn clear_all(&self) {
+        self.cache.write().await.clear();
+        self.chosen.write().await.clear();
+    }
+
     async fn collect(
         &self,
         query: &LyricsQuery,
