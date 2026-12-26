@@ -1495,15 +1495,14 @@ impl Running {
             }
         }
         self.shell.end_frame(&mut self.renderer);
-        if let Some((period, aspect)) = self.shell.take_pending_recap_export() {
+        if let Some(period) = self.shell.take_pending_recap_export() {
             let mut export_scene = gfx::Scene::new();
             pages::insights::render_export_card(&mut self.shell, &mut export_scene, &mut self.text);
-            let (ew_pt, eh_pt) = aspect.dimensions();
-            let pw = (ew_pt * pages::insights::EXPORT_SCALE) as u32;
-            let ph = (eh_pt * pages::insights::EXPORT_SCALE) as u32;
+            let pw = (pages::insights::EXPORT_WIDTH * pages::insights::EXPORT_SCALE) as u32;
+            let ph = (pages::insights::EXPORT_HEIGHT * pages::insights::EXPORT_SCALE) as u32;
             self.renderer.render(&self.gpu, &mut export_scene, &mut self.text, pw, ph, None);
             if let Some((ew, eh, pixels)) = self.renderer.read_pixels(&self.gpu) {
-                self.shell.backend.save_recap_png(ew, eh, pixels, pages::insights::export_filename(period, aspect));
+                self.shell.backend.save_recap_png(ew, eh, pixels, pages::insights::export_filename(period));
             } else {
                 self.shell.toast("Couldn't render recap card PNG.".into());
             }

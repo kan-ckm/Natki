@@ -1537,10 +1537,10 @@ impl Shell {
         self.backend.video_stream(song, hq);
     }
 
-    pub(crate) fn take_pending_recap_export(&mut self) -> Option<(crate::pages::insights::InsightsPeriod, crate::pages::insights::ExportAspect)> {
+    pub(crate) fn take_pending_recap_export(&mut self) -> Option<crate::pages::insights::InsightsPeriod> {
         if self.pending_recap_export {
             self.pending_recap_export = false;
-            Some((self.insights_ui.period, self.insights_ui.aspect))
+            Some(self.insights_ui.period)
         } else {
             None
         }

@@ -1,4 +1,4 @@
-// Listening Insights & Recap dashboard with Liquid Droplet period tabs, Story slides, 2.5D spatial recap card, and multi-aspect PNG export
+// Listening Insights & Recap dashboard with Liquid Droplet period tabs, Story slides, 2.5D spatial recap card, and 4:5 PNG export
 
 use crate::gfx::{Align, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::shell::settings_prefs::animations_enabled;
@@ -13,6 +13,9 @@ use crate::widgets::{bounce, hover};
 use natki_core::library::{ListeningInsights, PeriodStats};
 
 pub const EXPORT_SCALE: f32 = 2.0;
+pub const EXPORT_WIDTH: f32 = 540.0;
+pub const EXPORT_HEIGHT: f32 = 675.0;
+const EXPORT_ART_SIZE: f32 = 132.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InsightsTab {
@@ -64,49 +67,13 @@ impl StorySlide {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ExportAspect {
-    #[default]
-    Portrait45,
-    Story916,
-    Square11,
-}
-
-impl ExportAspect {
-    pub const ALL: [Self; 3] = [Self::Portrait45, Self::Story916, Self::Square11];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Portrait45 => "4:5",
-            Self::Story916 => "9:16",
-            Self::Square11 => "1:1",
-        }
-    }
-
-    pub fn dimensions(self) -> (f32, f32) {
-        match self {
-            Self::Portrait45 => (540.0, 675.0),
-            Self::Story916 => (540.0, 960.0),
-            Self::Square11 => (540.0, 540.0),
-        }
-    }
-
-    pub fn suffix(self) -> &'static str {
-        match self {
-            Self::Portrait45 => "4x5",
-            Self::Story916 => "9x16",
-            Self::Square11 => "1x1",
-        }
-    }
-}
-
-pub fn export_filename(period: InsightsPeriod, aspect: ExportAspect) -> String {
+pub fn export_filename(period: InsightsPeriod) -> String {
     let p = match period {
         InsightsPeriod::Week => "7d",
         InsightsPeriod::Month => "30d",
         InsightsPeriod::AllTime => "all",
     };
-    format!("natki-recap-{p}-{}.png", aspect.suffix())
+    format!("natki-recap-{p}-4x5.png")
 }
 
 pub fn listener_vibe(stats: &PeriodStats, streak_days: usize) -> (&'static str, &'static str) {
@@ -158,7 +125,6 @@ pub struct InsightsUi {
     pub period: InsightsPeriod,
     pub tab: InsightsTab,
     pub slide: StorySlide,
-    pub aspect: ExportAspect,
     spring_rx: Spring,
     spring_ry: Spring,
 }
@@ -170,7 +136,6 @@ impl Default for InsightsUi {
             period: InsightsPeriod::Month,
             tab: InsightsTab::Overview,
             slide: StorySlide::Spotlight,
-            aspect: ExportAspect::Portrait45,
             spring_rx: Spring::at(0.0),
             spring_ry: Spring::at(0.0),
         }
@@ -223,12 +188,6 @@ pub fn clicks(shell: &mut Shell, ui: &Ui) {
     for (i, tab) in InsightsTab::ALL.into_iter().enumerate() {
         if ui.clicked(id_at("ins-tab", i)) {
             shell.insights_ui.tab = tab;
-            return;
-        }
-    }
-    for (i, aspect) in ExportAspect::ALL.into_iter().enumerate() {
-        if ui.clicked(id_at("ins-aspect", i)) {
-            shell.insights_ui.aspect = aspect;
             return;
         }
     }
@@ -430,7 +389,6 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
     let period = shell.insights_ui.period;
     let tab = shell.insights_ui.tab;
     let slide = shell.insights_ui.slide;
-    let aspect = shell.insights_ui.aspect;
     let stats = period.stats(&insights).clone();
     let (vibe_title, vibe_desc) = listener_vibe(&stats, insights.streak_days);
     let scale = scene.scale();
@@ -558,7 +516,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                 ),
         );
 
-    // Sub-toolbar: Overview / Story toggle + Export aspect selector
+    // Sub-toolbar: Overview / Story toggle
     let active_tab_id = InsightsTab::ALL.iter().position(|&v| v == tab).map(|i| id_at("ins-tab", i));
     let tab_drop = droplet(ui, id("ins-tab-drop"), active_tab_id, None, DropletStyle::subtle(999.0));
     let mut tab_bar = row()
@@ -594,41 +552,6 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         );
     }
 
-    let active_aspect_id = ExportAspect::ALL.iter().position(|&a| a == aspect).map(|i| id_at("ins-aspect", i));
-    let aspect_drop = droplet(ui, id("ins-aspect-drop"), active_aspect_id, None, DropletStyle::subtle(999.0));
-    let mut aspect_bar = row()
-        .p(3.0)
-        .gap(2.0)
-        .radius(999.0)
-        .bg(surface())
-        .stroke(1.0, border_subtle())
-        .child(aspect_drop.layer);
-    for (i, a) in ExportAspect::ALL.into_iter().enumerate() {
-        let me = id_at("ins-aspect", i);
-        let on = a == aspect;
-        let on_t = ui.active_t(me, on);
-        let h_btn = hover(ui, me);
-        let press = bounce(ui, me, 1.0, 0.95);
-        let bg_btn = if on && !aspect_drop.active_drawn {
-            pill_active()
-        } else if on {
-            Color::TRANSPARENT
-        } else {
-            surface_hover().with_alpha(h_btn * (1.0 - on_t))
-        };
-        aspect_bar = aspect_bar.child(
-            row()
-                .id(me)
-                .h(26.0)
-                .px(10.0)
-                .radius(999.0)
-                .center()
-                .bg(bg_btn)
-                .scale(press)
-                .child(text_raw(a.label(), bold(11.5, text_secondary().lerp(text_color(), on_t)).tabular().lines(1))),
-        );
-    }
-
     let sub_toolbar = row()
         .w_full()
         .h(46.0)
@@ -636,15 +559,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         .gap(12.0)
         .align_center()
         .justify_between()
-        .child(tab_bar)
-        .child(
-            row()
-                .gap(8.0)
-                .align_center()
-                .no_shrink()
-                .child(text("Export size", font(11.5, text_tertiary()).lines(1)))
-                .child(aspect_bar),
-        );
+        .child(tab_bar);
 
     // Pre-warm covers at display and export sizes
     let top_cover_url = stats
@@ -654,13 +569,8 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         .or_else(|| stats.top_artists.first().and_then(|a| a.cover.as_deref()))
         .unwrap_or("");
     let top_artist_url = stats.top_artists.first().and_then(|a| a.cover.as_deref()).unwrap_or("");
-    let export_art_size = match aspect {
-        ExportAspect::Story916 => 176.0,
-        ExportAspect::Portrait45 => 132.0,
-        ExportAspect::Square11 => 96.0,
-    };
     if !top_cover_url.is_empty() {
-        let _ = shell.images.get(&shell.backend, top_cover_url, export_art_size, export_art_size, EXPORT_SCALE);
+        let _ = shell.images.get(&shell.backend, top_cover_url, EXPORT_ART_SIZE, EXPORT_ART_SIZE, EXPORT_SCALE);
     }
 
     let peak_label = stats.peak_hour.map_or_else(|| "—".into(), |hr| format!("{hr:02}:00"));
@@ -1191,17 +1101,16 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
     ui.render(scene, text_system, card, panel_rect);
 }
 
-// renders a crisp recap poster (4:5, 9:16, or 1:1) into an offscreen scene using a throwaway Ui
+// renders a crisp 4:5 recap poster (1080×1350) into an offscreen scene using a throwaway Ui
 pub fn render_export_card(shell: &mut Shell, scene: &mut Scene, text_system: &mut TextSystem) {
-    let aspect = shell.insights_ui.aspect;
-    let (ew, eh) = aspect.dimensions();
+    let (ew, eh) = (EXPORT_WIDTH, EXPORT_HEIGHT);
     scene.begin(ew, eh, EXPORT_SCALE);
     scene.background = bg();
 
     let insights = shell.library.snapshot().map(|s| s.insights.clone()).unwrap_or_default();
     let period = shell.insights_ui.period;
     let stats = period.stats(&insights).clone();
-    let (vibe_title, vibe_desc) = listener_vibe(&stats, insights.streak_days);
+    let (vibe_title, _) = listener_vibe(&stats, insights.streak_days);
 
     let top_cover_url = stats
         .top_songs
@@ -1209,16 +1118,11 @@ pub fn render_export_card(shell: &mut Shell, scene: &mut Scene, text_system: &mu
         .map(|e| e.song.thumbnail.as_str())
         .or_else(|| stats.top_artists.first().and_then(|a| a.cover.as_deref()))
         .unwrap_or("");
-    let art_size = match aspect {
-        ExportAspect::Story916 => 176.0,
-        ExportAspect::Portrait45 => 132.0,
-        ExportAspect::Square11 => 96.0,
-    };
     let card_soft = if top_cover_url.is_empty() { None } else { shell.images.soft(&shell.backend, top_cover_url) };
     let hero_thumb = if top_cover_url.is_empty() {
         None
     } else {
-        shell.images.get_or_best_loaded(&shell.backend, top_cover_url, art_size, art_size, EXPORT_SCALE)
+        shell.images.get_or_best_loaded(&shell.backend, top_cover_url, EXPORT_ART_SIZE, EXPORT_ART_SIZE, EXPORT_SCALE)
     };
     let top_song_title = stats.top_songs.first().map(|s| s.song.title.clone()).unwrap_or_default();
     let top_song_artist = stats.top_songs.first().map(|s| s.song.artist_names()).unwrap_or_default();
@@ -1409,157 +1313,58 @@ pub fn render_export_card(shell: &mut Shell, scene: &mut Scene, text_system: &mu
         .child(text_raw("Natki Music", bold(11.5, text_secondary()).lines(1)))
         .child(text_raw(date_label, font(11.0, text_tertiary()).lines(1)));
 
-    let content: El<'static> = match aspect {
-        ExportAspect::Portrait45 => {
-            let spotlight = row()
-                .w_full()
-                .gap(18.0)
-                .align_center()
-                .child(
-                    div()
-                        .size(132.0, 132.0)
-                        .radius(18.0)
-                        .no_shrink()
-                        .clip()
-                        .bg(surface())
-                        .stroke(1.0, border_glass())
-                        .shadow(12.0, 28.0, Color::BLACK.with_alpha(0.45))
-                        .child(match hero_thumb {
-                            Some(img) => image(img).size(132.0, 132.0).radius(18.0),
-                            None => row().size(132.0, 132.0).center().child(icon("music", 36.0, text_tertiary())),
-                        }),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .w(0.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(text_raw(format!("{} min", stats.minutes), bold(44.0, text_color()).tabular().tracking(-0.04).lines(1)))
-                        .child(text_raw(format!("{} plays", stats.plays), bold(17.0, text_secondary()).tabular().lines(1)))
-                        .child_if(!top_song_title.is_empty(), || {
-                            col()
-                                .margin(8.0, 0.0, 0.0, 0.0)
-                                .gap(1.0)
-                                .child(text_raw(top_song_title.clone(), bold(13.0, text_color()).lines(1)))
-                                .child(text_raw(top_song_artist.clone(), font(11.5, text_secondary()).lines(1)))
-                        }),
-                );
-            let stats_row = row()
-                .w_full()
-                .gap(8.0)
-                .child(stat_box("Streak", format!("{}d", insights.streak_days)))
-                .child(stat_box("Peak hour", peak_label))
-                .child(stat_box("Unique songs", stats.unique_songs.to_string()))
-                .child(stat_box("Unique artists", stats.unique_artists.to_string()));
-            let top_songs = build_top_songs(shell, 3, 40.0);
-            let top_artists = build_top_artists(shell, 3, 40.0);
+    let spotlight = row()
+        .w_full()
+        .gap(18.0)
+        .align_center()
+        .child(
+            div()
+                .size(132.0, 132.0)
+                .radius(18.0)
+                .no_shrink()
+                .clip()
+                .bg(surface())
+                .stroke(1.0, border_glass())
+                .shadow(12.0, 28.0, Color::BLACK.with_alpha(0.45))
+                .child(match hero_thumb {
+                    Some(img) => image(img).size(132.0, 132.0).radius(18.0),
+                    None => row().size(132.0, 132.0).center().child(icon("music", 36.0, text_tertiary())),
+                }),
+        )
+        .child(
             col()
-                .w_full()
-                .gap(16.0)
-                .child(header)
-                .child(spotlight)
-                .child(stats_row)
-                .child(build_rhythm(72.0))
-                .child(row().w_full().gap(10.0).align_start().child(top_songs).child(top_artists))
-        }
-        ExportAspect::Story916 => {
-            let top_songs = build_top_songs(shell, 3, 42.0);
-            let top_artists = build_top_artists(shell, 3, 42.0);
-            col()
-                .w_full()
-                .gap(16.0)
-                .align_center()
-                .child(header)
-                .child(
-                    div()
-                        .size(176.0, 176.0)
-                        .radius(22.0)
-                        .margin(10.0, 0.0, 0.0, 0.0)
-                        .no_shrink()
-                        .clip()
-                        .bg(surface())
-                        .stroke(1.0, border_glass())
-                        .shadow(16.0, 34.0, Color::BLACK.with_alpha(0.48))
-                        .child(match hero_thumb {
-                            Some(img) => image(img).size(176.0, 176.0).radius(22.0),
-                            None => row().size(176.0, 176.0).center().child(icon("music", 46.0, text_tertiary())),
-                        }),
-                )
-                .child(
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(text_raw(format!("{} min", stats.minutes), bold(44.0, text_color()).tabular().tracking(-0.04).lines(1)))
+                .child(text_raw(format!("{} plays", stats.plays), bold(17.0, text_secondary()).tabular().lines(1)))
+                .child_if(!top_song_title.is_empty(), || {
                     col()
-                        .w_full()
-                        .align_center()
-                        .gap(4.0)
-                        .child(text_raw(format!("{} min", stats.minutes), bold(48.0, text_color()).tabular().tracking(-0.04).lines(1)))
-                        .child(text_raw(format!("{} plays", stats.plays), bold(17.0, text_secondary()).tabular().lines(1)))
-                        .child(text(vibe_desc, font(12.5, text_tertiary()).align(Align::Center)).margin(2.0, 0.0, 0.0, 0.0)),
-                )
-                .child(
-                    col()
-                        .w_full()
-                        .gap(8.0)
-                        .child(row().w_full().gap(8.0).child(stat_box("Streak", format!("{}d", insights.streak_days))).child(stat_box("Peak hour", peak_label)))
-                        .child(row().w_full().gap(8.0).child(stat_box("Unique songs", stats.unique_songs.to_string())).child(stat_box("Unique artists", stats.unique_artists.to_string()))),
-                )
-                .child(build_rhythm(84.0))
-                .child(top_songs.w_full().grow(0.0))
-                .child(top_artists.w_full().grow(0.0))
-        }
-        ExportAspect::Square11 => {
-            let spotlight = row()
-                .w_full()
-                .gap(14.0)
-                .align_center()
-                .child(
-                    div()
-                        .size(96.0, 96.0)
-                        .radius(14.0)
-                        .no_shrink()
-                        .clip()
-                        .bg(surface())
-                        .stroke(1.0, border_glass())
-                        .child(match hero_thumb {
-                            Some(img) => image(img).size(96.0, 96.0).radius(14.0),
-                            None => row().size(96.0, 96.0).center().child(icon("music", 28.0, text_tertiary())),
-                        }),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .w(0.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(text_raw(format!("{} min", stats.minutes), bold(36.0, text_color()).tabular().tracking(-0.04).lines(1)))
-                        .child(text_raw(format!("{} plays", stats.plays), bold(14.5, text_secondary()).tabular().lines(1)))
-                        .child_if(!top_song_title.is_empty(), || {
-                            text_raw(top_song_title.clone(), bold(12.0, text_color()).lines(1)).margin(3.0, 0.0, 0.0, 0.0)
-                        }),
-                );
-            let stats_row = row()
-                .w_full()
-                .gap(8.0)
-                .child(stat_box("Streak", format!("{}d", insights.streak_days)))
-                .child(stat_box("Peak hour", peak_label))
-                .child(stat_box("Unique songs", stats.unique_songs.to_string()))
-                .child(stat_box("Unique artists", stats.unique_artists.to_string()));
-            let top_songs = build_top_songs(shell, 2, 36.0);
-            let top_artists = build_top_artists(shell, 2, 36.0);
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(header)
-                .child(spotlight)
-                .child(stats_row)
-                .child(build_rhythm(58.0))
-                .child(row().w_full().gap(10.0).align_start().child(top_songs).child(top_artists))
-        }
-    };
+                        .margin(8.0, 0.0, 0.0, 0.0)
+                        .gap(1.0)
+                        .child(text_raw(top_song_title.clone(), bold(13.0, text_color()).lines(1)))
+                        .child(text_raw(top_song_artist.clone(), font(11.5, text_secondary()).lines(1)))
+                }),
+        );
+    let stats_row = row()
+        .w_full()
+        .gap(8.0)
+        .child(stat_box("Streak", format!("{}d", insights.streak_days)))
+        .child(stat_box("Peak hour", peak_label))
+        .child(stat_box("Unique songs", stats.unique_songs.to_string()))
+        .child(stat_box("Unique artists", stats.unique_artists.to_string()));
+    let top_songs = build_top_songs(shell, 3, 40.0);
+    let top_artists = build_top_artists(shell, 3, 40.0);
+    let content: El<'static> = col()
+        .w_full()
+        .gap(16.0)
+        .child(header)
+        .child(spotlight)
+        .child(stats_row)
+        .child(build_rhythm(72.0))
+        .child(row().w_full().gap(10.0).align_start().child(top_songs).child(top_artists));
 
-    let pad_v = match aspect {
-        ExportAspect::Square11 => 24.0,
-        _ => 30.0,
-    };
     let poster = div()
         .w_full()
         .h_full()
@@ -1568,7 +1373,7 @@ pub fn render_export_card(shell: &mut Shell, scene: &mut Scene, text_system: &mu
             col()
                 .w_full()
                 .h_full()
-                .pad(pad_v, 30.0, 24.0, 30.0)
+                .pad(30.0, 30.0, 24.0, 30.0)
                 .gap(12.0)
                 .justify_between()
                 .child(content)
@@ -1610,17 +1415,16 @@ mod tests {
     }
 
     #[test]
-    fn export_filename_matches_period_and_aspect() {
-        assert_eq!(export_filename(InsightsPeriod::Week, ExportAspect::Portrait45), "natki-recap-7d-4x5.png");
-        assert_eq!(export_filename(InsightsPeriod::Month, ExportAspect::Story916), "natki-recap-30d-9x16.png");
-        assert_eq!(export_filename(InsightsPeriod::AllTime, ExportAspect::Square11), "natki-recap-all-1x1.png");
+    fn export_filename_matches_period() {
+        assert_eq!(export_filename(InsightsPeriod::Week), "natki-recap-7d-4x5.png");
+        assert_eq!(export_filename(InsightsPeriod::Month), "natki-recap-30d-4x5.png");
+        assert_eq!(export_filename(InsightsPeriod::AllTime), "natki-recap-all-4x5.png");
     }
 
     #[test]
-    fn export_aspect_dimensions_scale_to_expected_pixels() {
-        assert_eq!(ExportAspect::Portrait45.dimensions(), (540.0, 675.0));
-        assert_eq!(ExportAspect::Story916.dimensions(), (540.0, 960.0));
-        assert_eq!(ExportAspect::Square11.dimensions(), (540.0, 540.0));
+    fn export_dimensions_are_4_5() {
+        assert_eq!((EXPORT_WIDTH, EXPORT_HEIGHT), (540.0, 675.0));
+        assert_eq!(((EXPORT_WIDTH * EXPORT_SCALE) as u32, (EXPORT_HEIGHT * EXPORT_SCALE) as u32), (1080, 1350));
     }
 
     #[test]
