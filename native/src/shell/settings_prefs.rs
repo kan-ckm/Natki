@@ -618,7 +618,7 @@ pub(crate) fn network_potoken_url(s: &AppSettings) -> &str {
 }
 
 pub(crate) fn yt_auth_playback(s: &AppSettings) -> bool {
-    pref_bool(s, &["ytmusic", "useAuthForPlayback"], true)
+    pref_bool(s, &["ytmusic", "useAuthForPlayback"], false)
 }
 
 pub(crate) fn yt_auth_browse(s: &AppSettings) -> bool {

@@ -1,6 +1,6 @@
 // what's playing and what's next, picking a song, youtube's radio behind it, endless autoplay, the next song fetched early for gapless and crossfade, and what to do when a song won't play
 
-use super::alert::{Alert, AlertAction};
+use super::alert::{Alert, AlertAction, AlertTone};
 use super::settings_prefs::{
     animated_covers_enabled, autoplay_enabled, canvas_high_quality, crossfade_secs, high_quality_stream, network_ip_version, pref_bool, pref_f32, set_pref,
 };
@@ -882,7 +882,7 @@ impl Shell {
                 self.player.set_paused(true);
                 self.push_player_mirror(true);
             }
-            self.toast("Sleep timer finished. Playback paused.".into());
+            self.toast("Sleep timer's up — sweet dreams! <3".into());
         }
         // the steered phone plays and scrobbles for itself, and nothing here is playing meanwhile
         if self.steer.is_some() {
@@ -922,7 +922,7 @@ impl Shell {
             if self.sleep_timer.take_end_of_song() {
                 self.player.set_paused(true);
                 self.push_player_mirror(true);
-                self.toast("Sleep timer paused playback.".into());
+                self.toast("Sleep timer paused playback — good night! <3".into());
             } else if self.repeat == RepeatMode::One {
                 // instant in-ram restart with zero network traffic
                 self.seek_here(0.0);
@@ -1039,15 +1039,36 @@ impl Shell {
         let in_a_row = self.play.failures >= FAILURES_BEFORE_STOP;
         let auto_skip = should_auto_skip(self.play.failures, pref_bool(&self.settings, &["playback", "disableAutoSkip"], false), &message);
         self.alert_song = Some(self.index);
-        let actions = alert_actions_for_failure(&kind, self.ytmusic.connected);
+        let actions = alert_actions_for_failure(
+            &kind,
+            self.ytmusic.connected,
+            super::settings_prefs::yt_auth_playback(&self.settings),
+        );
         if auto_skip && self.index + 1 < self.queue.len() {
             let failed = self.index;
             self.play_index(failed + 1);
-            self.alert = Some(Alert::problem(format!("Skipped \u{201c}{title}\u{201d}"), format!("{message} The next song is playing instead."), vec![AlertAction::Retry, AlertAction::Dismiss]));
+            self.alert = Some(Alert::styled(
+                AlertTone::Info,
+                "next",
+                format!("Skipped \u{201c}{title}\u{201d} :>"),
+                format!("{message} Playing the next song for you! :3"),
+                vec![AlertAction::Retry, AlertAction::Dismiss],
+            ));
             self.alert_song = Some(failed);
         } else {
-            let message = if in_a_row { format!("{message} The last few songs didn't play either, so playback stopped here instead of skipping on.") } else { message };
-            self.alert = Some(Alert::problem(format!("Couldn't play \u{201c}{title}\u{201d}"), message, actions));
+            let (tone, ic) = match kind {
+                StreamErrorKind::BotCheck { .. } | StreamErrorKind::RateLimited { .. } => (AlertTone::Warn, "clock"),
+                StreamErrorKind::AuthExpired | StreamErrorKind::PremiumOrAgeRestricted => (AlertTone::Warn, "lock"),
+                StreamErrorKind::CdnForbidden { .. } | StreamErrorKind::GeoOrUnavailable => (AlertTone::Warn, "music"),
+                StreamErrorKind::Network => (AlertTone::Warn, "info"),
+                StreamErrorKind::Other => (AlertTone::Error, "music"),
+            };
+            let message = if in_a_row {
+                format!("{message} The last few songs didn't play either, so playback stopped here instead of skipping on.")
+            } else {
+                message
+            };
+            self.alert = Some(Alert::styled(tone, ic, format!("Couldn't play \u{201c}{title}\u{201d} :3"), message, actions));
         }
     }
 
@@ -1075,7 +1096,7 @@ impl Shell {
                 }
             }
             AlertAction::Skip => self.next(),
-            AlertAction::SignInYouTube => {
+            AlertAction::SignInYouTube | AlertAction::EnableYouTubePlayback => {
                 self.settings_ui.open_at(super::settings_prefs::Category::Integrations, &self.backend);
                 self.settings_ui.integrations.sub = Some("youtube_music");
             }
@@ -1085,7 +1106,7 @@ impl Shell {
                 self.settings_ui.proxy_synced = false;
                 self.backend.update_settings(self.settings.clone());
                 self.play.bot_cooldown_until = None;
-                self.toast(if next == "v4" { "Switched to IPv4 — retrying.".into() } else { "Switched to IPv6 — retrying.".into() });
+                self.toast(if next == "v4" { "Switched to IPv4 — trying again! :>".into() } else { "Switched to IPv6 — trying again! :>".into() });
                 if let Some(i) = song.filter(|i| *i < self.queue.len()) {
                     self.start_index(i, true);
                 }
@@ -1102,12 +1123,22 @@ impl Shell {
     }
 }
 
-pub(crate) fn alert_actions_for_failure(kind: &StreamErrorKind, yt_connected: bool) -> Vec<AlertAction> {
+pub(crate) fn alert_actions_for_failure(
+    kind: &StreamErrorKind,
+    yt_connected: bool,
+    yt_auth_playback: bool,
+) -> Vec<AlertAction> {
     match kind {
-        StreamErrorKind::BotCheck { .. } if !yt_connected => {
-            vec![AlertAction::SignInYouTube, AlertAction::SwitchIpVersion, AlertAction::Retry]
+        StreamErrorKind::BotCheck { both_ip_blocked: true, .. } if !yt_auth_playback && yt_connected => {
+            vec![AlertAction::EnableYouTubePlayback, AlertAction::Retry]
         }
-        StreamErrorKind::BotCheck { .. } => {
+        StreamErrorKind::BotCheck { both_ip_blocked: true, .. } if !yt_auth_playback => {
+            vec![AlertAction::SignInYouTube, AlertAction::Retry]
+        }
+        StreamErrorKind::BotCheck { both_ip_blocked: false, .. } => {
+            vec![AlertAction::SwitchIpVersion, AlertAction::Retry]
+        }
+        StreamErrorKind::BotCheck { both_ip_blocked: true, .. } => {
             vec![AlertAction::SwitchIpVersion, AlertAction::ResetYouTubeSession, AlertAction::Retry]
         }
         StreamErrorKind::AuthExpired | StreamErrorKind::PremiumOrAgeRestricted => {
@@ -1533,27 +1564,35 @@ mod phase2_alert_tests {
     #[test]
     fn alert_actions_adapt_to_error_kind_and_login_state() {
         assert_eq!(
-            alert_actions_for_failure(&StreamErrorKind::BotCheck { cooldown_secs: Some(45) }, false),
-            vec![AlertAction::SignInYouTube, AlertAction::SwitchIpVersion, AlertAction::Retry]
+            alert_actions_for_failure(&StreamErrorKind::BotCheck { cooldown_secs: Some(45), both_ip_blocked: false }, false, false),
+            vec![AlertAction::SwitchIpVersion, AlertAction::Retry]
         );
         assert_eq!(
-            alert_actions_for_failure(&StreamErrorKind::BotCheck { cooldown_secs: Some(45) }, true),
+            alert_actions_for_failure(&StreamErrorKind::BotCheck { cooldown_secs: Some(45), both_ip_blocked: true }, false, false),
+            vec![AlertAction::SignInYouTube, AlertAction::Retry]
+        );
+        assert_eq!(
+            alert_actions_for_failure(&StreamErrorKind::BotCheck { cooldown_secs: Some(45), both_ip_blocked: true }, true, false),
+            vec![AlertAction::EnableYouTubePlayback, AlertAction::Retry]
+        );
+        assert_eq!(
+            alert_actions_for_failure(&StreamErrorKind::BotCheck { cooldown_secs: Some(45), both_ip_blocked: true }, true, true),
             vec![AlertAction::SwitchIpVersion, AlertAction::ResetYouTubeSession, AlertAction::Retry]
         );
         assert_eq!(
-            alert_actions_for_failure(&StreamErrorKind::AuthExpired, true),
+            alert_actions_for_failure(&StreamErrorKind::AuthExpired, true, false),
             vec![AlertAction::SignInYouTube, AlertAction::Skip, AlertAction::Retry]
         );
         assert_eq!(
-            alert_actions_for_failure(&StreamErrorKind::RateLimited { retry_after_secs: Some(60) }, false),
+            alert_actions_for_failure(&StreamErrorKind::RateLimited { retry_after_secs: Some(60) }, false, false),
             vec![AlertAction::SwitchIpVersion, AlertAction::Skip, AlertAction::Retry]
         );
         assert_eq!(
-            alert_actions_for_failure(&StreamErrorKind::CdnForbidden { cooldown_secs: Some(60) }, false),
+            alert_actions_for_failure(&StreamErrorKind::CdnForbidden { cooldown_secs: Some(60) }, false, false),
             vec![AlertAction::ResetYouTubeSession, AlertAction::Skip, AlertAction::Retry]
         );
         assert_eq!(
-            alert_actions_for_failure(&StreamErrorKind::Network, false),
+            alert_actions_for_failure(&StreamErrorKind::Network, false, false),
             vec![AlertAction::Skip, AlertAction::Retry]
         );
     }

@@ -424,6 +424,10 @@ pub fn extract_sapisid(cookie_header: &str) -> Option<String> {
 }
 
 pub fn sapisidhash_header(sapisid: &str, unix_secs: u64, origin: &str) -> String {
+    sapisidhash_scheme("SAPISIDHASH", sapisid, unix_secs, origin)
+}
+
+fn sapisidhash_scheme(scheme: &str, sapisid: &str, unix_secs: u64, origin: &str) -> String {
     let input = format!("{unix_secs} {sapisid} {origin}");
     let sum = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, input.as_bytes());
     let mut hex = String::with_capacity(sum.as_ref().len() * 2);
@@ -431,7 +435,44 @@ pub fn sapisidhash_header(sapisid: &str, unix_secs: u64, origin: &str) -> String
         use std::fmt::Write;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    format!("SAPISIDHASH {unix_secs}_{hex}")
+    format!("{scheme} {unix_secs}_{hex}")
+}
+
+/// Builds a full `Authorization` header carrying `SAPISIDHASH`, `SAPISID1PHASH`,
+/// and `SAPISID3PHASH` for whichever SAPISID cookies are present.
+pub fn sapisidhash_authorization_for_cookie(
+    cookie_header: &str,
+    unix_secs: u64,
+    origin: &str,
+) -> Option<String> {
+    let mut plain = None;
+    let mut secure_1p = None;
+    let mut secure_3p = None;
+    for part in cookie_header.split(';') {
+        let Some((name, val)) = part.trim().split_once('=') else { continue };
+        let name = name.trim();
+        let val = val.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match name {
+            "SAPISID" => plain = Some(val),
+            "__Secure-1PAPISID" => secure_1p = Some(val),
+            "__Secure-3PAPISID" => secure_3p = Some(val),
+            _ => {}
+        }
+    }
+    let mut parts = Vec::with_capacity(3);
+    if let Some(v) = plain.or(secure_3p).or(secure_1p) {
+        parts.push(sapisidhash_scheme("SAPISIDHASH", v, unix_secs, origin));
+    }
+    if let Some(v) = secure_1p {
+        parts.push(sapisidhash_scheme("SAPISID1PHASH", v, unix_secs, origin));
+    }
+    if let Some(v) = secure_3p {
+        parts.push(sapisidhash_scheme("SAPISID3PHASH", v, unix_secs, origin));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 async fn ytm_post(
@@ -442,14 +483,13 @@ async fn ytm_post(
     query: &[(&str, &str)],
 ) -> Result<Vec<u8>, String> {
     let cookie = store.cookie_header().ok_or_else(|| "Not signed in to YouTube Music.".to_string())?;
-    let sapisid = extract_sapisid(&cookie).ok_or_else(|| {
+    let now_secs = YouTubeMusicStore::now_unix().max(0) as u64;
+    let auth = sapisidhash_authorization_for_cookie(&cookie, now_secs, YTMUSIC_ORIGIN).ok_or_else(|| {
         store.mark_needs_reconnect();
         "YouTube Music session is missing SAPISID — please sign in again.".to_string()
     })?;
     let auth_user = store.auth_user();
     let visitor = store.visitor_data();
-    let now_secs = YouTubeMusicStore::now_unix().max(0) as u64;
-    let auth = sapisidhash_header(&sapisid, now_secs, YTMUSIC_ORIGIN);
 
     let mut url = format!("{YTMUSIC_ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false");
     for (k, v) in query {
@@ -923,6 +963,18 @@ mod tests {
         assert_eq!(hdr.len(), "SAPISIDHASH 1700000000_".len() + 40);
         // Deterministic for identical inputs
         assert_eq!(hdr, sapisidhash_header("abc/123", 1_700_000_000, YTMUSIC_ORIGIN));
+
+        let multi = "SAPISID=plain_v; __Secure-1PAPISID=one_v; __Secure-3PAPISID=three_v";
+        let full_auth = sapisidhash_authorization_for_cookie(multi, 1_700_000_000, YTMUSIC_ORIGIN).unwrap();
+        let pieces: Vec<&str> = full_auth.split(' ').collect();
+        assert_eq!(pieces.len(), 6);
+        assert_eq!(pieces[0], "SAPISIDHASH");
+        assert_eq!(pieces[2], "SAPISID1PHASH");
+        assert_eq!(pieces[4], "SAPISID3PHASH");
+        assert_eq!(format!("{} {}", pieces[0], pieces[1]), sapisidhash_header("plain_v", 1_700_000_000, YTMUSIC_ORIGIN));
+        assert_eq!(format!("{} {}", pieces[2], pieces[3]), sapisidhash_scheme("SAPISID1PHASH", "one_v", 1_700_000_000, YTMUSIC_ORIGIN));
+        assert_eq!(format!("{} {}", pieces[4], pieces[5]), sapisidhash_scheme("SAPISID3PHASH", "three_v", 1_700_000_000, YTMUSIC_ORIGIN));
+        assert_eq!(sapisidhash_authorization_for_cookie("SID=only", 1_700_000_000, YTMUSIC_ORIGIN), None);
     }
 
     #[test]

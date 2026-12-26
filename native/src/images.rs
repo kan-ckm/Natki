@@ -11,7 +11,7 @@ const PIXEL_STEP: f32 = 32.0;
 // a cover nobody drew for this long goes back to the gpu, measured in real time so idle views still free textures
 const IDLE_AGE: Duration = Duration::from_secs(30);
 const LOADING_TTL: Duration = Duration::from_secs(45);
-const FAILED_TTL: Duration = Duration::from_secs(60);
+const FAILED_TTL: Duration = Duration::from_secs(15);
 const SWEEP_EVERY: Duration = Duration::from_secs(2);
 const MAX_IMAGE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_IMAGE_DIM: u32 = 2048;
@@ -128,17 +128,12 @@ impl Images {
             pw = ((pw as u64 * MAX_IMAGE_DIM as u64) / max_dim as u64).max(1) as u32;
             ph = ((ph as u64 * MAX_IMAGE_DIM as u64) / max_dim as u64).max(1) as u32;
         }
-        self.lookup(backend, url, pw, ph, Copy::Sharp).map(|(id, _, _)| id)
+        self.lookup(backend, url, pw, ph, Copy::Sharp)
+            .map(|(id, _, _)| id)
+            .or_else(|| self.best_ready_sharp(url))
     }
 
-    // tries the exact quantized size first, falling back to the sharpest ready copy for instant offscreen renders (e.g. PNG export)
-    pub fn get_or_best_loaded(&mut self, backend: &Backend, url: &str, w: f32, h: f32, scale: f32) -> Option<ImageId> {
-        if let Some(id) = self.get(backend, url, w, h, scale) {
-            return Some(id);
-        }
-        if url.is_empty() {
-            return None;
-        }
+    fn best_ready_sharp(&mut self, url: &str) -> Option<ImageId> {
         let target_hash = url_hash(url);
         let mut best: Option<(u64, ImageId, CacheKey)> = None;
         for (&key, slot) in &self.slots {
@@ -159,6 +154,17 @@ impl Images {
             return Some(id);
         }
         None
+    }
+
+    // tries the exact quantized size first, falling back to the sharpest ready copy for instant offscreen renders (e.g. PNG export)
+    pub fn get_or_best_loaded(&mut self, backend: &Backend, url: &str, w: f32, h: f32, scale: f32) -> Option<ImageId> {
+        if let Some(id) = self.get(backend, url, w, h, scale) {
+            return Some(id);
+        }
+        if url.is_empty() {
+            return None;
+        }
+        self.best_ready_sharp(url)
     }
 
     // aspect preserving transparent graphic such as an apple music artist wordmark, never cropped, returning its texture and true aspect ratio
@@ -374,15 +380,26 @@ impl Images {
 
 // youtube's covers come at any size you ask for, the same picture scaled on their side and sent as jpeg
 pub(crate) fn sized_cover(url: &str, px: u32) -> String {
-    if url.contains("googleusercontent.com") || url.contains("ggpht.com") {
-        if let Some(cut) = url.rfind('=') {
-            return format!("{}=w{px}-h{px}-l90-rj", &url[..cut]);
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    if base.contains("googleusercontent.com") || base.contains("ggpht.com") {
+        // never rewrite inside signed query strings (?sqp=...&rs=...) or non-size '=' params
+        if query.is_empty() {
+            if let Some(cut) = base.rfind('=') {
+                let suffix = &base[cut + 1..];
+                if (suffix.starts_with('w') || suffix.starts_with('s'))
+                    && suffix.as_bytes().get(1).is_some_and(|b| b.is_ascii_digit())
+                {
+                    return format!("{}=w{px}-h{px}-l90-rj", &base[..cut]);
+                }
+            }
         }
+        return url.to_string();
     }
     // a video's still only comes in fixed sizes, so anything drawn wider than the 480 pixel one asks for the 1280 one, like the phone does
-    if url.contains("i.ytimg.com/vi/") && px > YTIMG_SMALL {
-        if let Some(cut) = url.rfind('/') {
-            return format!("{}/maxresdefault.jpg", &url[..cut]);
+    if (base.contains("i.ytimg.com/vi/") || base.contains("i.ytimg.com/vi_webp/")) && px > YTIMG_SMALL {
+        let normalized = base.replace("i.ytimg.com/vi_webp/", "i.ytimg.com/vi/");
+        if let Some(cut) = normalized.rfind('/') {
+            return format!("{}/maxresdefault.jpg", &normalized[..cut]);
         }
     }
     url.to_string()
@@ -510,8 +527,13 @@ mod tests {
     fn covers_are_asked_for_at_the_size_they_draw() {
         let url = "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj";
         assert_eq!(sized_cover(url, 320), "https://lh3.googleusercontent.com/abc=w320-h320-l90-rj");
+        let signed = "https://yt3.ggpht.com/abc?sqp=xyz&rs=123";
+        assert_eq!(sized_cover(signed, 320), signed);
+        let s120 = "https://lh3.googleusercontent.com/xyz=s120-c";
+        assert_eq!(sized_cover(s120, 320), "https://lh3.googleusercontent.com/xyz=w320-h320-l90-rj");
         assert_eq!(sized_cover("https://i.ytimg.com/vi/x/hq720.jpg", 320), "https://i.ytimg.com/vi/x/hq720.jpg");
         assert_eq!(sized_cover("https://i.ytimg.com/vi/x/hqdefault.jpg?sqp=abc", 1200), "https://i.ytimg.com/vi/x/maxresdefault.jpg");
+        assert_eq!(sized_cover("https://i.ytimg.com/vi_webp/x/hqdefault.webp?sqp=abc", 1200), "https://i.ytimg.com/vi/x/maxresdefault.jpg");
     }
 
     #[test]

@@ -2673,7 +2673,7 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
             col()
                 .gap(2.0)
                 .child(text("PoToken server", bold(13.5, text_color())))
-                .child(text("Optional local endpoint for guest playback verification.", font(12.0, text_secondary()))),
+                .child(text("Leave blank for built-in PoToken, or enter a local server URL.", font(12.0, text_secondary()))),
         )
         .child(pot_row);
     if let Some(st) = pot_status {

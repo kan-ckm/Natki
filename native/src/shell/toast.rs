@@ -1,20 +1,162 @@
-// the error toast, a glass pill at the foot of the page saying what went wrong, gone after a few seconds
+// a floating glass capsule at the foot of the page with a bare Apple HIG glyph, hover-pause, and smooth fade-out
 
 use super::settings_prefs::blur_enabled;
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, text_color};
-use crate::ui::{id, row, text, Ui};
+use crate::theme::{border_glass, font, glass_tint, panel, text_color, GLASS_BLUR, GLASS_SATURATION};
+use crate::ui::{icon, id, row, text, Ui};
 use crate::widgets::icon_button;
 
-// long enough to read a sentence twice
-const SHOWN_FOR: f32 = 6.0;
+// Apple dark-mode system colors reserved strictly for bare Warn/Error glyphs (no tinted circle/ring)
+const SYS_ORANGE: Color = Color::hex(0xff9f0a);
+const SYS_RED: Color = Color::hex(0xff453a);
+
+const SHORT_SECS: f32 = 3.4;
+const INFO_SECS: f32 = 4.0;
+const WARN_SECS: f32 = 5.0;
+const ERROR_SECS: f32 = 5.5;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ToastTone {
+    Success,
+    Info,
+    Warn,
+    Error,
+}
+
+impl ToastTone {
+    fn glyph_color(self) -> Color {
+        match self {
+            Self::Success | Self::Info => text_color().with_alpha(0.90),
+            Self::Warn => SYS_ORANGE,
+            Self::Error => SYS_RED,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ToastItem {
+    pub message: String,
+    pub tone: ToastTone,
+    pub icon: &'static str,
+    pub duration: f32,
+}
 
 impl Shell {
-    // toasts are the app's own words, so their formatted lines read in the app's language too
+    // classify on the original english key before translating so tones/icons stay consistent across languages
     pub(crate) fn toast(&mut self, message: String) {
-        self.toast = Some((crate::i18n::tr(message.into()).into_owned(), None));
+        let (tone, icon_name, duration) = classify_toast(&message);
+        let text = crate::i18n::tr(message.into()).into_owned();
+        self.toast = Some((ToastItem { message: text, tone, icon: icon_name, duration }, None));
     }
+}
+
+pub(crate) fn classify_toast(msg: &str) -> (ToastTone, &'static str, f32) {
+    let lower = msg.to_ascii_lowercase();
+    let has_any = |keys: &[&str]| keys.iter().any(|k| lower.contains(k));
+
+    if has_any(&[
+        "couldn't",
+        "failed",
+        "invalid",
+        "error",
+        "didn't match",
+        "broken",
+        "damaged",
+        "unreachable",
+    ]) {
+        let ic = if has_any(&["passcode", "auth", "token", "cookie", "session"]) {
+            "lock"
+        } else {
+            "info"
+        };
+        return (ToastTone::Error, ic, ERROR_SECS);
+    }
+
+    if has_any(&[
+        "first",
+        "empty",
+        "bot",
+        "paused",
+        "limiting",
+        "wait ",
+        "nothing here",
+        "aren't any",
+        "no songs",
+        "isn't around",
+        "doesn't have",
+        "isn't part",
+        "don't have",
+        "no download",
+        "expired",
+        "oops",
+    ]) {
+        let ic = if has_any(&["wait ", "bot", "paused", "limiting"]) {
+            "clock"
+        } else if has_any(&["token", "cookie", "passcode", "expired"]) {
+            "lock"
+        } else if has_any(&["lyrics"]) {
+            "lyrics"
+        } else {
+            "info"
+        };
+        return (ToastTone::Warn, ic, WARN_SECS);
+    }
+
+    if has_any(&[
+        "copied",
+        "connected",
+        "paired",
+        "imported",
+        "saved",
+        "updated",
+        "added",
+        "indexed",
+        "cleared",
+        "removed",
+        "unlinked",
+        "reset",
+        "all set",
+        "look good",
+        "already",
+        "is on",
+        "up next",
+        "play next",
+        "playing again",
+        "will play",
+    ]) {
+        let ic = if has_any(&["copied", "link"]) {
+            "link"
+        } else if has_any(&["lyrics"]) {
+            "lyrics"
+        } else if has_any(&["queue", "up next", "play next", "playing again", "will play"]) {
+            "queueMusic"
+        } else if has_any(&["download", "offline", "saved"]) {
+            "download"
+        } else if has_any(&["paired", "device"]) {
+            "phone"
+        } else if has_any(&["is on"]) {
+            "play"
+        } else {
+            "check"
+        };
+        return (ToastTone::Success, ic, SHORT_SECS);
+    }
+
+    let ic = if has_any(&["sleep", "timer"]) {
+        "clock"
+    } else if has_any(&["radio"]) {
+        "radio"
+    } else if has_any(&["sync", "copying", "download"]) {
+        "download"
+    } else if has_any(&["playing on", "playing from", "computer"]) {
+        "phone"
+    } else if has_any(&["switched to ip"]) {
+        "link"
+    } else {
+        "music"
+    };
+    (ToastTone::Info, ic, INFO_SECS)
 }
 
 // foot is where whatever floats at the bottom of the page begins, and the toast sits just above it
@@ -22,33 +164,82 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     if ui.clicked(id("toast-close")) {
         shell.toast = None;
     }
-    // the clock starts the first frame it's seen, so a message raised between frames still gets its full time
-    if let Some((_, shown)) = &mut shell.toast {
-        let since = *shown.get_or_insert(now);
-        if now - since > SHOWN_FOR {
-            shell.toast = None;
+    let hovered = ui.hovered(id("toast-pill"));
+    // pause countdown while hovering so users can finish reading; start the clock on the first drawn frame
+    if let Some((item, shown)) = &mut shell.toast {
+        if hovered {
+            *shown = Some(now);
+        } else {
+            let since = *shown.get_or_insert(now);
+            if now - since > item.duration {
+                shell.toast = None;
+            }
         }
     }
-    let on = ui.flag(id("toast"), shell.toast.is_some(), 0.4);
-    let Some((message, _)) = shell.toast.as_ref().filter(|_| on > 0.001) else { return };
-    let warn = row().size(20.0, 20.0).radius(10.0).center().no_shrink().bg(Color::hex(0xff453a)).child(text("!", bold(12.0, text_color())));
+    let on = ui.flag(id("toast"), shell.toast.is_some(), if shell.toast.is_some() { 0.32 } else { 0.22 });
+    if on < 0.001 {
+        if shell.toast.is_none() {
+            shell.toast_shown = None;
+        }
+        return;
+    }
+    if let Some((item, _)) = &shell.toast {
+        shell.toast_shown = Some(item.clone());
+    }
+    let Some(item) = shell.toast_shown.clone() else { return };
+
+    // bare 15px glyph beside 13px text (matches adjacent text weight; no colored halo/ring)
+    let glyph = icon(item.icon, 15.0, item.tone.glyph_color()).no_shrink();
+
     let glass_on = blur_enabled(&shell.settings);
     let mut pill = row()
-        .gap(10.0)
-        .pad(8.0, 8.0, 8.0, 12.0)
-        .radius(12.0)
+        .id(id("toast-pill"))
+        .gap(9.0)
+        .pad(9.0, 10.0, 9.0, 15.0)
+        .radius(20.0)
         .max_w(560.0)
         .bg(if glass_on { glass_tint() } else { panel() })
         .stroke(1.0, border_glass())
-        .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.48))
+        .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.42 * on))
         .opacity(on)
-        .offset(0.0, 16.0 * (1.0 - on))
-        .child(warn)
-        .child(text(message.clone(), font(13.0, text_color()).lines(2)).min_w(0.0))
+        .scale(0.96 + 0.04 * on)
+        .offset(0.0, 12.0 * (1.0 - on))
+        .child(glyph)
+        .child(text(item.message, font(13.0, text_color()).lines(2)).min_w(0.0))
         .child(icon_button(ui, id("toast-close"), "close", (12.0, 12.0), 28.0, 0.7));
     if glass_on {
         pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);
     }
     let bar = row().w_full().justify_center().px(24.0).child(pill);
-    ui.render(scene, text_system, bar, Rect::new(main.x, foot - 76.0, main.w, 52.0));
+    ui.render(scene, text_system, bar, Rect::new(main.x, foot - 78.0, main.w, 54.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_toast_assigns_expected_tones_and_icons() {
+        let (t, ic, _) = classify_toast("Link copied! :>");
+        assert_eq!((t, ic), (ToastTone::Success, "link"));
+
+        let (t, ic, _) = classify_toast("Connected to Spotify! :>");
+        assert_eq!((t, ic), (ToastTone::Success, "check"));
+        assert_ne!(ic, "sparkles");
+
+        let (t, ic, _) = classify_toast("Switched to IPv4 — trying again! :>");
+        assert_eq!((t, ic), (ToastTone::Info, "link"));
+
+        let (t, ic, _) = classify_toast("Starting a radio! :3");
+        assert_eq!((t, ic), (ToastTone::Info, "radio"));
+
+        let (t, ic, _) = classify_toast("Oops, nothing here to play yet! :3");
+        assert_eq!((t, ic), (ToastTone::Warn, "info"));
+
+        let (t, ic, _) = classify_toast("Sleep timer's up — sweet dreams! <3");
+        assert_eq!((t, ic), (ToastTone::Info, "clock"));
+
+        let (t, ic, _) = classify_toast("Couldn't copy the link — try again in a sec! :3");
+        assert_eq!((t, ic), (ToastTone::Error, "info"));
+    }
 }

@@ -1,6 +1,6 @@
 // the app's own updates, a quiet check at start, a concise "What's new" sheet when something newer arrives, and the updates card in settings
 
-use super::alert::{Alert, AlertAction};
+use super::alert::{Alert, AlertAction, AlertTone};
 use super::settings::{action_pill, card_group, light_badge, row_divider, section_title, toggle_row};
 use super::settings_prefs::{animations_enabled, auto_update_check, blur_enabled, pref_bool, set_pref};
 use super::Shell;
@@ -146,7 +146,7 @@ impl Shell {
             UpdateNews::Failed(message) => {
                 self.update.progress = None;
                 self.update.note = Some(message.clone());
-                self.alert = Some(Alert::problem("The update didn't finish", message, vec![AlertAction::Dismiss]));
+                self.alert = Some(Alert::styled(AlertTone::Warn, "update", "The update didn't finish", message, vec![AlertAction::Dismiss]));
             }
         }
     }
@@ -158,7 +158,7 @@ impl Shell {
                 Ok(()) => self.window_request = Some(super::WindowRequest::Quit),
                 Err(message) => {
                     self.update.note = Some(message.clone());
-                    self.alert = Some(Alert::problem("The update needs a hand", message, vec![AlertAction::Dismiss]));
+                    self.alert = Some(Alert::styled(AlertTone::Warn, "update", "The update needs a hand", message, vec![AlertAction::Dismiss]));
                 }
             }
             return;

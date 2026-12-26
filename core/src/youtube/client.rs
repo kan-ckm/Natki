@@ -40,7 +40,7 @@ impl YouTubeClient {
         platform: None,
         own_visitor_id: false,
         send_origin_headers: true,
-        needs_whole_song_probe: false,
+        needs_whole_song_probe: true,
     };
 
     pub const WEB: YouTubeClient = YouTubeClient {
@@ -58,7 +58,7 @@ impl YouTubeClient {
         platform: None,
         own_visitor_id: false,
         send_origin_headers: true,
-        needs_whole_song_probe: false,
+        needs_whole_song_probe: true,
     };
 
     pub const VISION_OS: YouTubeClient = YouTubeClient {
@@ -76,7 +76,7 @@ impl YouTubeClient {
         platform: Some("MOBILE"),
         own_visitor_id: true,
         send_origin_headers: false,
-        needs_whole_song_probe: false,
+        needs_whole_song_probe: true,
     };
 
     pub const ANDROID_VR: YouTubeClient = YouTubeClient {
@@ -94,7 +94,7 @@ impl YouTubeClient {
         platform: Some("MOBILE"),
         own_visitor_id: true,
         send_origin_headers: false,
-        needs_whole_song_probe: false,
+        needs_whole_song_probe: true,
     };
 
     pub const IPAD_OS: YouTubeClient = YouTubeClient {
@@ -220,9 +220,10 @@ mod tests {
         assert_eq!(ctx["client"]["gl"], "VN");
         assert_eq!(ctx["client"]["hl"], "vi");
         assert_eq!(ctx["client"]["utcOffsetMinutes"], 420);
-        assert!(!YouTubeClient::VISION_OS.needs_whole_song_probe);
-        assert!(!YouTubeClient::ANDROID_VR.needs_whole_song_probe);
-        assert!(!YouTubeClient::WEB_REMIX.needs_whole_song_probe);
+        assert!(YouTubeClient::VISION_OS.needs_whole_song_probe);
+        assert!(YouTubeClient::ANDROID_VR.needs_whole_song_probe);
+        assert!(YouTubeClient::WEB_REMIX.needs_whole_song_probe);
+        assert!(YouTubeClient::WEB.needs_whole_song_probe);
         assert!(YouTubeClient::IPAD_OS.needs_whole_song_probe);
     }
 

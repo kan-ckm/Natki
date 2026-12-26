@@ -402,7 +402,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                 shell.backend.update_settings(shell.settings.clone());
                 if yt_video_enabled(&shell.settings) {
                     shell.maybe_request_yt_video(true);
-                    shell.toast("YouTube video enabled.".into());
+                    shell.toast("YouTube video is on! :>".into());
                 } else {
                     shell.toast("YouTube video turned off.".into());
                 }
@@ -432,7 +432,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                 shell.backend.save_from_device(song.clone());
                 shell.toast("Copying from the phone...".into());
             }
-            Some("local") => shell.toast("This song is already on this computer.".into()),
+            Some("local") => shell.toast("Already right here on your computer! :>".into()),
             _ if shell.offline_active.contains_key(&song.id) => {
                 shell.backend.cancel_download(song.id.clone());
             }
@@ -450,11 +450,11 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         (Act::PlayNext, Target::Song { song, .. }) => {
             let again = shell.current.as_ref().is_some_and(|c| c.id == song.id);
             shell.play_next(song.clone());
-            shell.toast(if again { "It'll play again right after this." } else { "It'll play next." }.into());
+            shell.toast(if again { "Playing again right after this! <3" } else { "Up next right after this! :3" }.into());
         }
         (Act::AddToQueue, Target::Song { song, .. }) => {
             shell.add_to_queue(song.clone());
-            shell.toast("Added to the end of the queue.".into());
+            shell.toast("Added to the end of the queue! :>".into());
         }
         (Act::StartRadio, Target::Song { song, .. }) => {
             // the playing song keeps going with its radio behind it, and any other song starts its own
@@ -463,7 +463,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             } else {
                 shell.pick(song.clone());
             }
-            shell.toast("Starting a radio from this song.".into());
+            shell.toast("Starting a radio from this song! :3".into());
         }
         (Act::Share, _) => share(shell, &target),
         (Act::ViewAlbum, Target::Song { song, .. }) => match song.album.clone() {
@@ -585,7 +585,7 @@ fn share(shell: &mut Shell, target: &Target) {
         Target::Own { .. } => return shell.toast("Playlists on this computer don't have a link to share yet.".into()),
     };
     let copied = crate::system::copy_text(link);
-    shell.toast(if copied { "Link copied." } else { "Couldn't copy the link. Try again in a moment." }.into());
+    shell.toast(if copied { "Link copied! :>" } else { "Couldn't copy the link — try again in a sec! :3" }.into());
 }
 
 // does then with the target's songs, straight away for a song or a collection that's already open, otherwise once they've loaded
@@ -632,7 +632,7 @@ fn arrived(shell: &mut Shell, what: &Waiting, songs: Option<Vec<SongItem>>) {
 
 fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
     let Some(first) = songs.first().cloned() else {
-        return shell.toast("nothing here".into());
+        return shell.toast("Oops, nothing here to play yet! :3".into());
     };
     let count = songs.len();
     match then {
@@ -643,17 +643,17 @@ fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
             for song in songs.into_iter().rev() {
                 shell.play_next(song);
             }
-            shell.toast(if count == 1 { "It'll play next.".into() } else { format!("{count} songs will play next.") });
+            shell.toast(if count == 1 { "Up next right after this! :3".into() } else { format!("{count} songs will play next.") });
         }
         Then::AddToQueue => {
             for song in songs {
                 shell.add_to_queue(song);
             }
-            shell.toast(if count == 1 { "Added to the end of the queue.".into() } else { format!("Added {count} songs to the queue.") });
+            shell.toast(if count == 1 { "Added to the end of the queue! :>".into() } else { format!("Added {count} songs to the queue.") });
         }
         Then::Radio => {
             shell.pick(first);
-            shell.toast("Starting a radio.".into());
+            shell.toast("Starting a radio! :3".into());
         }
         Then::AddTo(playlist_id, name) => shell.backend.playlist(PlaylistEdit::AddAll { songs, playlist_id, name }),
         Then::NewPlaylist => super::playlist_form::open_new(shell, songs),

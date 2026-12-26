@@ -24,6 +24,12 @@ fn main() {
                 return;
             }
         }
+        if arg == natki_native::potoken_webview::MINT_FLAG {
+            if let (Some(in_path), Some(out_path)) = (args.next(), args.next()) {
+                natki_native::potoken_webview::run_cli(&in_path, &out_path);
+                return;
+            }
+        }
     }
     natki_native::run();
 }

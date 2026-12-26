@@ -17,7 +17,8 @@ pub const POTOKEN_TTL_SECS: i64 = 3600;
 pub struct CachedPoToken {
     pub po_token: String,
     pub visitor_data: Option<String>,
-    pub fetched_at_unix: i64,
+    pub content_binding: Option<String>,
+    pub expires_at_unix: i64,
 }
 
 /// Validates and normalizes a local/remote PoToken server URL (e.g. `http://127.0.0.1:4416` -> `.../get_pot`).
@@ -292,7 +293,10 @@ pub fn save_persisted_session(path: &Path, session: &PersistedYouTubeSession) ->
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamErrorKind {
-    BotCheck { cooldown_secs: Option<u64> },
+    BotCheck {
+        cooldown_secs: Option<u64>,
+        both_ip_blocked: bool,
+    },
     RateLimited { retry_after_secs: Option<u64> },
     AuthExpired,
     PremiumOrAgeRestricted,
@@ -309,7 +313,7 @@ impl StreamErrorKind {
 
     pub fn cooldown_secs(&self) -> Option<u64> {
         match self {
-            Self::BotCheck { cooldown_secs } | Self::CdnForbidden { cooldown_secs } => *cooldown_secs,
+            Self::BotCheck { cooldown_secs, .. } | Self::CdnForbidden { cooldown_secs } => *cooldown_secs,
             Self::RateLimited { retry_after_secs } => *retry_after_secs,
             _ => None,
         }
@@ -317,31 +321,37 @@ impl StreamErrorKind {
 
     pub fn user_message(&self) -> String {
         match self {
-            Self::BotCheck { cooldown_secs: Some(secs) } => format!(
-                "YouTube is checking this isn't a bot. Wait {secs}s, sign in, switch IPv4/IPv6, or play Offline/Local music."
+            Self::BotCheck { cooldown_secs: Some(secs), both_ip_blocked: true } => format!(
+                "Both IPv4 and IPv6 are blocked by YouTube right now! Wait {secs}s, enable YouTube account playback in Settings, or play Offline/Local music :3"
             ),
-            Self::BotCheck { cooldown_secs: None } => {
-                "YouTube is checking this isn't a bot. Sign in, switch IPv4/IPv6, or play Offline/Local music.".into()
+            Self::BotCheck { cooldown_secs: None, both_ip_blocked: true } => {
+                "Both IPv4 and IPv6 are blocked by YouTube right now! Enable YouTube account playback in Settings or play Offline/Local music :3".into()
+            }
+            Self::BotCheck { cooldown_secs: Some(secs), both_ip_blocked: false } => format!(
+                "YouTube is checking this isn't a bot! Wait {secs}s, switch IPv4/IPv6, or chill with Offline/Local music :3"
+            ),
+            Self::BotCheck { cooldown_secs: None, both_ip_blocked: false } => {
+                "YouTube is checking this isn't a bot! Switch IPv4/IPv6 or chill with Offline/Local music :3".into()
             }
             Self::RateLimited { retry_after_secs: Some(secs) } => {
-                format!("YouTube is limiting requests right now. Wait {secs}s and try again.")
+                format!("Whoa, YouTube asked us to slow down a bit! Wait {secs}s and try again :3")
             }
             Self::RateLimited { retry_after_secs: None } => {
-                "YouTube is limiting requests right now. Wait a moment or switch IPv4/IPv6.".into()
+                "Whoa, YouTube asked us to slow down a bit! Wait a moment or switch IPv4/IPv6 :3".into()
             }
-            Self::AuthExpired => "YouTube Music session expired. Sign in again to keep playing.".into(),
-            Self::PremiumOrAgeRestricted => "YouTube wants you signed in to play this one, so it was skipped.".into(),
+            Self::AuthExpired => "Your YouTube Music session drifted off — sign in again to keep vibing! :3".into(),
+            Self::PremiumOrAgeRestricted => "YouTube wants you signed in for this one, so we hopped past it! :3".into(),
             Self::GeoOrUnavailable => {
-                "YouTube restricted direct playback for this video, and no matching audio track was found.".into()
+                "YouTube kept this video tucked away and we couldn't find an audio match :3".into()
             }
             Self::CdnForbidden { cooldown_secs: Some(secs) } => {
-                format!("YouTube only served the start of this song. Wait {secs}s and try again.")
+                format!("YouTube only sent the start of this song! Wait {secs}s and try again :3")
             }
             Self::CdnForbidden { cooldown_secs: None } => {
-                "YouTube blocked the audio stream for this track. Reset session or try again.".into()
+                "YouTube blocked the audio stream for this track — reset session or try again! :3".into()
             }
-            Self::Network => "Couldn't reach YouTube. Check your connection and try again.".into(),
-            Self::Other => "YouTube wouldn't hand over this song. Try again in a moment.".into(),
+            Self::Network => "Couldn't reach YouTube right now — check your connection and try again! :3".into(),
+            Self::Other => "YouTube wouldn't hand over this song right now — try again in a sec! :3".into(),
         }
     }
 }
@@ -377,7 +387,10 @@ pub fn classify_stream_error_kind(raw: &str) -> StreamErrorKind {
     let lower = raw.to_ascii_lowercase();
     let wait = extract_wait_secs(raw);
     if lower.contains("not a bot") || lower.contains("checking this isn't a bot") {
-        return StreamErrorKind::BotCheck { cooldown_secs: wait };
+        return StreamErrorKind::BotCheck {
+            cooldown_secs: wait,
+            both_ip_blocked: false,
+        };
     }
     if lower.contains("429") || lower.contains("too many requests") || lower.contains("limiting requests") {
         return StreamErrorKind::RateLimited { retry_after_secs: wait };
@@ -490,7 +503,10 @@ mod tests {
 
         assert_eq!(
             classify_stream_error_kind("YouTube is checking this isn't a bot. Wait 45s."),
-            StreamErrorKind::BotCheck { cooldown_secs: Some(45) }
+            StreamErrorKind::BotCheck {
+                cooldown_secs: Some(45),
+                both_ip_blocked: false,
+            }
         );
         assert_eq!(
             classify_stream_error_kind("player [VISIONOS] HTTP 429 (Retry-After: 90)"),

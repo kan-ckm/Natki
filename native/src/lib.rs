@@ -20,6 +20,7 @@ mod shell;
 #[cfg(target_os = "windows")]
 mod smtc;
 pub mod apple_music_webview;
+pub mod potoken_webview;
 pub mod spotify_webview;
 mod webview_login;
 pub mod ytmusic_webview;

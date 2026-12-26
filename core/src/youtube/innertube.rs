@@ -1,7 +1,9 @@
-use crate::integrations::youtube_music::{extract_sapisid, sapisidhash_header};
+use crate::integrations::youtube_music::sapisidhash_authorization_for_cookie;
+use crate::youtube::cipher::PlayerCipher;
 use crate::youtube::client::YouTubeClient;
 use crate::youtube::json::Json;
 use crate::youtube::models::*;
+use crate::youtube::potoken::{BuiltinPoTokenFn, PoTokenMintSpec, BUILTIN_POTOKEN_FAIL_COOLDOWN_SECS};
 use crate::youtube::proxy;
 use crate::youtube::renderers;
 use crate::youtube::search::{self, Candidate, ParsedYouTubeUrl};
@@ -13,6 +15,7 @@ use crate::youtube::session::{
 use base64::Engine;
 use regex::Regex;
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -26,9 +29,13 @@ use tokio::sync::RwLock;
 const WEB_CONFIG_TTL: Duration = Duration::from_secs(6 * 3600);
 const WEB_CONFIG_RETRY: Duration = Duration::from_secs(120);
 
-static RE_CLIENT_VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)""#).expect("client version regex"));
-static RE_JS_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""jsUrl"\s*:\s*"([^"]+)""#).expect("js url regex"));
-static RE_SIGNATURE_TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:signatureTimestamp|sts)\s*:\s*(\d{5})").expect("sts regex"));
+static RE_CLIENT_VERSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)""#).expect("client version regex")
+});
+static RE_JS_URL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""jsUrl"\s*:\s*"([^"]+)""#).expect("js url regex"));
+static RE_SIGNATURE_TIMESTAMP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:signatureTimestamp|sts)\s*:\s*(\d{5})").expect("sts regex"));
 
 // what music.youtube.com itself reports, the client version its player sends and the signature timestamp of the player script
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,6 +46,7 @@ pub struct WebPlayerConfig {
 
 struct CachedWebConfig {
     config: WebPlayerConfig,
+    cipher: Option<Arc<PlayerCipher>>,
     valid_until: std::time::Instant,
 }
 
@@ -50,14 +58,78 @@ fn parse_web_page(html: &str) -> (Option<String>, Option<String>) {
 }
 
 fn parse_signature_timestamp(js: &str) -> Option<u64> {
-    RE_SIGNATURE_TIMESTAMP.captures(js).and_then(|c| c[1].parse().ok())
+    RE_SIGNATURE_TIMESTAMP
+        .captures(js)
+        .and_then(|c| c[1].parse().ok())
+}
+
+fn url_has_n_param(raw_url: &str) -> bool {
+    url::Url::parse(raw_url)
+        .ok()
+        .is_some_and(|url| url.query_pairs().any(|(key, _)| key == "n"))
+}
+
+fn normalize_data_sync_id(raw: &str) -> Option<String> {
+    let part = raw.split("||").next()?.trim();
+    (!part.is_empty()).then(|| part.to_string())
+}
+
+fn append_pot_query_param(raw_url: &str, po_token: &str) -> String {
+    let pot = po_token.trim();
+    if pot.is_empty() {
+        return raw_url.to_string();
+    }
+    let Ok(mut parsed) = url::Url::parse(raw_url) else {
+        return raw_url.to_string();
+    };
+    if parsed.query_pairs().any(|(k, _)| k == "pot") {
+        return raw_url.to_string();
+    }
+    parsed.query_pairs_mut().append_pair("pot", pot);
+    parsed.to_string()
+}
+
+struct ClientTryError {
+    message: String,
+    partial_message: Option<String>,
+    partial_hits: usize,
+    anon_bot_check_hits: usize,
+    auth_bot_check_hits: usize,
+}
+
+impl ClientTryError {
+    fn has_bot_check(&self) -> bool {
+        self.anon_bot_check_hits > 0 || self.auth_bot_check_hits > 0
+    }
+
+    fn should_record_anon_bot_cooldown(&self) -> bool {
+        self.anon_bot_check_hits > 0 && self.partial_hits == 0
+    }
+
+    fn should_record_auth_bot_cooldown(&self) -> bool {
+        self.auth_bot_check_hits > 0 && self.partial_hits == 0
+    }
+
+    fn should_record_bot_cooldown(&self) -> bool {
+        self.has_bot_check() && self.partial_hits == 0
+    }
+
+    fn user_facing_error(&self) -> String {
+        if self.partial_hits > 0 && self.has_bot_check() {
+            self.partial_message
+                .clone()
+                .unwrap_or_else(|| self.message.clone())
+        } else {
+            self.message.clone()
+        }
+    }
 }
 
 const BOT_COOLDOWN_SECS: [u64; 3] = [45, 90, 180];
 const PARTIAL_STREAM_COOLDOWN_SECS: u64 = 60;
 const IP_FLIP_COOLDOWN_SECS: u64 = 300;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IpFamily {
     Auto,
     V4,
@@ -108,9 +180,19 @@ struct StreamMatch<'a> {
     expected_codec: Option<&'a str>,
 }
 
+struct StreamCandidate {
+    info: StreamInfo,
+    size: Option<u64>,
+    init_end: Option<u64>,
+    direct_url: Option<String>,
+    cipher_param: Option<String>,
+}
+
 pub struct InnerTube {
     pub http: Client,
     yt_http: std::sync::RwLock<Client>,
+    image_http: std::sync::RwLock<Client>,
+    image_http_v4: std::sync::RwLock<Client>,
     stream_http: std::sync::RwLock<Client>,
     stream_http_v4: std::sync::RwLock<Client>,
     stream_http_v6: std::sync::RwLock<Client>,
@@ -122,19 +204,25 @@ pub struct InnerTube {
     session_store_path: std::sync::RwLock<Option<PathBuf>>,
     preferred_stream_client: std::sync::Mutex<Option<&'static str>>,
     auth_expired: AtomicBool,
+    both_ip_families_blocked: AtomicBool,
     ip_family: std::sync::Mutex<IpFamilyState>,
     visitor_data: RwLock<Option<String>>,
     own_visitor_ids: RwLock<HashMap<&'static str, String>>,
     visitor_mint_lock: tokio::sync::Mutex<()>,
     potoken_cache: RwLock<Option<CachedPoToken>>,
+    potoken_mint_lock: tokio::sync::Mutex<()>,
+    builtin_potoken: std::sync::RwLock<Option<BuiltinPoTokenFn>>,
+    builtin_potoken_fail_until: std::sync::Mutex<Option<std::time::Instant>>,
     stream_cache: RwLock<HashMap<String, StreamInfo>>,
     video_cache: RwLock<HashMap<String, CachedVideo>>,
     proxy_port: RwLock<u16>,
     last_http_error: std::sync::Mutex<Option<String>>,
     last_playability: std::sync::Mutex<Option<String>>,
+    last_web_config_diag: std::sync::Mutex<Option<String>>,
     web_config: RwLock<Option<CachedWebConfig>>,
     last_retry_after: std::sync::Mutex<Option<u64>>,
     bot_cooldown: std::sync::Mutex<BotCooldown>,
+    auth_bot_cooldown: std::sync::Mutex<BotCooldown>,
     partial_stream_cooldowns: std::sync::Mutex<HashMap<String, std::time::Instant>>,
 }
 
@@ -148,6 +236,10 @@ impl InnerTube {
             .expect("Failed to create HTTP client");
         let yt_http = Self::build_http_client(IpFamily::Auto, None, false, 4)
             .expect("Failed to create YouTube HTTP client");
+        let image_http = Self::build_image_http_client(IpFamily::Auto, None)
+            .expect("Failed to create image HTTP client");
+        let image_http_v4 = Self::build_image_http_client(IpFamily::V4, None)
+            .expect("Failed to create IPv4 image HTTP client");
         let stream_http = Self::build_http_client(IpFamily::Auto, None, true, 2)
             .expect("Failed to create stream HTTP client");
         let stream_http_v4 = Self::build_http_client(IpFamily::V4, None, true, 2)
@@ -159,6 +251,8 @@ impl InnerTube {
         Arc::new(Self {
             http,
             yt_http: std::sync::RwLock::new(yt_http),
+            image_http: std::sync::RwLock::new(image_http),
+            image_http_v4: std::sync::RwLock::new(image_http_v4),
             stream_http: std::sync::RwLock::new(stream_http),
             stream_http_v4: std::sync::RwLock::new(stream_http_v4),
             stream_http_v6: std::sync::RwLock::new(stream_http_v6),
@@ -169,19 +263,25 @@ impl InnerTube {
             session_store_path: std::sync::RwLock::new(None),
             preferred_stream_client: std::sync::Mutex::new(None),
             auth_expired: AtomicBool::new(false),
+            both_ip_families_blocked: AtomicBool::new(false),
             ip_family: std::sync::Mutex::new(IpFamilyState::default()),
             visitor_data: RwLock::new(None),
             own_visitor_ids: RwLock::new(HashMap::new()),
             visitor_mint_lock: tokio::sync::Mutex::new(()),
             potoken_cache: RwLock::new(None),
+            potoken_mint_lock: tokio::sync::Mutex::new(()),
+            builtin_potoken: std::sync::RwLock::new(None),
+            builtin_potoken_fail_until: std::sync::Mutex::new(None),
             stream_cache: RwLock::new(HashMap::new()),
             video_cache: RwLock::new(HashMap::new()),
             proxy_port: RwLock::new(0),
             last_http_error: std::sync::Mutex::new(None),
             last_playability: std::sync::Mutex::new(None),
+            last_web_config_diag: std::sync::Mutex::new(None),
             web_config: RwLock::new(None),
             last_retry_after: std::sync::Mutex::new(None),
             bot_cooldown: std::sync::Mutex::new(BotCooldown::default()),
+            auth_bot_cooldown: std::sync::Mutex::new(BotCooldown::default()),
             partial_stream_cooldowns: std::sync::Mutex::new(HashMap::new()),
         })
     }
@@ -193,9 +293,13 @@ impl InnerTube {
 
     pub fn url_bound_ip_family(stream_url: &str) -> Option<IpFamily> {
         let parsed = url::Url::parse(stream_url).ok()?;
-        let ip_str = parsed
-            .query_pairs()
-            .find_map(|(k, v)| if k == "ip" { Some(v.into_owned()) } else { None })?;
+        let ip_str = parsed.query_pairs().find_map(|(k, v)| {
+            if k == "ip" {
+                Some(v.into_owned())
+            } else {
+                None
+            }
+        })?;
         match ip_str.parse::<IpAddr>().ok()? {
             IpAddr::V4(_) => Some(IpFamily::V4),
             IpAddr::V6(_) => Some(IpFamily::V6),
@@ -205,7 +309,9 @@ impl InnerTube {
     pub fn bot_cooldown_remaining(&self) -> Option<Duration> {
         let guard = self.bot_cooldown.lock().ok()?;
         let until = guard.until?;
-        until.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero())
+        until
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
     }
 
     pub fn take_last_retry_after(&self) -> Option<u64> {
@@ -222,10 +328,110 @@ impl InnerTube {
         wait
     }
 
+    fn record_bot_check_error(&self, err: String) -> String {
+        let wait = self.record_bot_check().as_secs().max(1);
+        if err.to_ascii_lowercase().contains("wait ") {
+            err
+        } else {
+            format!("{err} (Wait {wait}s.)")
+        }
+    }
+
+    fn auth_bot_cooldown_remaining(&self) -> Option<Duration> {
+        let guard = self.auth_bot_cooldown.lock().ok()?;
+        let until = guard.until?;
+        until
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+    }
+
+    fn record_auth_bot_check(&self) -> Duration {
+        let retry_after = self.take_last_retry_after();
+        let mut guard = self
+            .auth_bot_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let fallback = BOT_COOLDOWN_SECS[guard.strikes.min(BOT_COOLDOWN_SECS.len() - 1)];
+        let wait = Duration::from_secs(retry_after.unwrap_or(fallback));
+        guard.strikes = guard.strikes.saturating_add(1);
+        guard.until = Some(std::time::Instant::now() + wait);
+        wait
+    }
+
+    fn clear_auth_bot_cooldown(&self) {
+        if let Ok(mut guard) = self.auth_bot_cooldown.lock() {
+            guard.until = None;
+            guard.strikes = 0;
+        }
+    }
+
     pub fn clear_bot_cooldown(&self) {
         if let Ok(mut guard) = self.bot_cooldown.lock() {
             guard.until = None;
             guard.strikes = 0;
+        }
+        self.clear_auth_bot_cooldown();
+        self.both_ip_families_blocked.store(false, Ordering::Release);
+    }
+
+    pub fn both_ip_families_blocked(&self) -> bool {
+        self.both_ip_families_blocked.load(Ordering::Acquire)
+    }
+
+    pub fn current_ip_family_label(&self) -> &'static str {
+        match self.active_ip_family() {
+            IpFamily::Auto => "Auto",
+            IpFamily::V4 => "V4",
+            IpFamily::V6 => "V6",
+        }
+    }
+
+    pub fn take_last_web_config_diag(&self) -> Option<String> {
+        self.last_web_config_diag
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+    }
+
+    fn set_web_config_diag(&self, line: String) {
+        if let Ok(mut guard) = self.last_web_config_diag.lock() {
+            *guard = Some(line);
+        }
+    }
+
+    fn has_auth_playback(&self) -> bool {
+        self.auth
+            .read()
+            .map(|a| a.use_for_playback && a.has_cookie())
+            .unwrap_or(false)
+    }
+
+    fn stream_short_circuit_cooldown(&self) -> Option<Duration> {
+        if self.has_auth_playback() {
+            self.auth_bot_cooldown_remaining()
+        } else {
+            self.bot_cooldown_remaining()
+        }
+    }
+
+    fn finalize_try_error(&self, video_id: &str, err: ClientTryError) -> String {
+        if err.should_record_auth_bot_cooldown() {
+            let wait = self.record_auth_bot_check().as_secs().max(1);
+            if err.should_record_anon_bot_cooldown() {
+                let _ = self.record_bot_check();
+            }
+            if err.message.to_ascii_lowercase().contains("wait ") {
+                err.message
+            } else {
+                format!("{} (Wait {wait}s.)", err.message)
+            }
+        } else if err.should_record_anon_bot_cooldown() {
+            self.record_bot_check_error(err.message)
+        } else if err.partial_hits > 0 {
+            self.record_partial_stream(video_id);
+            err.user_facing_error()
+        } else {
+            err.user_facing_error()
         }
     }
 
@@ -242,10 +448,17 @@ impl InnerTube {
     pub fn record_partial_stream(&self, video_id: &str) -> Duration {
         let now = std::time::Instant::now();
         let wait = Duration::from_secs(PARTIAL_STREAM_COOLDOWN_SECS);
-        let mut guard = self.partial_stream_cooldowns.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .partial_stream_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard.retain(|_, until| *until > now);
         while guard.len() >= 128 {
-            let Some(oldest) = guard.iter().min_by_key(|(_, until)| *until).map(|(k, _)| k.clone()) else {
+            let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, until)| *until)
+                .map(|(k, _)| k.clone())
+            else {
                 break;
             };
             guard.remove(&oldest);
@@ -276,25 +489,132 @@ impl InnerTube {
                 return cached.config.clone();
             }
         }
-        let config = self.fetch_web_player_config().await;
-        let complete = config.client_version.is_some() && config.signature_timestamp.is_some();
+        let (config, cipher) = self.fetch_web_player_config().await;
+        let complete = config.client_version.is_some()
+            && config.signature_timestamp.is_some()
+            && cipher.as_ref().is_some_and(|c| c.has_sig() && c.has_n());
         *self.web_config.write().await = Some(CachedWebConfig {
             config: config.clone(),
-            valid_until: std::time::Instant::now() + if complete { WEB_CONFIG_TTL } else { WEB_CONFIG_RETRY },
+            cipher,
+            valid_until: std::time::Instant::now()
+                + if complete {
+                    WEB_CONFIG_TTL
+                } else {
+                    WEB_CONFIG_RETRY
+                },
         });
         config
     }
 
-    async fn fetch_web_player_config(&self) -> WebPlayerConfig {
-        let http = self.yt_http();
-        let get = |url: String| {
+    async fn web_player_cipher(&self) -> Option<Arc<PlayerCipher>> {
+        if let Some(cached) = self.web_config.read().await.as_ref() {
+            if cached.valid_until > std::time::Instant::now() {
+                return cached.cipher.clone();
+            }
+        }
+        let _ = self.web_player_config().await;
+        self.web_config
+            .read()
+            .await
+            .as_ref()
+            .and_then(|c| c.cipher.clone())
+    }
+
+    async fn pick_stream_async(
+        &self,
+        response: &Json,
+        client: &YouTubeClient,
+        prefer_high_quality: bool,
+        quality: Option<&str>,
+        video_id: &str,
+        proxy_port: u16,
+        match_req: Option<StreamMatch<'_>>,
+        po_token: Option<&str>,
+    ) -> Result<Option<(StreamInfo, Option<u64>, Option<u64>)>, String> {
+        let Some(mut candidate) = self.pick_stream_candidate(
+            response,
+            client,
+            prefer_high_quality,
+            quality,
+            video_id,
+            proxy_port,
+            client.send_origin_headers,
+            match_req,
+        ) else {
+            return Ok(None);
+        };
+
+        let needs_decipher = client.send_origin_headers
+            && (candidate.cipher_param.is_some()
+                || candidate.direct_url.as_deref().is_some_and(url_has_n_param));
+        if needs_decipher {
+            let cipher = self.web_player_cipher().await;
+            let diagnostic = cipher
+                .as_ref()
+                .map_or_else(|| "sig=false n=false".to_string(), |c| c.diagnostic());
+            let Some(cipher) = cipher else {
+                return Err(format!(
+                    "WEB_REMIX cipher decode failed ({diagnostic}): player cipher unavailable"
+                ));
+            };
+            let direct_url = candidate.direct_url.clone();
+            let cipher_param = candidate.cipher_param.clone();
+            let decode_diagnostic = diagnostic.clone();
+            let resolved = tokio::task::spawn_blocking(move || {
+                cipher.resolve_format_url(direct_url.as_deref(), cipher_param.as_deref())
+            })
+            .await
+            .map_err(|e| {
+                format!("WEB_REMIX cipher decode failed ({decode_diagnostic}): worker failed: {e}")
+            })?
+            .map_err(|e| format!("WEB_REMIX cipher decode failed ({diagnostic}): {e}"))?;
+            candidate.info.url = resolved;
+        } else if let Some(url) = candidate.direct_url {
+            candidate.info.url = url;
+        }
+
+        if client.send_origin_headers {
+            if let Some(pot) = po_token {
+                candidate.info.url = append_pot_query_param(&candidate.info.url, pot);
+            }
+        }
+
+        Ok(Some((candidate.info, candidate.size, candidate.init_end)))
+    }
+
+    fn append_playability_detail(&self, detail: &str) {
+        if let Ok(mut guard) = self.last_playability.lock() {
+            match guard.as_mut() {
+                Some(prev) => {
+                    prev.push_str(" | ");
+                    prev.push_str(detail);
+                }
+                None => *guard = Some(detail.to_string()),
+            }
+        }
+    }
+
+    async fn fetch_web_player_config(&self) -> (WebPlayerConfig, Option<Arc<PlayerCipher>>) {
+        let http = self.play_http();
+        let auth_cookie = self
+            .auth
+            .read()
+            .ok()
+            .filter(|a| a.use_for_playback && a.has_cookie())
+            .and_then(|a| a.cookie.clone());
+        let get = |url: String, with_cookie: bool| {
             let http = http.clone();
+            let cookie = with_cookie.then(|| auth_cookie.clone()).flatten();
             async move {
-                http.get(url)
+                let mut req = http
+                    .get(url)
                     .header("User-Agent", YouTubeClient::WEB_USER_AGENT)
                     .header("Accept-Language", "en-US,en;q=0.9")
-                    .timeout(Duration::from_secs(10))
-                    .send()
+                    .timeout(Duration::from_secs(10));
+                if let Some(c) = cookie {
+                    req = req.header("Cookie", c);
+                }
+                req.send()
                     .await
                     .ok()?
                     .error_for_status()
@@ -304,15 +624,63 @@ impl InnerTube {
                     .ok()
             }
         };
-        let Some(html) = get("https://music.youtube.com/".to_string()).await else {
-            return WebPlayerConfig::default();
+        let Some(html) = get("https://music.youtube.com/".to_string(), true).await else {
+            self.set_web_config_diag(format!(
+                "html fetch failed (ip={}, auth={})",
+                self.current_ip_family_label(),
+                auth_cookie.is_some()
+            ));
+            return (WebPlayerConfig::default(), None);
         };
         let (client_version, js_path) = parse_web_page(&html);
-        let signature_timestamp = match js_path {
-            Some(path) => get(format!("https://music.youtube.com{path}")).await.and_then(|js| parse_signature_timestamp(&js)),
-            None => None,
+        let (signature_timestamp, cipher) = match js_path {
+            Some(ref path) => match get(format!("https://music.youtube.com{path}"), false).await {
+                Some(js) => {
+                    let sts = parse_signature_timestamp(&js);
+                    let built = tokio::task::spawn_blocking(move || {
+                        Arc::new(PlayerCipher::from_player_js(&js))
+                    })
+                    .await
+                    .ok();
+                    let js_short = path.rsplit('/').next().unwrap_or(path.as_str());
+                    let (sig_ok, n_ok) = built
+                        .as_ref()
+                        .map_or((false, false), |c| (c.has_sig(), c.has_n()));
+                    let suffix = if sig_ok && n_ok {
+                        ""
+                    } else {
+                        " [INCOMPLETE — base.js parser may need update]"
+                    };
+                    self.set_web_config_diag(format!(
+                        "ver={} sts={} js={js_short} sig={sig_ok} n={n_ok}{suffix}",
+                        client_version.as_deref().unwrap_or("none"),
+                        sts.map_or_else(|| "none".to_string(), |v| v.to_string()),
+                    ));
+                    (sts, built)
+                }
+                None => {
+                    self.set_web_config_diag(format!(
+                        "ver={} js={path} fetch failed",
+                        client_version.as_deref().unwrap_or("none"),
+                    ));
+                    (None, None)
+                }
+            },
+            None => {
+                self.set_web_config_diag(format!(
+                    "ver={} js=missing [INCOMPLETE — music.youtube.com HTML parser may need update]",
+                    client_version.as_deref().unwrap_or("none"),
+                ));
+                (None, None)
+            }
         };
-        WebPlayerConfig { client_version, signature_timestamp }
+        (
+            WebPlayerConfig {
+                client_version,
+                signature_timestamp,
+            },
+            cipher,
+        )
     }
 
     pub fn is_rate_limit_or_block_error(err: &str) -> bool {
@@ -321,6 +689,27 @@ impl InnerTube {
         }
         let lower = err.to_ascii_lowercase();
         lower.contains("too many requests") || Self::is_bot_check_error(err)
+    }
+
+    fn build_image_http_client(
+        family: IpFamily,
+        proxy: Option<&ProxyConfig>,
+    ) -> reqwest::Result<Client> {
+        let mut builder = Client::builder()
+            .connect_timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(10))
+            .pool_max_idle_per_host(12);
+        let parsed_proxy = proxy.and_then(|p| p.to_reqwest_proxy().ok().flatten());
+        if let Some(p) = parsed_proxy {
+            builder = builder.proxy(p);
+        } else {
+            match family {
+                IpFamily::Auto => {}
+                IpFamily::V4 => builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+                IpFamily::V6 => builder = builder.local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+            }
+        }
+        builder.build()
     }
 
     fn build_http_client(
@@ -361,7 +750,13 @@ impl InnerTube {
     fn active_ip_family(&self) -> IpFamily {
         self.ip_family
             .lock()
-            .map(|g| if g.pinned != IpFamily::Auto { g.pinned } else { g.active })
+            .map(|g| {
+                if g.pinned != IpFamily::Auto {
+                    g.pinned
+                } else {
+                    g.active
+                }
+            })
             .unwrap_or(IpFamily::Auto)
     }
 
@@ -369,6 +764,16 @@ impl InnerTube {
         if let Ok(fresh_yt) = Self::build_http_client(family, proxy, false, 4) {
             if let Ok(mut client) = self.yt_http.write() {
                 *client = fresh_yt;
+            }
+        }
+        if let Ok(fresh_img) = Self::build_image_http_client(family, proxy) {
+            if let Ok(mut client) = self.image_http.write() {
+                *client = fresh_img;
+            }
+        }
+        if let Ok(fresh_img_v4) = Self::build_image_http_client(IpFamily::V4, proxy) {
+            if let Ok(mut client) = self.image_http_v4.write() {
+                *client = fresh_img_v4;
             }
         }
         if let Ok(fresh) = Self::build_http_client(family, proxy, false, 2) {
@@ -443,7 +848,8 @@ impl InnerTube {
             guard.active = family;
             guard.last_player_family = None;
         }
-        self.rebuild_playback_clients(family);
+        let proxy = self.current_proxy_config();
+        self.rebuild_all_yt_clients(family, proxy.as_ref());
         self.reset_visitor_data().await;
         self.own_visitor_ids.write().await.clear();
         self.stream_cache.write().await.clear();
@@ -455,6 +861,24 @@ impl InnerTube {
             Ok(client) => client.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         }
+    }
+
+    pub fn image_http(&self) -> Client {
+        match self.image_http.read() {
+            Ok(client) => client.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    // IPv4 fallback client for cover images on Auto dual-stack networks where IPv6 stalls or drops
+    pub fn image_http_v4(&self) -> Option<Client> {
+        if self.active_ip_family() != IpFamily::Auto || self.current_proxy_config().is_some() {
+            return None;
+        }
+        Some(match self.image_http_v4.read() {
+            Ok(client) => client.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        })
     }
 
     // what playback asks youtube through right now, a clone is only a handle to the shared connections
@@ -558,8 +982,13 @@ impl InnerTube {
         };
         if changed {
             self.auth_expired.store(false, Ordering::Release);
+            self.clear_bot_cooldown();
+            if let Ok(mut guard) = self.builtin_potoken_fail_until.lock() {
+                *guard = None;
+            }
             self.stream_cache.write().await.clear();
             self.video_cache.write().await.clear();
+            *self.web_config.write().await = None;
         }
     }
 
@@ -604,11 +1033,18 @@ impl InnerTube {
         if pot_changed {
             *self.potoken_cache.write().await = None;
         }
+        if let Ok(mut guard) = self.builtin_potoken_fail_until.lock() {
+            *guard = None;
+        }
         if let Ok(mut ip) = self.ip_family.lock() {
             ip.pinned = cfg.ip_family;
             ip.active = cfg.ip_family;
             ip.last_player_family = None;
             ip.flip_cooldown_until = None;
+        }
+        self.clear_bot_cooldown();
+        if let Ok(mut guard) = self.partial_stream_cooldowns.lock() {
+            guard.clear();
         }
         self.rebuild_all_yt_clients(cfg.ip_family, cfg.effective_proxy());
         self.stream_cache.write().await.clear();
@@ -623,58 +1059,222 @@ impl InnerTube {
         Ok(())
     }
 
-    async fn fetch_potoken(&self, video_id: Option<&str>) -> Option<(String, Option<String>)> {
-        let endpoint = self
-            .network
+    pub fn set_builtin_potoken_provider(&self, provider: BuiltinPoTokenFn) {
+        if let Ok(mut guard) = self.builtin_potoken.write() {
+            *guard = Some(provider);
+        }
+    }
+
+    pub fn has_builtin_potoken(&self) -> bool {
+        self.builtin_potoken
+            .read()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
+    fn effective_potoken_ip_family(&self) -> IpFamily {
+        let active = self.active_ip_family();
+        if active != IpFamily::Auto {
+            return active;
+        }
+        self.ip_family
+            .lock()
+            .ok()
+            .and_then(|g| g.last_player_family)
+            .unwrap_or(IpFamily::Auto)
+    }
+
+    pub async fn test_builtin_potoken(&self) -> Result<u64, String> {
+        let provider = self
+            .builtin_potoken
             .read()
             .ok()
-            .and_then(|n| n.effective_potoken_url().and_then(|u| parse_potoken_endpoint(u).ok()))?;
+            .and_then(|g| g.clone())
+            .ok_or_else(|| "Built-in PoToken is not available on this platform.".to_string())?;
+        let auth = self.auth.read().map(|a| a.clone()).unwrap_or_default();
+        let binding = if auth.use_for_playback && auth.has_cookie() {
+            auth.data_sync_id
+                .as_deref()
+                .and_then(normalize_data_sync_id)
+                .or_else(|| auth.visitor_data.clone().filter(|s| !s.is_empty()))
+        } else {
+            None
+        };
+        let effective_binding = match binding {
+            Some(b) => b,
+            None => self
+                .ensure_visitor_data()
+                .await
+                .unwrap_or_else(|| "natki-test-binding".to_string()),
+        };
+        let spec = PoTokenMintSpec {
+            content_binding: effective_binding.clone(),
+            ip_family: self.effective_potoken_ip_family(),
+            proxy: self.current_proxy_config(),
+        };
+        let started = std::time::Instant::now();
+        let minted = provider(spec).await?;
+        let po_token = minted.po_token.trim().to_string();
+        if po_token.is_empty() {
+            return Err("Built-in PoToken returned an empty token.".to_string());
+        }
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        if let Ok(mut guard) = self.builtin_potoken_fail_until.lock() {
+            *guard = None;
+        }
+        *self.potoken_cache.write().await = Some(CachedPoToken {
+            po_token,
+            visitor_data: None,
+            content_binding: Some(effective_binding),
+            expires_at_unix: now_unix + minted.ttl_secs.clamp(300, 3600).saturating_sub(60),
+        });
+        Ok(started.elapsed().as_millis() as u64)
+    }
+
+    pub async fn warm_builtin_potoken(&self) {
+        let has_external = self
+            .network
+            .read()
+            .map(|n| n.effective_potoken_url().is_some())
+            .unwrap_or(false);
+        if has_external || !self.has_builtin_potoken() {
+            return;
+        }
+        let auth = self.auth.read().map(|a| a.clone()).unwrap_or_default();
+        if !(auth.use_for_playback && auth.has_cookie()) {
+            return;
+        }
+        let binding = auth
+            .data_sync_id
+            .as_deref()
+            .and_then(normalize_data_sync_id)
+            .or_else(|| auth.visitor_data.clone().filter(|s| !s.is_empty()));
+        let effective = match binding {
+            Some(b) => Some(b),
+            None => self.ensure_visitor_data().await,
+        };
+        let _ = self.fetch_potoken(effective.as_deref()).await;
+    }
+
+    async fn fetch_potoken(&self, content_binding: Option<&str>) -> Option<(String, Option<String>)> {
+        let binding = content_binding.map(str::trim).filter(|s| !s.is_empty());
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
         if let Some(cached) = self.potoken_cache.read().await.as_ref() {
-            if now_unix.saturating_sub(cached.fetched_at_unix) < POTOKEN_TTL_SECS {
+            if cached.content_binding.as_deref() == binding && now_unix < cached.expires_at_unix {
                 return Some((cached.po_token.clone(), cached.visitor_data.clone()));
             }
         }
-        let body = match video_id {
-            Some(id) if !id.is_empty() => json!({ "content_binding": id }),
-            _ => json!({}),
-        };
-        // Talk directly to the local PoToken endpoint rather than routing loopback traffic through an external proxy
-        let resp = self
-            .http
-            .post(&endpoint)
-            .timeout(Duration::from_secs(6))
-            .json(&body)
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
+
+        // Deduplicate concurrent mints so simultaneous requests share one freshly minted token
+        let _mint_guard = self.potoken_mint_lock.lock().await;
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        if let Some(cached) = self.potoken_cache.read().await.as_ref() {
+            if cached.content_binding.as_deref() == binding && now_unix < cached.expires_at_unix {
+                return Some((cached.po_token.clone(), cached.visitor_data.clone()));
+            }
+        }
+
+        // Path A: External PoToken server URL configured by the user
+        let external_endpoint = self.network.read().ok().and_then(|n| {
+            n.effective_potoken_url()
+                .and_then(|u| parse_potoken_endpoint(u).ok())
+        });
+        if let Some(endpoint) = external_endpoint {
+            // Request a session-scoped token bound to data_sync_id when signed in
+            let body = match binding {
+                Some(b) => json!({ "content_binding": b }),
+                None => json!({}),
+            };
+            // Talk directly to the local PoToken endpoint rather than routing loopback traffic through an external proxy
+            let resp = self
+                .http
+                .post(&endpoint)
+                .timeout(Duration::from_secs(6))
+                .json(&body)
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let payload: Value = resp.json().await.ok()?;
+            let po_token = payload
+                .get("poToken")
+                .or_else(|| payload.get("po_token"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let visitor_data = payload
+                .get("visitorData")
+                .or_else(|| payload.get("visitor_data"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            *self.potoken_cache.write().await = Some(CachedPoToken {
+                po_token: po_token.clone(),
+                visitor_data: visitor_data.clone(),
+                content_binding: binding.map(str::to_string),
+                expires_at_unix: now_unix + POTOKEN_TTL_SECS,
+            });
+            return Some((po_token, visitor_data));
+        }
+
+        // Path B: Built-in BotGuard WebView PoToken provider
+        let provider = self.builtin_potoken.read().ok().and_then(|g| g.clone())?;
+        if self
+            .builtin_potoken_fail_until
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|until| until > std::time::Instant::now())
+        {
             return None;
         }
-        let payload: Value = resp.json().await.ok()?;
-        let po_token = payload
-            .get("poToken")
-            .or_else(|| payload.get("po_token"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?
-            .to_string();
-        let visitor_data = payload
-            .get("visitorData")
-            .or_else(|| payload.get("visitor_data"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        *self.potoken_cache.write().await = Some(CachedPoToken {
-            po_token: po_token.clone(),
-            visitor_data: visitor_data.clone(),
-            fetched_at_unix: now_unix,
-        });
-        Some((po_token, visitor_data))
+        let effective_binding = match binding {
+            Some(b) => b.to_string(),
+            None => self.ensure_visitor_data().await?,
+        };
+        let spec = PoTokenMintSpec {
+            content_binding: effective_binding,
+            ip_family: self.effective_potoken_ip_family(),
+            proxy: self.current_proxy_config(),
+        };
+        match provider(spec).await {
+            Ok(res) if !res.po_token.trim().is_empty() => {
+                let po_token = res.po_token.trim().to_string();
+                if let Ok(mut guard) = self.builtin_potoken_fail_until.lock() {
+                    *guard = None;
+                }
+                let ttl = res.ttl_secs.clamp(300, 3600).saturating_sub(60);
+                *self.potoken_cache.write().await = Some(CachedPoToken {
+                    po_token: po_token.clone(),
+                    visitor_data: None,
+                    content_binding: binding.map(str::to_string),
+                    expires_at_unix: now_unix + ttl,
+                });
+                Some((po_token, None))
+            }
+            _ => {
+                if let Ok(mut guard) = self.builtin_potoken_fail_until.lock() {
+                    *guard = Some(
+                        std::time::Instant::now()
+                            + Duration::from_secs(BUILTIN_POTOKEN_FAIL_COOLDOWN_SECS),
+                    );
+                }
+                None
+            }
+        }
     }
 
     pub async fn test_potoken_provider(raw_url: &str) -> Result<u64, String> {
@@ -692,7 +1292,10 @@ impl InnerTube {
             .await
             .map_err(|e| format!("PoToken server unreachable: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!("PoToken server returned HTTP {}.", resp.status().as_u16()));
+            return Err(format!(
+                "PoToken server returned HTTP {}.",
+                resp.status().as_u16()
+            ));
         }
         let payload: Value = resp
             .json()
@@ -750,6 +1353,9 @@ impl InnerTube {
 
     pub async fn reset_session(&self) {
         *self.potoken_cache.write().await = None;
+        if let Ok(mut guard) = self.builtin_potoken_fail_until.lock() {
+            *guard = None;
+        }
         self.recover().await;
         self.clear_bot_cooldown();
         if let Some(path) = self.session_store_path.read().ok().and_then(|g| g.clone()) {
@@ -814,9 +1420,15 @@ impl InnerTube {
             return Some(existing);
         }
         let body = json!({ "context": client.context(None) });
-        let answer = self.post_inner(&self.play_http(), "visitor_id", client, body, &[], None).await.ok()?;
+        let answer = self
+            .post_inner(&self.play_http(), "visitor_id", client, body, &[], None)
+            .await
+            .ok()?;
         let visitor = answer.get("responseContext").get("visitorData").string()?;
-        self.own_visitor_ids.write().await.insert(client.name, visitor.clone());
+        self.own_visitor_ids
+            .write()
+            .await
+            .insert(client.name, visitor.clone());
         self.persist_visitor_state().await;
         Some(visitor)
     }
@@ -829,7 +1441,11 @@ impl InnerTube {
         }
     }
 
-    fn should_attach_auth(client: &YouTubeClient, endpoint: &str, auth: &YouTubeSessionAuth) -> bool {
+    fn should_attach_auth(
+        client: &YouTubeClient,
+        endpoint: &str,
+        auth: &YouTubeSessionAuth,
+    ) -> bool {
         // Never attach browser cookies to native mobile/VR clients
         if !client.send_origin_headers || !auth.has_cookie() {
             return false;
@@ -848,7 +1464,8 @@ impl InnerTube {
         body: Value,
         query: &[(&str, &str)],
     ) -> Result<Json, String> {
-        self.post_with(&self.yt_http(), endpoint, client, body, query).await
+        self.post_with(&self.yt_http(), endpoint, client, body, query)
+            .await
     }
 
     // the same ask over a chosen set of connections, so playback can use its own
@@ -864,12 +1481,29 @@ impl InnerTube {
         let auth = self.auth.read().map(|a| a.clone()).unwrap_or_default();
         let use_auth = Self::should_attach_auth(client, endpoint, &auth);
         match self
-            .post_inner_with_auth(http, endpoint, client, body.clone(), query, visitor.as_deref(), use_auth.then_some(&auth))
+            .post_inner_with_auth(
+                http,
+                endpoint,
+                client,
+                body.clone(),
+                query,
+                visitor.as_deref(),
+                use_auth.then_some(&auth),
+            )
             .await
         {
             Err(err) if use_auth && err == "YouTube answered with an error (401)." => {
                 self.auth_expired.store(true, Ordering::Release);
-                self.post_inner_with_auth(http, endpoint, client, body, query, visitor.as_deref(), None).await
+                self.post_inner_with_auth(
+                    http,
+                    endpoint,
+                    client,
+                    body,
+                    query,
+                    visitor.as_deref(),
+                    None,
+                )
+                .await
             }
             other => other,
         }
@@ -884,7 +1518,8 @@ impl InnerTube {
         query: &[(&str, &str)],
         visitor: Option<&str>,
     ) -> Result<Json, String> {
-        self.post_inner_with_auth(http, endpoint, client, body, query, visitor, None).await
+        self.post_inner_with_auth(http, endpoint, client, body, query, visitor, None)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -910,7 +1545,11 @@ impl InnerTube {
         let locale = self.current_locale();
         // a stale web client version is refused, so the player asks with the one music.youtube.com itself reports once it's known
         let live_version = if endpoint == "player" && client.name == YouTubeClient::WEB_REMIX.name {
-            self.web_config.read().await.as_ref().and_then(|c| c.config.client_version.clone())
+            self.web_config
+                .read()
+                .await
+                .as_ref()
+                .and_then(|c| c.config.client_version.clone())
         } else {
             None
         };
@@ -921,7 +1560,10 @@ impl InnerTube {
             .or(visitor);
 
         if let Some(obj) = body.as_object_mut() {
-            obj.insert("context".to_string(), client.context_with_locale(effective_visitor, &locale));
+            obj.insert(
+                "context".to_string(),
+                client.context_with_locale(effective_visitor, &locale),
+            );
             if let Some(v) = live_version.as_deref() {
                 obj["context"]["client"]["clientVersion"] = json!(v);
             }
@@ -944,6 +1586,7 @@ impl InnerTube {
 
         if client.send_origin_headers {
             req = req
+                .header("Origin", client.api_origin)
                 .header("X-Origin", client.api_origin)
                 .header("Referer", format!("{}/", client.api_origin));
         }
@@ -954,14 +1597,16 @@ impl InnerTube {
 
         if let Some(a) = auth {
             if let Some(cookie) = a.cookie.as_deref() {
-                if let Some(sapisid) = extract_sapisid(cookie) {
-                    let now_secs = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                if let Some(auth_header) =
+                    sapisidhash_authorization_for_cookie(cookie, now_secs, client.api_origin)
+                {
                     req = req
                         .header("Cookie", cookie)
-                        .header("Authorization", sapisidhash_header(&sapisid, now_secs, client.api_origin))
+                        .header("Authorization", auth_header)
                         .header("X-Goog-AuthUser", a.auth_user.as_str());
                     if let Some(pid) = a.page_id.as_deref().filter(|s| !s.is_empty()) {
                         req = req.header("X-Goog-PageId", pid);
@@ -979,7 +1624,11 @@ impl InnerTube {
         if endpoint == "player" {
             if let Some(addr) = resp.remote_addr() {
                 if let Ok(mut guard) = self.ip_family.lock() {
-                    guard.last_player_family = Some(if addr.is_ipv6() { IpFamily::V6 } else { IpFamily::V4 });
+                    guard.last_player_family = Some(if addr.is_ipv6() {
+                        IpFamily::V6
+                    } else {
+                        IpFamily::V4
+                    });
                 }
             }
         }
@@ -1000,13 +1649,21 @@ impl InnerTube {
                 }
             }
             let body = resp.bytes().await.unwrap_or_default();
-            let detail = format_http_error_detail(endpoint, client.name, status.as_u16(), retry_after.as_deref(), &body);
+            let detail = format_http_error_detail(
+                endpoint,
+                client.name,
+                status.as_u16(),
+                retry_after.as_deref(),
+                &body,
+            );
             if let Ok(mut guard) = self.last_http_error.lock() {
                 *guard = Some(detail);
             }
             if status.as_u16() == 429 {
                 if let Some(secs) = parsed_wait {
-                    return Err(format!("YouTube answered with an error (429). Wait {secs}s."));
+                    return Err(format!(
+                        "YouTube answered with an error (429). Wait {secs}s."
+                    ));
                 }
             }
             return Err(format!(
@@ -1100,7 +1757,10 @@ impl InnerTube {
         self.ensure_visitor_data().await;
         if let Some(parsed) = search::parse_youtube_url(input) {
             let items = self.resolve_url(&parsed).await.into_iter().collect();
-            return Ok(SearchSuggestions { queries: Vec::new(), items });
+            return Ok(SearchSuggestions {
+                queries: Vec::new(),
+                items,
+            });
         }
         let response = self
             .post(
@@ -1128,13 +1788,21 @@ impl InnerTube {
             .flat_map(|g| g.children("musicResponsiveListItemRenderer"))
             .filter_map(|r| renderers::list_item(&r, None))
             .collect();
-        Ok(SearchSuggestions { queries, items: search::dedup_items(raw_items) })
+        Ok(SearchSuggestions {
+            queries,
+            items: search::dedup_items(raw_items),
+        })
     }
 
     // fetches one song or video by id from the youtube music queue panel
     async fn video_item(&self, id: &str) -> Option<SongItem> {
         let response = self
-            .post("next", &YouTubeClient::WEB_REMIX, json!({ "videoId": id }), &[])
+            .post(
+                "next",
+                &YouTubeClient::WEB_REMIX,
+                json!({ "videoId": id }),
+                &[],
+            )
             .await
             .ok()?;
         let contents = response
@@ -1176,9 +1844,17 @@ impl InnerTube {
     pub async fn resolve_url(&self, parsed: &ParsedYouTubeUrl) -> Option<YTItem> {
         match parsed {
             ParsedYouTubeUrl::Video(id) => self.video_item(id).await.map(YTItem::Song),
-            ParsedYouTubeUrl::Artist(id) => self.artist(id).await.ok().map(|p| YTItem::Artist(p.artist)),
-            ParsedYouTubeUrl::Album(id) => self.album(id).await.ok().map(|p| YTItem::Album(p.album)),
-            ParsedYouTubeUrl::Playlist(id) => self.playlist(id).await.ok().map(|p| YTItem::Playlist(p.playlist)),
+            ParsedYouTubeUrl::Artist(id) => {
+                self.artist(id).await.ok().map(|p| YTItem::Artist(p.artist))
+            }
+            ParsedYouTubeUrl::Album(id) => {
+                self.album(id).await.ok().map(|p| YTItem::Album(p.album))
+            }
+            ParsedYouTubeUrl::Playlist(id) => self
+                .playlist(id)
+                .await
+                .ok()
+                .map(|p| YTItem::Playlist(p.playlist)),
         }
     }
 
@@ -1186,12 +1862,22 @@ impl InnerTube {
         self.ensure_visitor_data().await;
         if let Some(parsed) = search::parse_youtube_url(query) {
             let top = self.resolve_url(&parsed).await;
-            return Ok(SearchSummary { top, sections: Vec::new(), corrected_query: None, did_you_mean: None });
+            return Ok(SearchSummary {
+                top,
+                sections: Vec::new(),
+                corrected_query: None,
+                did_you_mean: None,
+            });
         }
 
         // fetch the summary and official studio songs together so songs carry full albums, durations and play counts
         let (summary_res, songs_res) = tokio::join!(
-            self.post("search", &YouTubeClient::WEB_REMIX, json!({ "query": query }), &[]),
+            self.post(
+                "search",
+                &YouTubeClient::WEB_REMIX,
+                json!({ "query": query }),
+                &[]
+            ),
             self.search_filtered_candidates(query, "EgWKAQIIAWoKEAkQBRAKEAMQBA=="),
         );
         let response = summary_res?;
@@ -1216,44 +1902,84 @@ impl InnerTube {
                 let mut card_artist: Option<ArtistRef> = None;
                 if let Some((top_item, pop)) = Self::top_result_with_pop(&card) {
                     if let YTItem::Artist(ref a) = top_item {
-                        card_artist = Some(ArtistRef { name: a.title.clone(), id: Some(a.id.clone()) });
+                        card_artist = Some(ArtistRef {
+                            name: a.title.clone(),
+                            id: Some(a.id.clone()),
+                        });
                     }
-                    candidates.push(Candidate { item: top_item, order, from_card: true, popularity: pop });
+                    candidates.push(Candidate {
+                        item: top_item,
+                        order,
+                        from_card: true,
+                        popularity: pop,
+                    });
                     order += 1;
                 }
-                for item in card.get("contents").children("musicResponsiveListItemRenderer") {
-                    if let Some(parsed) = renderers::list_item_with_artist(&item, None, card_artist.as_ref()) {
+                for item in card
+                    .get("contents")
+                    .children("musicResponsiveListItemRenderer")
+                {
+                    if let Some(parsed) =
+                        renderers::list_item_with_artist(&item, None, card_artist.as_ref())
+                    {
                         let pop = renderers::list_item_popularity(&item);
-                        candidates.push(Candidate { item: parsed, order, from_card: false, popularity: pop });
+                        candidates.push(Candidate {
+                            item: parsed,
+                            order,
+                            from_card: false,
+                            popularity: pop,
+                        });
                         order += 1;
                     }
                 }
             } else if content.get("itemSectionRenderer").exists() {
                 for entry in content.get("itemSectionRenderer").get("contents").array() {
                     if entry.get("showingResultsForRenderer").exists() {
-                        corrected_query = entry.get("showingResultsForRenderer").get("correctedQuery").text();
+                        corrected_query = entry
+                            .get("showingResultsForRenderer")
+                            .get("correctedQuery")
+                            .text();
                     } else if entry.get("didYouMeanRenderer").exists() {
                         did_you_mean = entry.get("didYouMeanRenderer").get("correctedQuery").text();
                     } else if entry.get("musicResponsiveListItemRenderer").exists() {
                         let r = entry.get("musicResponsiveListItemRenderer");
                         if let Some(parsed) = renderers::list_item(&r, None) {
                             let pop = renderers::list_item_popularity(&r);
-                            candidates.push(Candidate { item: parsed, order, from_card: false, popularity: pop });
+                            candidates.push(Candidate {
+                                item: parsed,
+                                order,
+                                from_card: false,
+                                popularity: pop,
+                            });
                             order += 1;
                         }
                     }
                 }
             } else if content.get("musicShelfRenderer").exists() {
-                for r in content.get("musicShelfRenderer").get("contents").children("musicResponsiveListItemRenderer") {
+                for r in content
+                    .get("musicShelfRenderer")
+                    .get("contents")
+                    .children("musicResponsiveListItemRenderer")
+                {
                     if let Some(parsed) = renderers::list_item(&r, None) {
                         let pop = renderers::list_item_popularity(&r);
-                        candidates.push(Candidate { item: parsed, order, from_card: false, popularity: pop });
+                        candidates.push(Candidate {
+                            item: parsed,
+                            order,
+                            from_card: false,
+                            popularity: pop,
+                        });
                         order += 1;
                     }
                 }
             } else if let Some(sec) = renderers::section(&content) {
                 for item in sec.items {
-                    candidates.push(Candidate { item, order, from_card: false, popularity: 0 });
+                    candidates.push(Candidate {
+                        item,
+                        order,
+                        from_card: false,
+                        popularity: 0,
+                    });
                     order += 1;
                 }
             }
@@ -1272,11 +1998,20 @@ impl InnerTube {
         let top = search::pick_top_result(&deduped, effective_query);
         let remaining: Vec<Candidate> = deduped
             .into_iter()
-            .filter(|c| top.as_ref().is_none_or(|t| c.item.id() != t.id() && !search::is_same_song_edition(&c.item, t)))
+            .filter(|c| {
+                top.as_ref().is_none_or(|t| {
+                    c.item.id() != t.id() && !search::is_same_song_edition(&c.item, t)
+                })
+            })
             .collect();
         let sections = Self::grouped_by_kind_ranked(remaining, effective_query);
 
-        Ok(SearchSummary { top, sections, corrected_query, did_you_mean })
+        Ok(SearchSummary {
+            top,
+            sections,
+            corrected_query,
+            did_you_mean,
+        })
     }
 
     fn grouped_by_kind_ranked(items: Vec<Candidate>, query: &str) -> Vec<FeedSection> {
@@ -1302,7 +2037,10 @@ impl InnerTube {
         artists.sort_by(|a, b| {
             let a_real = a.popularity >= 1_000 || a.order <= 4;
             let b_real = b.popularity >= 1_000 || b.order <= 4;
-            b_real.cmp(&a_real).then_with(|| b.popularity.cmp(&a.popularity)).then_with(|| a.order.cmp(&b.order))
+            b_real
+                .cmp(&a_real)
+                .then_with(|| b.popularity.cmp(&a.popularity))
+                .then_with(|| a.order.cmp(&b.order))
         });
 
         let mut sections = Vec::new();
@@ -1326,7 +2064,11 @@ impl InnerTube {
         sections
     }
 
-    async fn search_filtered_candidates(&self, query: &str, params: &str) -> Result<(Vec<Candidate>, Option<String>), String> {
+    async fn search_filtered_candidates(
+        &self,
+        query: &str,
+        params: &str,
+    ) -> Result<(Vec<Candidate>, Option<String>), String> {
         let response = self
             .post(
                 "search",
@@ -1346,10 +2088,20 @@ impl InnerTube {
             .get("contents")
             .first_child("musicShelfRenderer");
         let mut out = Vec::new();
-        for (order, r) in shelf.get("contents").children("musicResponsiveListItemRenderer").into_iter().enumerate() {
+        for (order, r) in shelf
+            .get("contents")
+            .children("musicResponsiveListItemRenderer")
+            .into_iter()
+            .enumerate()
+        {
             if let Some(item) = renderers::list_item(&r, None) {
                 let popularity = renderers::list_item_popularity(&r);
-                out.push(Candidate { item, order, from_card: false, popularity });
+                out.push(Candidate {
+                    item,
+                    order,
+                    from_card: false,
+                    popularity,
+                });
             }
         }
         Ok((out, shelf.continuation()))
@@ -1359,7 +2111,10 @@ impl InnerTube {
         self.ensure_visitor_data().await;
         if let Some(parsed) = search::parse_youtube_url(query) {
             let items = self.resolve_url(&parsed).await.into_iter().collect();
-            return Ok(SearchResult { items, continuation: None });
+            return Ok(SearchResult {
+                items,
+                continuation: None,
+            });
         }
         if filter == "playlists" {
             // combine youtube music featured playlists and community playlists under one playlists filter
@@ -1376,7 +2131,10 @@ impl InnerTube {
                 combined.extend(items.into_iter().map(|c| c.item));
                 continuation = cont;
             }
-            return Ok(SearchResult { items: search::dedup_items(combined), continuation });
+            return Ok(SearchResult {
+                items: search::dedup_items(combined),
+                continuation,
+            });
         }
         let params = match filter {
             "songs" => Some("EgWKAQIIAWoKEAkQBRAKEAMQBA=="),
@@ -1389,7 +2147,10 @@ impl InnerTube {
             let sum = self.search_summary(query).await?;
             let mut items: Vec<YTItem> = sum.top.into_iter().collect();
             items.extend(sum.sections.into_iter().flat_map(|s| s.items));
-            return Ok(SearchResult { items: search::dedup_items(items), continuation: None });
+            return Ok(SearchResult {
+                items: search::dedup_items(items),
+                continuation: None,
+            });
         };
         let (mut cands, continuation) = self.search_filtered_candidates(query, p).await?;
         cands = search::dedup_candidates(cands);
@@ -1440,7 +2201,9 @@ impl InnerTube {
                 &[],
             )
             .await?;
-        let columns = response.get("contents").get("twoColumnBrowseResultsRenderer");
+        let columns = response
+            .get("contents")
+            .get("twoColumnBrowseResultsRenderer");
         let header = columns
             .get("tabs")
             .at(0)
@@ -1459,8 +2222,7 @@ impl InnerTube {
             .get("microformatDataRenderer")
             .get("urlCanonical")
             .string();
-        let playlist_id = canonical
-            .and_then(|c| c.split("list=").nth(1).map(|s| s.to_string()));
+        let playlist_id = canonical.and_then(|c| c.split("list=").nth(1).map(|s| s.to_string()));
 
         let album = AlbumItem {
             browse_id: browse_id.to_string(),
@@ -1518,7 +2280,11 @@ impl InnerTube {
                 &[],
             )
             .await?;
-        let header = if response.get("header").get("musicImmersiveHeaderRenderer").exists() {
+        let header = if response
+            .get("header")
+            .get("musicImmersiveHeaderRenderer")
+            .exists()
+        {
             response.get("header").get("musicImmersiveHeaderRenderer")
         } else {
             response.get("header").get("musicVisualHeaderRenderer")
@@ -1596,7 +2362,9 @@ impl InnerTube {
                 &[],
             )
             .await?;
-        let columns = response.get("contents").get("twoColumnBrowseResultsRenderer");
+        let columns = response
+            .get("contents")
+            .get("twoColumnBrowseResultsRenderer");
         let base = columns
             .get("tabs")
             .at(0)
@@ -1913,7 +2681,12 @@ impl InnerTube {
     // the shelves on a song's related tab, songs, albums, artists and playlists like it
     pub async fn related(&self, browse_id: &str) -> Result<Vec<FeedSection>, String> {
         let response = self
-            .post("browse", &YouTubeClient::WEB_REMIX, json!({ "browseId": browse_id }), &[])
+            .post(
+                "browse",
+                &YouTubeClient::WEB_REMIX,
+                json!({ "browseId": browse_id }),
+                &[],
+            )
             .await?;
         Ok(response
             .get("contents")
@@ -1949,7 +2722,8 @@ impl InnerTube {
         video_id: &str,
         prefer_high_quality: bool,
     ) -> Result<StreamInfo, String> {
-        self.stream_with_quality(video_id, prefer_high_quality, None).await
+        self.stream_with_quality(video_id, prefer_high_quality, None)
+            .await
     }
 
     pub async fn stream_with_quality(
@@ -1968,38 +2742,46 @@ impl InnerTube {
             }
         }
 
-        if let Some(rem) = self.bot_cooldown_remaining() {
+        if let Some(rem) = self.stream_short_circuit_cooldown() {
+            let _ = self.take_last_playability();
             return Err(format!(
                 "YouTube is checking this isn't a bot. Wait {}s.",
                 rem.as_secs().max(1)
             ));
         }
         if let Some(rem) = self.partial_stream_cooldown_remaining(video_id) {
+            let _ = self.take_last_playability();
             return Err(format!(
                 "YouTube only served the start of this song recently. Wait {}s.",
                 rem.as_secs().max(1)
             ));
         }
 
+        // Clear stale refusal diagnostics from any earlier track before probing this one
+        let _ = self.take_last_playability();
         let port = self.get_proxy_port().await;
         match self
             .try_stream_clients(video_id, prefer_high_quality, quality, port, now_unix)
             .await
         {
             Ok(info) => Ok(info),
-            Err((err, partial_hits, reason_count)) => {
-                let all_partial = partial_hits > 0 && partial_hits == reason_count;
-                let is_bot_check = Self::is_bot_check_error(&err);
-                if is_bot_check || all_partial {
+            Err(err) => {
+                if err.has_bot_check() || err.partial_hits > 0 {
                     if let Some(alt) = self.next_alternate_family() {
                         let prev = self.active_ip_family();
                         self.switch_ip_family(alt).await;
                         match self
-                            .try_stream_clients(video_id, prefer_high_quality, quality, port, now_unix)
+                            .try_stream_clients(
+                                video_id,
+                                prefer_high_quality,
+                                quality,
+                                port,
+                                now_unix,
+                            )
                             .await
                         {
                             Ok(info) => return Ok(info),
-                            Err((alt_err, alt_partial, alt_reasons)) => {
+                            Err(alt_err) => {
                                 if let Ok(mut guard) = self.ip_family.lock() {
                                     guard.flip_cooldown_until = Some(
                                         std::time::Instant::now()
@@ -2008,46 +2790,57 @@ impl InnerTube {
                                 }
                                 // revert so single-stack networks stay on their working family
                                 self.switch_ip_family(prev).await;
-                                if Self::is_bot_check_error(&alt_err) {
-                                    self.record_bot_check();
-                                    return Err(alt_err);
-                                } else if alt_partial > 0 && alt_partial == alt_reasons {
-                                    self.record_partial_stream(video_id);
-                                    return Err(alt_err);
+                                if err.has_bot_check() && alt_err.has_bot_check() {
+                                    self.both_ip_families_blocked.store(true, Ordering::Release);
                                 }
-                                // preserve the original error when the alternate stack is unreachable
-                                if is_bot_check {
-                                    self.record_bot_check();
-                                } else {
-                                    self.record_partial_stream(video_id);
+                                if err.partial_hits > 0 && !err.has_bot_check() {
+                                    // prev was not bot-checked; never poison it with discarded alt_err
+                                    // switch_ip_family(prev) already cleared visitor ids, so retry once fresh
+                                    return match self
+                                        .try_stream_clients(
+                                            video_id,
+                                            prefer_high_quality,
+                                            quality,
+                                            port,
+                                            now_unix,
+                                        )
+                                        .await
+                                    {
+                                        Ok(info) => Ok(info),
+                                        Err(retry_err) => {
+                                            Err(self.finalize_try_error(video_id, retry_err))
+                                        }
+                                    };
                                 }
-                                return Err(err);
+                                if !err.should_record_bot_cooldown() && alt_err.partial_hits > 0 {
+                                    self.record_partial_stream(video_id);
+                                    return Err(alt_err.user_facing_error());
+                                }
+                                return Err(self.finalize_try_error(video_id, err));
                             }
                         }
                     }
-                    if is_bot_check {
-                        self.record_bot_check();
-                    } else if all_partial {
+                    if err.partial_hits > 0 && !err.should_record_bot_cooldown() {
                         // Single-stack network or flip on cooldown: one fresh visitor retry before cooling down
                         self.reset_visitor_data().await;
                         self.own_visitor_ids.write().await.clear();
-                        match self
-                            .try_stream_clients(video_id, prefer_high_quality, quality, port, now_unix)
+                        return match self
+                            .try_stream_clients(
+                                video_id,
+                                prefer_high_quality,
+                                quality,
+                                port,
+                                now_unix,
+                            )
                             .await
                         {
-                            Ok(info) => return Ok(info),
-                            Err((retry_err, retry_partial, retry_reasons)) => {
-                                if Self::is_bot_check_error(&retry_err) {
-                                    self.record_bot_check();
-                                } else if retry_partial > 0 && retry_partial == retry_reasons {
-                                    self.record_partial_stream(video_id);
-                                }
-                                return Err(retry_err);
-                            }
-                        }
+                            Ok(info) => Ok(info),
+                            Err(retry_err) => Err(self.finalize_try_error(video_id, retry_err)),
+                        };
                     }
+                    return Err(self.finalize_try_error(video_id, err));
                 }
-                Err(err)
+                Err(err.user_facing_error())
             }
         }
     }
@@ -2058,17 +2851,29 @@ impl InnerTube {
             .read()
             .map(|a| a.use_for_playback && a.has_cookie())
             .unwrap_or(false);
-        let has_potoken = self
+        let has_external_potoken = self
             .network
             .read()
             .map(|n| n.effective_potoken_url().is_some())
             .unwrap_or(false);
+        let has_builtin = self.has_builtin_potoken();
         let mut clients = Vec::with_capacity(4);
-        clients.push(YouTubeClient::VISION_OS);
-        if has_auth_playback || has_potoken {
+        if has_auth_playback && (has_external_potoken || has_builtin) {
             clients.push(YouTubeClient::WEB_REMIX);
+            clients.push(YouTubeClient::VISION_OS);
+            clients.push(YouTubeClient::ANDROID_VR);
+        } else if has_auth_playback || has_external_potoken {
+            clients.push(YouTubeClient::VISION_OS);
+            clients.push(YouTubeClient::WEB_REMIX);
+            clients.push(YouTubeClient::ANDROID_VR);
+        } else if has_builtin {
+            clients.push(YouTubeClient::VISION_OS);
+            clients.push(YouTubeClient::ANDROID_VR);
+            clients.push(YouTubeClient::WEB_REMIX);
+        } else {
+            clients.push(YouTubeClient::VISION_OS);
+            clients.push(YouTubeClient::ANDROID_VR);
         }
-        clients.push(YouTubeClient::ANDROID_VR);
         clients.push(YouTubeClient::IPAD_OS);
         if let Some(pref) = self.preferred_stream_client.lock().ok().and_then(|g| *g) {
             if let Some(idx) = clients.iter().position(|c| c.name == pref) {
@@ -2099,7 +2904,11 @@ impl InnerTube {
         let mut cache = self.stream_cache.write().await;
         cache.retain(|_, v| v.expires_at_unix > now_unix);
         while cache.len() >= 48 {
-            let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.expires_at_unix).map(|(k, _)| k.clone()) else {
+            let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at_unix)
+                .map(|(k, _)| k.clone())
+            else {
                 break;
             };
             cache.remove(&oldest);
@@ -2117,6 +2926,8 @@ impl InnerTube {
         expected_total: Option<u64>,
         expected_codec: &str,
     ) -> Result<StreamInfo, String> {
+        // Clear stale refusal diagnostics before refreshing so later songs never inherit them
+        let _ = self.take_last_playability();
         self.invalidate_stream(video_id).await;
         if let Some(name) = failed_client {
             if let Ok(mut pref) = self.preferred_stream_client.lock() {
@@ -2125,7 +2936,7 @@ impl InnerTube {
                 }
             }
         }
-        if let Some(rem) = self.bot_cooldown_remaining() {
+        if let Some(rem) = self.stream_short_circuit_cooldown() {
             return Err(format!(
                 "YouTube is checking this isn't a bot. Wait {}s.",
                 rem.as_secs().max(1)
@@ -2149,19 +2960,23 @@ impl InnerTube {
             .await
         {
             Ok(info) => Ok(info),
-            Err((err, partial_hits, reason_count)) => {
-                let all_partial = partial_hits > 0 && partial_hits == reason_count;
-                let is_bot_check = Self::is_bot_check_error(&err);
-                if is_bot_check || partial_hits > 0 {
+            Err(err) => {
+                if err.has_bot_check() || err.partial_hits > 0 {
                     if let Some(alt) = self.next_alternate_family() {
                         let prev = self.active_ip_family();
                         self.switch_ip_family(alt).await;
                         match self
-                            .try_refresh_clients(video_id, prefer_high_quality, &target, port, now_unix)
+                            .try_refresh_clients(
+                                video_id,
+                                prefer_high_quality,
+                                &target,
+                                port,
+                                now_unix,
+                            )
                             .await
                         {
                             Ok(info) => return Ok(info),
-                            Err((alt_err, alt_partial, alt_reasons)) => {
+                            Err(alt_err) => {
                                 if let Ok(mut guard) = self.ip_family.lock() {
                                     guard.flip_cooldown_until = Some(
                                         std::time::Instant::now()
@@ -2169,44 +2984,54 @@ impl InnerTube {
                                     );
                                 }
                                 self.switch_ip_family(prev).await;
-                                if Self::is_bot_check_error(&alt_err) {
-                                    self.record_bot_check();
-                                    return Err(alt_err);
-                                } else if alt_partial > 0 && alt_partial == alt_reasons {
-                                    self.record_partial_stream(video_id);
-                                    return Err(alt_err);
+                                if err.has_bot_check() && alt_err.has_bot_check() {
+                                    self.both_ip_families_blocked.store(true, Ordering::Release);
                                 }
-                                if is_bot_check {
-                                    self.record_bot_check();
-                                } else if all_partial {
-                                    self.record_partial_stream(video_id);
+                                if err.partial_hits > 0 && !err.has_bot_check() {
+                                    return match self
+                                        .try_refresh_clients(
+                                            video_id,
+                                            prefer_high_quality,
+                                            &target,
+                                            port,
+                                            now_unix,
+                                        )
+                                        .await
+                                    {
+                                        Ok(info) => Ok(info),
+                                        Err(retry_err) => {
+                                            Err(self.finalize_try_error(video_id, retry_err))
+                                        }
+                                    };
                                 }
-                                return Err(err);
+                                if !err.should_record_bot_cooldown() && alt_err.partial_hits > 0 {
+                                    self.record_partial_stream(video_id);
+                                    return Err(alt_err.user_facing_error());
+                                }
+                                return Err(self.finalize_try_error(video_id, err));
                             }
                         }
                     }
-                    if is_bot_check {
-                        self.record_bot_check();
-                    } else if all_partial {
+                    if err.partial_hits > 0 && !err.should_record_bot_cooldown() {
                         self.reset_visitor_data().await;
                         self.own_visitor_ids.write().await.clear();
-                        match self
-                            .try_refresh_clients(video_id, prefer_high_quality, &target, port, now_unix)
+                        return match self
+                            .try_refresh_clients(
+                                video_id,
+                                prefer_high_quality,
+                                &target,
+                                port,
+                                now_unix,
+                            )
                             .await
                         {
-                            Ok(info) => return Ok(info),
-                            Err((retry_err, retry_partial, retry_reasons)) => {
-                                if Self::is_bot_check_error(&retry_err) {
-                                    self.record_bot_check();
-                                } else if retry_partial > 0 && retry_partial == retry_reasons {
-                                    self.record_partial_stream(video_id);
-                                }
-                                return Err(retry_err);
-                            }
-                        }
+                            Ok(info) => Ok(info),
+                            Err(retry_err) => Err(self.finalize_try_error(video_id, retry_err)),
+                        };
                     }
+                    return Err(self.finalize_try_error(video_id, err));
                 }
-                Err(err)
+                Err(err.user_facing_error())
             }
         }
     }
@@ -2218,10 +3043,14 @@ impl InnerTube {
         target: &RefreshTarget<'_>,
         port: u16,
         now_unix: i64,
-    ) -> Result<StreamInfo, (String, usize, usize)> {
+    ) -> Result<StreamInfo, ClientTryError> {
         let mut reasons = Vec::new();
+        let mut partial_reasons = Vec::new();
         let clients = self.stream_client_order_demoting(target.failed_client);
+        let auth_playback = self.has_auth_playback();
         let mut partial_hits = 0usize;
+        let mut anon_bot_check_hits = 0usize;
+        let mut auth_bot_check_hits = 0usize;
         let mut skip_non_auth = false;
         let match_req = StreamMatch {
             expected_total: target.expected_total,
@@ -2232,11 +3061,34 @@ impl InnerTube {
             if skip_non_auth && !client.send_origin_headers {
                 continue;
             }
-            let response = match self.player_with_retry(client, video_id).await {
+            let is_auth_client = auth_playback && client.send_origin_headers;
+            if is_auth_client {
+                if let Some(rem) = self.auth_bot_cooldown_remaining() {
+                    reasons.push(format!(
+                        "{}: YouTube is checking this isn't a bot. Wait {}s.",
+                        client.name,
+                        rem.as_secs().max(1)
+                    ));
+                    continue;
+                }
+            } else if let Some(rem) = self.bot_cooldown_remaining() {
+                reasons.push(format!(
+                    "{}: YouTube is checking this isn't a bot. Wait {}s.",
+                    client.name,
+                    rem.as_secs().max(1)
+                ));
+                continue;
+            }
+            let (response, po_token) = match self.player_with_retry(client, video_id).await {
                 Ok(r) => r,
                 Err(reason) => {
                     reasons.push(format!("{}: {}", client.name, reason));
                     if Self::is_bot_check_error(&reason) {
+                        if is_auth_client {
+                            auth_bot_check_hits += 1;
+                        } else {
+                            anon_bot_check_hits += 1;
+                        }
                         if !client.send_origin_headers
                             && clients[idx + 1..].iter().any(|c| c.send_origin_headers)
                         {
@@ -2249,17 +3101,29 @@ impl InnerTube {
                 }
             };
 
-            let Some((info, size, _init_end)) = self.pick_stream_matching(
-                &response,
-                client,
-                prefer_high_quality,
-                None,
-                video_id,
-                port,
-                Some(match_req),
-            ) else {
-                reasons.push(format!("{}: no matching stream found", client.name));
-                continue;
+            let picked = self
+                .pick_stream_async(
+                    &response,
+                    client,
+                    prefer_high_quality,
+                    None,
+                    video_id,
+                    port,
+                    Some(match_req),
+                    po_token.as_deref(),
+                )
+                .await;
+            let (info, size, _init_end) = match picked {
+                Ok(Some(stream)) => stream,
+                Ok(None) => {
+                    reasons.push(format!("{}: no matching stream found", client.name));
+                    continue;
+                }
+                Err(detail) => {
+                    self.append_playability_detail(&detail);
+                    reasons.push(format!("{}: {detail}", client.name));
+                    continue;
+                }
             };
 
             let (probe_byte, accept_416) = match target.expected_total.or(size) {
@@ -2269,18 +3133,29 @@ impl InnerTube {
                     (probe, target.at_byte < 2 * 1024 * 1024)
                 }
             };
-            if let Err(detail) = self.probe_byte_range(&info.url, &info.headers, probe_byte, accept_416).await {
+            if let Err(detail) = self
+                .probe_byte_range(&info.url, &info.headers, probe_byte, accept_416)
+                .await
+            {
                 partial_hits += 1;
-                reasons.push(format!("{}: refresh probe failed ({})", client.name, detail));
+                let msg = format!("{}: refresh probe failed ({})", client.name, detail);
+                partial_reasons.push(msg.clone());
+                reasons.push(msg);
                 continue;
             }
 
             if let Ok(mut pref) = self.preferred_stream_client.lock() {
                 *pref = Some(client.name);
             }
-            self.cache_video_formats(&response, client, video_id, now_unix).await;
+            self.cache_video_formats(&response, client, video_id, now_unix)
+                .await;
             self.cache_stream_entry(video_id, &info, now_unix).await;
-            self.clear_bot_cooldown();
+            self.both_ip_families_blocked.store(false, Ordering::Release);
+            if is_auth_client {
+                self.clear_auth_bot_cooldown();
+            } else {
+                self.clear_bot_cooldown();
+            }
             self.clear_partial_stream_cooldown(video_id);
             return Ok(info);
         }
@@ -2290,7 +3165,14 @@ impl InnerTube {
         } else {
             reasons.join(" | ")
         };
-        Err((err, partial_hits, reasons.len()))
+        let partial_message = (!partial_reasons.is_empty()).then(|| partial_reasons.join(" | "));
+        Err(ClientTryError {
+            message: err,
+            partial_message,
+            partial_hits,
+            anon_bot_check_hits,
+            auth_bot_check_hits,
+        })
     }
 
     async fn try_stream_clients(
@@ -2300,22 +3182,49 @@ impl InnerTube {
         quality: Option<&str>,
         port: u16,
         now_unix: i64,
-    ) -> Result<StreamInfo, (String, usize, usize)> {
+    ) -> Result<StreamInfo, ClientTryError> {
         let mut reasons = Vec::new();
+        let mut partial_reasons = Vec::new();
         let clients = self.stream_client_order();
+        let auth_playback = self.has_auth_playback();
         let mut partial_hits = 0usize;
+        let mut anon_bot_check_hits = 0usize;
+        let mut auth_bot_check_hits = 0usize;
         let mut skip_non_auth = false;
 
         for (idx, client) in clients.iter().enumerate() {
             if skip_non_auth && !client.send_origin_headers {
                 continue;
             }
-            let response = match self.player_with_retry(client, video_id).await {
+            let is_auth_client = auth_playback && client.send_origin_headers;
+            if is_auth_client {
+                if let Some(rem) = self.auth_bot_cooldown_remaining() {
+                    reasons.push(format!(
+                        "{}: YouTube is checking this isn't a bot. Wait {}s.",
+                        client.name,
+                        rem.as_secs().max(1)
+                    ));
+                    continue;
+                }
+            } else if let Some(rem) = self.bot_cooldown_remaining() {
+                reasons.push(format!(
+                    "{}: YouTube is checking this isn't a bot. Wait {}s.",
+                    client.name,
+                    rem.as_secs().max(1)
+                ));
+                continue;
+            }
+            let (response, po_token) = match self.player_with_retry(client, video_id).await {
                 Ok(r) => r,
                 Err(reason) => {
                     reasons.push(format!("{}: {}", client.name, reason));
                     // stop probing non-auth clients on bot-check; only allow signed-in WEB_REMIX if still ahead
                     if Self::is_bot_check_error(&reason) {
+                        if is_auth_client {
+                            auth_bot_check_hits += 1;
+                        } else {
+                            anon_bot_check_hits += 1;
+                        }
                         if !client.send_origin_headers
                             && clients[idx + 1..].iter().any(|c| c.send_origin_headers)
                         {
@@ -2328,44 +3237,77 @@ impl InnerTube {
                 }
             };
 
-            let Some((info, size, _init_end)) =
-                self.pick_stream(&response, client, prefer_high_quality, quality, video_id, port)
-            else {
-                // say why: formats may arrive as signatureCipher or SABR-only, which this client can't open
-                let sd = response.get("streamingData");
-                let fmts = sd.get("adaptiveFormats").array();
-                let with_url = fmts.iter().filter(|f| f.get("url").string().is_some()).count();
-                let ciphered = fmts.iter().filter(|f| f.get("signatureCipher").string().is_some() || f.get("cipher").string().is_some()).count();
-                let sabr = sd.get("serverAbrStreamingUrl").string().is_some();
-                if let Ok(mut guard) = self.last_playability.lock() {
-                    let line = format!("{} ok but formats={} url={with_url} cipher={ciphered} sabr={sabr}", client.name, fmts.len());
-                    match guard.as_mut() {
-                        Some(prev) => {
-                            prev.push_str(" | ");
-                            prev.push_str(&line);
-                        }
-                        None => *guard = Some(line),
-                    }
+            let picked = self
+                .pick_stream_async(
+                    &response,
+                    client,
+                    prefer_high_quality,
+                    quality,
+                    video_id,
+                    port,
+                    None,
+                    po_token.as_deref(),
+                )
+                .await;
+            let (info, size, _init_end) = match picked {
+                Ok(Some(stream)) => stream,
+                Ok(None) => {
+                    // say why: formats may arrive as signatureCipher or SABR-only, which this client can't open
+                    let sd = response.get("streamingData");
+                    let fmts = sd.get("adaptiveFormats").array();
+                    let with_url = fmts
+                        .iter()
+                        .filter(|f| f.get("url").string().is_some())
+                        .count();
+                    let ciphered = fmts
+                        .iter()
+                        .filter(|f| {
+                            f.get("signatureCipher").string().is_some()
+                                || f.get("cipher").string().is_some()
+                        })
+                        .count();
+                    let sabr = sd.get("serverAbrStreamingUrl").string().is_some();
+                    self.append_playability_detail(&format!(
+                        "{} ok but formats={} url={with_url} cipher={ciphered} sabr={sabr}",
+                        client.name,
+                        fmts.len()
+                    ));
+                    reasons.push(format!("{}: no playable stream found", client.name));
+                    continue;
                 }
-                reasons.push(format!("{}: no playable stream found", client.name));
-                continue;
+                Err(detail) => {
+                    self.append_playability_detail(&detail);
+                    reasons.push(format!("{}: {detail}", client.name));
+                    continue;
+                }
             };
-            // Always align local socket IP family with URL-bound ip= without firing an extra HTTP probe
-            self.align_ip_family_for_url(&info.url);
             if client.needs_whole_song_probe {
                 if let Err(detail) = self.serves_whole_song(&info, size).await {
                     partial_hits += 1;
-                    reasons.push(format!("{}: only serves the start of the song ({})", client.name, detail));
+                    let msg = format!(
+                        "{}: only serves the start of the song ({})",
+                        client.name, detail
+                    );
+                    partial_reasons.push(msg.clone());
+                    reasons.push(msg);
                     continue;
                 }
             }
+            // Align local socket IP family with the accepted URL's ip= after probing succeeds
+            self.align_ip_family_for_url(&info.url);
             if let Ok(mut pref) = self.preferred_stream_client.lock() {
                 *pref = Some(client.name);
             }
             // reuse adaptive h.264 video formats from the same /player response so opening video costs 0 extra requests
-            self.cache_video_formats(&response, client, video_id, now_unix).await;
+            self.cache_video_formats(&response, client, video_id, now_unix)
+                .await;
             self.cache_stream_entry(video_id, &info, now_unix).await;
-            self.clear_bot_cooldown();
+            self.both_ip_families_blocked.store(false, Ordering::Release);
+            if is_auth_client {
+                self.clear_auth_bot_cooldown();
+            } else {
+                self.clear_bot_cooldown();
+            }
             self.clear_partial_stream_cooldown(video_id);
             return Ok(info);
         }
@@ -2375,7 +3317,14 @@ impl InnerTube {
         } else {
             reasons.join(" | ")
         };
-        Err((err, partial_hits, reasons.len()))
+        let partial_message = (!partial_reasons.is_empty()).then(|| partial_reasons.join(" | "));
+        Err(ClientTryError {
+            message: err,
+            partial_message,
+            partial_hits,
+            anon_bot_check_hits,
+            auth_bot_check_hits,
+        })
     }
 
     // caches a working fallback stream under the original video id to skip repeated lookups this session
@@ -2387,7 +3336,11 @@ impl InnerTube {
         let mut cache = self.stream_cache.write().await;
         cache.retain(|_, v| v.expires_at_unix > now_unix);
         while cache.len() >= 48 {
-            let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.expires_at_unix).map(|(k, _)| k.clone()) else {
+            let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at_unix)
+                .map(|(k, _)| k.clone())
+            else {
                 break;
             };
             cache.remove(&oldest);
@@ -2415,7 +3368,11 @@ impl InnerTube {
     }
 
     // one client's player answer; never immediately retry or re-mint visitor_id on bot checks
-    async fn player_with_retry(&self, client: &YouTubeClient, video_id: &str) -> Result<Json, String> {
+    async fn player_with_retry(
+        &self,
+        client: &YouTubeClient,
+        video_id: &str,
+    ) -> Result<(Json, Option<String>), String> {
         let auth = self.auth.read().map(|a| a.clone()).unwrap_or_default();
         let used_auth = Self::should_attach_auth(client, "player", &auth);
         let answer = self.player(client, video_id).await;
@@ -2431,14 +3388,25 @@ impl InnerTube {
                         "racyCheckOk": true,
                     });
                     let fallback = self
-                        .post_inner_with_auth(&self.play_http(), "player", client, body, &[], visitor.as_deref(), None)
+                        .post_inner_with_auth(
+                            &self.play_http(),
+                            "player",
+                            client,
+                            body,
+                            &[],
+                            visitor.as_deref(),
+                            None,
+                        )
                         .await?;
                     let playability = fallback.get("playabilityStatus");
-                    let status = playability.get("status").string().unwrap_or_else(|| "UNKNOWN".to_string());
+                    let status = playability
+                        .get("status")
+                        .string()
+                        .unwrap_or_else(|| "UNKNOWN".to_string());
                     if status != "OK" {
                         return Err(playability.get("reason").string().unwrap_or(status));
                     }
-                    return Ok(fallback);
+                    return Ok((fallback, None));
                 }
                 self.reset_visitor_for(client).await;
                 return self.player(client, video_id).await;
@@ -2448,31 +3416,66 @@ impl InnerTube {
     }
 
     // one client's player answer, or youtube's reason when it won't play the song for that client
-    async fn player(&self, client: &YouTubeClient, video_id: &str) -> Result<Json, String> {
+    async fn player(
+        &self,
+        client: &YouTubeClient,
+        video_id: &str,
+    ) -> Result<(Json, Option<String>), String> {
         let mut body = json!({
             "videoId": video_id,
             "contentCheckOk": true,
             "racyCheckOk": true,
         });
+        let mut used_po_token: Option<String> = None;
         if client.send_origin_headers {
-            if let Some((po_token, vd)) = self.fetch_potoken(Some(video_id)).await {
+            let auth = self.auth.read().map(|a| a.clone()).unwrap_or_default();
+            let used_auth = Self::should_attach_auth(client, "player", &auth);
+            let has_external = self
+                .network
+                .read()
+                .map(|n| n.effective_potoken_url().is_some())
+                .unwrap_or(false);
+            let content_binding = if used_auth {
+                match auth
+                    .data_sync_id
+                    .as_deref()
+                    .and_then(normalize_data_sync_id)
+                    .or_else(|| auth.visitor_data.clone().filter(|s| !s.is_empty()))
+                {
+                    Some(b) => Some(b),
+                    None => self.visitor_for(client).await,
+                }
+            } else if !has_external && self.has_builtin_potoken() {
+                self.visitor_for(client).await
+            } else {
+                None
+            };
+            if let Some((po_token, vd)) = self.fetch_potoken(content_binding.as_deref()).await {
                 body["serviceIntegrityDimensions"] = json!({ "poToken": po_token });
-                if let Some(visitor) = vd {
-                    *self.visitor_data.write().await = Some(visitor);
+                used_po_token = Some(po_token);
+                if !used_auth {
+                    if let Some(visitor) = vd {
+                        *self.visitor_data.write().await = Some(visitor);
+                    }
                 }
             }
         }
+
         if client.name == YouTubeClient::WEB_REMIX.name {
             // the web player always names the signature timestamp of the script it runs, and a player answer without it is refused
             if let Some(sts) = self.web_player_config().await.signature_timestamp {
-                body["playbackContext"] = json!({ "contentPlaybackContext": { "signatureTimestamp": sts } });
+                body["playbackContext"] =
+                    json!({ "contentPlaybackContext": { "signatureTimestamp": sts } });
             }
         }
         let response = self
             .post_with(&self.play_http(), "player", client, body, &[])
             .await?;
         let playability = response.get("playabilityStatus");
-        let status = playability.get("status").string().unwrap_or_else(|| "UNKNOWN".to_string());
+        let status = playability
+            .get("status")
+            .string()
+            .unwrap_or_else(|| "UNKNOWN".to_string());
         if status != "OK" {
             let reason = playability.get("reason").string();
             let subreason = playability
@@ -2481,9 +3484,16 @@ impl InnerTube {
                 .get("subreason")
                 .get("simpleText")
                 .string();
-            let auth_sent = self.auth.read().map(|a| Self::should_attach_auth(client, "player", &a)).unwrap_or(false);
+            let auth_sent = self
+                .auth
+                .read()
+                .map(|a| Self::should_attach_auth(client, "player", &a))
+                .unwrap_or(false);
             if let Ok(mut guard) = self.last_playability.lock() {
-                let line = format!("{} status={status} reason={:?} subreason={:?} auth={auth_sent}", client.name, reason, subreason);
+                let line = format!(
+                    "{} status={status} reason={:?} subreason={:?} auth={auth_sent}",
+                    client.name, reason, subreason
+                );
                 // every client tried for one song, kept short so refusals from songs that played anyway never pile up
                 match guard.as_mut().filter(|prev| prev.len() < 600) {
                     Some(prev) => {
@@ -2495,14 +3505,21 @@ impl InnerTube {
             }
             return Err(reason.unwrap_or(status));
         }
-        Ok(response)
+        Ok((response, used_po_token))
     }
 
     fn align_ip_family_for_url(&self, url: &str) -> (IpFamily, Option<IpFamily>) {
         let active = self.active_ip_family();
         let bound = Self::url_bound_ip_family(url);
-        let pinned = self.ip_family.lock().map(|g| g.pinned).unwrap_or(IpFamily::Auto);
-        if pinned == IpFamily::Auto && active == IpFamily::Auto && self.current_proxy_config().is_none() {
+        let pinned = self
+            .ip_family
+            .lock()
+            .map(|g| g.pinned)
+            .unwrap_or(IpFamily::Auto);
+        if pinned == IpFamily::Auto
+            && active == IpFamily::Auto
+            && self.current_proxy_config().is_none()
+        {
             if let Some(b) = bound {
                 self.rebuild_playback_clients(b);
                 if let Ok(mut guard) = self.ip_family.lock() {
@@ -2555,7 +3572,10 @@ impl InnerTube {
                 if status.is_success() || (accept_416 && status.as_u16() == 416) {
                     Ok(())
                 } else {
-                    Err(format!("HTTP {} bound={bound:?} active={active:?}", status.as_u16()))
+                    Err(format!(
+                        "HTTP {} bound={bound:?} active={active:?}",
+                        status.as_u16()
+                    ))
                 }
             }
             Err(e) => Err(format!("net={e} bound={bound:?} active={active:?}")),
@@ -2575,11 +3595,17 @@ impl InnerTube {
     }
 
     // fetch the fMP4 init segment (ftyp + moov) and zero its header durations so CoreMedia doesn't double-count them
-    async fn fetch_patched_init(&self, info: &StreamInfo, init_end: Option<u64>) -> Option<Vec<u8>> {
+    async fn fetch_patched_init(
+        &self,
+        info: &StreamInfo,
+        init_end: Option<u64>,
+    ) -> Option<Vec<u8>> {
         if info.codec != "AAC" {
             return None;
         }
-        let end = init_end.filter(|&e| (32..=65_535).contains(&e)).unwrap_or(4095);
+        let end = init_end
+            .filter(|&e| (32..=65_535).contains(&e))
+            .unwrap_or(4095);
         let mut req = self
             .play_http()
             .get(&info.url)
@@ -2605,7 +3631,7 @@ impl InnerTube {
         Some(buf)
     }
 
-    fn pick_stream(
+    fn pick_stream_candidate(
         &self,
         response: &Json,
         client: &YouTubeClient,
@@ -2613,20 +3639,9 @@ impl InnerTube {
         quality: Option<&str>,
         video_id: &str,
         proxy_port: u16,
-    ) -> Option<(StreamInfo, Option<u64>, Option<u64>)> {
-        self.pick_stream_matching(response, client, prefer_high_quality, quality, video_id, proxy_port, None)
-    }
-
-    fn pick_stream_matching(
-        &self,
-        response: &Json,
-        client: &YouTubeClient,
-        prefer_high_quality: bool,
-        quality: Option<&str>,
-        video_id: &str,
-        proxy_port: u16,
+        allow_cipher: bool,
         match_req: Option<StreamMatch<'_>>,
-    ) -> Option<(StreamInfo, Option<u64>, Option<u64>)> {
+    ) -> Option<StreamCandidate> {
         let streaming = response.get("streamingData");
         let lifetime = streaming.get("expiresInSeconds").int().unwrap_or(21_540);
         let now_unix = SystemTime::now()
@@ -2646,7 +3661,12 @@ impl InnerTube {
             .iter()
             .filter(|f| {
                 let mime = f.get("mimeType").string().unwrap_or_default();
-                if !supported_audio_mime(&mime) || f.get("url").string().is_none() {
+                let has_direct_url = f.get("url").string().is_some();
+                let has_cipher = f.get("signatureCipher").string().is_some()
+                    || f.get("cipher").string().is_some();
+                if !supported_audio_mime(&mime)
+                    || (!has_direct_url && !(allow_cipher && has_cipher))
+                {
                     return false;
                 }
                 if let Some(req) = match_req {
@@ -2662,7 +3682,10 @@ impl InnerTube {
                         }
                     }
                     if let Some(known) = req.expected_total {
-                        let cl = f.get("contentLength").int().and_then(|n| u64::try_from(n).ok());
+                        let cl = f
+                            .get("contentLength")
+                            .int()
+                            .and_then(|n| u64::try_from(n).ok());
                         if cl != Some(known) {
                             return false;
                         }
@@ -2688,14 +3711,24 @@ impl InnerTube {
             "low" => audio
                 .iter()
                 .copied()
-                .filter(|f| f.get("mimeType").string().unwrap_or_default().starts_with("audio/mp4"))
+                .filter(|f| {
+                    f.get("mimeType")
+                        .string()
+                        .unwrap_or_default()
+                        .starts_with("audio/mp4")
+                })
                 .min_by_key(|f| f.get("bitrate").int().unwrap_or(i64::MAX))
                 .or_else(|| audio.first().copied()),
             "medium" => {
                 let mp4s: Vec<&Json> = audio
                     .iter()
                     .copied()
-                    .filter(|f| f.get("mimeType").string().unwrap_or_default().starts_with("audio/mp4"))
+                    .filter(|f| {
+                        f.get("mimeType")
+                            .string()
+                            .unwrap_or_default()
+                            .starts_with("audio/mp4")
+                    })
                     .collect();
                 mp4s.iter()
                     .rev()
@@ -2711,13 +3744,29 @@ impl InnerTube {
                     audio
                         .iter()
                         .copied()
-                        .find(|f| f.get("mimeType").string().unwrap_or_default().starts_with("audio/mp4"))
+                        .find(|f| {
+                            f.get("mimeType")
+                                .string()
+                                .unwrap_or_default()
+                                .starts_with("audio/mp4")
+                        })
                         .or_else(|| audio.first().copied())
                 }
             }
         }?;
 
-        let url = format.get("url").string()?;
+        let direct_url = format.get("url").string();
+        let cipher_param = if allow_cipher && direct_url.is_none() {
+            format
+                .get("signatureCipher")
+                .string()
+                .or_else(|| format.get("cipher").string())
+        } else {
+            None
+        };
+        if direct_url.is_none() && cipher_param.is_none() {
+            return None;
+        }
         let mime = format.get("mimeType").string().unwrap_or_default();
         let codec = if mime.starts_with("audio/mp4") {
             "AAC".to_string()
@@ -2731,9 +3780,12 @@ impl InnerTube {
         };
         let proxy_url = format!("http://127.0.0.1:{}/stream/{}", proxy_port, video_id);
 
-        let size = format.get("contentLength").int().and_then(|n| u64::try_from(n).ok());
+        let size = format
+            .get("contentLength")
+            .int()
+            .and_then(|n| u64::try_from(n).ok());
         let info = StreamInfo {
-            url,
+            url: direct_url.clone().unwrap_or_default(),
             proxy_url,
             headers: client.stream_headers(),
             codec,
@@ -2742,7 +3794,10 @@ impl InnerTube {
             loudness_db: format.get("loudnessDb").double().or(loudness),
             expires_at_unix,
             is_hls: false,
-            approx_duration: format.get("approxDurationMs").double().map(|ms| ms / 1000.0),
+            approx_duration: format
+                .get("approxDurationMs")
+                .double()
+                .map(|ms| ms / 1000.0),
             format_label,
             content_length: size,
             mime_type: (!mime.is_empty()).then_some(mime),
@@ -2754,7 +3809,40 @@ impl InnerTube {
             .get("end")
             .int()
             .and_then(|n| u64::try_from(n).ok());
-        Some((info, size, init_end))
+        Some(StreamCandidate {
+            info,
+            size,
+            init_end,
+            direct_url,
+            cipher_param,
+        })
+    }
+
+    #[cfg(test)]
+    fn pick_stream_matching(
+        &self,
+        response: &Json,
+        client: &YouTubeClient,
+        prefer_high_quality: bool,
+        quality: Option<&str>,
+        video_id: &str,
+        proxy_port: u16,
+        match_req: Option<StreamMatch<'_>>,
+    ) -> Option<(StreamInfo, Option<u64>, Option<u64>)> {
+        let candidate = self.pick_stream_candidate(
+            response,
+            client,
+            prefer_high_quality,
+            quality,
+            video_id,
+            proxy_port,
+            false,
+            match_req,
+        )?;
+        let url = candidate.direct_url?;
+        let mut info = candidate.info;
+        info.url = url;
+        Some((info, candidate.size, candidate.init_end))
     }
 
     // description text off youtube's player metadata for the song about sheet
@@ -2768,7 +3856,10 @@ impl InnerTube {
             )
             .await
             .ok()?;
-        let desc = response.get("videoDetails").get("shortDescription").string()?;
+        let desc = response
+            .get("videoDetails")
+            .get("shortDescription")
+            .string()?;
         let trimmed = desc.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     }
@@ -2832,7 +3923,11 @@ impl InnerTube {
         let expires_at_unix = now_unix + lifetime - 60;
         self.store_cached_video(
             video_id,
-            CachedVideo { sd, hd, expires_at_unix },
+            CachedVideo {
+                sd,
+                hd,
+                expires_at_unix,
+            },
             now_unix,
         )
         .await;
@@ -2854,7 +3949,12 @@ impl InnerTube {
         cache.insert(video_id.to_string(), entry);
     }
 
-    async fn cached_video_stream(&self, video_id: &str, high_quality: bool, now_unix: i64) -> Option<VideoStreamInfo> {
+    async fn cached_video_stream(
+        &self,
+        video_id: &str,
+        high_quality: bool,
+        now_unix: i64,
+    ) -> Option<VideoStreamInfo> {
         let mut cache = self.video_cache.write().await;
         cache.retain(|_, v| v.expires_at_unix > now_unix);
         let entry = cache.get(video_id)?;
@@ -2866,12 +3966,19 @@ impl InnerTube {
     }
 
     // resolves an adaptive h.264 mp4 video stream for pure rust playback in the player cover
-    pub async fn video_stream(&self, video_id: &str, high_quality: bool) -> Result<VideoStreamInfo, String> {
+    pub async fn video_stream(
+        &self,
+        video_id: &str,
+        high_quality: bool,
+    ) -> Result<VideoStreamInfo, String> {
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        if let Some(cached) = self.cached_video_stream(video_id, high_quality, now_unix).await {
+        if let Some(cached) = self
+            .cached_video_stream(video_id, high_quality, now_unix)
+            .await
+        {
             return Ok(cached);
         }
         if let Some(rem) = self.bot_cooldown_remaining() {
@@ -2900,16 +4007,19 @@ impl InnerTube {
                                     );
                                 }
                                 self.switch_ip_family(prev).await;
+                                // Video fetches must never escalate the global audio bot_cooldown
                                 if Self::is_bot_check_error(&alt_err) {
-                                    self.record_bot_check();
                                     return Err(alt_err);
+                                }
+                                if is_bot_check {
+                                    return Err(err);
                                 }
                                 return Err(err);
                             }
                         }
                     }
                     if is_bot_check {
-                        self.record_bot_check();
+                        return Err(err);
                     } else if all_partial {
                         self.reset_visitor_data().await;
                         self.own_visitor_ids.write().await.clear();
@@ -2929,11 +4039,15 @@ impl InnerTube {
         video_id: &str,
         max_height: u32,
     ) -> Result<VideoStreamInfo, (String, usize, usize)> {
-        let clients = [YouTubeClient::VISION_OS, YouTubeClient::ANDROID_VR, YouTubeClient::IPAD_OS];
+        let clients = [
+            YouTubeClient::VISION_OS,
+            YouTubeClient::ANDROID_VR,
+            YouTubeClient::IPAD_OS,
+        ];
         let mut reasons = Vec::new();
         let mut partial_hits = 0usize;
         for client in &clients {
-            let response = match self.player_with_retry(client, video_id).await {
+            let (response, _) = match self.player_with_retry(client, video_id).await {
                 Ok(r) => r,
                 Err(e) => {
                     reasons.push(format!("{}: {e}", client.name));
@@ -2943,13 +4057,17 @@ impl InnerTube {
                     continue;
                 }
             };
-            let Some(picked) = self.pick_video_stream(&response, client, video_id, max_height) else {
+            let Some(picked) = self.pick_video_stream(&response, client, video_id, max_height)
+            else {
                 reasons.push(format!("{}: no playable h264 format", client.name));
                 continue;
             };
             self.align_ip_family_for_url(&picked.url);
             if client.needs_whole_song_probe {
-                if let Err(detail) = self.probe_whole_url(&picked.url, &picked.headers, picked.content_length).await {
+                if let Err(detail) = self
+                    .probe_whole_url(&picked.url, &picked.headers, picked.content_length)
+                    .await
+                {
                     partial_hits += 1;
                     reasons.push(format!(
                         "{}: probe failed ({}x{}, {detail})",
@@ -2962,11 +4080,15 @@ impl InnerTube {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            self.cache_video_formats(&response, client, video_id, now_unix).await;
+            self.cache_video_formats(&response, client, video_id, now_unix)
+                .await;
             return Ok(picked);
         }
         Err((
-            format!("Couldn't find a playable H.264 video stream ({})", reasons.join(" | ")),
+            format!(
+                "Couldn't find a playable H.264 video stream ({})",
+                reasons.join(" | ")
+            ),
             partial_hits,
             reasons.len(),
         ))
@@ -2997,7 +4119,11 @@ impl InnerTube {
                 range_of(f, "initRange")?;
                 range_of(f, "indexRange")?;
                 let h = f.get("height").int().and_then(|v| u32::try_from(v).ok())?;
-                let br = f.get("bitrate").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+                let br = f
+                    .get("bitrate")
+                    .int()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0);
                 (h >= 240).then_some((h, br, f))
             })
             .collect();
@@ -3013,9 +4139,17 @@ impl InnerTube {
             .or_else(|| h264.first())?;
         let f = &chosen.2;
         let url = f.get("url").string()?;
-        let width = f.get("width").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+        let width = f
+            .get("width")
+            .int()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
         let height = chosen.0;
-        let fps = f.get("fps").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(30);
+        let fps = f
+            .get("fps")
+            .int()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(30);
         let duration = f
             .get("approxDurationMs")
             .double()
@@ -3030,7 +4164,10 @@ impl InnerTube {
             fps,
             init_range: range_of(f, "initRange"),
             index_range: range_of(f, "indexRange"),
-            content_length: f.get("contentLength").int().and_then(|v| u64::try_from(v).ok()),
+            content_length: f
+                .get("contentLength")
+                .int()
+                .and_then(|v| u64::try_from(v).ok()),
             duration,
         })
     }
@@ -3099,6 +4236,9 @@ impl InnerTube {
         video_id: &str,
         uploaded_only: bool,
     ) -> Result<Option<String>, String> {
+        if self.bot_cooldown_remaining().is_some() {
+            return Ok(None);
+        }
         let clients = [
             YouTubeClient::VISION_OS,
             YouTubeClient::IPAD_OS,
@@ -3125,9 +4265,7 @@ impl InnerTube {
                 .get("playerCaptionsTracklistRenderer")
                 .get("captionTracks")
                 .array();
-            let Some(auto_track) = tracks
-                .iter()
-                .find(|t| t.get("kind").str() == Some("asr"))
+            let Some(auto_track) = tracks.iter().find(|t| t.get("kind").str() == Some("asr"))
             else {
                 continue;
             };
@@ -3236,7 +4374,11 @@ impl InnerTube {
         let subtitle = card.get("subtitle").runs();
         let thumbnail = card.get("thumbnail").thumbnail_url();
         let explicit = card.get("subtitleBadges").has_explicit_badge();
-        let pop = subtitle.iter().filter_map(|r| search::parse_popularity(&r.text)).max().unwrap_or(0);
+        let pop = subtitle
+            .iter()
+            .filter_map(|r| search::parse_popularity(&r.text))
+            .max()
+            .unwrap_or(0);
 
         if let Some(video_id) = endpoint.get("watchEndpoint").get("videoId").string() {
             let mut artists: Vec<ArtistRef> = subtitle
@@ -3257,7 +4399,10 @@ impl InnerTube {
                     let clean: Vec<ArtistRef> = renderers::names_only(&part)
                         .into_iter()
                         .filter(|r| !search::is_meta_token(&r.text))
-                        .map(|r| ArtistRef { name: r.text.clone(), id: r.browse_id() })
+                        .map(|r| ArtistRef {
+                            name: r.text.clone(),
+                            id: r.browse_id(),
+                        })
                         .collect();
                     if !clean.is_empty() {
                         artists = clean;
@@ -3284,7 +4429,10 @@ impl InnerTube {
                 title,
                 artists,
                 album,
-                duration: subtitle.iter().rev().find_map(|r| renderers::parsed_duration(r.text.trim())),
+                duration: subtitle
+                    .iter()
+                    .rev()
+                    .find_map(|r| renderers::parsed_duration(r.text.trim())),
                 thumbnail: thumbnail.unwrap_or_default(),
                 explicit,
                 music_video_type: endpoint
@@ -3312,28 +4460,30 @@ impl InnerTube {
             ));
         }
         if renderers::is_album_page(&pt) {
-            let playlist_id = card
-                .get("buttons")
-                .array()
-                .into_iter()
-                .find_map(|b| {
-                    let cmd = b.get("buttonRenderer").get("command");
-                    cmd.get("watchPlaylistEndpoint")
-                        .get("playlistId")
-                        .string()
-                        .or_else(|| cmd.get("watchEndpoint").get("playlistId").string())
-                });
+            let playlist_id = card.get("buttons").array().into_iter().find_map(|b| {
+                let cmd = b.get("buttonRenderer").get("command");
+                cmd.get("watchPlaylistEndpoint")
+                    .get("playlistId")
+                    .string()
+                    .or_else(|| cmd.get("watchEndpoint").get("playlistId").string())
+            });
             let mut artists: Vec<ArtistRef> = subtitle
                 .iter()
                 .filter(|r| r.browse_id().is_some())
-                .map(|r| ArtistRef { name: r.text.clone(), id: r.browse_id() })
+                .map(|r| ArtistRef {
+                    name: r.text.clone(),
+                    id: r.browse_id(),
+                })
                 .collect();
             if artists.is_empty() {
                 for part in renderers::split_by_separator(&subtitle) {
                     let clean: Vec<ArtistRef> = renderers::names_only(&part)
                         .into_iter()
                         .filter(|r| !search::is_meta_token(&r.text))
-                        .map(|r| ArtistRef { name: r.text.clone(), id: r.browse_id() })
+                        .map(|r| ArtistRef {
+                            name: r.text.clone(),
+                            id: r.browse_id(),
+                        })
                         .collect();
                     if !clean.is_empty() {
                         artists = clean;
@@ -3341,7 +4491,13 @@ impl InnerTube {
                     }
                 }
             }
-            let year = subtitle.iter().rev().find_map(|r| r.text.trim().parse::<i64>().ok().filter(|&y| (1900..=2100).contains(&y)));
+            let year = subtitle.iter().rev().find_map(|r| {
+                r.text
+                    .trim()
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|&y| (1900..=2100).contains(&y))
+            });
             return Some((
                 YTItem::Album(AlbumItem {
                     browse_id,
@@ -3358,7 +4514,10 @@ impl InnerTube {
         if pt == "MUSIC_PAGE_TYPE_PLAYLIST" {
             return Some((
                 YTItem::Playlist(PlaylistItem {
-                    id: browse_id.strip_prefix("VL").unwrap_or(&browse_id).to_string(),
+                    id: browse_id
+                        .strip_prefix("VL")
+                        .unwrap_or(&browse_id)
+                        .to_string(),
                     title,
                     author: subtitle.last().map(|r| r.text.clone()),
                     song_count_text: None,
@@ -3391,8 +4550,14 @@ impl InnerTube {
 // only what the decoder opens, since youtube also lists he-aac and dolby tracks that end in the unplayable format popup
 fn supported_audio_mime(mime: &str) -> bool {
     let lower = mime.to_ascii_lowercase();
-    let codecs = lower.split_once("codecs=").map(|(_, c)| c.trim_matches(['\'', '"', ' ']).to_string());
-    let lists = |name: &str| codecs.as_deref().is_some_and(|c| c.split(',').any(|c| c.trim() == name));
+    let codecs = lower
+        .split_once("codecs=")
+        .map(|(_, c)| c.trim_matches(['\'', '"', ' ']).to_string());
+    let lists = |name: &str| {
+        codecs
+            .as_deref()
+            .is_some_and(|c| c.split(',').any(|c| c.trim() == name))
+    };
     if lower.starts_with("audio/mp4") {
         // an mp4 with no codec list is the player's plain aac
         return codecs.is_none() || lists("mp4a.40.2");
@@ -3518,9 +4683,13 @@ pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Opt
         let clean_cand_title = strip_mv_noise_tags(title_part);
         let title_sim = title_token_overlap(&song.title, &clean_cand_title)
             .max(title_token_overlap(&song.title, &cand.title));
-        let whole_phrase_in = !want_title_words.is_empty()
-            && search::has_whole_word(&clean_cand_title, &song.title);
-        let title_score = if whole_phrase_in { title_sim.max(0.88) } else { title_sim };
+        let whole_phrase_in =
+            !want_title_words.is_empty() && search::has_whole_word(&clean_cand_title, &song.title);
+        let title_score = if whole_phrase_in {
+            title_sim.max(0.88)
+        } else {
+            title_sim
+        };
         if title_score < 0.50 {
             continue;
         }
@@ -3539,8 +4708,12 @@ pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Opt
             .collect();
         let artist_hit = |target: &str| {
             !target.is_empty()
-                && (cand_artists.iter().any(|ca| ca == target || (ca.len() >= 4 && target.len() >= 4 && (ca.contains(target) || target.contains(ca.as_str()))))
-                    || channel_hint.is_some_and(|ch| search::has_whole_word(ch, target)))
+                && (cand_artists.iter().any(|ca| {
+                    ca == target
+                        || (ca.len() >= 4
+                            && target.len() >= 4
+                            && (ca.contains(target) || target.contains(ca.as_str())))
+                }) || channel_hint.is_some_and(|ch| search::has_whole_word(ch, target)))
         };
         let primary_ok = artist_hit(primary_artist);
         let any_ok = primary_ok || want_artists.iter().any(|wa| artist_hit(wa));
@@ -3550,7 +4723,10 @@ pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Opt
 
         // reject teasers & 1-hour loops cleanly when duration is known
         let mut dur_score = 0.0f32;
-        if let (Some(want_d), Some(got_d)) = (song.duration.filter(|&d| d > 0), cand.duration.filter(|&d| d > 0)) {
+        if let (Some(want_d), Some(got_d)) = (
+            song.duration.filter(|&d| d > 0),
+            cand.duration.filter(|&d| d > 0),
+        ) {
             let ratio = got_d as f32 / want_d as f32;
             if !(0.50..=2.20).contains(&ratio) {
                 continue;
@@ -3572,7 +4748,8 @@ pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Opt
             }
         }
 
-        let mut score = 0.55 * title_score + if primary_ok { 0.25 } else { 0.12 } + dur_score - variant_penalty;
+        let mut score =
+            0.55 * title_score + if primary_ok { 0.25 } else { 0.12 } + dur_score - variant_penalty;
         match cand.music_video_type.as_deref() {
             Some("MUSIC_VIDEO_TYPE_OMV") => score += 0.22,
             Some("MUSIC_VIDEO_TYPE_UGC") => score -= 0.12,
@@ -3592,7 +4769,10 @@ pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Opt
 }
 
 fn is_youtube_video_id(id: &str) -> bool {
-    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn fallback_self_video_id(song: &SongItem) -> Option<String> {
@@ -3619,7 +4799,11 @@ fn strip_mv_noise_tags(raw: &str) -> String {
         }
     }
     let cleaned = out.trim();
-    if cleaned.is_empty() { raw.trim().to_string() } else { cleaned.to_string() }
+    if cleaned.is_empty() {
+        raw.trim().to_string()
+    } else {
+        cleaned.to_string()
+    }
 }
 
 fn split_artists(raw: &str) -> Vec<String> {
@@ -3663,8 +4847,13 @@ fn format_http_error_detail(
         }
     }
     let snippet = snippet.trim();
-    match (retry_after.map(str::trim).filter(|s| !s.is_empty()), snippet.is_empty()) {
-        (Some(ra), false) => format!("{endpoint} [{client_name}] HTTP {status} (Retry-After: {ra}): {snippet}"),
+    match (
+        retry_after.map(str::trim).filter(|s| !s.is_empty()),
+        snippet.is_empty(),
+    ) {
+        (Some(ra), false) => {
+            format!("{endpoint} [{client_name}] HTTP {status} (Retry-After: {ra}): {snippet}")
+        }
         (Some(ra), true) => format!("{endpoint} [{client_name}] HTTP {status} (Retry-After: {ra})"),
         (None, false) => format!("{endpoint} [{client_name}] HTTP {status}: {snippet}"),
         (None, true) => format!("{endpoint} [{client_name}] HTTP {status}"),
@@ -3677,12 +4866,24 @@ mod tests {
 
     #[test]
     fn classifies_rate_limit_and_block_errors() {
-        assert!(InnerTube::is_rate_limit_or_block_error("YouTube answered with an error (403)."));
-        assert!(InnerTube::is_rate_limit_or_block_error("YouTube answered with an error (429)."));
-        assert!(InnerTube::is_rate_limit_or_block_error("HTTP Too Many Requests"));
-        assert!(InnerTube::is_rate_limit_or_block_error("Sign in to confirm you're not a bot"));
-        assert!(!InnerTube::is_rate_limit_or_block_error("YouTube answered with an error (500)."));
-        assert!(!InnerTube::is_rate_limit_or_block_error("Network error: timeout"));
+        assert!(InnerTube::is_rate_limit_or_block_error(
+            "YouTube answered with an error (403)."
+        ));
+        assert!(InnerTube::is_rate_limit_or_block_error(
+            "YouTube answered with an error (429)."
+        ));
+        assert!(InnerTube::is_rate_limit_or_block_error(
+            "HTTP Too Many Requests"
+        ));
+        assert!(InnerTube::is_rate_limit_or_block_error(
+            "Sign in to confirm you're not a bot"
+        ));
+        assert!(!InnerTube::is_rate_limit_or_block_error(
+            "YouTube answered with an error (500)."
+        ));
+        assert!(!InnerTube::is_rate_limit_or_block_error(
+            "Network error: timeout"
+        ));
     }
 
     #[test]
@@ -3701,9 +4902,15 @@ mod tests {
 
     #[test]
     fn detects_bot_check_errors_and_escalates_cooldown() {
-        assert!(InnerTube::is_bot_check_error("Sign in to confirm you're not a bot"));
-        assert!(InnerTube::is_bot_check_error("YouTube is checking this isn't a bot. Wait a moment."));
-        assert!(!InnerTube::is_bot_check_error("YouTube answered with an error (403)."));
+        assert!(InnerTube::is_bot_check_error(
+            "Sign in to confirm you're not a bot"
+        ));
+        assert!(InnerTube::is_bot_check_error(
+            "YouTube is checking this isn't a bot. Wait a moment."
+        ));
+        assert!(!InnerTube::is_bot_check_error(
+            "YouTube answered with an error (403)."
+        ));
         assert!(!InnerTube::is_bot_check_error("Network error: timed out"));
 
         let it = InnerTube::new();
@@ -3727,7 +4934,10 @@ mod tests {
             .stream_with_quality("dQw4w9WgXcQ", false, None)
             .await
             .expect_err("must short-circuit during cooldown");
-        assert!(InnerTube::is_bot_check_error(&err), "unexpected error: {err}");
+        assert!(
+            InnerTube::is_bot_check_error(&err),
+            "unexpected error: {err}"
+        );
         assert!(err.contains("Wait "));
 
         // must not bump cooldown from 45s -> 90s while merely short-circuiting
@@ -3739,13 +4949,19 @@ mod tests {
     async fn stream_with_quality_short_circuits_during_partial_stream_cooldown() {
         let it = InnerTube::new();
         let id = "8SpA_EOgi9E";
-        assert_eq!(it.record_partial_stream(id), Duration::from_secs(PARTIAL_STREAM_COOLDOWN_SECS));
+        assert_eq!(
+            it.record_partial_stream(id),
+            Duration::from_secs(PARTIAL_STREAM_COOLDOWN_SECS)
+        );
 
         let err = it
             .stream_with_quality(id, false, None)
             .await
             .expect_err("must short-circuit during partial-stream cooldown");
-        assert!(err.contains("only served the start of this song recently"), "unexpected error: {err}");
+        assert!(
+            err.contains("only served the start of this song recently"),
+            "unexpected error: {err}"
+        );
         assert!(err.contains("Wait "));
 
         it.clear_partial_stream_cooldown(id);
@@ -3786,7 +5002,10 @@ mod tests {
         let mk = |id: &str, title: &str, artist: &str, dur: i64, mvt: Option<&str>| SongItem {
             id: id.into(),
             title: title.into(),
-            artists: vec![ArtistRef { name: artist.into(), id: None }],
+            artists: vec![ArtistRef {
+                name: artist.into(),
+                id: None,
+            }],
             album: None,
             duration: Some(dur),
             thumbnail: String::new(),
@@ -3794,19 +5013,70 @@ mod tests {
             music_video_type: mvt.map(str::to_string),
             source: None,
         };
-        let song = mk("atv1", "Blinding Lights", "The Weeknd", 200, Some("MUSIC_VIDEO_TYPE_ATV"));
+        let song = mk(
+            "atv1",
+            "Blinding Lights",
+            "The Weeknd",
+            200,
+            Some("MUSIC_VIDEO_TYPE_ATV"),
+        );
         let items = vec![
-            YTItem::Song(mk("teaser1", "Blinding Lights (Official Teaser)", "The Weeknd", 35, Some("MUSIC_VIDEO_TYPE_OMV"))),
-            YTItem::Song(mk("lyric1", "Blinding Lights (Official Lyric Video)", "The Weeknd", 200, Some("MUSIC_VIDEO_TYPE_UGC"))),
-            YTItem::Song(mk("live1", "Blinding Lights (Live)", "The Weeknd", 210, Some("MUSIC_VIDEO_TYPE_OMV"))),
-            YTItem::Song(mk("wrong1", "Blinding Lights", "Random Cover Band", 200, Some("MUSIC_VIDEO_TYPE_OMV"))),
-            YTItem::Song(mk("mv1", "The Weeknd - Blinding Lights (Official Music Video)", "TheWeekndVEVO", 208, Some("MUSIC_VIDEO_TYPE_OMV"))),
+            YTItem::Song(mk(
+                "teaser1",
+                "Blinding Lights (Official Teaser)",
+                "The Weeknd",
+                35,
+                Some("MUSIC_VIDEO_TYPE_OMV"),
+            )),
+            YTItem::Song(mk(
+                "lyric1",
+                "Blinding Lights (Official Lyric Video)",
+                "The Weeknd",
+                200,
+                Some("MUSIC_VIDEO_TYPE_UGC"),
+            )),
+            YTItem::Song(mk(
+                "live1",
+                "Blinding Lights (Live)",
+                "The Weeknd",
+                210,
+                Some("MUSIC_VIDEO_TYPE_OMV"),
+            )),
+            YTItem::Song(mk(
+                "wrong1",
+                "Blinding Lights",
+                "Random Cover Band",
+                200,
+                Some("MUSIC_VIDEO_TYPE_OMV"),
+            )),
+            YTItem::Song(mk(
+                "mv1",
+                "The Weeknd - Blinding Lights (Official Music Video)",
+                "TheWeekndVEVO",
+                208,
+                Some("MUSIC_VIDEO_TYPE_OMV"),
+            )),
         ];
-        assert_eq!(pick_best_music_video_id(&song, &items).as_deref(), Some("mv1"));
+        assert_eq!(
+            pick_best_music_video_id(&song, &items).as_deref(),
+            Some("mv1")
+        );
 
         let only_noise = vec![
-            YTItem::Song(mk("react1", "Blinding Lights (Reaction)", "Some Reactor", 600, Some("MUSIC_VIDEO_TYPE_UGC"))),
-            YTItem::Song(mk("cover1", "Blinding Lights (Cover)", "The Weeknd", 200, Some("MUSIC_VIDEO_TYPE_UGC"))),
+            YTItem::Song(mk(
+                "react1",
+                "Blinding Lights (Reaction)",
+                "Some Reactor",
+                600,
+                Some("MUSIC_VIDEO_TYPE_UGC"),
+            )),
+            YTItem::Song(mk(
+                "cover1",
+                "Blinding Lights (Cover)",
+                "The Weeknd",
+                200,
+                Some("MUSIC_VIDEO_TYPE_UGC"),
+            )),
         ];
         assert!(pick_best_music_video_id(&song, &only_noise).is_none());
     }
@@ -3814,7 +5084,10 @@ mod tests {
     #[test]
     fn strip_mv_noise_tags_handles_cjk_brackets_and_untyped_video_fallback() {
         assert_eq!(strip_mv_noise_tags("エミリア（CV：高橋李依）"), "エミリア");
-        assert_eq!(strip_mv_noise_tags("Stay Alive「Regain」[Official]"), "Stay Alive");
+        assert_eq!(
+            strip_mv_noise_tags("Stay Alive「Regain」[Official]"),
+            "Stay Alive"
+        );
         assert!(is_youtube_video_id("yEnJ57zM12A"));
         assert!(!is_youtube_video_id("local:12345"));
 
@@ -3829,12 +5102,22 @@ mod tests {
             music_video_type: None,
             source: None,
         };
-        assert_eq!(fallback_self_video_id(&untyped).as_deref(), Some("yEnJ57zM12A"));
+        assert_eq!(
+            fallback_self_video_id(&untyped).as_deref(),
+            Some("yEnJ57zM12A")
+        );
 
-        let local_same_len = SongItem { id: "local_12345".into(), source: Some("local".into()), ..untyped.clone() };
+        let local_same_len = SongItem {
+            id: "local_12345".into(),
+            source: Some("local".into()),
+            ..untyped.clone()
+        };
         assert!(fallback_self_video_id(&local_same_len).is_none());
 
-        let atv = SongItem { music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()), ..untyped };
+        let atv = SongItem {
+            music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
+            ..untyped
+        };
         assert!(fallback_self_video_id(&atv).is_none());
     }
 
@@ -3855,13 +5138,32 @@ mod tests {
         };
         it.store_cached_video(
             "vid12345678",
-            CachedVideo { sd: Some(make(480)), hd: Some(make(720)), expires_at_unix: 200 },
+            CachedVideo {
+                sd: Some(make(480)),
+                hd: Some(make(720)),
+                expires_at_unix: 200,
+            },
             100,
         )
         .await;
-        assert_eq!(it.cached_video_stream("vid12345678", false, 150).await.unwrap().height, 480);
-        assert_eq!(it.cached_video_stream("vid12345678", true, 150).await.unwrap().height, 720);
-        assert!(it.cached_video_stream("vid12345678", true, 200).await.is_none());
+        assert_eq!(
+            it.cached_video_stream("vid12345678", false, 150)
+                .await
+                .unwrap()
+                .height,
+            480
+        );
+        assert_eq!(
+            it.cached_video_stream("vid12345678", true, 150)
+                .await
+                .unwrap()
+                .height,
+            720
+        );
+        assert!(it
+            .cached_video_stream("vid12345678", true, 200)
+            .await
+            .is_none());
     }
 
     // a real song's link before and after playback starts fresh, the second asked anew and served over the new connections
@@ -3870,12 +5172,21 @@ mod tests {
     async fn live_stream_link_after_a_fresh_start() {
         let innertube = InnerTube::new();
         let id = "dQw4w9WgXcQ";
-        innertube.stream(id, false).await.expect("a link before starting fresh");
+        innertube
+            .stream(id, false)
+            .await
+            .expect("a link before starting fresh");
         assert!(innertube.cached_stream(id).await.is_some());
         innertube.recover().await;
         assert!(innertube.cached_stream(id).await.is_none());
-        let info = innertube.stream(id, false).await.expect("a link after starting fresh");
-        let mut first_bytes = innertube.play_http().get(&info.url).header("Range", "bytes=0-1023");
+        let info = innertube
+            .stream(id, false)
+            .await
+            .expect("a link after starting fresh");
+        let mut first_bytes = innertube
+            .play_http()
+            .get(&info.url)
+            .header("Range", "bytes=0-1023");
         for (k, v) in &info.headers {
             first_bytes = first_bytes.header(k, v);
         }
@@ -3889,9 +5200,15 @@ mod tests {
         let innertube = InnerTube::new();
         let id = std::env::var("NATKI_LIVE_VIDEO_ID").unwrap_or_else(|_| "398aoauysgk".to_string());
         let before = innertube.active_ip_family();
-        let info = innertube.stream(&id, false).await.expect("stream after auto ip flip");
+        let info = innertube
+            .stream(&id, false)
+            .await
+            .expect("stream after auto ip flip");
         let after = innertube.active_ip_family();
-        let mut req = innertube.stream_http().get(&info.url).header("Range", "bytes=0-1023");
+        let mut req = innertube
+            .stream_http()
+            .get(&info.url)
+            .header("Range", "bytes=0-1023");
         for (k, v) in &info.headers {
             req = req.header(k, v);
         }
@@ -3908,11 +5225,15 @@ mod tests {
     #[test]
     fn url_bound_ip_family_parses_v4_v6_and_missing() {
         assert_eq!(
-            InnerTube::url_bound_ip_family("https://rr1.googlevideo.com/videoplayback?expire=1&ip=203.0.113.5&itag=140"),
+            InnerTube::url_bound_ip_family(
+                "https://rr1.googlevideo.com/videoplayback?expire=1&ip=203.0.113.5&itag=140"
+            ),
             Some(IpFamily::V4)
         );
         assert_eq!(
-            InnerTube::url_bound_ip_family("https://rr1.googlevideo.com/videoplayback?ip=2405%3A4802%3A1234%3A%3A1&itag=140"),
+            InnerTube::url_bound_ip_family(
+                "https://rr1.googlevideo.com/videoplayback?ip=2405%3A4802%3A1234%3A%3A1&itag=140"
+            ),
             Some(IpFamily::V6)
         );
         assert_eq!(
@@ -3929,18 +5250,46 @@ mod tests {
             use_for_browse: true,
             ..YouTubeSessionAuth::default()
         };
-        assert!(!InnerTube::should_attach_auth(&YouTubeClient::VISION_OS, "player", &auth));
-        assert!(!InnerTube::should_attach_auth(&YouTubeClient::IPAD_OS, "player", &auth));
-        assert!(InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "player", &auth));
-        assert!(InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "browse", &auth));
-        assert!(!InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "visitor_id", &auth));
+        assert!(!InnerTube::should_attach_auth(
+            &YouTubeClient::VISION_OS,
+            "player",
+            &auth
+        ));
+        assert!(!InnerTube::should_attach_auth(
+            &YouTubeClient::IPAD_OS,
+            "player",
+            &auth
+        ));
+        assert!(InnerTube::should_attach_auth(
+            &YouTubeClient::WEB_REMIX,
+            "player",
+            &auth
+        ));
+        assert!(InnerTube::should_attach_auth(
+            &YouTubeClient::WEB_REMIX,
+            "browse",
+            &auth
+        ));
+        assert!(!InnerTube::should_attach_auth(
+            &YouTubeClient::WEB_REMIX,
+            "visitor_id",
+            &auth
+        ));
 
         let playback_only = YouTubeSessionAuth {
             use_for_browse: false,
             ..auth
         };
-        assert!(InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "player", &playback_only));
-        assert!(!InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "browse", &playback_only));
+        assert!(InnerTube::should_attach_auth(
+            &YouTubeClient::WEB_REMIX,
+            "player",
+            &playback_only
+        ));
+        assert!(!InnerTube::should_attach_auth(
+            &YouTubeClient::WEB_REMIX,
+            "browse",
+            &playback_only
+        ));
     }
 
     #[tokio::test]
@@ -3960,11 +5309,19 @@ mod tests {
     #[test]
     fn stream_client_order_includes_android_vr_and_honors_preferred() {
         let it = InnerTube::new();
-        let order: Vec<&str> = it.stream_client_order().into_iter().map(|c| c.name).collect();
+        let order: Vec<&str> = it
+            .stream_client_order()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
         assert_eq!(order, vec!["VISIONOS", "ANDROID_VR", "IOS"]);
 
         *it.preferred_stream_client.lock().unwrap() = Some("ANDROID_VR");
-        let order2: Vec<&str> = it.stream_client_order().into_iter().map(|c| c.name).collect();
+        let order2: Vec<&str> = it
+            .stream_client_order()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
         assert_eq!(order2, vec!["ANDROID_VR", "VISIONOS", "IOS"]);
     }
 
@@ -3978,7 +5335,11 @@ mod tests {
         })
         .await
         .unwrap();
-        let order: Vec<&str> = it.stream_client_order().into_iter().map(|c| c.name).collect();
+        let order: Vec<&str> = it
+            .stream_client_order()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
         assert_eq!(order, vec!["VISIONOS", "WEB_REMIX", "ANDROID_VR", "IOS"]);
     }
 
@@ -3987,9 +5348,15 @@ mod tests {
         let html = r#"..."INNERTUBE_CLIENT_VERSION":"1.20261213.16.00","x":1,"jsUrl":"\/s\/player\/e03ac44d\/player_es6.vflset\/en_US\/base.js"..."#;
         let (version, js) = parse_web_page(html);
         assert_eq!(version.as_deref(), Some("1.20261213.16.00"));
-        assert_eq!(js.as_deref(), Some("/s/player/e03ac44d/player_es6.vflset/en_US/base.js"));
+        assert_eq!(
+            js.as_deref(),
+            Some("/s/player/e03ac44d/player_es6.vflset/en_US/base.js")
+        );
 
-        assert_eq!(parse_signature_timestamp("var a={signatureTimestamp:20802,b:1}"), Some(20802));
+        assert_eq!(
+            parse_signature_timestamp("var a={signatureTimestamp:20802,b:1}"),
+            Some(20802)
+        );
         assert_eq!(parse_signature_timestamp("sts:20802"), Some(20802));
         assert_eq!(parse_signature_timestamp("no timestamp here"), None);
         assert_eq!(parse_web_page("<html></html>"), (None, None));
@@ -4016,8 +5383,12 @@ mod tests {
     #[tokio::test]
     async fn stream_http_for_url_handles_v4_v6_and_proxy() {
         let it = InnerTube::new();
-        let _ = it.stream_http_for_url("https://rr1.googlevideo.com/videoplayback?ip=203.0.113.5&itag=140");
-        let _ = it.stream_http_for_url("https://rr1.googlevideo.com/videoplayback?ip=2405%3A4802%3A1234%3A%3A1&itag=140");
+        let _ = it.stream_http_for_url(
+            "https://rr1.googlevideo.com/videoplayback?ip=203.0.113.5&itag=140",
+        );
+        let _ = it.stream_http_for_url(
+            "https://rr1.googlevideo.com/videoplayback?ip=2405%3A4802%3A1234%3A%3A1&itag=140",
+        );
         let _ = it.stream_http_for_url("https://rr1.googlevideo.com/videoplayback?itag=140");
 
         // With an active proxy, stream_http_for_url falls back to the proxied client cleanly.
@@ -4034,7 +5405,9 @@ mod tests {
         })
         .await
         .unwrap();
-        let _ = it.stream_http_for_url("https://rr1.googlevideo.com/videoplayback?ip=203.0.113.5&itag=140");
+        let _ = it.stream_http_for_url(
+            "https://rr1.googlevideo.com/videoplayback?ip=203.0.113.5&itag=140",
+        );
     }
 
     #[test]
@@ -4121,5 +5494,328 @@ mod tests {
                 }),
             )
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn web_remix_resolves_ciphered_stream_and_n_parameter() {
+        let it = InnerTube::new();
+        let cipher = Arc::new(PlayerCipher::from_player_js(
+            r#"
+var helpers={reverse:function(a){a.reverse();},drop:function(a){a.splice(0,1);}};
+var sigFn=function(a){a=a.split("");helpers.reverse(a);helpers.drop(a);return a.join("");};
+function wire(a,c){a.set("alr","yes");c&&(c=sigFn(decodeURIComponent(c)));}
+var nTransform=function(a){return a.split("").reverse().join("")+"_ok";};
+function nWire(a){var b;if((b=a.get("n"))&&(b=nTransform(b),a.set("n",b))){}}
+"#,
+        ));
+        assert!(cipher.has_sig());
+        assert!(cipher.has_n());
+        *it.web_config.write().await = Some(CachedWebConfig {
+            config: WebPlayerConfig::default(),
+            cipher: Some(cipher),
+            valid_until: std::time::Instant::now() + Duration::from_secs(60),
+        });
+
+        let response = Json::from_str(
+            r#"{
+                "streamingData": {
+                    "adaptiveFormats": [{
+                        "signatureCipher": "s=12345&sp=sig&url=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%3Fitag%3D140%26n%3Dabcd",
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "bitrate": 128000,
+                        "contentLength": "3000000"
+                    }]
+                }
+            }"#,
+        )
+        .expect("valid player response");
+        let (stream, _, _) = it
+            .pick_stream_async(
+                &response,
+                &YouTubeClient::WEB_REMIX,
+                true,
+                None,
+                "vid1",
+                0,
+                None,
+                None,
+            )
+            .await
+            .expect("cipher decode")
+            .expect("ciphered stream");
+        let resolved = url::Url::parse(&stream.url).expect("resolved stream URL");
+        let query: HashMap<_, _> = resolved.query_pairs().into_owned().collect();
+        assert_eq!(query.get("sig").map(String::as_str), Some("4321"));
+        assert_eq!(query.get("n").map(String::as_str), Some("dcba_ok"));
+    }
+
+    #[tokio::test]
+    async fn network_or_auth_change_clears_bot_cooldown() {
+        let it = InnerTube::new();
+        it.record_bot_check();
+        assert!(it.bot_cooldown_remaining().is_some());
+
+        it.apply_network_config(YouTubeNetworkConfig {
+            ip_family: IpFamily::V4,
+            proxy: None,
+            potoken_url: None,
+        })
+        .await
+        .unwrap();
+        assert!(it.bot_cooldown_remaining().is_none());
+
+        it.record_bot_check();
+        assert!(it.bot_cooldown_remaining().is_some());
+
+        it.set_session_auth(YouTubeSessionAuth {
+            cookie: Some("SID=a; SAPISID=b".into()),
+            use_for_playback: true,
+            ..YouTubeSessionAuth::default()
+        })
+        .await;
+        assert!(it.bot_cooldown_remaining().is_none());
+    }
+
+    #[test]
+    fn record_bot_check_error_appends_wait_seconds() {
+        let it = InnerTube::new();
+        let e1 = it.record_bot_check_error("VISIONOS: Sign in to confirm you’re not a bot".into());
+        assert_eq!(
+            crate::youtube::session::classify_stream_error_kind(&e1),
+            crate::youtube::session::StreamErrorKind::BotCheck {
+                cooldown_secs: Some(45),
+                both_ip_blocked: false,
+            }
+        );
+        let e2 = it.record_bot_check_error("VISIONOS: Sign in to confirm you're not a bot".into());
+        assert_eq!(
+            crate::youtube::session::classify_stream_error_kind(&e2),
+            crate::youtube::session::StreamErrorKind::BotCheck {
+                cooldown_secs: Some(90),
+                both_ip_blocked: false,
+            }
+        );
+    }
+
+    #[test]
+    fn normalize_data_sync_id_and_append_pot_work() {
+        assert_eq!(
+            normalize_data_sync_id("12345||67890"),
+            Some("12345".to_string())
+        );
+        assert_eq!(normalize_data_sync_id("  abc  "), Some("abc".to_string()));
+        assert_eq!(normalize_data_sync_id("   "), None);
+        assert_eq!(normalize_data_sync_id("||rest"), None);
+
+        let base = "https://rr1.googlevideo.com/videoplayback?itag=140&n=abc";
+        let with_pot = append_pot_query_param(base, "my_pot_123");
+        let parsed = url::Url::parse(&with_pot).unwrap();
+        let map: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(map.get("pot").map(String::as_str), Some("my_pot_123"));
+        // Preserves existing pot param
+        let existing = "https://rr1.googlevideo.com/videoplayback?itag=140&pot=already";
+        assert_eq!(append_pot_query_param(existing, "new_pot"), existing);
+    }
+
+    #[tokio::test]
+    async fn auth_and_potoken_put_web_remix_first() {
+        let it = InnerTube::new();
+        it.set_session_auth(YouTubeSessionAuth {
+            cookie: Some("SID=a; SAPISID=b".into()),
+            use_for_playback: true,
+            ..YouTubeSessionAuth::default()
+        })
+        .await;
+        it.apply_network_config(YouTubeNetworkConfig {
+            ip_family: IpFamily::Auto,
+            proxy: None,
+            potoken_url: Some("http://127.0.0.1:4416".into()),
+        })
+        .await
+        .unwrap();
+        let order: Vec<&str> = it
+            .stream_client_order()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(order, vec!["WEB_REMIX", "VISIONOS", "ANDROID_VR", "IOS"]);
+    }
+
+    #[test]
+    fn mixed_bot_check_and_partial_403_does_not_trigger_bot_cooldown() {
+        let err = ClientTryError {
+            message: "VISIONOS: Sign in to confirm you're not a bot | WEB_REMIX: only serves the start of the song (HTTP 403)".into(),
+            partial_message: Some("WEB_REMIX: only serves the start of the song (HTTP 403)".into()),
+            partial_hits: 1,
+            anon_bot_check_hits: 1,
+            auth_bot_check_hits: 0,
+        };
+        assert!(err.has_bot_check());
+        assert!(!err.should_record_bot_cooldown());
+        let facing = err.user_facing_error();
+        assert!(!InnerTube::is_bot_check_error(&facing));
+        assert!(facing.contains("HTTP 403"));
+    }
+
+    #[tokio::test]
+    async fn anon_bot_cooldown_does_not_short_circuit_signed_in_playback() {
+        let it = InnerTube::new();
+        it.record_bot_check();
+        assert!(it.stream_short_circuit_cooldown().is_some());
+
+        it.set_session_auth(YouTubeSessionAuth {
+            cookie: Some("SID=a; SAPISID=b".into()),
+            use_for_playback: true,
+            ..YouTubeSessionAuth::default()
+        })
+        .await;
+        // set_session_auth clears cooldowns, so re-record an anonymous bot-check
+        it.record_bot_check();
+        assert!(it.bot_cooldown_remaining().is_some());
+        assert!(it.auth_bot_cooldown_remaining().is_none());
+        assert!(it.stream_short_circuit_cooldown().is_none());
+
+        it.record_auth_bot_check();
+        assert!(it.stream_short_circuit_cooldown().is_some());
+
+        it.clear_bot_cooldown();
+        assert!(it.bot_cooldown_remaining().is_none());
+        assert!(it.auth_bot_cooldown_remaining().is_none());
+        assert!(it.stream_short_circuit_cooldown().is_none());
+    }
+
+    #[tokio::test]
+    async fn finalize_try_error_scopes_cooldown_to_anon_vs_auth_and_clears_stale_playability() {
+        let it = InnerTube::new();
+
+        let partial_err = ClientTryError {
+            message: "VISIONOS: only serves the start of the song (HTTP 403)".into(),
+            partial_message: Some("VISIONOS: only serves the start of the song (HTTP 403)".into()),
+            partial_hits: 1,
+            anon_bot_check_hits: 0,
+            auth_bot_check_hits: 0,
+        };
+        let msg = it.finalize_try_error("AS4niFBHyDY", partial_err);
+        assert!(msg.contains("HTTP 403"));
+        assert!(it.bot_cooldown_remaining().is_none());
+        assert!(it.auth_bot_cooldown_remaining().is_none());
+        assert!(it.partial_stream_cooldown_remaining("AS4niFBHyDY").is_some());
+
+        let anon_err = ClientTryError {
+            message: "ANDROID_VR: Sign in to confirm you're not a bot".into(),
+            partial_message: None,
+            partial_hits: 0,
+            anon_bot_check_hits: 1,
+            auth_bot_check_hits: 0,
+        };
+        let msg = it.finalize_try_error("VJhN9D4SM_c", anon_err);
+        assert!(msg.contains("Wait "));
+        assert!(it.bot_cooldown_remaining().is_some());
+        assert!(it.auth_bot_cooldown_remaining().is_none());
+
+        // Simulate stale playability from an earlier song, then hit early cooldown return
+        if let Ok(mut guard) = it.last_playability.lock() {
+            *guard = Some("WEB_REMIX status=UNPLAYABLE reason=Some(\"Video unavailable\")".into());
+        }
+        let err = it
+            .stream_with_quality("VJhN9D4SM_c", false, None)
+            .await
+            .expect_err("guest should short-circuit on anon bot cooldown");
+        assert!(InnerTube::is_bot_check_error(&err));
+        assert!(it.take_last_playability().is_none());
+
+        it.clear_bot_cooldown();
+        let auth_err = ClientTryError {
+            message: "WEB_REMIX: Sign in to confirm you're not a bot".into(),
+            partial_message: None,
+            partial_hits: 0,
+            anon_bot_check_hits: 0,
+            auth_bot_check_hits: 1,
+        };
+        let msg = it.finalize_try_error("VJhN9D4SM_c", auth_err);
+        assert!(msg.contains("Wait "));
+        assert!(it.auth_bot_cooldown_remaining().is_some());
+        assert!(it.bot_cooldown_remaining().is_none());
+    }
+
+    #[tokio::test]
+    async fn builtin_potoken_provider_caches_deduplicates_and_puts_signed_in_web_remix_first() {
+        use crate::youtube::potoken::PoTokenMintResult;
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let it = InnerTube::new();
+        it.set_builtin_potoken_provider(Arc::new(move |spec| {
+            let calls_ref = calls_ref.clone();
+            Box::pin(async move {
+                let n = calls_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(PoTokenMintResult {
+                    po_token: format!("pot_{n}_{}", spec.content_binding),
+                    ttl_secs: 3600,
+                })
+            })
+        }));
+
+        assert!(it.has_builtin_potoken());
+        let guest_order: Vec<&str> = it
+            .stream_client_order()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(guest_order, vec!["VISIONOS", "ANDROID_VR", "WEB_REMIX", "IOS"]);
+
+        it.set_session_auth(YouTubeSessionAuth {
+            cookie: Some("SID=a; SAPISID=b".into()),
+            use_for_playback: true,
+            ..YouTubeSessionAuth::default()
+        })
+        .await;
+        let auth_order: Vec<&str> = it
+            .stream_client_order()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(auth_order, vec!["WEB_REMIX", "VISIONOS", "ANDROID_VR", "IOS"]);
+
+        let (a, b) = tokio::join!(
+            it.fetch_potoken(Some("bind_1")),
+            it.fetch_potoken(Some("bind_1"))
+        );
+        assert_eq!(a.as_ref().map(|x| x.0.as_str()), Some("pot_1_bind_1"));
+        assert_eq!(b.as_ref().map(|x| x.0.as_str()), Some("pot_1_bind_1"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Third call hits cache
+        let c = it.fetch_potoken(Some("bind_1")).await;
+        assert_eq!(c.as_ref().map(|x| x.0.as_str()), Some("pot_1_bind_1"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn builtin_potoken_failure_sets_cooldown_and_resets_on_session_reset() {
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let it = InnerTube::new();
+        it.set_builtin_potoken_provider(Arc::new(move |_| {
+            let calls_ref = calls_ref.clone();
+            Box::pin(async move {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                Err("simulated failure".to_string())
+            })
+        }));
+
+        assert!(it.fetch_potoken(Some("bind_fail")).await.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Immediate retry is suppressed by cooldown
+        assert!(it.fetch_potoken(Some("bind_fail")).await.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        it.reset_session().await;
+        assert!(it.fetch_potoken(Some("bind_fail")).await.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

@@ -2,18 +2,36 @@
 
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{accent, accent_ink, bold, border_glass, font, panel, surface_hover, text_color, text_secondary};
+use crate::theme::{accent, accent_ink, bold, border_glass, border_subtle, font, panel, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Ui};
 use crate::widgets::{bounce, hover};
 
-const RED: Color = Color::hex(0xff453a);
+// Apple dark-mode system red reserved strictly for actual error glyphs inside a neutral macOS-style emblem
+const SYS_RED: Color = Color::hex(0xff453a);
 const WIDTH: f32 = 420.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AlertTone {
+    Info,
+    Warn,
+    Error,
+}
+
+impl AlertTone {
+    fn glyph_color(self) -> Color {
+        match self {
+            Self::Info | Self::Warn => text_color(),
+            Self::Error => SYS_RED,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum AlertAction {
     Retry,
     Skip,
     SignInYouTube,
+    EnableYouTubePlayback,
     SwitchIpVersion,
     ResetYouTubeSession,
     Dismiss,
@@ -25,6 +43,7 @@ impl AlertAction {
             Self::Retry => "Try again",
             Self::Skip => "Next song",
             Self::SignInYouTube => "Sign in YouTube Music",
+            Self::EnableYouTubePlayback => "Enable YouTube playback",
             Self::SwitchIpVersion => "Switch IPv4 / IPv6",
             Self::ResetYouTubeSession => "Reset session",
             Self::Dismiss => "OK",
@@ -34,15 +53,28 @@ impl AlertAction {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Alert {
+    pub tone: AlertTone,
+    pub icon: &'static str,
     pub title: String,
     pub message: String,
-    // the last one is the main button, drawn white
+    // the last one is the main button, drawn with the theme accent
     pub actions: Vec<AlertAction>,
 }
 
 impl Alert {
+    pub fn styled(
+        tone: AlertTone,
+        icon: &'static str,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        actions: Vec<AlertAction>,
+    ) -> Self {
+        Self { tone, icon, title: title.into(), message: message.into(), actions }
+    }
+
+    #[allow(dead_code)]
     pub fn problem(title: impl Into<String>, message: impl Into<String>, actions: Vec<AlertAction>) -> Self {
-        Self { title: title.into(), message: message.into(), actions }
+        Self::styled(AlertTone::Error, "info", title, message, actions)
     }
 }
 
@@ -56,7 +88,7 @@ pub(super) fn clicked(shell: &Shell, ui: &Ui) -> Option<AlertAction> {
 }
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
-    let open = ui.flag(id("alert"), shell.alert.is_some(), if shell.alert.is_some() { 0.38 } else { 0.24 });
+    let open = ui.flag(id("alert"), shell.alert.is_some(), if shell.alert.is_some() { 0.34 } else { 0.22 });
     if open < 0.001 {
         return;
     }
@@ -71,11 +103,12 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let badge = row()
         .size(44.0, 44.0)
-        .radius(22.0)
+        .radius(13.0)
         .center()
-        .bg(RED)
-        .scale(0.7 + 0.3 * open)
-        .child(icon("close", 18.0, Color::WHITE));
+        .bg(surface())
+        .stroke(1.0, border_subtle())
+        .scale(0.86 + 0.14 * open)
+        .child(icon(alert.icon, 20.0, alert.tone.glyph_color()));
 
     let count = alert.actions.len();
     let mut buttons = row().w_full().gap(8.0).wrap().margin(18.0, 0.0, 0.0, 0.0);
@@ -92,8 +125,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .stroke(1.0, border_glass())
         .shadow(24.0, 70.0, Color::BLACK.with_alpha(0.5 * open))
         .opacity(open)
-        .scale(0.92 + 0.08 * open)
-        .offset(0.0, 14.0 * (1.0 - open))
+        .scale(0.94 + 0.06 * open)
+        .offset(0.0, 12.0 * (1.0 - open))
         .child(badge.margin(0.0, 0.0, 10.0, 0.0))
         .child(text(crate::i18n::tr(alert.title.as_str().into()), bold(19.0, text_color()).tracking(-0.02)))
         .child(text(crate::i18n::tr(alert.message.as_str().into()), font(14.0, text_secondary()).line_height(1.38)))
@@ -121,5 +154,5 @@ fn button<'a>(ui: &mut Ui, index: usize, label: &'static str, main: bool) -> El<
         .center()
         .bg(bg)
         .scale(press)
-        .child(text(label, bold(13.0, fg).lines(1)))
+        .child(text(label, bold(14.0, fg)))
 }

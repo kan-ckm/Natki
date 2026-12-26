@@ -195,8 +195,9 @@ pub struct Shell {
     pub(crate) lyrics_offsets: HashMap<String, i32>,
     // replies that need the gpu, kept until the window draws again
     deferred: Vec<Reply>,
-    // a message for the toast, and when it first showed
-    toast: Option<(String, Option<f32>)>,
+    // a message for the toast, when it first showed, and the last shown copy for smooth fade-out
+    toast: Option<(toast::ToastItem, Option<f32>)>,
+    toast_shown: Option<toast::ToastItem>,
     // the full player and the queue over it, and on a phone the lyrics that take the cover's place
     pub full_open: bool,
     pub queue_open: bool,
@@ -450,6 +451,7 @@ impl Shell {
             lyrics_offsets: HashMap::new(),
             deferred: Vec::new(),
             toast: None,
+            toast_shown: None,
             full_open: false,
             queue_open: false,
             lyrics_open: false,
@@ -2343,7 +2345,7 @@ impl Shell {
         if ui.clicked(id("pill-download")) && self.steer.is_none() {
             if let Some(song) = self.current.clone() {
                 match song.source.as_deref() {
-                    Some("local") => self.toast("This song is already on this computer.".into()),
+                    Some("local") => self.toast("Already right here on your computer! :>".into()),
                     Some(s) if s.starts_with("link:") => {
                         self.backend.save_from_device(song);
                         self.toast("Copying from the phone...".into());
@@ -2352,7 +2354,7 @@ impl Shell {
                         self.backend.cancel_download(song.id);
                     }
                     _ if self.offline_ids.contains(&song.id) && !self.offline_broken.contains(&song.id) => {
-                        self.toast("Already downloaded for offline playback.".into());
+                        self.toast("Already saved for offline listening! :>".into());
                     }
                     _ => {
                         let hq = settings_prefs::high_quality_stream(&self.settings);
@@ -2699,7 +2701,7 @@ impl Shell {
             }
             ArtistAction::Play(list, shuffle) => {
                 if list.is_empty() {
-                    self.toast("There aren't any songs to play here yet.".into());
+                    self.toast("Oops, nothing here to play yet! :3".into());
                 } else if shuffle {
                     self.play_list_shuffled(list);
                 } else {
@@ -2710,7 +2712,7 @@ impl Shell {
             ArtistAction::ToggleShuffle => self.set_shuffle(!self.shuffle),
             ArtistAction::Radio => match songs.first().cloned() {
                 Some(first) => self.pick(first),
-                None => self.toast("There aren't any songs to start a radio from yet.".into()),
+                None => self.toast("No songs here to start a radio yet! :3".into()),
             },
             ArtistAction::Open(item) => {
                 if let Some(opened) = crate::pages::opens(&item) {
