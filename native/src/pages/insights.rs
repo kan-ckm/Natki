@@ -513,12 +513,12 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                     .p(24.0)
                     .child(
                         row()
-                            .size(52.0, 52.0)
+                            .size(56.0, 56.0)
                             .radius(16.0)
                             .bg(pill_active())
                             .stroke(1.0, border_subtle())
                             .center()
-                            .child(icon("sparkles", 24.0, accent())),
+                            .child(icon("natki", 30.0, text_color())),
                     )
                     .child(text("Coming soon", bold(22.0, text_color()).lines(1)))
                     .child(text("Recap stories are coming soon.", font(13.5, text_secondary()).align(Align::Center))),
