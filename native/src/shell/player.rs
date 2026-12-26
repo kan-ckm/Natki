@@ -1,13 +1,14 @@
 // the full player, the cover (or a live animated one) either melting edge to edge into the warped wash or sitting as a square card, roomy lyrics with romanisation, shuffle and repeat, and controls that hide themselves
 
 use super::cover_fade;
+use super::player_focus;
 use super::player_square::{self, Card};
-use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled, square_player};
+use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, player_visualizer_enabled, romanize_enabled, square_player};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, accent, accent_ink, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, surface, surface_hover, text_color};
+use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, surface, surface_hover, text_color, text_secondary};
 use crate::transport::{play_glyph, skip_glyph};
-use crate::ui::{col, div, icon, id, paint, row, sub, text, text_raw, Curve, El, Id, Painter, Ui};
+use crate::ui::{col, div, droplet, icon, id, paint, row, sub, text, text_raw, Curve, DropletStyle, El, Id, Painter, Ui};
 use crate::video::VideoEdgeColors;
 use crate::widgets::{bounce, hover};
 use std::f32::consts::PI;
@@ -260,6 +261,15 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     let yt_fade = ui.flag(sub(id("fp-yt-bg-fade"), song), yt_active, if anim { 0.55 } else { 0.0 });
     let (edge_left, edge_right, edge_bottom) = shell.yt_ambient.colors(time);
 
+    // step lock-free audio-reactive visualizer tap (zero CPU when off/paused/restricted)
+    let vis_pref = player_visualizer_enabled(&shell.settings);
+    let want_vis = shell.full_open && shell.playing() && vis_pref && anim && !shell.restricted;
+    shell.player.set_spectrum_enabled(want_vis);
+    let raw_spec = if want_vis { shell.player.spectrum() } else { ([0.0; crate::audio::spectrum::BANDS], 0.0, 0.0) };
+    if shell.visualizer.step(raw_spec, shell.playing(), vis_pref && anim && !shell.restricted, ui.dt()) {
+        ui.keep_moving();
+    }
+
     // album and animated cover wash runs when youtube video isn't fully covering the backdrop
     if yt_fade < 0.999 {
         wash(shell, ui, scene, w, h, time, &url, anim);
@@ -290,7 +300,10 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     }
 
     let stage = Stage { w, h, url: &url, song, anim, yt_active, yt_fade, edge_left, edge_bottom, controls_vis };
-    if square {
+    let queue_column_allowed = !shell.fp_focus_mode;
+    if shell.fp_focus_mode {
+        player_focus::draw(shell, ui, scene, text_system, &stage);
+    } else if square {
         player_square::draw(shell, ui, scene, text_system, &stage, &card);
     } else {
         dissolve_column(shell, ui, scene, text_system, &stage);
@@ -300,7 +313,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     let swap = ui.flag(id("fp-queue-open"), shell.queue_open, if anim { 0.3 } else { 0.0 });
     let lyric_x = w * LYRICS_FROM;
     let column = Rect::new(lyric_x, 0.0, (w - lyric_x - 20.0).max(200.0), h);
-    if swap < 0.999 {
+    if queue_column_allowed && swap < 0.999 {
         let scale_pref = (shell.settings.lyrics_size as f32).clamp(0.8, 1.35);
         // bigger editorial default size and generous line spacing toward the bottom, with wide right pad so 1.06x active scale + blur never clips
         let size = ((w * 0.032).clamp(32.0, 56.0) * scale_pref).clamp(24.0, 68.0);
@@ -329,30 +342,77 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
         let words = col().w_full().h_full().opacity(1.0 - swap).offset(0.0, -16.0 * swap).child(lyrics::view(ui, &shell.lyrics, sung, &look, now));
         ui.render(scene, text_system, words, column);
     }
-    if swap > 0.001 {
+    if queue_column_allowed && swap > 0.001 {
         let list = queue::view(shell, ui, s, h * 0.14, 150.0);
         ui.render(scene, text_system, col().w_full().h_full().opacity(swap).offset(0.0, 16.0 * (1.0 - swap)).child(list), column);
     }
 
-    // close and real os fullscreen buttons softly dim until hovered, sitting top-left over the cover on windows and linux so top-right stays clear for window controls
-    let corner_alpha = 0.28 + 0.72 * corner_vis;
+    // close, fullscreen, Standard/Focus droplet toggle, and visualizer toggle sitting top-left on Windows/Linux (top-right on macOS)
+    let corner_alpha = if shell.fp_focus_mode { 0.55 + 0.45 * corner_vis } else { 0.28 + 0.72 * corner_vis };
     let glass_on = blur_enabled(&shell.settings);
     let close = top_disc(ui, id("fp-close"), "close", false, glass_on);
+    let vis_btn = top_disc(ui, id("fp-visualizer"), "graphicEq", vis_pref, glass_on);
+    let std_id = id("fp-mode-std");
+    let foc_id = id("fp-mode-focus");
+    let active_mode = if shell.fp_focus_mode { foc_id } else { std_id };
+    let mode_drop = droplet(ui, id("fp-mode-drop"), Some(active_mode), None, DropletStyle::accent(999.0));
+    let mode_pill = |ui: &mut Ui, me: Id, label: &'static str, on: bool| {
+        let on_t = ui.active_t(me, on);
+        let lit = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.95);
+        let bg_btn = if on && !mode_drop.active_drawn {
+            accent()
+        } else if on {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha(lit * (1.0 - on_t))
+        };
+        row()
+            .id(me)
+            .h(28.0)
+            .px(11.0)
+            .radius(999.0)
+            .center()
+            .bg(bg_btn)
+            .scale(press)
+            .child(text(label, bold(11.5, text_secondary().lerp(accent_ink(), on_t)).lines(1)))
+    };
+    let mut mode_capsule = row()
+        .h(36.0)
+        .p(4.0)
+        .gap(2.0)
+        .radius(18.0)
+        .align_center()
+        .bg(if glass_on { glass_tint() } else { surface() })
+        .stroke(1.0, border_glass())
+        .child(mode_drop.layer)
+        .child(mode_pill(ui, std_id, "Standard", !shell.fp_focus_mode))
+        .child(mode_pill(ui, foc_id, "Focus", shell.fp_focus_mode));
+    if glass_on {
+        mode_capsule = mode_capsule.glass(GLASS_BLUR, GLASS_SATURATION);
+    }
+    let _ = border_subtle();
     let can_fullscreen = !crate::system::MOBILE;
     if shell.mac {
         let top_bar = row()
             .gap(10.0)
+            .align_center()
             .opacity(corner_alpha)
+            .child(mode_capsule)
+            .child(vis_btn)
             .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on))
             .child(close);
-        ui.render(scene, text_system, top_bar, Rect::new(w - 82.0 - 24.0, 24.0, 82.0, 36.0));
+        ui.render(scene, text_system, top_bar, Rect::new(w - 310.0 - 24.0, 24.0, 310.0, 36.0));
     } else if can_fullscreen {
         let top_bar = row()
             .gap(10.0)
+            .align_center()
             .opacity(corner_alpha)
             .child(close)
-            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on));
-        ui.render(scene, text_system, top_bar, Rect::new(24.0, 24.0, 82.0, 36.0));
+            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on))
+            .child(vis_btn)
+            .child(mode_capsule);
+        ui.render(scene, text_system, top_bar, Rect::new(24.0, 24.0, 310.0, 36.0));
     } else {
         ui.render(scene, text_system, close.opacity(corner_alpha), Rect::new(24.0, 24.0, 36.0, 36.0));
     }
@@ -550,6 +610,17 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
     let info_id = id("fp-song-info");
     let info_lit = if song.is_some() { hover(ui, info_id) } else { 0.0 };
     let info_press = if song.is_some() { bounce(ui, info_id, 1.0, 0.985) } else { 1.0 };
+    let vis_bars = shell.visualizer.bars;
+    let vis_energy = shell.visualizer.energy();
+    let vis_strip = (player_visualizer_enabled(&shell.settings) && vis_energy > 0.005).then(|| {
+        paint(move |p: &mut Painter<'_>, r: Rect| {
+            let dummy = player_focus::VisualizerState { bars: vis_bars, bass: 0.0, vocal: 0.0 };
+            dummy.draw_strip(p.scene, r, 0.78, true);
+        })
+        .w(180.0)
+        .h(18.0)
+        .margin(0.0, 0.0, 8.0, 0.0)
+    });
 
     col()
         .w_full()
@@ -560,6 +631,7 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
             col()
                 .w_full()
                 .offset(0.0, idle_settle)
+                .child_opt(vis_strip)
                 .child(
                     row()
                         .id(info_id)

@@ -128,13 +128,14 @@ async fn handle_connection(
             req = req.header("Range", r);
         }
 
+        let patched_init = ctx.innertube.ensure_patched_init(video_id, &info).await;
         let upstream = req.send().await?;
         pass_through(
             &mut socket,
             upstream,
             is_head,
             "audio/mp4",
-            info.patched_init.as_deref(),
+            patched_init.as_deref(),
         )
         .await?;
         return Ok(());

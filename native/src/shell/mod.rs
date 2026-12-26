@@ -26,6 +26,7 @@ mod playback;
 pub use playback::RepeatMode;
 mod profiles;
 mod player;
+mod player_focus;
 mod player_square;
 mod queue;
 mod remote;
@@ -36,7 +37,7 @@ mod settings;
 mod smtc_bridge;
 mod settings_integrations;
 mod settings_modules;
-mod settings_prefs;
+pub(crate) mod settings_prefs;
 mod playlist_form;
 mod sheet;
 mod sleep_timer;
@@ -213,6 +214,11 @@ pub struct Shell {
     mini_last_square_size: (f32, f32),
     pub(crate) mini_volume_at: f32,
     pub(crate) palette_ui: command_palette::CommandPaletteUi,
+    pub(crate) insights_ui: crate::pages::insights::InsightsUi,
+    pub(crate) pending_recap_export: bool,
+    pub(crate) fp_focus_mode: bool,
+    pub(crate) focus_timer: player_focus::FocusTimer,
+    pub(crate) visualizer: player_focus::VisualizerState,
     pub(crate) theme: ThemeState,
     // the sheet every menu opens in, what it's about and where it opened from
     pub sheet: sheet::SheetState,
@@ -256,6 +262,7 @@ pub struct Shell {
     // live youtube music video synced to the audio playhead and its eased edge colors for the player backdrop
     yt_video: Option<crate::video::YoutubeVideoPlayer>,
     pub(crate) yt_video_image: Option<crate::gfx::ImageId>,
+    yt_video_asked: Option<(String, bool)>,
     yt_ambient: player::VideoAmbient,
     col_canvas: Option<crate::canvas::CanvasPlayer>,
     col_canvas_image: Option<crate::gfx::ImageId>,
@@ -294,7 +301,7 @@ pub struct Shell {
     mirror_pushed_at: f32,
     mirror_sig: u64,
     home: Home,
-    library: LibraryPage,
+    pub(crate) library: LibraryPage,
     pub(crate) local: LocalPage,
     pub(crate) search: SearchPage,
     // the search field takes the keyboard the next time the search page draws
@@ -306,8 +313,8 @@ pub struct Shell {
     artist_canvas: Option<crate::canvas::CanvasPlayer>,
     artist_canvas_image: Option<crate::gfx::ImageId>,
     artist_banner_visible: bool,
-    backend: Backend,
-    images: Images,
+    pub(crate) backend: Backend,
+    pub(crate) images: Images,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     mpris: mpris_bridge::MprisState,
     #[cfg(target_os = "windows")]
@@ -458,6 +465,11 @@ impl Shell {
             mini_last_square_size: settings_prefs::MINI_DEFAULT_SQUARE,
             mini_volume_at: 0.0,
             palette_ui: command_palette::CommandPaletteUi::default(),
+            insights_ui: crate::pages::insights::InsightsUi::default(),
+            pending_recap_export: false,
+            fp_focus_mode: false,
+            focus_timer: player_focus::FocusTimer::default(),
+            visualizer: player_focus::VisualizerState::default(),
             theme: ThemeState::default(),
             sheet: sheet::SheetState::default(),
             song_about: song_details::SongAboutCache::default(),
@@ -484,6 +496,7 @@ impl Shell {
             canvas_bg: None,
             yt_video: None,
             yt_video_image: None,
+            yt_video_asked: None,
             yt_ambient: player::VideoAmbient::default(),
             col_canvas: None,
             col_canvas_image: None,
@@ -1127,7 +1140,7 @@ impl Shell {
                 let now_hq = settings_prefs::canvas_high_quality(&self.settings);
                 if let Some(song) = self.current.clone() {
                     if now_yt && (!was_yt || now_hq != was_hq) {
-                        self.backend.video_stream(song.clone(), now_hq);
+                        self.maybe_request_yt_video(now_hq != was_hq || !was_yt);
                     }
                     if now_canvas && (!was_canvas || now_hq != was_hq) {
                         self.backend.canvas(song, now_hq);
@@ -1197,6 +1210,14 @@ impl Shell {
             Reply::Spotify(news) => settings_integrations::accept_spotify(self, news),
             Reply::AppleMusic(news) => settings_integrations::accept_apple_music(self, news),
             Reply::YouTubeMusic(news) => settings_integrations::accept_ytmusic(self, news),
+            Reply::ProxyTested(res) => {
+                self.settings_ui.proxy_testing = false;
+                self.settings_ui.proxy_status = Some(res);
+            }
+            Reply::PoTokenTested(res) => {
+                self.settings_ui.potoken_testing = false;
+                self.settings_ui.potoken_status = Some(res);
+            }
             Reply::Update(news) => self.accept_update(news),
             Reply::Profiles(news) => self.accept_profiles(news),
             Reply::Modules(list) => {
@@ -1490,8 +1511,38 @@ impl Shell {
         if settings_prefs::animated_covers_enabled(&self.settings) && self.canvas.as_ref().is_none_or(|c| c.song_id() != song.id) {
             self.backend.canvas(song.clone(), hq);
         }
-        if settings_prefs::yt_video_enabled(&self.settings) && self.yt_video.as_ref().is_none_or(|v| v.song_id() != song.id) {
-            self.backend.video_stream(song, hq);
+        self.maybe_request_yt_video(false);
+    }
+
+    // deduplicates video stream requests per (song_id, high_quality) so alt-tab/settings never spam /player
+    pub(crate) fn maybe_request_yt_video(&mut self, force: bool) {
+        if !settings_prefs::yt_video_enabled(&self.settings) {
+            return;
+        }
+        if self.hidden || self.restricted {
+            self.bg_media_pending = true;
+            return;
+        }
+        let Some(song) = self.current.clone() else { return };
+        let hq = settings_prefs::canvas_high_quality(&self.settings);
+        if !force {
+            if self.yt_video.as_ref().is_some_and(|v| v.song_id() == song.id) {
+                return;
+            }
+            if self.yt_video_asked.as_ref() == Some(&(song.id.clone(), hq)) {
+                return;
+            }
+        }
+        self.yt_video_asked = Some((song.id.clone(), hq));
+        self.backend.video_stream(song, hq);
+    }
+
+    pub(crate) fn take_pending_recap_export(&mut self) -> Option<(crate::pages::insights::InsightsPeriod, crate::pages::insights::ExportAspect)> {
+        if self.pending_recap_export {
+            self.pending_recap_export = false;
+            Some((self.insights_ui.period, self.insights_ui.aspect))
+        } else {
+            None
         }
     }
 
@@ -1584,7 +1635,7 @@ impl Shell {
                 push(Duration::from_secs_f32(left));
             }
         }
-        if !self.full_open && self.tab == Tab::Home && self.route.is_none() {
+        if !self.full_open && self.tab == Tab::Home && self.route.is_none() && !settings_prefs::home_zen_mode(&self.settings) {
             if matches!(self.home.feed, Feed::Loading) {
                 return Some(Duration::ZERO);
             }
@@ -1595,6 +1646,16 @@ impl Shell {
             if let Some(secs) = self.home.hero.next_auto_turn(scroll_y, viewport_h, time) {
                 push(Duration::from_secs_f32(secs.max(0.05)));
             }
+        }
+        if self.full_open && self.playing() && settings_prefs::player_visualizer_enabled(&self.settings) && settings_prefs::animations_enabled(&self.settings) {
+            return Some(Duration::ZERO);
+        }
+        if self.focus_timer.running {
+            push(Duration::from_secs(1));
+        }
+        if self.full_open && self.fp_focus_mode {
+            let (_, _, sec, _) = natki_core::library::local_clock_now();
+            push(Duration::from_secs((60 - sec.min(59)).max(1) as u64));
         }
         if !self.full_open && self.tab == Tab::Local && self.local.scanning {
             push(Duration::from_millis(60));
@@ -1843,6 +1904,20 @@ impl Shell {
         let m = Metrics::new(scene.width(), scene.height(), self.mac, self.phone, self.insets);
         self.tick_playback(time);
         self.tick_clock(time);
+        if !self.full_open {
+            self.player.set_spectrum_enabled(false);
+        }
+        if let Some(done) = self.focus_timer.tick(time) {
+            if done.pause_music && self.playing() {
+                self.toggle_play();
+            }
+            let msg = if done.was_break {
+                "Break finished. Ready to focus?"
+            } else {
+                "Focus session complete! Take a short break."
+            };
+            self.toast(msg.into());
+        }
         self.handle_clicks(ui);
         if self.pending_seek.is_some() {
             // keep polling frames even while paused until the decoder confirms or expires the pending seek
@@ -1958,6 +2033,7 @@ impl Shell {
             remote::draw(self, ui, scene, text);
             if !m.phone {
                 settings::draw(self, ui, scene, text, m.width, m.height);
+                crate::pages::insights::draw(self, ui, scene, text, m.width, m.height, time);
                 command_palette::draw(self, ui, scene, text, m.width, m.height);
             }
         }
@@ -2099,6 +2175,8 @@ impl Shell {
             }
         } else if self.palette_ui.open {
             self.palette_ui.close();
+        } else if self.insights_ui.open {
+            self.insights_ui.close();
         } else if self.update.step_back() {
         } else if self.guide.open {
             self.guide.close();
@@ -2187,6 +2265,19 @@ impl Shell {
         if ui.clicked(id("fp-fullscreen")) {
             self.window_request = Some(WindowRequest::ToggleFullscreen);
         }
+        if ui.clicked(id("fp-mode-std")) {
+            self.fp_focus_mode = false;
+        }
+        if ui.clicked(id("fp-mode-focus")) {
+            self.fp_focus_mode = true;
+        }
+        if ui.clicked(id("fp-visualizer")) {
+            let next = !settings_prefs::player_visualizer_enabled(&self.settings);
+            settings_prefs::set_pref(&mut self.settings, &["nowPlaying", "visualizer"], serde_json::json!(next));
+            self.backend.update_settings(self.settings.clone());
+        }
+        player_focus::clicks(self, ui, ui.time());
+        crate::pages::insights::clicks(self, ui);
         if ui.clicked(id("fp-play")) {
             self.toggle_play();
         }
@@ -2354,6 +2445,30 @@ impl Shell {
         if ui.clicked(id("home-guide-spotify")) {
             self.open_settings(Some("integrations"), Some("spotify"));
         }
+        if ui.clicked(id("home-mode-desk")) {
+            settings_prefs::set_pref(&mut self.settings, &["appearance", "homeZenMode"], serde_json::json!(false));
+            self.backend.update_settings(self.settings.clone());
+        }
+        if ui.clicked(id("home-mode-zen")) {
+            settings_prefs::set_pref(&mut self.settings, &["appearance", "homeZenMode"], serde_json::json!(true));
+            self.backend.update_settings(self.settings.clone());
+        }
+        if ui.clicked(id("home-open-insights")) || ui.clicked(id("home-insights-strip")) {
+            self.insights_ui.open = true;
+        }
+        let bento_tiles = self.home.bento_tiles();
+        for (i, tile) in bento_tiles.into_iter().enumerate() {
+            if ui.clicked(id_at("home-bento-play", i)) || ui.clicked(id_at("home-bento-tile", i)) {
+                match tile.kind {
+                    crate::pages::home::BentoKind::Song(song) => self.pick(song),
+                    crate::pages::home::BentoKind::Collection(cid) => {
+                        let opened = Opened { id: cid, title: tile.title, cover: tile.cover };
+                        self.open(opened, ui.clicked_rect());
+                    }
+                }
+                break;
+            }
+        }
         if ui.clicked(id("home-guide-offline")) {
             self.tab = Tab::Library;
             self.close_route();
@@ -2398,6 +2513,11 @@ impl Shell {
             }
             GuideAction::OpenSync => self.open_settings(Some("integrations"), Some("sync")),
             GuideAction::OpenSmartDownloads => self.open_settings(Some("storage"), None),
+            GuideAction::OpenInsights => {
+                self.settings_ui.close(&self.backend);
+                self.insights_ui.open = true;
+            }
+            GuideAction::OpenNetworkSettings => self.open_settings(Some("advanced"), None),
             GuideAction::OpenLyrics => {
                 self.settings_ui.close(&self.backend);
                 if self.current.is_some() {
@@ -2620,19 +2740,24 @@ impl Shell {
         let clicked_rect = ui.clicked_rect().or_else(|| ui.input.pointer.map(|(x, y)| Rect::new(x - 84.0, y - 84.0, 168.0, 168.0)));
         match self.tab {
             Tab::Home => {
+                let zen = settings_prefs::home_zen_mode(&self.settings);
+                let show_bento = settings_prefs::home_bento_enabled(&self.settings);
                 let playing = self.playing();
-                match self.home.update_hero(ui, main.h, self.current.as_ref(), playing, time) {
-                    HeroAction::Play(song) => self.pick(song),
-                    HeroAction::TogglePlay => self.toggle_play(),
-                    HeroAction::Open(opened) => self.open(opened, clicked_rect),
-                    HeroAction::None => {}
+                if !zen {
+                    match self.home.update_hero(ui, main.h, self.current.as_ref(), playing, time) {
+                        HeroAction::Play(song) => self.pick(song),
+                        HeroAction::TogglePlay => self.toggle_play(),
+                        HeroAction::Open(opened) => self.open(opened, clicked_rect),
+                        HeroAction::None => {}
+                    }
                 }
                 let cover = self.current.as_ref().map(|s| s.thumbnail.as_str()).or_else(|| self.home.first_cover());
                 self.home.backdrop(scene, main, cover.and_then(|url| self.images.theme(url)));
                 let playing = self.playing();
                 let show_guide = self.show_quick_guide();
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let view = self.home.view(ui, &mut covers, &frame, main.h, self.current.as_ref(), playing, time, show_guide);
+                let opts = crate::pages::home::HomeViewOpts { show_guide, zen, show_bento };
+                let view = self.home.view(ui, &mut covers, &frame, main.h, self.current.as_ref(), playing, time, opts);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
                 self.follow(picks, ui, clicked_rect);

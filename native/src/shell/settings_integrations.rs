@@ -92,8 +92,8 @@ impl SyncService {
 
     pub(super) fn file_import_label(self) -> Option<&'static str> {
         match self {
-            Self::Spotify => Some("Import file (CSV / JSON)"),
-            Self::AppleMusic => Some("Import file (XML / CSV)"),
+            Self::Spotify => Some("Import CSV or JSON"),
+            Self::AppleMusic => Some("Import XML or CSV"),
             Self::YouTubeMusic => None,
         }
     }

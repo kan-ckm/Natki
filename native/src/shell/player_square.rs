@@ -60,6 +60,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let live = shell.yt_video_image.or(shell.canvas_image);
     let live_fade = ui.flag(sub(id("fp-canvas-fade"), song), live.is_some(), if anim { 0.45 } else { 0.0 });
     scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.45));
+    if super::settings_prefs::player_visualizer_enabled(&shell.settings) {
+        let cover_tint = shell.images.theme(url);
+        shell.visualizer.draw_halo(scene, rect, RADIUS, cover_tint);
+    }
     if still.gap() > 0.001 && live_fade < 0.999 {
         scene.fill(rect, RADIUS, surface());
     }
@@ -93,9 +97,23 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
     let press = if shell.current.is_some() { bounce(ui, info_id, 1.0, 0.985) } else { 1.0 };
     let transport = transport_row(shell, ui).margin(10.0, 0.0, 0.0, 0.0).opacity(controls_vis * controls_vis).offset(0.0, 10.0 * (1.0 - controls_vis));
     let inset = (side * 0.04).clamp(6.0, 18.0);
+    let vis_bars = shell.visualizer.bars;
+    let vis_energy = shell.visualizer.energy();
+    let vis_strip = (super::settings_prefs::player_visualizer_enabled(&shell.settings) && vis_energy > 0.005).then(|| {
+        let w_strip = (side * 0.68).clamp(120.0, 220.0);
+        crate::ui::row().w_full().justify_center().margin(0.0, 0.0, 6.0, 0.0).child(
+            crate::ui::paint(move |p: &mut crate::ui::Painter<'_>, r: Rect| {
+                let dummy = super::player_focus::VisualizerState { bars: vis_bars, bass: 0.0, vocal: 0.0 };
+                dummy.draw_strip(p.scene, r, 0.72, false);
+            })
+            .w(w_strip)
+            .h(14.0),
+        )
+    });
 
     col()
         .w_full()
+        .child_opt(vis_strip)
         .child(col().w_full().px(inset).child(time_row(position, duration)).child(seek_line(ui, progress, animations_enabled(&shell.settings)).margin(4.0, 0.0, 0.0, 0.0)))
         .child(
             col()

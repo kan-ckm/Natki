@@ -127,7 +127,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .radius(28.0)
         .bg(FIELD_BG)
         .child(hero_graphic)
-        .child(text("Connect your phone here (Experimental)", bold(16.5, text_color()).align(crate::gfx::Align::Center)));
+        .child(text("Connect your phone", bold(16.5, text_color()).align(crate::gfx::Align::Center)));
 
     let mut list_section = col().w_full();
     if !devices.is_empty() {

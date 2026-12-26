@@ -1,3 +1,4 @@
+use crate::youtube::session::YouTubeLocale;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -17,6 +18,7 @@ pub struct YouTubeClient {
     pub platform: Option<&'static str>,
     pub own_visitor_id: bool,
     pub send_origin_headers: bool,
+    pub needs_whole_song_probe: bool,
 }
 
 impl YouTubeClient {
@@ -38,6 +40,7 @@ impl YouTubeClient {
         platform: None,
         own_visitor_id: false,
         send_origin_headers: true,
+        needs_whole_song_probe: false,
     };
 
     pub const WEB: YouTubeClient = YouTubeClient {
@@ -55,6 +58,7 @@ impl YouTubeClient {
         platform: None,
         own_visitor_id: false,
         send_origin_headers: true,
+        needs_whole_song_probe: false,
     };
 
     pub const VISION_OS: YouTubeClient = YouTubeClient {
@@ -72,6 +76,25 @@ impl YouTubeClient {
         platform: Some("MOBILE"),
         own_visitor_id: true,
         send_origin_headers: false,
+        needs_whole_song_probe: false,
+    };
+
+    pub const ANDROID_VR: YouTubeClient = YouTubeClient {
+        name: "ANDROID_VR",
+        version: "1.65.10",
+        id: "28",
+        user_agent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        os_name: Some("Android"),
+        os_version: Some("12L"),
+        device_make: Some("Oculus"),
+        device_model: Some("Quest 3"),
+        api_origin: "https://www.youtube.com",
+        api_format_version: "2",
+        client_screen: Some("WATCH"),
+        platform: Some("MOBILE"),
+        own_visitor_id: true,
+        send_origin_headers: false,
+        needs_whole_song_probe: false,
     };
 
     pub const IPAD_OS: YouTubeClient = YouTubeClient {
@@ -89,19 +112,26 @@ impl YouTubeClient {
         platform: None,
         own_visitor_id: false,
         send_origin_headers: false,
+        needs_whole_song_probe: true,
     };
 
     pub fn context(&self, visitor_data: Option<&str>) -> Value {
+        self.context_with_locale(visitor_data, &YouTubeLocale::default_us())
+    }
+
+    pub fn context_with_locale(&self, visitor_data: Option<&str>, locale: &YouTubeLocale) -> Value {
         let mut client = json!({
             "clientName": self.name,
             "clientVersion": self.version,
-            "gl": "US",
-            "hl": "en",
+            "gl": locale.gl,
+            "hl": locale.hl,
         });
         if let Some(map) = client.as_object_mut() {
             if let Some(cs) = self.client_screen {
                 map.insert("clientScreen".to_string(), json!(cs));
-                map.insert("utcOffsetMinutes".to_string(), json!(0));
+            }
+            if self.client_screen.is_some() || self.send_origin_headers {
+                map.insert("utcOffsetMinutes".to_string(), json!(locale.utc_offset_minutes));
             }
             if let Some(p) = self.platform {
                 map.insert("platform".to_string(), json!(p));
@@ -181,5 +211,29 @@ mod tests {
         let headers = YouTubeClient::WEB_REMIX.stream_headers();
         assert_eq!(headers.get("Origin").map(String::as_str), Some("https://music.youtube.com"));
         assert_eq!(headers.get("Referer").map(String::as_str), Some("https://music.youtube.com/"));
+    }
+
+    #[test]
+    fn context_with_locale_and_probe_flags() {
+        let locale = super::YouTubeLocale::parse("vi_VN.UTF-8", 420);
+        let ctx = YouTubeClient::WEB_REMIX.context_with_locale(None, &locale);
+        assert_eq!(ctx["client"]["gl"], "VN");
+        assert_eq!(ctx["client"]["hl"], "vi");
+        assert_eq!(ctx["client"]["utcOffsetMinutes"], 420);
+        assert!(!YouTubeClient::VISION_OS.needs_whole_song_probe);
+        assert!(!YouTubeClient::ANDROID_VR.needs_whole_song_probe);
+        assert!(!YouTubeClient::WEB_REMIX.needs_whole_song_probe);
+        assert!(YouTubeClient::IPAD_OS.needs_whole_song_probe);
+    }
+
+    #[test]
+    fn android_vr_uses_native_client_without_browser_headers() {
+        assert_eq!(YouTubeClient::ANDROID_VR.name, "ANDROID_VR");
+        assert_eq!(YouTubeClient::ANDROID_VR.id, "28");
+        assert!(YouTubeClient::ANDROID_VR.own_visitor_id);
+        assert!(!YouTubeClient::ANDROID_VR.send_origin_headers);
+        let headers = YouTubeClient::ANDROID_VR.stream_headers();
+        assert!(headers.contains_key("User-Agent"));
+        assert!(!headers.contains_key("Origin"));
     }
 }

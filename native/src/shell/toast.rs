@@ -45,7 +45,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .offset(0.0, 16.0 * (1.0 - on))
         .child(warn)
         .child(text(message.clone(), font(13.0, text_color()).lines(2)).min_w(0.0))
-        .child(icon_button(ui, id("toast-close"), "close", (12.0, 12.0), 24.0, 0.7));
+        .child(icon_button(ui, id("toast-close"), "close", (12.0, 12.0), 28.0, 0.7));
     if glass_on {
         pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);
     }

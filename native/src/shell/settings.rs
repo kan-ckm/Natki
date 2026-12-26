@@ -6,6 +6,7 @@ use super::settings_prefs::{
     animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality, build_eq_settings,
     canvas_background_enabled, canvas_high_quality, element_blur_enabled, eq_gains, high_bloom_enabled, high_quality_stream, pref_bool, pref_f32, pref_str,
     romanize_enabled, search_matches, set_eq_gains, set_pref, square_player, yt_video_enabled, Category, EQ_FREQS, EQ_LABELS, EQ_PRESETS,
+    network_ip_version, network_potoken_url, network_proxy_enabled, network_proxy_host_port, network_proxy_pass, network_proxy_scheme, network_proxy_user,
 };
 use super::transition_picture;
 use super::Shell;
@@ -13,16 +14,15 @@ use crate::audio::eq::curve_db;
 use crate::backend::format_bytes;
 use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::theme::{
-    accent, accent_ink, bold, font, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, panel, pill_active, surface, surface_hover,
-    text_color, text_secondary, text_tertiary,
+    accent, accent_ink, bold, border_glass, border_subtle, font, glass_tint, panel, pill_active, surface, surface_hover,
+    text_color, text_secondary, text_tertiary, GLASS_BLUR, GLASS_SATURATION,
 };
 use crate::ui::{col, div, droplet, icon, id, id_at, paint, row, text, text_raw, DropletStyle, El, Id, Painter, Ui};
-use crate::widgets::{bounce, hover, slider, text_field, toggle_switch, TextFieldOpts};
+use crate::widgets::{bounce, filter_capsule, hover, slider, text_field, toggle_switch, TextFieldOpts};
 use natki_core::library::AppSettings;
+use natki_core::youtube::session::{ProxyConfig, ProxyScheme};
 use serde_json::json;
 
-// matte oled & frosted glass modal colours
-const MODAL_GLASS_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0, 0.82);
 const DANGER: Color = Color::hex(0xff8a80);
 const GREEN: Color = Color::hex(0x4ade80);
 
@@ -34,20 +34,10 @@ const MOTIF_PLUM: Color = Color::hex(0x837494);
 const MOTIF_ROSE: Color = Color::hex(0x8e727c);
 
 const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
-    ("AUDIO", &[Category::AudioLab, Category::Playback, Category::Local]),
-    ("APPEARANCE", &[Category::NowPlaying, Category::Appearance, Category::Behavior]),
-    (
-        "SYSTEM",
-        &[
-            Category::Profiles,
-            Category::Devices,
-            Category::Integrations,
-            Category::Modules,
-            Category::Storage,
-            Category::Advanced,
-            Category::Experimental,
-        ],
-    ),
+    ("Listening", &[Category::AudioLab, Category::Playback, Category::Local]),
+    ("Look & feel", &[Category::NowPlaying, Category::Appearance, Category::Behavior]),
+    ("Library & sync", &[Category::Integrations, Category::Storage, Category::Devices, Category::Modules]),
+    ("System", &[Category::Profiles, Category::Advanced, Category::Experimental]),
 ];
 
 pub(crate) struct SettingsUi {
@@ -57,6 +47,15 @@ pub(crate) struct SettingsUi {
     pub audio_lab_sub: Option<&'static str>,
     pub devices: devices::DevicesUi,
     pub integrations: IntegrationsUi,
+    pub proxy_host: String,
+    pub proxy_user: String,
+    pub proxy_pass: String,
+    pub proxy_synced: bool,
+    pub proxy_testing: bool,
+    pub proxy_status: Option<Result<u64, String>>,
+    pub potoken_url: String,
+    pub potoken_testing: bool,
+    pub potoken_status: Option<Result<u64, String>>,
     // typing saves a moment after the last key, so each letter isn't a write to disk
     save_at: Option<f32>,
     // on a phone the list of categories shows first and a tap opens one, and once settings cover the screen the page under them rests
@@ -73,6 +72,15 @@ impl Default for SettingsUi {
             audio_lab_sub: None,
             devices: devices::DevicesUi::default(),
             integrations: IntegrationsUi::default(),
+            proxy_host: String::new(),
+            proxy_user: String::new(),
+            proxy_pass: String::new(),
+            proxy_synced: false,
+            proxy_testing: false,
+            proxy_status: None,
+            potoken_url: String::new(),
+            potoken_testing: false,
+            potoken_status: None,
             save_at: None,
             phone_page: false,
             phone_covers: false,
@@ -86,6 +94,7 @@ impl SettingsUi {
         self.category = cat;
         self.phone_page = true;
         self.audio_lab_sub = None;
+        self.proxy_synced = false;
         self.devices.reset_sub();
         self.integrations.reset();
         backend.storage_stats();
@@ -142,11 +151,12 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let card_h = (h - 56.0).min(720.0).max(460.0);
     let card_rect = Rect::new((w - card_w) * 0.5, (h - card_h) * 0.5, card_w, card_h);
 
+    let glass_on = blur_enabled(&shell.settings);
     let mut dirty_settings = false;
     let mut reset_defaults = false;
-    let sidebar_w = (card_w * 0.30).clamp(240.0, 306.0);
-    let sidebar = build_sidebar(shell, ui, sidebar_w, (44.0, 16.0, 0.0, 22.0));
-    let right = build_right_pane(shell, ui, &mut dirty_settings, &mut reset_defaults, (64.0, 44.0, 48.0, 40.0), None);
+    let sidebar_w = (card_w * 0.29).clamp(236.0, 296.0);
+    let sidebar = build_sidebar(shell, ui, sidebar_w, (28.0, 14.0, 0.0, 18.0), glass_on);
+    let right = build_right_pane(shell, ui, &mut dirty_settings, &mut reset_defaults, (52.0, 40.0, 44.0, 36.0), None);
     apply_changes(shell, ui, dirty_settings, reset_defaults);
 
     let close_id = id("sp-close");
@@ -163,14 +173,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(icon("close", 14.0, text_color()))
         .absolute(Some(18.0), Some(18.0), None, None);
 
-    // the card takes its own clicks, so a press on its background never reaches the dim behind it and closes everything
-    let glass_on = blur_enabled(&shell.settings);
-    let mut card = row()
+    // Two-layer glass discipline: translucent functional sidebar on the left, crisp opaque panel() for content on the right
+    let card = row()
         .id(id("sp-card"))
         .w_full()
         .h_full()
         .radius(20.0)
-        .bg(if glass_on { MODAL_GLASS_BG } else { panel() })
+        .bg(panel())
         .stroke(1.0, border_glass())
         .shadow(28.0, 90.0, Color::BLACK.with_alpha(0.55 * open))
         .clip()
@@ -178,12 +187,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .scale(0.96 + 0.04 * open)
         .offset(0.0, 18.0 * (1.0 - open))
         .child(sidebar)
-        .child(div().w(1.0).h_full().no_shrink().bg(border_glass()))
+        .child(div().w(1.0).h_full().no_shrink().bg(border_subtle()))
         .child(right)
         .child(close_btn);
-    if glass_on {
-        card = card.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
 
     ui.render(scene, text_system, card, card_rect);
 }
@@ -243,6 +249,11 @@ fn apply_changes(shell: &mut Shell, ui: &Ui, mut dirty: bool, reset: bool) {
         #[cfg(target_os = "linux")]
         let was_top_bar = crate::shell::settings_prefs::top_bar_controls_enabled(&shell.settings);
         shell.settings = AppSettings::default();
+        shell.settings_ui.proxy_synced = false;
+        shell.settings_ui.proxy_status = None;
+        shell.settings_ui.proxy_testing = false;
+        shell.settings_ui.potoken_status = None;
+        shell.settings_ui.potoken_testing = false;
         #[cfg(target_os = "linux")]
         if was_top_bar {
             shell.set_top_bar_controls(false);
@@ -264,7 +275,7 @@ fn draw_phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
         let back = back_button(ui, id("sp-phone-back"), "Settings");
         build_right_pane(shell, ui, &mut dirty, &mut reset, (top, 18.0, 40.0, 18.0), Some(back))
     } else {
-        build_sidebar(shell, ui, w, (top + 6.0, 18.0, 0.0, 18.0))
+        build_sidebar(shell, ui, w, (top + 6.0, 18.0, 0.0, 18.0), false)
     };
     apply_changes(shell, ui, dirty, reset);
     let page = col().id(id("sp-card")).w_full().h_full().bg(Color::BLACK).opacity(open).offset(0.0, 24.0 * (1.0 - open)).child(body);
@@ -272,7 +283,7 @@ fn draw_phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
     shell.settings_ui.phone_covers = open >= 0.999;
 }
 
-fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32, f32, f32)) -> El<'a> {
+fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32, f32, f32), glass_on: bool) -> El<'a> {
     let (search_el, _, _) = text_field(
         ui,
         id("sp-search"),
@@ -290,7 +301,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
     );
 
     // Reserve BAR_HIT (14px) on the right so the scrollbar never overlaps category buttons
-    let mut list = col().scroll_y(id("sp-list-scroll")).grow(1.0).min_h(0.0).w_full().gap(4.0).pad(12.0, 14.0, 22.0, 0.0);
+    let mut list = col().scroll_y(id("sp-list-scroll")).grow(1.0).min_h(0.0).w_full().gap(2.0).pad(8.0, 14.0, 16.0, 0.0);
     let query = shell.settings_ui.search.trim();
     let active_cat_id = (!shell.phone && query.is_empty()).then(|| id_at("sp-cat", shell.settings_ui.category as usize));
     let cat_drop = droplet(ui, id("sp-cat-drop"), active_cat_id, Some(id("sp-list-scroll")), DropletStyle::pill(10.0));
@@ -307,9 +318,9 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                         .id(me)
                         .w_full()
                         .pad(10.0, 14.0, 10.0, 14.0)
-                        .radius(16.0)
+                        .radius(12.0)
                         .gap(2.0)
-                        .bg(Color::WHITE.with_alpha(0.06 + 0.08 * h))
+                        .bg(surface().lerp(surface_hover(), h))
                         .child(text(hit.title, bold(13.5, text_color()).lines(1)))
                         .child(text(hit.cat.label(), font(11.5, text_secondary()).lines(1))),
                 );
@@ -318,8 +329,8 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
     } else {
         for (g_idx, (group_label, cats)) in SIDEBAR_GROUPS.iter().enumerate() {
             list = list.child(
-                text_raw(*group_label, bold(10.5, text_tertiary()).tracking(0.08))
-                    .margin(if g_idx == 0 { 6.0 } else { 14.0 }, 0.0, 4.0, 10.0),
+                text(*group_label, bold(11.0, text_tertiary()).tracking(0.04))
+                    .margin(if g_idx == 0 { 4.0 } else { 10.0 }, 0.0, 3.0, 10.0),
             );
             for &cat in *cats {
                 let me = id_at("sp-cat", cat as usize);
@@ -335,24 +346,24 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                     surface_hover().with_alpha(h * (1.0 - act_t))
                 };
                 let badge = row()
-                    .size(28.0, 28.0)
-                    .radius(8.0)
+                    .size(26.0, 26.0)
+                    .radius(7.0)
                     .center()
                     .no_shrink()
                     .bg(surface().lerp(Color::TRANSPARENT, act_t))
-                    .child(icon(cat.icon(), 14.0, text_secondary().lerp(accent(), act_t)));
+                    .child(icon(cat.icon(), 13.5, text_secondary().lerp(accent(), act_t)));
                 let item = row()
                     .id(me)
                     .w_full()
-                    .min_h(38.0)
-                    .px(10.0)
-                    .py(6.0)
+                    .min_h(34.0)
+                    .px(8.0)
+                    .py(4.0)
                     .gap(10.0)
                     .radius(10.0)
                     .bg(bg)
                     .stroke(1.0, if active && !cat_drop.active_drawn { border_subtle() } else { Color::TRANSPARENT })
                     .child(badge)
-                    .child(text(cat.label(), bold(13.5, text_secondary().lerp(text_color(), act_t.max(h * 0.5))).lines(1)).grow(1.0).min_w(0.0))
+                    .child(text(cat.label(), bold(13.0, text_secondary().lerp(text_color(), act_t.max(h * 0.5))).lines(1)).grow(1.0).min_w(0.0))
                     .child_if(shell.phone, || icon("chevron", 12.0, text_tertiary()));
                 list = list.child(item);
             }
@@ -361,14 +372,19 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
 
     let list_wrap = col().grow(1.0).min_h(0.0).w_full().clip().child(cat_drop.layer).child(list);
 
-    col()
+    let mut side = col()
         .w(width)
         .h_full()
         .no_shrink()
         .pad(pad.0, pad.1, pad.2, pad.3)
-        .child(text("Settings", bold(34.0, text_color()).tracking(-0.03)).margin(0.0, 0.0, 16.0, 6.0))
+        .bg(if glass_on { glass_tint() } else { panel() })
+        .child(text("Settings", bold(28.0, text_color()).tracking(-0.03)).margin(0.0, 0.0, 12.0, 6.0))
         .child(search_el)
-        .child(list_wrap)
+        .child(list_wrap);
+    if glass_on {
+        side = side.glass(GLASS_BLUR, GLASS_SATURATION);
+    }
+    side
 }
 
 fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaults: &mut bool, pad: (f32, f32, f32, f32), head: Option<El<'a>>) -> El<'a> {
@@ -413,7 +429,7 @@ pub(super) fn card_group<'a>() -> El<'a> {
 }
 
 pub(super) fn row_divider<'a>() -> El<'a> {
-    div().w_full().h(1.0).px(16.0).child(div().w_full().h(1.0).bg(Color::WHITE.with_alpha(0.05)))
+    div().w_full().h(1.0).px(14.0).child(div().w_full().h(1.0).bg(border_subtle()))
 }
 
 pub(super) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
@@ -436,7 +452,7 @@ pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a
         .px(12.0)
         .py(7.0)
         .radius(999.0)
-        .bg(Color::WHITE.with_alpha(0.07 + 0.08 * h))
+        .bg(surface().lerp(surface_hover(), h))
         .margin(0.0, 0.0, 14.0, 0.0)
         .child(icon("arrowLeft", 14.0, text_color()))
         .child(text(label, bold(13.0, text_color())))
@@ -490,8 +506,8 @@ fn toggle_row_inner<'a>(
         .px(14.0)
         .py(10.0)
         .gap(13.0)
-        .radius(20.0)
-        .bg(Color::WHITE.with_alpha(0.05 * h));
+        .radius(10.0)
+        .bg(surface_hover().with_alpha(0.55 * h));
     if let Some(ic) = icon_name {
         r = r.child(light_badge(ic));
     }
@@ -511,13 +527,14 @@ pub(super) fn action_pill<'a>(ui: &mut Ui, me: Id, label: impl crate::ui::IntoTe
     };
     row()
         .id(me)
+        .h(36.0)
         .px(16.0)
-        .py(10.0)
-        .radius(14.0)
+        .radius(12.0)
         .center()
+        .no_shrink()
         .bg(bg)
         .scale(s)
-        .child(text(label, bold(13.0, fg)))
+        .child(text(label, bold(13.0, fg).lines(1)))
 }
 
 pub(super) fn slider_row<'a>(
@@ -541,7 +558,7 @@ pub(super) fn slider_row<'a>(
                 .px(10.0)
                 .py(3.0)
                 .radius(999.0)
-                .bg(Color::WHITE.with_alpha(0.09))
+                .bg(surface_hover())
                 .child(text(val_label, bold(12.0, text_color()))),
         );
     let block = col().w_full().px(14.0).py(10.0).gap(6.0).child(head).child(sl);
@@ -915,7 +932,7 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
     let preset_id = pref_str(&shell.settings, &["audioLab", "eq", "presetId"], "flat").to_string();
     let mut gains = eq_gains(&shell.settings);
 
-    let (master_row, flip_master) = toggle_row(ui, id("eq-master"), Some("volume"), "Enable equalizer (alpha)", enabled);
+    let (master_row, flip_master) = toggle_row(ui, id("eq-master"), Some("volume"), "Enable equalizer", enabled);
     if flip_master {
         set_pref(&mut shell.settings, &["audioLab", "eq", "enabled"], json!(!enabled));
         *dirty = true;
@@ -1327,7 +1344,7 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         MOTIF_SAGE,
     );
     let hangul = super::settings_prefs::hangul_readings(&shell.settings);
-    let (r_hangul, f_hangul) = toggle_row(ui, id("np-ly-hangul"), Some("lyrics"), "Readings in Hangul (Japanese, Chinese)", hangul);
+    let (r_hangul, f_hangul) = toggle_row(ui, id("np-ly-hangul"), Some("lyrics"), "Hangul pronunciation", hangul);
     let (r_blur, f_blur) = bento_toggle_card(
         ui,
         id("np-ly-blur"),
@@ -1364,9 +1381,15 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
     let (r_yt, f_yt) = toggle_row(ui, id("np-yt-vid"), Some("play"), "YouTube video background", yt_vid);
     let canvas_bg = canvas_background_enabled(&shell.settings);
     let (r_cbg, f_cbg) = toggle_row(ui, id("np-canvas-bg"), Some("sparkles"), "Show it behind the player too", canvas_bg);
+    let vis_on = super::settings_prefs::player_visualizer_enabled(&shell.settings);
+    let (r_vis, f_vis) = toggle_row(ui, id("np-vis"), Some("graphicEq"), "Audio-reactive visualizer", vis_on);
     let style = player_style_section(shell, ui, dirty);
     if f_cbg {
         set_pref(&mut shell.settings, &["nowPlaying", "canvasBackground"], json!(!canvas_bg));
+        *dirty = true;
+    }
+    if f_vis {
+        set_pref(&mut shell.settings, &["nowPlaying", "visualizer"], json!(!vis_on));
         *dirty = true;
     }
     if let Some(v) = size_changed {
@@ -1429,9 +1452,7 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         }
     }
     if (f_yt || f_hq) && yt_video_enabled(&shell.settings) {
-        if let Some(song) = shell.current.clone() {
-            shell.backend.video_stream(song, canvas_high_quality(&shell.settings));
-        }
+        shell.maybe_request_yt_video(true);
     }
 
     col()
@@ -1460,7 +1481,9 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
                 .child(row_divider())
                 .child(r_yt)
                 .child_if(anim_covers || yt_vid, row_divider)
-                .child_if(anim_covers || yt_vid, || r_cbg),
+                .child_if(anim_covers || yt_vid, || r_cbg)
+                .child(row_divider())
+                .child(r_vis),
         )
 }
 
@@ -1641,7 +1664,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
     } else {
         ("Shows Natki, Previous, Play/Pause and Next in the top bar", text_secondary())
     };
-    let (r_bar, f_bar) = toggle_row_note(ui, id("bh-topbar"), Some("play"), "Show playback buttons in top bar (GNOME)", note, top_bar);
+    let (r_bar, f_bar) = toggle_row_note(ui, id("bh-topbar"), Some("play"), "Show playback buttons in top bar", note, top_bar);
     if f_bar {
         let next = !top_bar;
         set_pref(&mut shell.settings, &["behavior", "topBarControls"], json!(next));
@@ -1666,7 +1689,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let sq = square_player(&shell.settings);
     let amb = shell.settings.animated_backgrounds;
 
-    let theme_opts = [("obsidian", "Obsidian"), ("native", "Native (Matugen)"), ("monochrome", "Monochrome")];
+    let theme_opts = [("obsidian", "Obsidian"), ("native", "Native"), ("monochrome", "Monochrome")];
     let active_theme_id = theme_opts.iter().position(|(val, _)| *val == mode).map(|idx| id_at("ap-theme", idx));
     let theme_drop = droplet(ui, id("ap-theme-drop"), active_theme_id, None, DropletStyle::accent(999.0));
     let mut theme_pills = row().gap(6.0).wrap().justify_end().child(theme_drop.layer);
@@ -1840,6 +1863,10 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let r_bq = blur_quality_row(shell, ui, dirty);
     let (r_eb, f_eb) = toggle_row(ui, id("ap-eb"), Some("lyrics"), "Soft blur on lyrics & sections", el_blur);
     let (r_hero, f_hero) = toggle_row(ui, id("ap-hero"), Some("home"), "Auto-advance Home hero", shell.settings.hero_auto_turn);
+    let zen_home = super::settings_prefs::home_zen_mode(&shell.settings);
+    let (r_zen, f_zen) = toggle_row(ui, id("ap-zen"), Some("sparkles"), "Zen Home mode", zen_home);
+    let bento_home = super::settings_prefs::home_bento_enabled(&shell.settings);
+    let (r_bento, f_bento) = toggle_row(ui, id("ap-bento"), Some("grid"), "Quick Resume Bento", bento_home);
 
     if f_ca {
         set_pref(&mut shell.settings, &["appearance", "coverAccent"], json!(!cover_accent));
@@ -1865,6 +1892,14 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     }
     if f_hero {
         shell.settings.hero_auto_turn = !shell.settings.hero_auto_turn;
+        *dirty = true;
+    }
+    if f_zen {
+        set_pref(&mut shell.settings, &["appearance", "homeZenMode"], json!(!zen_home));
+        *dirty = true;
+    }
+    if f_bento {
+        set_pref(&mut shell.settings, &["appearance", "homeBento"], json!(!bento_home));
         *dirty = true;
     }
     if f_amb {
@@ -1907,6 +1942,10 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .child(r_bq)
                 .child(row_divider())
                 .child(r_eb)
+                .child(row_divider())
+                .child(r_bento)
+                .child(row_divider())
+                .child(r_zen)
                 .child(row_divider())
                 .child(r_hero),
         )
@@ -2285,8 +2324,8 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                     .wrap()
                     .gap(10.0)
                     .child(action_pill(ui, id("st-clear"), "Clear Cache", false, false))
-                    .child(action_pill(ui, id("st-export"), "Export Backup (.json)", false, false))
-                    .child(action_pill(ui, id("st-import"), "Import Backup (.json)", false, false)),
+                    .child(action_pill(ui, id("st-export"), "Export backup", false, false))
+                    .child(action_pill(ui, id("st-import"), "Import backup", false, false)),
             ),
         )
 }
@@ -2441,8 +2480,8 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
                 .size(28.0, 28.0)
                 .radius(8.0)
                 .center()
-                .bg(Color::WHITE.with_alpha(if disabled { 0.03 } else { 0.08 + 0.08 * h }))
-                .child(text(sym, bold(13.0, Color::WHITE.with_alpha(if disabled { 0.25 } else { 0.9 }))))
+                .bg(if disabled { surface() } else { surface_hover().lerp(pill_active(), h) })
+                .child(text(sym, bold(13.0, if disabled { text_tertiary() } else { text_color() })))
         };
         let info = col().grow(1.0).min_w(0.0).child(text(format!("{}. {}", idx + 1, p.display_name), bold(13.5, text_color())));
         let tog_id = id_at("prov-tog", idx);
@@ -2461,7 +2500,7 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
 
     // the phone's override lyrics sorting, off lets the source with the most features win and on lets this order decide
     let order_first = pref_bool(&shell.settings, &["nowPlaying", "lyricsOrderOverride"], false);
-    let (r_order, f_order) = toggle_row(ui, id("adv-lyrics-order"), Some("list"), "Use my source order", order_first);
+    let (r_order, f_order) = toggle_row(ui, id("adv-lyrics-order"), None, "Use my source order", order_first);
     if f_order {
         set_pref(&mut shell.settings, &["nowPlaying", "lyricsOrderOverride"], json!(!order_first));
         *dirty = true;
@@ -2472,6 +2511,223 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
         set_pref(&mut shell.settings, &["advanced", "showStreamSourceToast"], json!(!show_toast));
         *dirty = true;
     }
+    if !shell.settings_ui.proxy_synced {
+        shell.settings_ui.proxy_host = network_proxy_host_port(&shell.settings).to_string();
+        shell.settings_ui.proxy_user = network_proxy_user(&shell.settings).to_string();
+        shell.settings_ui.proxy_pass = network_proxy_pass(&shell.settings).to_string();
+        shell.settings_ui.potoken_url = network_potoken_url(&shell.settings).to_string();
+        shell.settings_ui.proxy_synced = true;
+    }
+
+    let ip_ver = network_ip_version(&shell.settings);
+    let ip_idx = match ip_ver {
+        "v4" => 1,
+        "v6" => 2,
+        _ => 0,
+    };
+    for (i, val) in ["auto", "v4", "v6"].into_iter().enumerate() {
+        if ui.clicked(id_at("adv-ip", i)) && i != ip_idx {
+            set_pref(&mut shell.settings, &["network", "ipVersion"], json!(val));
+            *dirty = true;
+        }
+    }
+    let ip_idx = match network_ip_version(&shell.settings) {
+        "v4" => 1,
+        "v6" => 2,
+        _ => 0,
+    };
+
+    let proxy_on = network_proxy_enabled(&shell.settings);
+    let (r_proxy_tog, f_proxy_tog) = toggle_row(ui, id("adv-proxy-tog"), None, "Use proxy", proxy_on);
+    if f_proxy_tog {
+        set_pref(&mut shell.settings, &["network", "proxyEnabled"], json!(!proxy_on));
+        shell.settings_ui.proxy_status = None;
+        *dirty = true;
+    }
+    let proxy_on = network_proxy_enabled(&shell.settings);
+    let scheme_idx = usize::from(network_proxy_scheme(&shell.settings) == "socks5");
+    if proxy_on {
+        for (i, val) in ["http", "socks5"].into_iter().enumerate() {
+            if ui.clicked(id_at("adv-proxy-scheme", i)) && i != scheme_idx {
+                set_pref(&mut shell.settings, &["network", "proxyScheme"], json!(val));
+                shell.settings_ui.proxy_status = None;
+                *dirty = true;
+            }
+        }
+    }
+    let scheme_idx = usize::from(network_proxy_scheme(&shell.settings) == "socks5");
+
+    let mut proxy_fields: Option<El<'a>> = None;
+    if proxy_on {
+        let (host_el, host_edited, _) = text_field(
+            ui,
+            id("adv-proxy-host"),
+            &mut shell.settings_ui.proxy_host,
+            TextFieldOpts { placeholder: "127.0.0.1:7890", max_len: 128, ..TextFieldOpts::default() },
+        );
+        let (user_el, user_edited, _) = text_field(
+            ui,
+            id("adv-proxy-user"),
+            &mut shell.settings_ui.proxy_user,
+            TextFieldOpts { placeholder: "Username", max_len: 128, ..TextFieldOpts::default() },
+        );
+        let (pass_el, pass_edited, _) = text_field(
+            ui,
+            id("adv-proxy-pass"),
+            &mut shell.settings_ui.proxy_pass,
+            TextFieldOpts { placeholder: "Password", max_len: 128, masked: true, ..TextFieldOpts::default() },
+        );
+        if host_edited {
+            set_pref(&mut shell.settings, &["network", "proxyHostPort"], json!(shell.settings_ui.proxy_host.trim()));
+            shell.settings_ui.proxy_status = None;
+            *dirty = true;
+        }
+        if user_edited {
+            set_pref(&mut shell.settings, &["network", "proxyUser"], json!(shell.settings_ui.proxy_user.trim()));
+            shell.settings_ui.proxy_status = None;
+            *dirty = true;
+        }
+        if pass_edited {
+            set_pref(&mut shell.settings, &["network", "proxyPass"], json!(shell.settings_ui.proxy_pass));
+            shell.settings_ui.proxy_status = None;
+            *dirty = true;
+        }
+        if ui.clicked(id("adv-proxy-test")) && !shell.settings_ui.proxy_testing {
+            let cfg = ProxyConfig {
+                enabled: true,
+                scheme: if scheme_idx == 1 { ProxyScheme::Socks5 } else { ProxyScheme::Http },
+                host_port: shell.settings_ui.proxy_host.trim().to_string(),
+                username: shell.settings_ui.proxy_user.trim().to_string(),
+                password: shell.settings_ui.proxy_pass.clone(),
+            };
+            shell.settings_ui.proxy_testing = true;
+            shell.settings_ui.proxy_status = None;
+            shell.backend.test_proxy(cfg);
+        }
+        let status_el = if shell.settings_ui.proxy_testing {
+            Some(text("Testing…", font(12.5, text_secondary())))
+        } else {
+            shell.settings_ui.proxy_status.as_ref().map(|res| match res {
+                Ok(ms) => text(format!("OK · {ms} ms"), bold(12.5, GREEN)),
+                Err(e) => text(crate::i18n::tr(e.as_str().into()).into_owned(), font(12.0, DANGER).lines(2)),
+            })
+        };
+        let mut test_row = row()
+            .w_full()
+            .gap(10.0)
+            .align_center()
+            .child(action_pill(ui, id("adv-proxy-test"), "Test proxy", false, false));
+        if let Some(st) = status_el {
+            test_row = test_row.child(st.grow(1.0).min_w(0.0));
+        }
+        proxy_fields = Some(
+            col()
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .gap(8.0)
+                .child(filter_capsule(ui, "adv-proxy-scheme", &["HTTP", "SOCKS5"], scheme_idx))
+                .child(host_el)
+                .child(row().w_full().gap(8.0).child(user_el.grow(1.0).min_w(0.0)).child(pass_el.grow(1.0).min_w(0.0)))
+                .child(test_row),
+        );
+    }
+
+    let (pot_el, pot_edited, _) = text_field(
+        ui,
+        id("adv-potoken-url"),
+        &mut shell.settings_ui.potoken_url,
+        TextFieldOpts { placeholder: "http://127.0.0.1:4416", max_len: 256, ..TextFieldOpts::default() },
+    );
+    if pot_edited {
+        set_pref(&mut shell.settings, &["network", "potokenUrl"], json!(shell.settings_ui.potoken_url.trim()));
+        shell.settings_ui.potoken_status = None;
+        *dirty = true;
+    }
+    if ui.clicked(id("adv-potoken-test")) && !shell.settings_ui.potoken_testing {
+        let url = shell.settings_ui.potoken_url.trim().to_string();
+        shell.settings_ui.potoken_testing = true;
+        shell.settings_ui.potoken_status = None;
+        shell.backend.test_potoken(url);
+    }
+    let pot_status = if shell.settings_ui.potoken_testing {
+        Some(text("Testing…", font(12.0, text_secondary())))
+    } else {
+        shell.settings_ui.potoken_status.as_ref().map(|res| match res {
+            Ok(ms) => text(format!("OK · {ms} ms"), bold(12.0, GREEN)),
+            Err(e) => text(crate::i18n::tr(e.as_str().into()).into_owned(), font(12.0, DANGER).lines(2)),
+        })
+    };
+    let pot_row = row()
+        .w_full()
+        .gap(8.0)
+        .align_center()
+        .child(pot_el.grow(1.0).min_w(0.0))
+        .child(action_pill(ui, id("adv-potoken-test"), "Test", false, false));
+    let mut pot_section = col()
+        .w_full()
+        .px(14.0)
+        .py(10.0)
+        .gap(8.0)
+        .child(
+            col()
+                .gap(2.0)
+                .child(text("PoToken server", bold(13.5, text_color())))
+                .child(text("Optional local endpoint for guest playback verification.", font(12.0, text_secondary()))),
+        )
+        .child(pot_row);
+    if let Some(st) = pot_status {
+        pot_section = pot_section.child(st);
+    }
+
+    if ui.clicked(id("adv-yt-reset")) {
+        shell.backend.reset_youtube_session();
+    }
+
+    let mut net_group = card_group()
+        .child(
+            row()
+                .w_full()
+                .min_h(52.0)
+                .px(14.0)
+                .py(10.0)
+                .gap(10.0)
+                .align_center()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text("IP version", bold(13.5, text_color())))
+                        .child(text("Pin IPv4 or IPv6 when YouTube blocks one stack.", font(12.0, text_secondary()))),
+                )
+                .child(filter_capsule(ui, "adv-ip", &["Auto", "IPv4", "IPv6"], ip_idx)),
+        )
+        .child(row_divider())
+        .child(r_proxy_tog);
+    if let Some(fields) = proxy_fields {
+        net_group = net_group.child(fields);
+    }
+    net_group = net_group.child(row_divider()).child(pot_section);
+    net_group = net_group.child(row_divider()).child(
+        row()
+            .w_full()
+            .min_h(52.0)
+            .px(14.0)
+            .py(10.0)
+            .gap(10.0)
+            .align_center()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text("YouTube session", bold(13.5, text_color())))
+                    .child(text("Clears cached visitor ID and stream links.", font(12.0, text_secondary()))),
+            )
+            .child(action_pill(ui, id("adv-yt-reset"), "Reset session", false, false)),
+    );
+
     if ui.clicked(id("adv-reset")) {
         *reset_defaults = true;
     }
@@ -2480,6 +2736,8 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
     col()
         .w_full()
         .child(page_title("Advanced"))
+        .child(section_title("Network & YouTube Session"))
+        .child(net_group)
         .child(section_title("Lyrics sources"))
         .child(card_group().child(r_order))
         .child_if(order_first, || prov_group.margin(10.0, 0.0, 0.0, 0.0))

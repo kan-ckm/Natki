@@ -48,6 +48,14 @@ mod desktop {
         if (typeof vd === 'string' && vd.length > 8) {
           report('visitor_data', vd);
         }
+        var dsid = window.ytcfg.get('DATASYNC_ID');
+        if (typeof dsid === 'string' && dsid.length > 2) {
+          report('data_sync_id', dsid);
+        }
+        var pid = window.ytcfg.get('DELEGATED_SESSION_ID');
+        if (typeof pid === 'string' && pid.length > 2) {
+          report('page_id', pid);
+        }
         var loggedIn = window.ytcfg.get('LOGGED_IN');
         if (loggedIn === true) {
           report('logged_in', '1');
@@ -119,6 +127,12 @@ mod desktop {
                 }
                 "visitor_data" if val.len() > 8 => {
                     self.capture.visitor_data = Some(val.to_string());
+                }
+                "data_sync_id" if val.len() > 2 => {
+                    self.capture.data_sync_id = Some(val.to_string());
+                }
+                "page_id" if val.len() > 2 => {
+                    self.capture.page_id = Some(val.to_string());
                 }
                 "logged_in" if val == "1" => {
                     self.ytcfg_logged_in = true;

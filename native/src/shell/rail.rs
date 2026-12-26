@@ -235,7 +235,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         foot_bg(cmd, cmd_on, cmd_lit, cmd_on_t),
         cmd_press,
         icon("search", 16.0, cmd_fg),
-        "Commands (Ctrl+K)",
+        "Commands",
         cmd_fg,
     );
 

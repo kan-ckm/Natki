@@ -1,7 +1,7 @@
 // the small pieces every screen shares, like button feel, icon buttons, toggle switches, sliders and text fields
 
 use crate::gfx::{Color, Rect};
-use crate::theme::{accent, accent_ink, bold, font, border_subtle, HOVER, pill_active, surface_hover, text_color, text_secondary};
+use crate::theme::{accent, accent_ink, bold, border_subtle, font, panel, pill_active, surface_hover, text_color, text_secondary, HOVER};
 use crate::ui::{div, droplet, icon, id, id_at, paint, row, sub, text, x_for_cursor, Curve, DropletStyle, El, Id, Ui};
 
 // buttons grow a little under the pointer and shrink a little while held
@@ -125,6 +125,7 @@ pub struct TextFieldOpts<'a> {
     pub tracking: f32,
     pub icon: Option<&'static str>,
     pub clearable: bool,
+    pub masked: bool,
     pub bg: Option<Color>,
 }
 
@@ -143,6 +144,7 @@ impl<'a> Default for TextFieldOpts<'a> {
             tracking: -0.02,
             icon: None,
             clearable: false,
+            masked: false,
             bg: None,
         }
     }
@@ -177,7 +179,13 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
     };
     let caret_on = focused && preedit.is_empty() && (((ui.text_blink_since(me) * 2.0) as i32) % 2 == 0);
     let has_preedit = !preedit.is_empty();
+    let masked = opts.masked;
     let value_owned = value.clone();
+    let display_owned = if masked {
+        "•".repeat(value_owned.chars().count())
+    } else {
+        value_owned.clone()
+    };
     let placeholder_owned = if value_owned.is_empty() && preedit.is_empty() {
         crate::i18n::tr(opts.placeholder.into()).into_owned()
     } else {
@@ -196,10 +204,22 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         let caret_h = (font_size * 1.18).min(rect.h - 6.0).max(10.0);
         let caret_y = rect.y + (rect.h - caret_h) * 0.5;
 
-        let stops = if value_owned.is_empty() {
+        let stops = if display_owned.is_empty() {
             vec![(0, 0.0)]
+        } else if masked {
+            let raw_stops = p.text.char_x_stops(&display_owned, &unwrapped);
+            let orig_bytes: Vec<usize> = value_owned
+                .char_indices()
+                .map(|(b, _)| b)
+                .chain(std::iter::once(value_owned.len()))
+                .collect();
+            raw_stops
+                .into_iter()
+                .zip(orig_bytes)
+                .map(|((_, x), orig_b)| (orig_b, x))
+                .collect()
         } else {
-            p.text.char_x_stops(&value_owned, &unwrapped)
+            p.text.char_x_stops(&display_owned, &unwrapped)
         };
         let total_w = stops.last().map_or(0.0, |(_, x)| *x);
 
@@ -212,15 +232,19 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
                 x_for_cursor(&stops, cursor)
             } else {
                 let range = selection.clone().unwrap_or(cursor..cursor);
-                let combined = format!("{}{}{}", &value_owned[..range.start], preedit, &value_owned[range.end..]);
+                let prefix = if masked { "•".repeat(value_owned[..range.start].chars().count()) } else { value_owned[..range.start].to_string() };
+                let suffix = if masked { "•".repeat(value_owned[range.end..].chars().count()) } else { value_owned[range.end..].to_string() };
+                let combined = format!("{prefix}{preedit}{suffix}");
                 let pre_stops = p.text.char_x_stops(&combined, &unwrapped);
-                x_for_cursor(&pre_stops, range.start + preedit.len())
+                x_for_cursor(&pre_stops, prefix.len() + preedit.len())
             };
             let max_pre_scroll = if preedit.is_empty() {
                 max_scroll
             } else {
                 let range = selection.clone().unwrap_or(cursor..cursor);
-                let combined = format!("{}{}{}", &value_owned[..range.start], preedit, &value_owned[range.end..]);
+                let prefix = if masked { "•".repeat(value_owned[..range.start].chars().count()) } else { value_owned[..range.start].to_string() };
+                let suffix = if masked { "•".repeat(value_owned[range.end..].chars().count()) } else { value_owned[range.end..].to_string() };
+                let combined = format!("{prefix}{preedit}{suffix}");
                 let pre_w = p.text.measure(&combined, &unwrapped).0;
                 (pre_w - rect.w + 4.0).max(0.0)
             };
@@ -243,12 +267,12 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         p.scene.push_clip(rect, 0.0);
         if !preedit.is_empty() {
             let range = selection.clone().unwrap_or(cursor..cursor);
-            let prefix = &value_owned[..range.start];
-            let suffix = &value_owned[range.end..];
+            let prefix = if masked { "•".repeat(value_owned[..range.start].chars().count()) } else { value_owned[..range.start].to_string() };
+            let suffix = if masked { "•".repeat(value_owned[range.end..].chars().count()) } else { value_owned[range.end..].to_string() };
             let combined = format!("{prefix}{preedit}{suffix}");
             let pre_stops = p.text.char_x_stops(&combined, &unwrapped);
-            let px0 = rect.x + x_for_cursor(&pre_stops, range.start) - scroll_x;
-            let px1 = rect.x + x_for_cursor(&pre_stops, range.start + preedit.len()) - scroll_x;
+            let px0 = rect.x + x_for_cursor(&pre_stops, prefix.len()) - scroll_x;
+            let px1 = rect.x + x_for_cursor(&pre_stops, prefix.len() + preedit.len()) - scroll_x;
             p.scene.text(p.text, &combined, rect.x - scroll_x, text_y, &unwrapped);
             p.scene.fill(Rect::new(px0, text_y + line_h - 1.5, (px1 - px0).max(1.0), 1.5), 0.0, fg.with_alpha(0.65));
         } else if value_owned.is_empty() {
@@ -266,10 +290,10 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
                 }
             }
             if focused {
-                p.scene.text(p.text, &value_owned, rect.x - scroll_x, text_y, &unwrapped);
+                p.scene.text(p.text, &display_owned, rect.x - scroll_x, text_y, &unwrapped);
             } else {
                 let elided = unwrapped.clone().lines(1).wrap(rect.w + 0.01);
-                p.scene.text(p.text, &value_owned, rect.x, text_y, &elided);
+                p.scene.text(p.text, &display_owned, rect.x, text_y, &elided);
             }
             if caret_on && selection.is_none() {
                 let caret_x = (rect.x + x_for_cursor(&stops, cursor) - scroll_x).clamp(rect.x, (rect.right() - 1.5).max(rect.x));
@@ -313,7 +337,7 @@ pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static 
         .p(4.0)
         .gap(4.0)
         .radius(999.0)
-        .bg(Color::hex(0x151518))
+        .bg(panel())
         .stroke(1.0, border_subtle())
         .child(drop.layer);
     for (i, label) in labels.iter().enumerate() {

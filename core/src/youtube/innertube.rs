@@ -1,15 +1,23 @@
+use crate::integrations::youtube_music::{extract_sapisid, sapisidhash_header};
 use crate::youtube::client::YouTubeClient;
 use crate::youtube::json::Json;
 use crate::youtube::models::*;
 use crate::youtube::proxy;
 use crate::youtube::renderers;
 use crate::youtube::search::{self, Candidate, ParsedYouTubeUrl};
+use crate::youtube::session::{
+    load_persisted_session, parse_potoken_endpoint, parse_retry_after_secs, save_persisted_session,
+    CachedPoToken, PersistedYouTubeSession, ProxyConfig, YouTubeLocale, YouTubeNetworkConfig,
+    YouTubeSessionAuth, POTOKEN_TTL_SECS, SESSION_STORE_FILE,
+};
 use base64::Engine;
 use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
@@ -26,6 +34,7 @@ pub enum IpFamily {
 }
 
 struct IpFamilyState {
+    pinned: IpFamily,
     active: IpFamily,
     last_player_family: Option<IpFamily>,
     flip_cooldown_until: Option<std::time::Instant>,
@@ -34,11 +43,19 @@ struct IpFamilyState {
 impl Default for IpFamilyState {
     fn default() -> Self {
         Self {
+            pinned: IpFamily::Auto,
             active: IpFamily::Auto,
             last_player_family: None,
             flip_cooldown_until: None,
         }
     }
+}
+
+#[derive(Clone, Debug)]
+struct CachedVideo {
+    sd: Option<VideoStreamInfo>,
+    hd: Option<VideoStreamInfo>,
+    expires_at_unix: i64,
 }
 
 #[derive(Default)]
@@ -49,16 +66,26 @@ struct BotCooldown {
 
 pub struct InnerTube {
     pub http: Client,
+    yt_http: std::sync::RwLock<Client>,
     stream_http: std::sync::RwLock<Client>,
     // playback's own connections, swapped for new ones when songs keep failing, the way reopening the app would
     playback: std::sync::RwLock<Client>,
+    network: std::sync::RwLock<YouTubeNetworkConfig>,
+    auth: std::sync::RwLock<YouTubeSessionAuth>,
+    locale: std::sync::RwLock<YouTubeLocale>,
+    session_store_path: std::sync::RwLock<Option<PathBuf>>,
+    preferred_stream_client: std::sync::Mutex<Option<&'static str>>,
+    auth_expired: AtomicBool,
     ip_family: std::sync::Mutex<IpFamilyState>,
     visitor_data: RwLock<Option<String>>,
     own_visitor_ids: RwLock<HashMap<&'static str, String>>,
     visitor_mint_lock: tokio::sync::Mutex<()>,
+    potoken_cache: RwLock<Option<CachedPoToken>>,
     stream_cache: RwLock<HashMap<String, StreamInfo>>,
+    video_cache: RwLock<HashMap<String, CachedVideo>>,
     proxy_port: RwLock<u16>,
     last_http_error: std::sync::Mutex<Option<String>>,
+    last_retry_after: std::sync::Mutex<Option<u64>>,
     bot_cooldown: std::sync::Mutex<BotCooldown>,
     partial_stream_cooldowns: std::sync::Mutex<HashMap<String, std::time::Instant>>,
 }
@@ -71,19 +98,33 @@ impl InnerTube {
             .pool_max_idle_per_host(4)
             .build()
             .expect("Failed to create HTTP client");
-        let stream_http = Self::stream_client(IpFamily::Auto).expect("Failed to create stream HTTP client");
-        let playback = Self::playback_client(IpFamily::Auto).expect("Failed to create playback HTTP client");
+        let yt_http = Self::build_http_client(IpFamily::Auto, None, false, 4)
+            .expect("Failed to create YouTube HTTP client");
+        let stream_http = Self::build_http_client(IpFamily::Auto, None, true, 2)
+            .expect("Failed to create stream HTTP client");
+        let playback = Self::build_http_client(IpFamily::Auto, None, false, 2)
+            .expect("Failed to create playback HTTP client");
         Arc::new(Self {
             http,
+            yt_http: std::sync::RwLock::new(yt_http),
             stream_http: std::sync::RwLock::new(stream_http),
             playback: std::sync::RwLock::new(playback),
+            network: std::sync::RwLock::new(YouTubeNetworkConfig::default()),
+            auth: std::sync::RwLock::new(YouTubeSessionAuth::default()),
+            locale: std::sync::RwLock::new(YouTubeLocale::from_system()),
+            session_store_path: std::sync::RwLock::new(None),
+            preferred_stream_client: std::sync::Mutex::new(None),
+            auth_expired: AtomicBool::new(false),
             ip_family: std::sync::Mutex::new(IpFamilyState::default()),
             visitor_data: RwLock::new(None),
             own_visitor_ids: RwLock::new(HashMap::new()),
             visitor_mint_lock: tokio::sync::Mutex::new(()),
+            potoken_cache: RwLock::new(None),
             stream_cache: RwLock::new(HashMap::new()),
+            video_cache: RwLock::new(HashMap::new()),
             proxy_port: RwLock::new(0),
             last_http_error: std::sync::Mutex::new(None),
+            last_retry_after: std::sync::Mutex::new(None),
             bot_cooldown: std::sync::Mutex::new(BotCooldown::default()),
             partial_stream_cooldowns: std::sync::Mutex::new(HashMap::new()),
         })
@@ -111,9 +152,15 @@ impl InnerTube {
         until.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero())
     }
 
+    pub fn take_last_retry_after(&self) -> Option<u64> {
+        self.last_retry_after.lock().ok().and_then(|mut g| g.take())
+    }
+
     pub fn record_bot_check(&self) -> Duration {
+        let retry_after = self.take_last_retry_after();
         let mut guard = self.bot_cooldown.lock().unwrap_or_else(|e| e.into_inner());
-        let wait = Duration::from_secs(BOT_COOLDOWN_SECS[guard.strikes.min(BOT_COOLDOWN_SECS.len() - 1)]);
+        let fallback = BOT_COOLDOWN_SECS[guard.strikes.min(BOT_COOLDOWN_SECS.len() - 1)];
+        let wait = Duration::from_secs(retry_after.unwrap_or(fallback));
         guard.strikes = guard.strikes.saturating_add(1);
         guard.until = Some(std::time::Instant::now() + wait);
         wait
@@ -169,44 +216,74 @@ impl InnerTube {
         lower.contains("too many requests") || Self::is_bot_check_error(err)
     }
 
-    // fresh client used only when playback recovery needs brand new sockets without interrupting lyrics, covers or browsing
-    fn playback_client(family: IpFamily) -> reqwest::Result<Client> {
+    fn build_http_client(
+        family: IpFamily,
+        proxy: Option<&ProxyConfig>,
+        read_timeout_only: bool,
+        pool_idle: usize,
+    ) -> reqwest::Result<Client> {
         let mut builder = Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(2);
-        match family {
-            IpFamily::Auto => {}
-            IpFamily::V4 => builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
-            IpFamily::V6 => builder = builder.local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+            .pool_max_idle_per_host(pool_idle);
+        if read_timeout_only {
+            builder = builder.read_timeout(Duration::from_secs(30));
+        } else {
+            builder = builder.timeout(Duration::from_secs(30));
+        }
+        let parsed_proxy = proxy.and_then(|p| p.to_reqwest_proxy().ok().flatten());
+        if let Some(p) = parsed_proxy {
+            builder = builder.proxy(p);
+        } else {
+            // Only pin local address when connecting directly so loopback proxies still work cleanly
+            match family {
+                IpFamily::Auto => {}
+                IpFamily::V4 => builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+                IpFamily::V6 => builder = builder.local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+            }
         }
         builder.build()
     }
 
-    fn stream_client(family: IpFamily) -> reqwest::Result<Client> {
-        let mut builder = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(2);
-        match family {
-            IpFamily::Auto => {}
-            IpFamily::V4 => builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
-            IpFamily::V6 => builder = builder.local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
-        }
-        builder.build()
+    fn current_proxy_config(&self) -> Option<ProxyConfig> {
+        self.network
+            .read()
+            .ok()
+            .and_then(|n| n.effective_proxy().cloned())
     }
 
     fn active_ip_family(&self) -> IpFamily {
-        self.ip_family.lock().map(|g| g.active).unwrap_or(IpFamily::Auto)
+        self.ip_family
+            .lock()
+            .map(|g| if g.pinned != IpFamily::Auto { g.pinned } else { g.active })
+            .unwrap_or(IpFamily::Auto)
     }
 
-    fn rebuild_playback_clients(&self, family: IpFamily) {
-        if let Ok(fresh) = Self::playback_client(family) {
+    fn rebuild_all_yt_clients(&self, family: IpFamily, proxy: Option<&ProxyConfig>) {
+        if let Ok(fresh_yt) = Self::build_http_client(family, proxy, false, 4) {
+            if let Ok(mut client) = self.yt_http.write() {
+                *client = fresh_yt;
+            }
+        }
+        if let Ok(fresh) = Self::build_http_client(family, proxy, false, 2) {
             if let Ok(mut client) = self.playback.write() {
                 *client = fresh;
             }
         }
-        if let Ok(fresh_stream) = Self::stream_client(family) {
+        if let Ok(fresh_stream) = Self::build_http_client(family, proxy, true, 2) {
+            if let Ok(mut client) = self.stream_http.write() {
+                *client = fresh_stream;
+            }
+        }
+    }
+
+    fn rebuild_playback_clients(&self, family: IpFamily) {
+        let proxy = self.current_proxy_config();
+        if let Ok(fresh) = Self::build_http_client(family, proxy.as_ref(), false, 2) {
+            if let Ok(mut client) = self.playback.write() {
+                *client = fresh;
+            }
+        }
+        if let Ok(fresh_stream) = Self::build_http_client(family, proxy.as_ref(), true, 2) {
             if let Ok(mut client) = self.stream_http.write() {
                 *client = fresh_stream;
             }
@@ -216,6 +293,9 @@ impl InnerTube {
     fn next_alternate_family(&self) -> Option<IpFamily> {
         let now = std::time::Instant::now();
         let guard = self.ip_family.lock().ok()?;
+        if guard.pinned != IpFamily::Auto || self.current_proxy_config().is_some() {
+            return None;
+        }
         if guard.flip_cooldown_until.is_some_and(|until| until > now) {
             return None;
         }
@@ -240,6 +320,14 @@ impl InnerTube {
         self.reset_visitor_data().await;
         self.own_visitor_ids.write().await.clear();
         self.stream_cache.write().await.clear();
+        self.persist_visitor_state().await;
+    }
+
+    pub fn yt_http(&self) -> Client {
+        match self.yt_http.read() {
+            Ok(client) => client.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     // what playback asks youtube through right now, a clone is only a handle to the shared connections
@@ -257,14 +345,266 @@ impl InnerTube {
         }
     }
 
+    pub async fn attach_session_store(&self, data_dir: &Path) {
+        let path = data_dir.join(SESSION_STORE_FILE);
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        if let Some(saved) = load_persisted_session(&path, now_unix) {
+            if let Some(vd) = saved.visitor_data {
+                *self.visitor_data.write().await = Some(vd);
+            }
+            let mut own = self.own_visitor_ids.write().await;
+            for (k, v) in saved.own_visitor_ids {
+                if let Some(static_name) = match k.as_str() {
+                    "VISIONOS" => Some(YouTubeClient::VISION_OS.name),
+                    "ANDROID_VR" => Some(YouTubeClient::ANDROID_VR.name),
+                    "IOS" => Some(YouTubeClient::IPAD_OS.name),
+                    "WEB_REMIX" => Some(YouTubeClient::WEB_REMIX.name),
+                    "WEB" => Some(YouTubeClient::WEB.name),
+                    _ => None,
+                } {
+                    own.insert(static_name, v);
+                }
+            }
+        }
+        if let Ok(mut guard) = self.session_store_path.write() {
+            *guard = Some(path);
+        }
+    }
+
+    async fn persist_visitor_state(&self) {
+        let path = self.session_store_path.read().ok().and_then(|g| g.clone());
+        let Some(path) = path else { return };
+        let visitor_data = self.visitor_data.read().await.clone();
+        let own_visitor_ids: HashMap<String, String> = self
+            .own_visitor_ids
+            .read()
+            .await
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect();
+        let updated_at_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let session = PersistedYouTubeSession {
+            visitor_data,
+            own_visitor_ids,
+            updated_at_unix,
+        };
+        let _ = save_persisted_session(&path, &session);
+    }
+
+    pub async fn set_session_auth(&self, auth: YouTubeSessionAuth) {
+        let changed = {
+            let mut guard = self.auth.write().unwrap_or_else(|e| e.into_inner());
+            if *guard == auth {
+                false
+            } else {
+                *guard = auth;
+                true
+            }
+        };
+        if changed {
+            self.auth_expired.store(false, Ordering::Release);
+            self.stream_cache.write().await.clear();
+            self.video_cache.write().await.clear();
+        }
+    }
+
+    pub fn take_auth_expired(&self) -> bool {
+        self.auth_expired.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn current_locale(&self) -> YouTubeLocale {
+        self.locale
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| YouTubeLocale::default_us())
+    }
+
+    pub fn set_locale(&self, locale: YouTubeLocale) {
+        if let Ok(mut guard) = self.locale.write() {
+            *guard = locale;
+        }
+    }
+
+    pub async fn apply_network_config(&self, cfg: YouTubeNetworkConfig) -> Result<(), String> {
+        if let Some(p) = cfg.effective_proxy() {
+            let _ = p.to_reqwest_proxy()?;
+        }
+        if let Some(url) = cfg.effective_potoken_url() {
+            let _ = parse_potoken_endpoint(url)?;
+        }
+        let (changed, proxy_changed, pot_changed) = {
+            let mut guard = self.network.write().unwrap_or_else(|e| e.into_inner());
+            if *guard == cfg {
+                (false, false, false)
+            } else {
+                let p_changed = guard.effective_proxy() != cfg.effective_proxy();
+                let pot_chg = guard.effective_potoken_url() != cfg.effective_potoken_url();
+                *guard = cfg.clone();
+                (true, p_changed, pot_chg)
+            }
+        };
+        if !changed {
+            return Ok(());
+        }
+        if pot_changed {
+            *self.potoken_cache.write().await = None;
+        }
+        if let Ok(mut ip) = self.ip_family.lock() {
+            ip.pinned = cfg.ip_family;
+            ip.active = cfg.ip_family;
+            ip.last_player_family = None;
+            ip.flip_cooldown_until = None;
+        }
+        self.rebuild_all_yt_clients(cfg.ip_family, cfg.effective_proxy());
+        self.stream_cache.write().await.clear();
+        self.video_cache.write().await.clear();
+        // Rotate guest visitor ids when changing exit proxy so sessions are never mixed across IPs
+        let has_cookie = self.auth.read().map(|a| a.has_cookie()).unwrap_or(false);
+        if proxy_changed && !has_cookie {
+            self.reset_visitor_data().await;
+            self.own_visitor_ids.write().await.clear();
+            self.persist_visitor_state().await;
+        }
+        Ok(())
+    }
+
+    async fn fetch_potoken(&self, video_id: Option<&str>) -> Option<(String, Option<String>)> {
+        let endpoint = self
+            .network
+            .read()
+            .ok()
+            .and_then(|n| n.effective_potoken_url().and_then(|u| parse_potoken_endpoint(u).ok()))?;
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        if let Some(cached) = self.potoken_cache.read().await.as_ref() {
+            if now_unix.saturating_sub(cached.fetched_at_unix) < POTOKEN_TTL_SECS {
+                return Some((cached.po_token.clone(), cached.visitor_data.clone()));
+            }
+        }
+        let body = match video_id {
+            Some(id) if !id.is_empty() => json!({ "content_binding": id }),
+            _ => json!({}),
+        };
+        // Talk directly to the local PoToken endpoint rather than routing loopback traffic through an external proxy
+        let resp = self
+            .http
+            .post(&endpoint)
+            .timeout(Duration::from_secs(6))
+            .json(&body)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let payload: Value = resp.json().await.ok()?;
+        let po_token = payload
+            .get("poToken")
+            .or_else(|| payload.get("po_token"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let visitor_data = payload
+            .get("visitorData")
+            .or_else(|| payload.get("visitor_data"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        *self.potoken_cache.write().await = Some(CachedPoToken {
+            po_token: po_token.clone(),
+            visitor_data: visitor_data.clone(),
+            fetched_at_unix: now_unix,
+        });
+        Some((po_token, visitor_data))
+    }
+
+    pub async fn test_potoken_provider(raw_url: &str) -> Result<u64, String> {
+        let endpoint = parse_potoken_endpoint(raw_url)?;
+        let client = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(8))
+            .build()
+            .map_err(|e| format!("Invalid client configuration: {e}"))?;
+        let started = std::time::Instant::now();
+        let resp = client
+            .post(&endpoint)
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|e| format!("PoToken server unreachable: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("PoToken server returned HTTP {}.", resp.status().as_u16()));
+        }
+        let payload: Value = resp
+            .json()
+            .await
+            .map_err(|_| "PoToken response was not valid JSON.".to_string())?;
+        let has_token = payload
+            .get("poToken")
+            .or_else(|| payload.get("po_token"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_token {
+            return Err("Response did not include a poToken field.".to_string());
+        }
+        Ok(started.elapsed().as_millis() as u64)
+    }
+
+    pub async fn test_proxy(cfg: &ProxyConfig) -> Result<u64, String> {
+        let proxy = cfg
+            .to_reqwest_proxy()?
+            .ok_or_else(|| "Enter a proxy host:port first.".to_string())?;
+        let client = Client::builder()
+            .proxy(proxy)
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| format!("Invalid proxy configuration: {e}"))?;
+        let started = std::time::Instant::now();
+        let resp = client
+            .get("https://connectivitycheck.gstatic.com/generate_204")
+            .send()
+            .await
+            .map_err(|e| format!("Proxy unreachable: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Proxy returned HTTP {}.", resp.status().as_u16()));
+        }
+        Ok(started.elapsed().as_millis() as u64)
+    }
+
     // what reopening the app gives playback, new connections, a new visitor id and no remembered song links
     pub async fn recover(&self) {
-        self.rebuild_playback_clients(self.active_ip_family());
+        let proxy = self.current_proxy_config();
+        self.rebuild_all_yt_clients(self.active_ip_family(), proxy.as_ref());
         self.reset_visitor_data().await;
         self.own_visitor_ids.write().await.clear();
         self.stream_cache.write().await.clear();
+        self.video_cache.write().await.clear();
+        if let Ok(mut pref) = self.preferred_stream_client.lock() {
+            *pref = None;
+        }
         if let Ok(mut guard) = self.partial_stream_cooldowns.lock() {
             guard.clear();
+        }
+        self.persist_visitor_state().await;
+    }
+
+    pub async fn reset_session(&self) {
+        *self.potoken_cache.write().await = None;
+        self.recover().await;
+        self.clear_bot_cooldown();
+        if let Some(path) = self.session_store_path.read().ok().and_then(|g| g.clone()) {
+            let _ = std::fs::remove_file(path);
         }
     }
 
@@ -283,6 +623,7 @@ impl InnerTube {
         let fetched = self.fetch_visitor_data().await;
         if let Some(ref val) = fetched {
             *self.visitor_data.write().await = Some(val.clone());
+            self.persist_visitor_state().await;
         }
         fetched
     }
@@ -327,6 +668,7 @@ impl InnerTube {
         let answer = self.post_inner(&self.play_http(), "visitor_id", client, body, &[], None).await.ok()?;
         let visitor = answer.get("responseContext").get("visitorData").string()?;
         self.own_visitor_ids.write().await.insert(client.name, visitor.clone());
+        self.persist_visitor_state().await;
         Some(visitor)
     }
 
@@ -338,6 +680,18 @@ impl InnerTube {
         }
     }
 
+    fn should_attach_auth(client: &YouTubeClient, endpoint: &str, auth: &YouTubeSessionAuth) -> bool {
+        // Never attach browser cookies to native mobile/VR clients
+        if !client.send_origin_headers || !auth.has_cookie() {
+            return false;
+        }
+        match endpoint {
+            "player" => auth.use_for_playback,
+            "visitor_id" => false,
+            _ => auth.use_for_browse,
+        }
+    }
+
     pub async fn post(
         &self,
         endpoint: &str,
@@ -345,7 +699,7 @@ impl InnerTube {
         body: Value,
         query: &[(&str, &str)],
     ) -> Result<Json, String> {
-        self.post_with(&self.http, endpoint, client, body, query).await
+        self.post_with(&self.yt_http(), endpoint, client, body, query).await
     }
 
     // the same ask over a chosen set of connections, so playback can use its own
@@ -358,7 +712,18 @@ impl InnerTube {
         query: &[(&str, &str)],
     ) -> Result<Json, String> {
         let visitor = self.visitor_for(client).await;
-        self.post_inner(http, endpoint, client, body, query, visitor.as_deref()).await
+        let auth = self.auth.read().map(|a| a.clone()).unwrap_or_default();
+        let use_auth = Self::should_attach_auth(client, endpoint, &auth);
+        match self
+            .post_inner_with_auth(http, endpoint, client, body.clone(), query, visitor.as_deref(), use_auth.then_some(&auth))
+            .await
+        {
+            Err(err) if use_auth && err == "YouTube answered with an error (401)." => {
+                self.auth_expired.store(true, Ordering::Release);
+                self.post_inner_with_auth(http, endpoint, client, body, query, visitor.as_deref(), None).await
+            }
+            other => other,
+        }
     }
 
     async fn post_inner(
@@ -366,9 +731,23 @@ impl InnerTube {
         http: &Client,
         endpoint: &str,
         client: &YouTubeClient,
+        body: Value,
+        query: &[(&str, &str)],
+        visitor: Option<&str>,
+    ) -> Result<Json, String> {
+        self.post_inner_with_auth(http, endpoint, client, body, query, visitor, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn post_inner_with_auth(
+        &self,
+        http: &Client,
+        endpoint: &str,
+        client: &YouTubeClient,
         mut body: Value,
         query: &[(&str, &str)],
         visitor: Option<&str>,
+        auth: Option<&YouTubeSessionAuth>,
     ) -> Result<Json, String> {
         let mut url = format!(
             "{}/youtubei/v1/{}?prettyPrint=false",
@@ -379,15 +758,27 @@ impl InnerTube {
             url.push_str(&format!("&{}={}", k, encoded_v));
         }
 
+        let locale = self.current_locale();
+        let effective_visitor = auth
+            .and_then(|a| a.visitor_data.as_deref())
+            .filter(|s| !s.is_empty())
+            .or(visitor);
+
         if let Some(obj) = body.as_object_mut() {
-            obj.insert("context".to_string(), client.context(visitor));
+            obj.insert("context".to_string(), client.context_with_locale(effective_visitor, &locale));
         }
+
+        let accept_lang = if locale.hl.eq_ignore_ascii_case("en") {
+            "en-US,en;q=0.9".to_string()
+        } else {
+            format!("{}-{}, {};q=0.9, en;q=0.7", locale.hl, locale.gl, locale.hl)
+        };
 
         let mut req = http
             .post(&url)
             .header("Content-Type", "application/json")
             .header("User-Agent", client.user_agent)
-            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Accept-Language", accept_lang)
             .header("X-Goog-Api-Format-Version", client.api_format_version)
             .header("X-YouTube-Client-Name", client.id)
             .header("X-YouTube-Client-Version", client.version);
@@ -398,8 +789,26 @@ impl InnerTube {
                 .header("Referer", format!("{}/", client.api_origin));
         }
 
-        if let Some(v) = visitor {
+        if let Some(v) = effective_visitor {
             req = req.header("X-Goog-Visitor-Id", v);
+        }
+
+        if let Some(a) = auth {
+            if let Some(cookie) = a.cookie.as_deref() {
+                if let Some(sapisid) = extract_sapisid(cookie) {
+                    let now_secs = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    req = req
+                        .header("Cookie", cookie)
+                        .header("Authorization", sapisidhash_header(&sapisid, now_secs, client.api_origin))
+                        .header("X-Goog-AuthUser", a.auth_user.as_str());
+                    if let Some(pid) = a.page_id.as_deref().filter(|s| !s.is_empty()) {
+                        req = req.header("X-Goog-PageId", pid);
+                    }
+                }
+            }
         }
 
         let resp = req
@@ -423,10 +832,23 @@ impl InnerTube {
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
+            let parsed_wait = retry_after.as_deref().and_then(parse_retry_after_secs);
+            if matches!(status.as_u16(), 429 | 503) {
+                if let Some(secs) = parsed_wait {
+                    if let Ok(mut guard) = self.last_retry_after.lock() {
+                        *guard = Some(secs);
+                    }
+                }
+            }
             let body = resp.bytes().await.unwrap_or_default();
             let detail = format_http_error_detail(endpoint, client.name, status.as_u16(), retry_after.as_deref(), &body);
             if let Ok(mut guard) = self.last_http_error.lock() {
                 *guard = Some(detail);
+            }
+            if status.as_u16() == 429 {
+                if let Some(secs) = parsed_wait {
+                    return Err(format!("YouTube answered with an error (429). Wait {secs}s."));
+                }
             }
             return Err(format!(
                 "YouTube answered with an error ({}).",
@@ -1471,6 +1893,35 @@ impl InnerTube {
         }
     }
 
+    fn stream_client_order(&self) -> Vec<YouTubeClient> {
+        let has_auth_playback = self
+            .auth
+            .read()
+            .map(|a| a.use_for_playback && a.has_cookie())
+            .unwrap_or(false);
+        let has_potoken = self
+            .network
+            .read()
+            .map(|n| n.effective_potoken_url().is_some())
+            .unwrap_or(false);
+        let mut clients = Vec::with_capacity(4);
+        clients.push(YouTubeClient::VISION_OS);
+        if has_auth_playback || has_potoken {
+            clients.push(YouTubeClient::WEB_REMIX);
+        }
+        clients.push(YouTubeClient::ANDROID_VR);
+        clients.push(YouTubeClient::IPAD_OS);
+        if let Some(pref) = self.preferred_stream_client.lock().ok().and_then(|g| *g) {
+            if let Some(idx) = clients.iter().position(|c| c.name == pref) {
+                if idx > 0 {
+                    let chosen = clients.remove(idx);
+                    clients.insert(0, chosen);
+                }
+            }
+        }
+        clients
+    }
+
     async fn try_stream_clients(
         &self,
         video_id: &str,
@@ -1480,38 +1931,52 @@ impl InnerTube {
         now_unix: i64,
     ) -> Result<StreamInfo, (String, usize, usize)> {
         let mut reasons = Vec::new();
-        let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
+        let clients = self.stream_client_order();
         let mut partial_hits = 0usize;
+        let mut skip_non_auth = false;
 
-        for client in &clients {
+        for (idx, client) in clients.iter().enumerate() {
+            if skip_non_auth && !client.send_origin_headers {
+                continue;
+            }
             let response = match self.player_with_retry(client, video_id).await {
                 Ok(r) => r,
                 Err(reason) => {
                     reasons.push(format!("{}: {}", client.name, reason));
-                    // stop immediately on bot-check so IOS isn't probed right after VISIONOS
+                    // stop probing non-auth clients on bot-check; only allow signed-in WEB_REMIX if still ahead
                     if Self::is_bot_check_error(&reason) {
+                        if !client.send_origin_headers
+                            && clients[idx + 1..].iter().any(|c| c.send_origin_headers)
+                        {
+                            skip_non_auth = true;
+                            continue;
+                        }
                         break;
                     }
                     continue;
                 }
             };
 
-            let Some((mut info, size, init_end)) =
+            let Some((info, size, _init_end)) =
                 self.pick_stream(&response, client, prefer_high_quality, quality, video_id, port)
             else {
                 reasons.push(format!("{}: no playable stream found", client.name));
                 continue;
             };
-            let (whole, patched_init) = tokio::join!(
-                self.serves_whole_song(&info, size),
-                self.fetch_patched_init(&info, init_end)
-            );
-            if let Err(detail) = whole {
-                partial_hits += 1;
-                reasons.push(format!("{}: only serves the start of the song ({})", client.name, detail));
-                continue;
+            // Always align local socket IP family with URL-bound ip= without firing an extra HTTP probe
+            self.align_ip_family_for_url(&info.url);
+            if client.needs_whole_song_probe {
+                if let Err(detail) = self.serves_whole_song(&info, size).await {
+                    partial_hits += 1;
+                    reasons.push(format!("{}: only serves the start of the song ({})", client.name, detail));
+                    continue;
+                }
             }
-            info.patched_init = patched_init;
+            if let Ok(mut pref) = self.preferred_stream_client.lock() {
+                *pref = Some(client.name);
+            }
+            // reuse adaptive h.264 video formats from the same /player response so opening video costs 0 extra requests
+            self.cache_video_formats(&response, client, video_id, now_unix).await;
             // prune expired links and cap the cache so long sessions never pile up stream entries
             let mut cache = self.stream_cache.write().await;
             cache.retain(|_, v| v.expires_at_unix > now_unix);
@@ -1573,10 +2038,30 @@ impl InnerTube {
 
     // one client's player answer; never immediately retry or re-mint visitor_id on bot checks
     async fn player_with_retry(&self, client: &YouTubeClient, video_id: &str) -> Result<Json, String> {
+        let auth = self.auth.read().map(|a| a.clone()).unwrap_or_default();
+        let used_auth = Self::should_attach_auth(client, "player", &auth);
         let answer = self.player(client, video_id).await;
         if let Err(ref reason) = answer {
             let lower = reason.to_lowercase();
             if lower.contains("login_required") && !Self::is_bot_check_error(reason) {
+                if used_auth {
+                    self.auth_expired.store(true, Ordering::Release);
+                    let visitor = self.visitor_for(client).await;
+                    let body = json!({
+                        "videoId": video_id,
+                        "contentCheckOk": true,
+                        "racyCheckOk": true,
+                    });
+                    let fallback = self
+                        .post_inner_with_auth(&self.play_http(), "player", client, body, &[], visitor.as_deref(), None)
+                        .await?;
+                    let playability = fallback.get("playabilityStatus");
+                    let status = playability.get("status").string().unwrap_or_else(|| "UNKNOWN".to_string());
+                    if status != "OK" {
+                        return Err(playability.get("reason").string().unwrap_or(status));
+                    }
+                    return Ok(fallback);
+                }
                 self.reset_visitor_for(client).await;
                 return self.player(client, video_id).await;
             }
@@ -1586,18 +2071,21 @@ impl InnerTube {
 
     // one client's player answer, or youtube's reason when it won't play the song for that client
     async fn player(&self, client: &YouTubeClient, video_id: &str) -> Result<Json, String> {
+        let mut body = json!({
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        if client.send_origin_headers {
+            if let Some((po_token, vd)) = self.fetch_potoken(Some(video_id)).await {
+                body["serviceIntegrityDimensions"] = json!({ "poToken": po_token });
+                if let Some(visitor) = vd {
+                    *self.visitor_data.write().await = Some(visitor);
+                }
+            }
+        }
         let response = self
-            .post_with(
-                &self.play_http(),
-                "player",
-                client,
-                json!({
-                    "videoId": video_id,
-                    "contentCheckOk": true,
-                    "racyCheckOk": true,
-                }),
-                &[],
-            )
+            .post_with(&self.play_http(), "player", client, body, &[])
             .await?;
         let playability = response.get("playabilityStatus");
         let status = playability.get("status").string().unwrap_or_else(|| "UNKNOWN".to_string());
@@ -1605,6 +2093,21 @@ impl InnerTube {
             return Err(playability.get("reason").string().unwrap_or(status));
         }
         Ok(response)
+    }
+
+    fn align_ip_family_for_url(&self, url: &str) -> (IpFamily, Option<IpFamily>) {
+        let active = self.active_ip_family();
+        let bound = Self::url_bound_ip_family(url);
+        let pinned = self.ip_family.lock().map(|g| g.pinned).unwrap_or(IpFamily::Auto);
+        if pinned == IpFamily::Auto && active == IpFamily::Auto && self.current_proxy_config().is_none() {
+            if let Some(b) = bound {
+                self.rebuild_playback_clients(b);
+                if let Ok(mut guard) = self.ip_family.lock() {
+                    guard.last_player_family = Some(b);
+                }
+            }
+        }
+        (active, bound)
     }
 
     // ipad links answer 403 past their first megabyte, and webkit then plays silence until the song's full length
@@ -1619,17 +2122,7 @@ impl InnerTube {
         headers: &HashMap<String, String>,
         size: Option<u64>,
     ) -> Result<(), String> {
-        let active = self.active_ip_family();
-        let bound = Self::url_bound_ip_family(url);
-        // Align CDN probe and subsequent streaming sockets with the IP family YouTube signed into the URL
-        if active == IpFamily::Auto {
-            if let Some(b) = bound {
-                self.rebuild_playback_clients(b);
-                if let Ok(mut guard) = self.ip_family.lock() {
-                    guard.last_player_family = Some(b);
-                }
-            }
-        }
+        let (active, bound) = self.align_ip_family_for_url(url);
 
         // without a size, ask well past that first megabyte, where a song shorter than that answers 416
         let (byte, size_known) = match size {
@@ -1655,6 +2148,18 @@ impl InnerTube {
             }
             Err(e) => Err(format!("net={e} bound={bound:?} active={active:?}")),
         }
+    }
+
+    // lazily fetch and cache the patched fMP4 init segment only when the local HTTP proxy serves a stream
+    pub async fn ensure_patched_init(&self, video_id: &str, info: &StreamInfo) -> Option<Vec<u8>> {
+        if let Some(ref cached) = info.patched_init {
+            return Some(cached.clone());
+        }
+        let patched = self.fetch_patched_init(info, None).await?;
+        if let Some(entry) = self.stream_cache.write().await.get_mut(video_id) {
+            entry.patched_init = Some(patched.clone());
+        }
+        Some(patched)
     }
 
     // fetch the fMP4 init segment (ftyp + moov) and zero its header durations so CoreMedia doesn't double-count them
@@ -1836,12 +2341,92 @@ impl InnerTube {
         } else {
             format!("{title} {artist}")
         };
-        let found = self.search(&query, "videos").await.ok()?;
-        pick_best_music_video_id(song, &found.items)
+        if let Ok(found) = self.search(&query, "videos").await {
+            if let Some(id) = pick_best_music_video_id(song, &found.items) {
+                return Some(id);
+            }
+        }
+        // retry once with CJK/bracket noise tags stripped (e.g. "エミリア（CV：高橋李依）")
+        let clean_title = strip_mv_noise_tags(title);
+        let clean_artist = strip_mv_noise_tags(&artist);
+        let clean_query = if clean_artist.trim().is_empty() {
+            clean_title.clone()
+        } else {
+            format!("{clean_title} {clean_artist}")
+        };
+        if clean_query != query {
+            if let Ok(found) = self.search(&clean_query, "videos").await {
+                if let Some(id) = pick_best_music_video_id(song, &found.items) {
+                    return Some(id);
+                }
+            }
+        }
+        // untyped YouTube items (type=None) are often music videos or anime edits; play their own video instead of failing
+        fallback_self_video_id(song)
+    }
+
+    async fn cache_video_formats(
+        &self,
+        response: &Json,
+        client: &YouTubeClient,
+        video_id: &str,
+        now_unix: i64,
+    ) {
+        let sd = self.pick_video_stream(response, client, video_id, 480);
+        let hd = self.pick_video_stream(response, client, video_id, 720);
+        if sd.is_none() && hd.is_none() {
+            return;
+        }
+        let lifetime = response
+            .get("streamingData")
+            .get("expiresInSeconds")
+            .int()
+            .unwrap_or(21_540);
+        let expires_at_unix = now_unix + lifetime - 60;
+        self.store_cached_video(
+            video_id,
+            CachedVideo { sd, hd, expires_at_unix },
+            now_unix,
+        )
+        .await;
+    }
+
+    async fn store_cached_video(&self, video_id: &str, entry: CachedVideo, now_unix: i64) {
+        let mut cache = self.video_cache.write().await;
+        cache.retain(|_, v| v.expires_at_unix > now_unix);
+        while cache.len() >= 48 {
+            let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at_unix)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            cache.remove(&oldest);
+        }
+        cache.insert(video_id.to_string(), entry);
+    }
+
+    async fn cached_video_stream(&self, video_id: &str, high_quality: bool, now_unix: i64) -> Option<VideoStreamInfo> {
+        let mut cache = self.video_cache.write().await;
+        cache.retain(|_, v| v.expires_at_unix > now_unix);
+        let entry = cache.get(video_id)?;
+        if high_quality {
+            entry.hd.clone().or_else(|| entry.sd.clone())
+        } else {
+            entry.sd.clone().or_else(|| entry.hd.clone())
+        }
     }
 
     // resolves an adaptive h.264 mp4 video stream for pure rust playback in the player cover
     pub async fn video_stream(&self, video_id: &str, high_quality: bool) -> Result<VideoStreamInfo, String> {
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        if let Some(cached) = self.cached_video_stream(video_id, high_quality, now_unix).await {
+            return Ok(cached);
+        }
         if let Some(rem) = self.bot_cooldown_remaining() {
             return Err(format!(
                 "YouTube is checking this isn't a bot. Wait {}s.",
@@ -1897,7 +2482,7 @@ impl InnerTube {
         video_id: &str,
         max_height: u32,
     ) -> Result<VideoStreamInfo, (String, usize, usize)> {
-        let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
+        let clients = [YouTubeClient::VISION_OS, YouTubeClient::ANDROID_VR, YouTubeClient::IPAD_OS];
         let mut reasons = Vec::new();
         let mut partial_hits = 0usize;
         for client in &clients {
@@ -1915,16 +2500,23 @@ impl InnerTube {
                 reasons.push(format!("{}: no playable h264 format", client.name));
                 continue;
             };
-            match self.probe_whole_url(&picked.url, &picked.headers, picked.content_length).await {
-                Ok(()) => return Ok(picked),
-                Err(detail) => {
+            self.align_ip_family_for_url(&picked.url);
+            if client.needs_whole_song_probe {
+                if let Err(detail) = self.probe_whole_url(&picked.url, &picked.headers, picked.content_length).await {
                     partial_hits += 1;
                     reasons.push(format!(
                         "{}: probe failed ({}x{}, {detail})",
                         client.name, picked.width, picked.height
                     ));
+                    continue;
                 }
             }
+            let now_unix = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64;
+            self.cache_video_formats(&response, client, video_id, now_unix).await;
+            return Ok(picked);
         }
         Err((
             format!("Couldn't find a playable H.264 video stream ({})", reasons.join(" | ")),
@@ -2552,13 +3144,29 @@ pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Opt
     best.filter(|(score, _)| *score >= 0.55).map(|(_, id)| id)
 }
 
+fn is_youtube_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn fallback_self_video_id(song: &SongItem) -> Option<String> {
+    let is_local = song.source.as_deref() == Some("local")
+        || song.id.starts_with("local:")
+        || song.id.starts_with("local_")
+        || song.id.starts_with("link:");
+    if !is_local && song.music_video_type.is_none() && is_youtube_video_id(&song.id) {
+        Some(song.id.clone())
+    } else {
+        None
+    }
+}
+
 fn strip_mv_noise_tags(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut depth = 0usize;
     for ch in raw.chars() {
         match ch {
-            '(' | '[' | '【' => depth += 1,
-            ')' | ']' | '】' => depth = depth.saturating_sub(1),
+            '(' | '[' | '【' | '（' | '「' => depth += 1,
+            ')' | ']' | '】' | '）' | '」' => depth = depth.saturating_sub(1),
             _ if depth == 0 => out.push(ch),
             _ => {}
         }
@@ -2756,6 +3364,59 @@ mod tests {
         assert!(pick_best_music_video_id(&song, &only_noise).is_none());
     }
 
+    #[test]
+    fn strip_mv_noise_tags_handles_cjk_brackets_and_untyped_video_fallback() {
+        assert_eq!(strip_mv_noise_tags("エミリア（CV：高橋李依）"), "エミリア");
+        assert_eq!(strip_mv_noise_tags("Stay Alive「Regain」[Official]"), "Stay Alive");
+        assert!(is_youtube_video_id("yEnJ57zM12A"));
+        assert!(!is_youtube_video_id("local:12345"));
+
+        let untyped = SongItem {
+            id: "yEnJ57zM12A".into(),
+            title: "Stay Alive ~Regain~".into(),
+            artists: vec![],
+            album: None,
+            duration: Some(294),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        assert_eq!(fallback_self_video_id(&untyped).as_deref(), Some("yEnJ57zM12A"));
+
+        let local_same_len = SongItem { id: "local_12345".into(), source: Some("local".into()), ..untyped.clone() };
+        assert!(fallback_self_video_id(&local_same_len).is_none());
+
+        let atv = SongItem { music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()), ..untyped };
+        assert!(fallback_self_video_id(&atv).is_none());
+    }
+
+    #[tokio::test]
+    async fn video_cache_serves_sd_hd_and_evicts_expired() {
+        let it = InnerTube::new();
+        let make = |h: u32| VideoStreamInfo {
+            video_id: "vid12345678".into(),
+            url: format!("https://example.com/{h}.mp4"),
+            headers: HashMap::new(),
+            width: if h == 720 { 1280 } else { 854 },
+            height: h,
+            fps: 30,
+            init_range: Some((0, 700)),
+            index_range: Some((701, 1400)),
+            content_length: Some(1_000_000),
+            duration: Some(180.0),
+        };
+        it.store_cached_video(
+            "vid12345678",
+            CachedVideo { sd: Some(make(480)), hd: Some(make(720)), expires_at_unix: 200 },
+            100,
+        )
+        .await;
+        assert_eq!(it.cached_video_stream("vid12345678", false, 150).await.unwrap().height, 480);
+        assert_eq!(it.cached_video_stream("vid12345678", true, 150).await.unwrap().height, 720);
+        assert!(it.cached_video_stream("vid12345678", true, 200).await.is_none());
+    }
+
     // a real song's link before and after playback starts fresh, the second asked anew and served over the new connections
     #[tokio::test]
     #[ignore]
@@ -2811,5 +3472,66 @@ mod tests {
             InnerTube::url_bound_ip_family("https://rr1.googlevideo.com/videoplayback?itag=140"),
             None
         );
+    }
+
+    #[test]
+    fn auth_headers_never_attach_to_native_clients() {
+        let auth = YouTubeSessionAuth {
+            cookie: Some("SID=abc; SAPISID=xyz".into()),
+            use_for_playback: true,
+            use_for_browse: true,
+            ..YouTubeSessionAuth::default()
+        };
+        assert!(!InnerTube::should_attach_auth(&YouTubeClient::VISION_OS, "player", &auth));
+        assert!(!InnerTube::should_attach_auth(&YouTubeClient::IPAD_OS, "player", &auth));
+        assert!(InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "player", &auth));
+        assert!(InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "browse", &auth));
+        assert!(!InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "visitor_id", &auth));
+
+        let playback_only = YouTubeSessionAuth {
+            use_for_browse: false,
+            ..auth
+        };
+        assert!(InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "player", &playback_only));
+        assert!(!InnerTube::should_attach_auth(&YouTubeClient::WEB_REMIX, "browse", &playback_only));
+    }
+
+    #[tokio::test]
+    async fn pinned_ip_family_disables_auto_flip() {
+        let it = InnerTube::new();
+        it.apply_network_config(YouTubeNetworkConfig {
+            ip_family: IpFamily::V4,
+            proxy: None,
+            potoken_url: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(it.active_ip_family(), IpFamily::V4);
+        assert_eq!(it.next_alternate_family(), None);
+    }
+
+    #[test]
+    fn stream_client_order_includes_android_vr_and_honors_preferred() {
+        let it = InnerTube::new();
+        let order: Vec<&str> = it.stream_client_order().into_iter().map(|c| c.name).collect();
+        assert_eq!(order, vec!["VISIONOS", "ANDROID_VR", "IOS"]);
+
+        *it.preferred_stream_client.lock().unwrap() = Some("ANDROID_VR");
+        let order2: Vec<&str> = it.stream_client_order().into_iter().map(|c| c.name).collect();
+        assert_eq!(order2, vec!["ANDROID_VR", "VISIONOS", "IOS"]);
+    }
+
+    #[tokio::test]
+    async fn potoken_url_enables_web_remix_in_guest_stream_order() {
+        let it = InnerTube::new();
+        it.apply_network_config(YouTubeNetworkConfig {
+            ip_family: IpFamily::Auto,
+            proxy: None,
+            potoken_url: Some("http://127.0.0.1:4416".into()),
+        })
+        .await
+        .unwrap();
+        let order: Vec<&str> = it.stream_client_order().into_iter().map(|c| c.name).collect();
+        assert_eq!(order, vec!["VISIONOS", "WEB_REMIX", "ANDROID_VR", "IOS"]);
     }
 }

@@ -1,7 +1,7 @@
 // the link's side of the player, what this computer tells a phone that steers it, what it does when told, and the little pill saying a phone is in the loop
 
 use super::devices::DevicesSub;
-use super::settings_prefs::{blur_enabled, canvas_high_quality, set_pref, yt_video_enabled};
+use super::settings_prefs::{blur_enabled, set_pref, yt_video_enabled};
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, OUTER_GAP};
@@ -135,8 +135,8 @@ fn control(shell: &mut Shell, cmd: &serde_json::Value) {
             set_pref(&mut shell.settings, &["nowPlaying", "ytVideoBackground"], serde_json::json!(on));
             shell.backend.update_settings(shell.settings.clone());
             if on && yt_video_enabled(&shell.settings) {
-                if let Some(song) = shell.current.clone() {
-                    shell.backend.video_stream(song, canvas_high_quality(&shell.settings));
+                shell.maybe_request_yt_video(true);
+                if shell.current.is_some() {
                     shell.full_open = true;
                 }
             }

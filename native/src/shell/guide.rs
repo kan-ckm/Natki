@@ -1,11 +1,11 @@
 // interactive guide & help center: searchable monochrome glass overlay jumping straight to app screens and settings
 
-use super::settings_prefs::{animations_enabled, blur_enabled};
+use super::settings_prefs::animations_enabled;
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION,
-    glass_tint, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary,
+    accent, bold, font, border_glass, border_subtle,
+    panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary,
 };
 use crate::ui::{col, div, icon, id, id_at, row, text, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
@@ -63,6 +63,8 @@ pub(crate) enum GuideAction {
     OpenLocal,
     OpenSync,
     OpenSmartDownloads,
+    OpenInsights,
+    OpenNetworkSettings,
     OpenLyrics,
     ReplayOnboarding,
 }
@@ -114,10 +116,18 @@ const CARDS: &[GuideCard] = &[
     },
     GuideCard {
         topic: GuideTopic::QuickStart,
+        glyph: "sparkles",
+        title: "Personal Music Desk & Zen mode",
+        body: "Use the Desk and Zen switch on Home to hide online shelves when focusing. Open Recap to view listening habits, streaks, peak hours, and export a shareable PNG card.",
+        keywords: "home desk zen bento recap insights png export",
+        cta: Some(("Open Insights", GuideAction::OpenInsights)),
+    },
+    GuideCard {
+        topic: GuideTopic::QuickStart,
         glyph: "play",
-        title: "Player bar, Full Player & shortcuts",
-        body: "Click the cover to open Full Player. Useful shortcuts: Space (Play/Pause), Cmd/Ctrl+F (Search), Cmd/Ctrl+L (Lyrics), Cmd/Ctrl+P (Full Player), Esc (Step back).",
-        keywords: "shortcut keyboard space full player seek bar",
+        title: "Full Player, Focus mode & shortcuts",
+        body: "Click the cover to open Full Player with the audio-reactive visualizer or switch to Focus mode for a clock and Pomodoro timer. Shortcuts: Space, Ctrl+K, Ctrl+F, Ctrl+L, Ctrl+P, Esc.",
+        keywords: "shortcut keyboard space full player focus pomodoro visualizer seek bar",
         cta: None,
     },
     GuideCard {
@@ -147,8 +157,8 @@ const CARDS: &[GuideCard] = &[
     GuideCard {
         topic: GuideTopic::OfflineSmart,
         glyph: "sparkles",
-        title: "Smart Downloads (automatic cache)",
-        body: "Turn on Smart Downloads in Settings -> Storage to quietly cache recent and liked tracks within your song/GB cap. Promote any song with Keep permanently.",
+        title: "Smart Downloads",
+        body: "Turn on Smart Downloads in Settings -> Storage to quietly cache recent and liked tracks within your song or GB cap. Promote any song with Keep permanently.",
         keywords: "smart downloads cache lru auto storage limit",
         cta: Some(("Open Storage", GuideAction::OpenSmartDownloads)),
     },
@@ -171,25 +181,25 @@ const CARDS: &[GuideCard] = &[
     GuideCard {
         topic: GuideTopic::Lyrics,
         glyph: "lyrics",
-        title: "Synced lyrics & manual .lrc import",
-        body: "Open the Lyrics pane from the bottom bar for word-by-word synced lyrics. Use the source menu to switch providers or import your own .lrc / .txt file.",
-        keywords: "lyrics lrc txt import synced romanize provider",
+        title: "Synced lyrics, .lrc & pasted text",
+        body: "Open Lyrics from the bottom bar for word-by-word synced lines. Use the source menu to switch providers, import a local .lrc or .txt file, or paste lyrics straight from the clipboard.",
+        keywords: "lyrics lrc txt paste clipboard import synced romanize provider",
         cta: Some(("Open Lyrics", GuideAction::OpenLyrics)),
     },
     GuideCard {
         topic: GuideTopic::Troubleshooting,
         glyph: "swap",
-        title: "Fix YouTube bot-check errors (IPv6 / IPv4)",
-        body: "Some ISP IPv6 or IPv4 ranges trigger YouTube bot checks. Natki automatically switches between IPv6 and IPv4 when blocked — if both are flagged, wait briefly or use a VPN/WARP.",
-        keywords: "bot check ipv4 ipv6 network vpn warp error 403 429",
-        cta: Some(("Open Local", GuideAction::OpenLocal)),
+        title: "Fix YouTube bot checks",
+        body: "Sign in to YouTube Music for playback, pin IPv4 or IPv6 under Network & YouTube Session, add an HTTP or SOCKS5 proxy, or connect a local PoToken server for guest mode.",
+        keywords: "bot check ipv4 ipv6 network proxy socks5 potoken vpn error 403 429",
+        cta: Some(("Open Network", GuideAction::OpenNetworkSettings)),
     },
     GuideCard {
         topic: GuideTopic::Troubleshooting,
         glyph: "download",
-        title: "Listen while YouTube is cooling down",
-        body: "When YouTube pauses requests (45s -> 90s -> 180s), avoid retrying repeatedly. You can switch straight to downloaded tracks or local music while waiting.",
-        keywords: "cooldown wait offline local bot retry blocked",
+        title: "Reset session or play offline",
+        body: "Use Reset session under Settings -> Advanced to clear cached visitor IDs and stream links. While YouTube cools down, switch to downloaded tracks, local files, or an enabled source module.",
+        keywords: "cooldown wait offline local bot retry blocked reset session module fallback",
         cta: Some(("Open Downloads", GuideAction::OpenDownloaded)),
     },
 ];
@@ -252,7 +262,6 @@ pub(super) fn draw(
     let panel_w = (w - 48.0).clamp(320.0, 820.0);
     let panel_h = (h - 72.0).clamp(360.0, 580.0);
     let narrow = panel_w < 660.0;
-    let glass = blur_enabled(&shell.settings);
 
     let replay_id = id("guide-replay");
     let replay_h = hover(ui, replay_id);
@@ -400,7 +409,7 @@ pub(super) fn draw(
                                 .radius(15.0)
                                 .center()
                                 .no_shrink()
-                                .bg(Color::WHITE.with_alpha(0.08))
+                                .bg(surface_hover())
                                 .child(icon(card.glyph, 14.0, text_color())),
                         )
                         .child(text(card.title, bold(14.5, text_color())).grow(1.0).min_w(0.0)),
@@ -424,10 +433,11 @@ pub(super) fn draw(
                             .gap(6.0)
                             .radius(15.0)
                             .align_center()
-                            .bg(accent().with_alpha(0.9 + 0.1 * bh))
+                            .bg(surface().lerp(surface_hover(), bh))
+                            .stroke(1.0, border_subtle())
                             .scale(bp)
-                            .child(text(cta_label, bold(12.5, accent_ink())))
-                            .child(icon("arrowRight", 12.0, accent_ink())),
+                            .child(text(cta_label, bold(12.5, text_color()).lines(1)))
+                            .child(icon("arrowRight", 12.0, accent())),
                     ),
                 );
             }
@@ -449,14 +459,14 @@ pub(super) fn draw(
         row().grow(1.0).min_h(0.0).w_full().gap(16.0).child(topic_list).child(scroll_area)
     };
 
-    let mut panel = col()
+    let panel = col()
         .id(id("guide-panel"))
         .w(panel_w)
         .h(panel_h)
         .p(20.0)
         .gap(14.0)
         .radius(panel_radius())
-        .bg(if glass { glass_tint() } else { Color::hex(0x161618) })
+        .bg(panel())
         .stroke(1.0, border_glass())
         .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open))
         .opacity(open)
@@ -465,9 +475,6 @@ pub(super) fn draw(
         .child(header)
         .child(search_el)
         .child(body);
-    if glass {
-        panel = panel.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
 
     ui.render(scene, text_system, row().w_full().h_full().center().child(panel), full);
     action

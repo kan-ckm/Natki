@@ -1293,6 +1293,22 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
 
     page = page.child(account_card);
 
+    if svc == SyncService::YouTubeMusic {
+        let use_playback = super::settings_prefs::yt_auth_playback(&shell.settings);
+        let use_browse = super::settings_prefs::yt_auth_browse(&shell.settings);
+        let (r_play, f_play) = toggle_row(ui, id("ytm-auth-playback"), None, "Use account for playback", use_playback);
+        if f_play {
+            super::settings_prefs::set_pref(&mut shell.settings, &["ytmusic", "useAuthForPlayback"], serde_json::json!(!use_playback));
+            shell.backend.update_settings(shell.settings.clone());
+        }
+        let (r_browse, f_browse) = toggle_row(ui, id("ytm-auth-browse"), None, "Use account for Home & Browse", use_browse);
+        if f_browse {
+            super::settings_prefs::set_pref(&mut shell.settings, &["ytmusic", "useAuthForBrowse"], serde_json::json!(!use_browse));
+            shell.backend.update_settings(shell.settings.clone());
+        }
+        page = page.child(card_group().child(r_play).child(row_divider()).child(r_browse));
+    }
+
     // Step 1: Picker (choose playlists & liked songs first)
     let (picker, actions) = match svc {
         SyncService::Spotify => sync_picker_card(

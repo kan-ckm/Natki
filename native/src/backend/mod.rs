@@ -16,8 +16,9 @@ use natki_core::local::LocalMusic;
 use natki_core::lyrics::models::{Lyrics, LyricsProvider, LyricsQuery, IMPORTED_LYRICS_NAME, LOCAL_LYRICS_NAME};
 use natki_core::lyrics::service::LyricsService;
 use natki_core::recommend::{self, Recommender, RowKind, Taste};
-use natki_core::youtube::innertube::InnerTube;
+use natki_core::youtube::innertube::{InnerTube, IpFamily};
 use natki_core::youtube::models::{ArtistPage, FeedSection, HomePage, MoodSection, NextResult, SearchSuggestions, SongItem, StreamInfo, WatchEndpoint, YTItem};
+use natki_core::youtube::session::{classify_stream_error_kind, ProxyConfig, ProxyScheme, StreamErrorKind, YouTubeNetworkConfig};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -126,6 +127,32 @@ pub struct StorageStats {
     pub smart_bytes: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct StreamFailure {
+    pub kind: StreamErrorKind,
+    pub message: String,
+}
+
+impl StreamFailure {
+    pub fn from_raw(raw: &str) -> Self {
+        let kind = classify_stream_error_kind(raw);
+        let message = match kind {
+            StreamErrorKind::Other if !raw.trim().is_empty() => raw.to_string(),
+            _ => kind.user_message(),
+        };
+        Self { kind, message }
+    }
+
+    pub fn from_kind(kind: StreamErrorKind) -> Self {
+        let message = kind.user_message();
+        Self { kind, message }
+    }
+
+    pub fn other(msg: impl Into<String>) -> Self {
+        Self { kind: StreamErrorKind::Other, message: msg.into() }
+    }
+}
+
 pub enum Reply {
     // the queue, song and second left playing last time, sent once at startup
     Session(Option<PlayerSession>),
@@ -146,11 +173,13 @@ pub enum Reply {
     LyricsScan { song_id: String, found: Vec<(LyricsProvider, i32)>, module_found: Vec<(String, i32)>, recovered: Option<Lyrics> },
     Canvas { song_id: String, clip: Option<PathBuf> },
     CollectionCanvas { key: String, clip: Option<PathBuf> },
-    Stream { song_id: String, result: Result<Playable, String> },
+    Stream { song_id: String, result: Result<Playable, StreamFailure> },
     Next { song_id: String, result: Result<NextResult, String> },
     // more songs for autoplay, carrying on the radio that seed started
     More { seed: String, result: Result<NextResult, String> },
     Settings(AppSettings),
+    ProxyTested(Result<u64, String>),
+    PoTokenTested(Result<u64, String>),
     Storage(StorageStats),
     Toast(String),
     // every speaker this computer has, for the device output page
@@ -370,6 +399,9 @@ enum Request {
     Stream { song: SongItem, high_quality: bool, fresh: bool },
     // songs keep failing, so playback's connections and youtube session start over
     Recover,
+    ResetYouTubeSession,
+    TestProxy(ProxyConfig),
+    TestPoToken(String),
     Next(String),
     More { seed: String, continuation: Option<String> },
     Collection(CollectionId),
@@ -450,6 +482,7 @@ enum Request {
     ArtistClip { id: String, url: String, high_quality: bool },
     SongAbout(SongItem),
     VideoStream { song: SongItem, high_quality: bool },
+    SaveRecapPng { width: u32, height: u32, pixels: Vec<u8>, filename: String },
     DownloadUpdate(Release),
     McpRestart,
     SpotifySaveConfig(SpotifyConfig),
@@ -657,6 +690,11 @@ impl Backend {
                     let ytmusic = YouTubeMusicStore::open(&library.data_dir());
                     let ytmusic_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let ytmusic_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
+                    innertube.attach_session_store(&library.data_dir()).await;
+                    if let Err(msg) = innertube.apply_network_config(network_config_from_settings(&initial_settings)).await {
+                        crate::diag::log(&format!("network config error on startup: {msg}"));
+                    }
+                    sync_ytmusic_auth(&innertube, &ytmusic, &initial_settings).await;
                     if library
                         .backfill_playlist_sources(
                             &spotify.synced_local_playlist_ids(),
@@ -1134,15 +1172,52 @@ impl Backend {
                                             }
                                         }
                                     }
-                                    let result = match result {
-                                        Some(r) => r,
+                                    let mut result = match result {
+                                        Some(r) => r.map_err(StreamFailure::other),
                                         None => start_stream(&innertube, &song, high_quality).await,
                                     };
+                                    // Phase 3.3: fall back to enabled song modules when YouTube is rate-limiting or bot-checking
+                                    if matches!(&result, Err(f) if f.kind.is_bot_check() || matches!(f.kind, StreamErrorKind::RateLimited { .. }))
+                                        && song.source.as_deref().is_some_and(|s| s != "local" && s != "link")
+                                    {
+                                        let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
+                                        for module in &sources {
+                                            if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
+                                                if library.get_settings().await.prefs.pointer("/advanced/showStreamSourceToast").and_then(Value::as_bool) == Some(true) {
+                                                    let _ = outgoing.send(Reply::Toast(format!("Playing from {}.", found.module)));
+                                                }
+                                                result = Ok(start_module_stream(&innertube, &song_id, found));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if innertube.take_auth_expired() {
+                                        ytmusic.mark_needs_reconnect();
+                                        sync_ytmusic_auth(&innertube, &ytmusic, &library.get_settings().await).await;
+                                        let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(ytmusic.snapshot())));
+                                        if let Err(ref mut failure) = result {
+                                            failure.kind = StreamErrorKind::AuthExpired;
+                                            failure.message = StreamErrorKind::AuthExpired.user_message();
+                                        } else {
+                                            let _ = outgoing.send(Reply::Toast("YouTube Music session expired — fell back to guest mode.".into()));
+                                        }
+                                        wake();
+                                    }
                                     Some(Reply::Stream { song_id, result })
                                 }
                                 Request::Recover => {
                                     innertube.recover().await;
                                     None
+                                }
+                                Request::ResetYouTubeSession => {
+                                    innertube.reset_session().await;
+                                    Some(Reply::Toast("YouTube session reset.".into()))
+                                }
+                                Request::TestProxy(cfg) => {
+                                    Some(Reply::ProxyTested(InnerTube::test_proxy(&cfg).await))
+                                }
+                                Request::TestPoToken(url) => {
+                                    Some(Reply::PoTokenTested(InnerTube::test_potoken_provider(&url).await))
                                 }
                                 Request::Collection(id) => {
                                     let result = load_collection(&innertube, &library, &id).await;
@@ -1309,6 +1384,16 @@ impl Backend {
                                         let _ = link_outgoing.send(LinkReply::State(link.state().await));
                                     }
                                     mcp_host.lock().await.sync(crate::mcp::mcp_enabled(&saved)).await;
+                                    let prev_net = network_config_from_settings(&prev);
+                                    let next_net = network_config_from_settings(&saved);
+                                    if prev_net != next_net {
+                                        if let Err(msg) = innertube.apply_network_config(next_net).await {
+                                            let _ = outgoing.send(Reply::Toast(msg));
+                                        }
+                                    }
+                                    if ytmusic_auth_flags(&prev) != ytmusic_auth_flags(&saved) {
+                                        sync_ytmusic_auth(&innertube, &ytmusic, &saved).await;
+                                    }
                                     let prev_smart = offline::smart_config_from_settings(&prev);
                                     let next_smart = offline::smart_config_from_settings(&saved);
                                     if prev_smart.enabled && !next_smart.enabled {
@@ -1955,6 +2040,24 @@ impl Backend {
                                         }
                                     };
                                     Some(Reply::VideoStream { song_id, stream })
+                                }
+                                Request::SaveRecapPng { width, height, pixels, filename } => {
+                                    let picked = crate::system::save_file("Export Recap Card", &filename, "PNG Image", &["png"]).await;
+                                    if let Some(mut path) = picked {
+                                        if path.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("png")) {
+                                            path.set_extension("png");
+                                        }
+                                        let saved = tokio::task::spawn_blocking(move || {
+                                            image::save_buffer(&path, &pixels, width, height, image::ColorType::Rgba8)
+                                        })
+                                        .await;
+                                        match saved {
+                                            Ok(Ok(())) => Some(Reply::Toast("Saved recap card PNG.".into())),
+                                            _ => Some(Reply::Toast("Couldn't save recap card PNG.".into())),
+                                        }
+                                    } else {
+                                        None
+                                    }
                                 }
                                 Request::Modules => Some(Reply::Modules(mods.read().await.clone())),
                                 Request::ModuleAdd(link) => match modules::fetch(&innertube.http, &library.data_dir(), &link).await {
@@ -2611,6 +2714,7 @@ impl Backend {
                                         h.abort();
                                     }
                                     ytmusic.disconnect();
+                                    sync_ytmusic_auth(&innertube, &ytmusic, &library.get_settings().await).await;
                                     let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Connecting(false)));
                                     let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(ytmusic.snapshot())));
                                     Some(Reply::Toast("Disconnected YouTube Music.".into()))
@@ -2629,14 +2733,18 @@ impl Backend {
                                     let act_c = ytmusic_active.clone();
                                     let act_clear = act_c.clone();
                                     let ytm_c = ytmusic.clone();
+                                    let it_c = innertube.clone();
+                                    let lib_c = library.clone();
                                     let out_c = outgoing.clone();
-                                    let http_c = innertube.http.clone();
+                                    let http_c = innertube.yt_http();
                                     let wake_c = wake.clone();
                                     let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Connecting(true)));
                                     let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(ytmusic.snapshot())));
                                     let handle = tokio::spawn(async move {
                                         match ytmusic_webview_connect(&http_c, &ytm_c, &out_c, &wake_c).await {
                                             Ok(name) => {
+                                                let settings = lib_c.get_settings().await;
+                                                sync_ytmusic_auth(&it_c, &ytm_c, &settings).await;
                                                 let _ = out_c.send(Reply::Toast(format!("YouTube Music connected as {name}.")));
                                             }
                                             Err(msg) => {
@@ -2657,14 +2765,18 @@ impl Backend {
                                         Some(Reply::Toast(msg))
                                     } else {
                                         let ytm_c = ytmusic.clone();
+                                        let it_c = innertube.clone();
+                                        let lib_c = library.clone();
                                         let out_c = outgoing.clone();
-                                        let http_c = innertube.http.clone();
+                                        let http_c = innertube.yt_http();
                                         let wake_c = wake.clone();
                                         let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Connecting(true)));
                                         let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(ytmusic.snapshot())));
                                         tokio::spawn(async move {
                                             match youtube_music::verify_session(&http_c, &ytm_c).await {
                                                 Ok(name) => {
+                                                    let settings = lib_c.get_settings().await;
+                                                    sync_ytmusic_auth(&it_c, &ytm_c, &settings).await;
                                                     let playlists = youtube_music::fetch_playlists_session(&http_c, &ytm_c).await;
                                                     if let Ok(ref list) = playlists {
                                                         ytm_c.set_cached_playlists(list.clone());
@@ -2835,7 +2947,7 @@ impl Backend {
                                     }
                                 }
                                 Request::YtMusicFetchRemotePlaylists => {
-                                    let res = youtube_music::fetch_playlists_session(&innertube.http, &ytmusic).await;
+                                    let res = youtube_music::fetch_playlists_session(&innertube.yt_http(), &ytmusic).await;
                                     if let Ok(ref list) = res {
                                         ytmusic.set_cached_playlists(list.clone());
                                     }
@@ -2843,10 +2955,11 @@ impl Backend {
                                     Some(Reply::YouTubeMusic(YouTubeMusicNews::RemotePlaylists(res)))
                                 }
                                 Request::YtMusicFetchRemoteTracks { collection_id } => {
+                                    let yt_http = innertube.yt_http();
                                     let res = if collection_id == youtube_music::LIKED_COLLECTION_ID {
-                                        youtube_music::fetch_liked_songs_session(&innertube.http, &ytmusic).await
+                                        youtube_music::fetch_liked_songs_session(&yt_http, &ytmusic).await
                                     } else {
-                                        youtube_music::fetch_playlist_tracks_session(&innertube.http, &ytmusic, &collection_id).await
+                                        youtube_music::fetch_playlist_tracks_session(&yt_http, &ytmusic, &collection_id).await
                                     };
                                     let result = res.map(|songs| {
                                         if collection_id != youtube_music::LIKED_COLLECTION_ID {
@@ -2858,6 +2971,13 @@ impl Backend {
                                     Some(Reply::YouTubeMusic(YouTubeMusicNews::RemoteTracks { collection_id, result }))
                                 }
                             };
+                            if innertube.take_auth_expired() {
+                                ytmusic.mark_needs_reconnect();
+                                sync_ytmusic_auth(&innertube, &ytmusic, &library.get_settings().await).await;
+                                let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(ytmusic.snapshot())));
+                                let _ = outgoing.send(Reply::Toast("YouTube Music session expired — fell back to guest mode.".into()));
+                                wake();
+                            }
                             if let Some(reply) = reply {
                                 if outgoing.send(reply).is_ok() {
                                     wake();
@@ -3250,6 +3370,10 @@ impl Backend {
         let _ = self.requests.send(Request::VideoStream { song, high_quality });
     }
 
+    pub fn save_recap_png(&self, width: u32, height: u32, pixels: Vec<u8>, filename: String) {
+        let _ = self.requests.send(Request::SaveRecapPng { width, height, pixels, filename });
+    }
+
     pub fn profile(&self, edit: ProfileEdit) {
         let _ = self.requests.send(Request::Profile(edit));
     }
@@ -3447,6 +3571,91 @@ impl Backend {
     pub fn ytmusic_fetch_remote_tracks(&self, collection_id: String) {
         let _ = self.requests.send(Request::YtMusicFetchRemoteTracks { collection_id });
     }
+
+    pub fn reset_youtube_session(&self) {
+        let _ = self.requests.send(Request::ResetYouTubeSession);
+    }
+
+    pub fn test_proxy(&self, config: ProxyConfig) {
+        let _ = self.requests.send(Request::TestProxy(config));
+    }
+
+    pub fn test_potoken(&self, url: String) {
+        let _ = self.requests.send(Request::TestPoToken(url));
+    }
+}
+
+fn network_config_from_settings(s: &AppSettings) -> YouTubeNetworkConfig {
+    let ip_family = match s
+        .prefs
+        .pointer("/network/ipVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+    {
+        "v4" => IpFamily::V4,
+        "v6" => IpFamily::V6,
+        _ => IpFamily::Auto,
+    };
+    let enabled = s.prefs.pointer("/network/proxyEnabled").and_then(Value::as_bool).unwrap_or(false);
+    let scheme = match s
+        .prefs
+        .pointer("/network/proxyScheme")
+        .and_then(Value::as_str)
+        .unwrap_or("http")
+    {
+        "socks5" => ProxyScheme::Socks5,
+        _ => ProxyScheme::Http,
+    };
+    let host_port = s
+        .prefs
+        .pointer("/network/proxyHostPort")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let username = s
+        .prefs
+        .pointer("/network/proxyUser")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let password = s
+        .prefs
+        .pointer("/network/proxyPass")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let proxy = if enabled && !host_port.trim().is_empty() {
+        Some(ProxyConfig { enabled, scheme, host_port, username, password })
+    } else {
+        None
+    };
+    let potoken_url = s
+        .prefs
+        .pointer("/network/potokenUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string);
+    YouTubeNetworkConfig { ip_family, proxy, potoken_url }
+}
+
+fn ytmusic_auth_flags(s: &AppSettings) -> (bool, bool) {
+    let playback = s
+        .prefs
+        .pointer("/ytmusic/useAuthForPlayback")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let browse = s
+        .prefs
+        .pointer("/ytmusic/useAuthForBrowse")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    (playback, browse)
+}
+
+async fn sync_ytmusic_auth(innertube: &InnerTube, ytmusic: &YouTubeMusicStore, settings: &AppSettings) {
+    let (use_playback, use_browse) = ytmusic_auth_flags(settings);
+    innertube.set_session_auth(ytmusic.to_session_auth(use_playback, use_browse)).await;
 }
 
 async fn finish_imported_lyrics(
@@ -3841,43 +4050,6 @@ fn start_module_stream(innertube: &Arc<InnerTube>, song_id: &str, found: modules
     Playable { buffer, duration: None, loudness_db: None, meta }
 }
 
-fn extract_wait_secs(reason: &str) -> Option<u64> {
-    let idx = reason.find("Wait ")?;
-    let rest = &reason[idx + 5..];
-    let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if digits_len == 0 || !rest[digits_len..].starts_with('s') {
-        return None;
-    }
-    rest[..digits_len].parse().ok()
-}
-
-// turns youtube's reason into a plain sentence, so a dropped connection isn't blamed on youtube
-fn classify_stream_error(reason: &str) -> String {
-    let lower = reason.to_lowercase();
-    // the bot check is youtube doubting this computer for a while, not this song needing an account
-    if InnerTube::is_bot_check_error(reason) {
-        if let Some(secs) = extract_wait_secs(reason) {
-            return format!("YouTube is checking this isn't a bot. Wait {secs}s, check your VPN/network, or play Offline/Local music.");
-        }
-        return "YouTube is checking this isn't a bot. Wait a moment, check your VPN/network, or play Offline/Local music.".into();
-    }
-    if lower.contains("only served the start of this song recently") {
-        if let Some(secs) = extract_wait_secs(reason) {
-            return format!("YouTube only served the start of this song. Wait {secs}s and try again.");
-        }
-    }
-    if lower.contains("sign in") || lower.contains("age") || lower.contains("login_required") {
-        return "YouTube wants you signed in to play this one, so it was skipped.".into();
-    }
-    if lower.contains("network error") || lower.contains("dns") || lower.contains("timed out") {
-        return "Couldn't reach YouTube. Check your connection and try again.".into();
-    }
-    if lower.contains("not available") || lower.contains("unplayable") {
-        return "YouTube restricted direct playback for this video, and no matching audio track was found.".into();
-    }
-    "YouTube wouldn't hand over this song. Try again in a moment.".into()
-}
-
 fn is_unavailable_for_fallback(reason: &str) -> bool {
     let lower = reason.to_lowercase();
     if lower.contains("network error")
@@ -4015,7 +4187,7 @@ async fn resolve_youtube_stream(
     song: &SongItem,
     high_quality: bool,
     log_prefix: &str,
-) -> Result<(String, StreamInfo), String> {
+) -> Result<(String, StreamInfo), StreamFailure> {
     let asked = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&song.id, high_quality)).await;
     let reason = match asked {
         Ok(Ok(info)) => return Ok((song.id.clone(), info)),
@@ -4025,7 +4197,7 @@ async fn resolve_youtube_stream(
         }
         Err(_) => {
             crate::diag::log(&format!("{log_prefix} for {}: youtube didn't answer within {} seconds", song.id, STREAM_TIMEOUT.as_secs()));
-            return Err("YouTube took too long to answer. Check your connection and try again.".into());
+            return Err(StreamFailure::from_kind(StreamErrorKind::Network));
         }
     };
 
@@ -4048,15 +4220,15 @@ async fn resolve_youtube_stream(
         }
     }
 
-    Err(classify_stream_error(&reason))
+    Err(StreamFailure::from_kind(classify_stream_error_kind(&reason)))
 }
 
 // asks youtube where the song lives and starts downloading it, answering as soon as the first bytes can
-async fn start_stream(innertube: &Arc<InnerTube>, song: &SongItem, high_quality: bool) -> Result<Playable, String> {
+async fn start_stream(innertube: &Arc<InnerTube>, song: &SongItem, high_quality: bool) -> Result<Playable, StreamFailure> {
     // youtube's player answer sometimes never comes, and past this saying so beats a song that silently never starts
     let (effective_id, info) = resolve_youtube_stream(innertube, song, high_quality, "no link").await?;
     if info.codec != "AAC" && info.codec != "Opus" {
-        return Err("This song comes in a format the app can't play yet.".into());
+        return Err(StreamFailure::other("This song comes in a format the app can't play yet."));
     }
     let buffer = StreamBuffer::new();
     let (duration, loudness_db) = (info.approx_duration, info.loudness_db);
@@ -4423,27 +4595,27 @@ mod tests {
     #[test]
     fn stream_error_messages_distinguish_network_from_youtube() {
         assert_eq!(
-            classify_stream_error("VISIONOS: Network error: error sending request"),
+            classify_stream_error_kind("VISIONOS: Network error: error sending request").user_message(),
             "Couldn't reach YouTube. Check your connection and try again."
         );
         assert_eq!(
-            classify_stream_error("VISIONOS: LOGIN_REQUIRED"),
+            classify_stream_error_kind("VISIONOS: LOGIN_REQUIRED").user_message(),
             "YouTube wants you signed in to play this one, so it was skipped."
         );
         assert_eq!(
-            classify_stream_error("VISIONOS: only serves the start of the song"),
-            "YouTube wouldn't hand over this song. Try again in a moment."
+            classify_stream_error_kind("VISIONOS: only serves the start of the song"),
+            StreamErrorKind::CdnForbidden { cooldown_secs: None }
         );
         assert_eq!(
-            classify_stream_error("VISIONOS: This video is not available | IOS: only serves the start of the song"),
+            classify_stream_error_kind("VISIONOS: This video is not available | IOS: only serves the start of the song").user_message(),
             "YouTube restricted direct playback for this video, and no matching audio track was found."
         );
         assert_eq!(
-            classify_stream_error("YouTube is checking this isn't a bot. Wait 24s."),
-            "YouTube is checking this isn't a bot. Wait 24s, check your VPN/network, or play Offline/Local music."
+            classify_stream_error_kind("YouTube is checking this isn't a bot. Wait 24s."),
+            StreamErrorKind::BotCheck { cooldown_secs: Some(24) }
         );
         assert_eq!(
-            classify_stream_error("YouTube only served the start of this song recently. Wait 55s."),
+            classify_stream_error_kind("YouTube only served the start of this song recently. Wait 55s.").user_message(),
             "YouTube only served the start of this song. Wait 55s and try again."
         );
     }

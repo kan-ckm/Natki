@@ -4,6 +4,7 @@ mod decode;
 pub(crate) use decode::probe_file;
 pub mod eq;
 mod output;
+pub mod spectrum;
 pub mod stream;
 
 pub use output::{devices as output_devices, OutputChoice};
@@ -90,6 +91,7 @@ pub(crate) struct Shared {
     pub error: Mutex<Option<String>>,
     pub decoded: Mutex<DecodedMeta>,
     pub eq: eq::EqControl,
+    pub spectrum: spectrum::SpectrumTap,
 }
 
 impl Default for Shared {
@@ -111,6 +113,7 @@ impl Default for Shared {
             error: Mutex::new(None),
             decoded: Mutex::new(DecodedMeta::default()),
             eq: eq::EqControl::default(),
+            spectrum: spectrum::SpectrumTap::new(),
         }
     }
 }
@@ -187,6 +190,14 @@ impl Player {
     // the speaker in use right now, the stream info and the device output page say it
     pub fn output_id(&self) -> Option<String> {
         self.output.as_ref().and_then(|o| o.device.as_ref()).map(|d| d.to_string())
+    }
+
+    pub fn set_spectrum_enabled(&self, on: bool) {
+        self.shared.spectrum.set_enabled(on);
+    }
+
+    pub fn spectrum(&self) -> ([f32; spectrum::BANDS], f32, f32) {
+        self.shared.spectrum.read()
     }
 
     // starts a downloaded (or downloading) song from the top, and loudness_db is youtube's measure used to even songs out
@@ -470,6 +481,7 @@ impl Player {
         fresh.gain.store(self.volume.to_bits(), Ordering::Release);
         fresh.crossfade_ms.store(self.shared.crossfade_ms.load(Ordering::Acquire), Ordering::Release);
         fresh.eq.set(self.eq.clone());
+        fresh.spectrum.set_enabled(self.shared.spectrum.is_enabled());
         fresh
     }
 

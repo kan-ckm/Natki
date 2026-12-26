@@ -86,6 +86,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
     let mut level = 0.0f32;
     let mut gain = 1.0f32;
     let mut equalizer = super::eq::Equalizer::new(rate, channels);
+    let mut spectrum = super::spectrum::SpectrumAnalyzer::new(rate);
     // frames taken out of the ring since it was made, played or dropped, matching the decoder's count of frames put in
     let mut consumed: u64 = 0;
 
@@ -108,6 +109,9 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
         let paused = shared.paused.load(Ordering::Acquire);
         // a paused speaker that has already faded out takes nothing from the ring, so the song waits where it was
         if paused && level <= 0.0 {
+            if shared.spectrum.is_enabled() {
+                shared.spectrum.clear();
+            }
             out.fill(0.0);
             return;
         }
@@ -128,6 +132,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
             chunk.commit_all();
         }
         equalizer.process(&shared.eq, &mut out[..n]);
+        spectrum.push_interleaved(&shared.spectrum, &out[..n], ch);
         out[n..].fill(0.0);
         gain = target_gain;
         let taken = (n / ch) as u64;

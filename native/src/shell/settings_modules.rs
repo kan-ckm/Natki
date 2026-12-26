@@ -87,8 +87,8 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
     for (on, label, active) in [
         (m.plays_songs(), "Songs", true),
         (m.has_lyrics(), "Lyrics", true),
-        (m.resources.iter().any(|r| r == "metadata"), "Song info (not active on desktop)", false),
-        (m.has_shader(), "Shader (not active on desktop)", false),
+        (m.resources.iter().any(|r| r == "metadata"), "Song info · desktop unavailable", false),
+        (m.has_shader(), "Shader · desktop unavailable", false),
     ] {
         if on {
             chips = chips.child(

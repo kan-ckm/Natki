@@ -66,6 +66,10 @@ enum PaletteAction {
     CycleRepeat,
     ToggleMini,
     ToggleFullPlayer,
+    ToggleInsights,
+    ToggleZenHome,
+    ToggleFocusPlayer,
+    ToggleVisualizer,
     TogglePane(PaneTab),
     SetTheme(&'static str),
     ToggleCoverAccent,
@@ -114,10 +118,14 @@ fn static_entries() -> Vec<PaletteEntry> {
     push("Toggle Queue Pane", "View", "queue", "queue hang doi", PaletteAction::TogglePane(PaneTab::Queue));
 
     push("Theme: Obsidian", "Appearance", "sparkles", "theme obsidian dark default", PaletteAction::SetTheme("obsidian"));
-    push("Theme: Native (Matugen)", "Appearance", "sparkles", "theme native matugen dotfiles quickshell hyprland", PaletteAction::SetTheme("native"));
+    push("Theme: Native", "Appearance", "sparkles", "theme native matugen dotfiles quickshell hyprland", PaletteAction::SetTheme("native"));
     push("Theme: Monochrome", "Appearance", "sparkles", "theme monochrome classic black", PaletteAction::SetTheme("monochrome"));
     push("Toggle Living Cover Accent", "Appearance", "sparkles", "accent cover color dynamic", PaletteAction::ToggleCoverAccent);
     push("Toggle Floating Player Island", "Appearance", "expand", "island dock floating bottom bar", PaletteAction::ToggleFloatingIsland);
+    push("Listening Insights / Recap", "Library", "chart", "recap insights stats thong ke top", PaletteAction::ToggleInsights);
+    push("Toggle Zen Home", "Appearance", "home", "zen focus home desk minimal", PaletteAction::ToggleZenHome);
+    push("Focus / Study Player", "Playback", "clock", "focus study pomodoro timer clock", PaletteAction::ToggleFocusPlayer);
+    push("Toggle Visualizer", "Playback", "graphicEq", "visualizer spectrum eq bars glow", PaletteAction::ToggleVisualizer);
     v
 }
 
@@ -354,6 +362,31 @@ fn apply_action(shell: &mut Shell, action: PaletteAction) {
         PaletteAction::CycleRepeat => shell.toggle_repeat(),
         PaletteAction::ToggleMini => shell.toggle_mini_player(false),
         PaletteAction::ToggleFullPlayer => shell.full_open = !shell.full_open && shell.current.is_some(),
+        PaletteAction::ToggleInsights => shell.insights_ui.open = !shell.insights_ui.open,
+        PaletteAction::ToggleZenHome => {
+            let next = !super::settings_prefs::home_zen_mode(&shell.settings);
+            set_pref(&mut shell.settings, &["appearance", "homeZenMode"], json!(next));
+            shell.backend.update_settings(shell.settings.clone());
+            shell.tab = Tab::Home;
+            shell.close_route();
+            shell.close_artist();
+        }
+        PaletteAction::ToggleFocusPlayer => {
+            if shell.current.is_none() {
+                shell.full_open = true;
+                shell.fp_focus_mode = true;
+            } else if shell.full_open && shell.fp_focus_mode {
+                shell.fp_focus_mode = false;
+            } else {
+                shell.full_open = true;
+                shell.fp_focus_mode = true;
+            }
+        }
+        PaletteAction::ToggleVisualizer => {
+            let next = !super::settings_prefs::player_visualizer_enabled(&shell.settings);
+            set_pref(&mut shell.settings, &["nowPlaying", "visualizer"], json!(next));
+            shell.backend.update_settings(shell.settings.clone());
+        }
         PaletteAction::TogglePane(pane) => shell.toggle_pane(pane),
         PaletteAction::SetTheme(mode) => {
             set_pref(&mut shell.settings, &["appearance", "themeMode"], json!(mode));

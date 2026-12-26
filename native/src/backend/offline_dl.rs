@@ -226,7 +226,7 @@ pub(super) async fn download_song_to_disk(
     }
     let (effective_id, mut info) = match resolve_youtube_stream(innertube, &song, high_quality, "offline stream rejected").await {
         Ok(res) => res,
-        Err(msg) => return Err(msg),
+        Err(failure) => return Err(failure.message),
     };
     if info.codec != "AAC" && info.codec != "Opus" {
         return Err("This song comes in a format that can't be downloaded yet.".into());

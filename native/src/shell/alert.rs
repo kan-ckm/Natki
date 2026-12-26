@@ -2,19 +2,20 @@
 
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, text_color, text_secondary};
+use crate::theme::{accent, accent_ink, bold, border_glass, font, panel, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Ui};
 use crate::widgets::{bounce, hover};
 
-const CARD: Color = Color::hex(0x1c1c1e);
 const RED: Color = Color::hex(0xff453a);
-const WIDTH: f32 = 380.0;
+const WIDTH: f32 = 420.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum AlertAction {
     Retry,
     Skip,
-    Help,
+    SignInYouTube,
+    SwitchIpVersion,
+    ResetYouTubeSession,
     Dismiss,
 }
 
@@ -23,7 +24,9 @@ impl AlertAction {
         match self {
             Self::Retry => "Try again",
             Self::Skip => "Next song",
-            Self::Help => "Help",
+            Self::SignInYouTube => "Sign in YouTube Music",
+            Self::SwitchIpVersion => "Switch IPv4 / IPv6",
+            Self::ResetYouTubeSession => "Reset session",
             Self::Dismiss => "OK",
         }
     }
@@ -75,7 +78,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(icon("close", 18.0, Color::WHITE));
 
     let count = alert.actions.len();
-    let mut buttons = row().w_full().gap(8.0).margin(18.0, 0.0, 0.0, 0.0);
+    let mut buttons = row().w_full().gap(8.0).wrap().margin(18.0, 0.0, 0.0, 0.0);
     for (i, action) in alert.actions.iter().enumerate() {
         buttons = buttons.child(button(ui, i, action.label(), i + 1 == count));
     }
@@ -85,8 +88,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .p(22.0)
         .gap(6.0)
         .radius(30.0)
-        .bg(CARD)
-        .stroke(1.0, Color::WHITE.with_alpha(0.08))
+        .bg(panel())
+        .stroke(1.0, border_glass())
         .shadow(24.0, 70.0, Color::BLACK.with_alpha(0.5 * open))
         .opacity(open)
         .scale(0.92 + 0.08 * open)
@@ -103,6 +106,20 @@ fn button<'a>(ui: &mut Ui, index: usize, label: &'static str, main: bool) -> El<
     let me = id_at("alert-btn", index);
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.02, 0.95);
-    let (bg, fg) = if main { (Color::WHITE.with_alpha(0.9 + 0.1 * lit), Color::BLACK) } else { (Color::WHITE.with_alpha(0.09 + 0.07 * lit), text_color()) };
-    row().id(me).grow(1.0).h(42.0).radius(21.0).center().bg(bg).scale(press).child(text(label, bold(14.0, fg)))
+    let (bg, fg) = if main {
+        (accent().with_alpha(0.92 + 0.08 * lit), accent_ink())
+    } else {
+        (surface_hover().with_alpha(0.82 + 0.18 * lit), text_color())
+    };
+    row()
+        .id(me)
+        .grow(1.0)
+        .min_w(110.0)
+        .h(42.0)
+        .px(12.0)
+        .radius(21.0)
+        .center()
+        .bg(bg)
+        .scale(press)
+        .child(text(label, bold(13.0, fg).lines(1)))
 }

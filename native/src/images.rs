@@ -131,6 +131,36 @@ impl Images {
         self.lookup(backend, url, pw, ph, Copy::Sharp).map(|(id, _, _)| id)
     }
 
+    // tries the exact quantized size first, falling back to the sharpest ready copy for instant offscreen renders (e.g. PNG export)
+    pub fn get_or_best_loaded(&mut self, backend: &Backend, url: &str, w: f32, h: f32, scale: f32) -> Option<ImageId> {
+        if let Some(id) = self.get(backend, url, w, h, scale) {
+            return Some(id);
+        }
+        if url.is_empty() {
+            return None;
+        }
+        let target_hash = url_hash(url);
+        let mut best: Option<(u64, ImageId, CacheKey)> = None;
+        for (&key, slot) in &self.slots {
+            if key.kind != Copy::Sharp || key.url_hash != target_hash {
+                continue;
+            }
+            if let Slot::Ready { id, width, height, .. } = slot {
+                let area = (*width as u64) * (*height as u64);
+                if best.is_none_or(|(best_area, _, _)| area > best_area) {
+                    best = Some((area, *id, key));
+                }
+            }
+        }
+        if let Some((_, id, key)) = best {
+            if let Some(Slot::Ready { used, .. }) = self.slots.get_mut(&key) {
+                *used = Instant::now();
+            }
+            return Some(id);
+        }
+        None
+    }
+
     // aspect preserving transparent graphic such as an apple music artist wordmark, never cropped, returning its texture and true aspect ratio
     pub fn get_fit(&mut self, backend: &Backend, url: &str, max_w: f32, max_h: f32, scale: f32) -> Option<(ImageId, f32)> {
         if url.is_empty() {

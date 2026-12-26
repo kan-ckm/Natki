@@ -1514,6 +1514,7 @@ mod tests {
             device_playlists: vec![],
             lyrics_offsets: std::collections::HashMap::new(),
             saved_collections: vec![],
+            insights: Default::default(),
         }
     }
 

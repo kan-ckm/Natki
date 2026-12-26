@@ -401,9 +401,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                 set_pref(&mut shell.settings, &["nowPlaying", "ytVideoBackground"], json!(!was));
                 shell.backend.update_settings(shell.settings.clone());
                 if yt_video_enabled(&shell.settings) {
-                    if let Some(song) = shell.current.clone() {
-                        shell.backend.video_stream(song, canvas_high_quality(&shell.settings));
-                    }
+                    shell.maybe_request_yt_video(true);
                     shell.toast("YouTube video enabled.".into());
                 } else {
                     shell.toast("YouTube video turned off.".into());
@@ -419,7 +417,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                         shell.backend.canvas(song.clone(), hq);
                     }
                     if yt_video_enabled(&shell.settings) {
-                        shell.backend.video_stream(song, hq);
+                        shell.maybe_request_yt_video(true);
                     }
                 }
             }

@@ -1,12 +1,15 @@
 // what's playing and what's next, picking a song, youtube's radio behind it, endless autoplay, the next song fetched early for gapless and crossfade, and what to do when a song won't play
 
 use super::alert::{Alert, AlertAction};
-use super::settings_prefs::{animated_covers_enabled, autoplay_enabled, canvas_high_quality, crossfade_secs, high_quality_stream, pref_bool, pref_f32, yt_video_enabled};
+use super::settings_prefs::{
+    animated_covers_enabled, autoplay_enabled, canvas_high_quality, crossfade_secs, high_quality_stream, network_ip_version, pref_bool, pref_f32, set_pref,
+};
 use super::{LyricsState, Shell};
-use crate::backend::Playable;
+use crate::backend::{Playable, StreamFailure};
 use natki_core::library::PlayerSession;
 use natki_core::link::RemoteView;
 use natki_core::youtube::models::{NextResult, SongItem, YTItem};
+use natki_core::youtube::session::StreamErrorKind;
 use std::collections::HashSet;
 
 // pressing previous this far into a song starts it over instead of going back a song
@@ -463,6 +466,7 @@ impl Shell {
         self.canvas_bg = None;
         self.yt_video_image = None;
         self.yt_ambient.reset();
+        self.yt_video_asked = None;
         if self.hidden {
             self.lyrics = LyricsState::Nothing;
         } else {
@@ -479,9 +483,7 @@ impl Shell {
             if animated_covers_enabled(&self.settings) {
                 self.backend.canvas(song.clone(), hq);
             }
-            if yt_video_enabled(&self.settings) {
-                self.backend.video_stream(song.clone(), hq);
-            }
+            // defer YouTube video lookup until accept_stream lands so it reuses video_cache from audio /player
         }
         self.lyrics_source = None;
         if let Some((done, started, heard)) = self.integrations.take_listen() {
@@ -715,7 +717,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn accept_stream(&mut self, song_id: String, result: Result<Playable, String>) {
+    pub(crate) fn accept_stream(&mut self, song_id: String, result: Result<Playable, StreamFailure>) {
         let listed = |shell: &Shell| shell.queue.iter().find(|s| s.id == song_id).and_then(|s| s.duration).map(|d| d as f64);
         if self.play.want_now.as_deref() == Some(song_id.as_str()) {
             self.play.want_now = None;
@@ -734,8 +736,10 @@ impl Shell {
                     }
                     // the stall clock starts over now the song is here, so the wait for its link isn't counted twice
                     self.play.stall = None;
+                    // fetch video after audio lands so /player video formats cached by audio are reused with 0 extra calls
+                    self.maybe_request_yt_video(false);
                 }
-                Err(message) => self.playback_failed(message),
+                Err(failure) => self.playback_failed(failure),
             }
             return;
         }
@@ -889,7 +893,7 @@ impl Shell {
         if let Some(message) = self.player.error() {
             if self.reported.as_deref() != Some(message.as_str()) {
                 self.reported = Some(message.clone());
-                self.playback_failed(message);
+                self.playback_failed(StreamFailure::from_raw(&message));
             }
         }
         if self.player.take_switched() {
@@ -1008,7 +1012,7 @@ impl Shell {
                 if now - since > timeout {
                     self.play.stall = None;
                     let message = if at < 0.5 { "This song took too long to start." } else { "This song stopped loading partway through." };
-                    self.playback_failed(message.into());
+                    self.playback_failed(StreamFailure::from_raw(message));
                 }
             }
             _ => self.play.stall = Some((at, now)),
@@ -1016,16 +1020,18 @@ impl Shell {
     }
 
     // a song that couldn't play, the popup says so and the next song starts, unless people asked otherwise or the last few failed too
-    pub(crate) fn playback_failed(&mut self, message: String) {
+    pub(crate) fn playback_failed(&mut self, failure: StreamFailure) {
+        let StreamFailure { kind, message } = failure;
         let (title, song_id) = self.current.as_ref().map_or_else(|| ("This song".to_string(), String::new()), |s| (s.title.clone(), s.id.clone()));
-        crate::diag::log(&format!("couldn't play {song_id}: {message}"));
+        crate::diag::log(&format!("couldn't play {song_id} ({kind:?}): {message}"));
         self.player.stop();
         self.play.want_now = None;
-        let bot_check = is_bot_check_error(&message);
+        let bot_check = kind.is_bot_check() || is_bot_check_error(&message);
         self.play.last_failure_was_bot_check = bot_check;
         self.play.failures = self.play.failures.saturating_add(1);
-        if bot_check {
-            self.play.bot_cooldown_until = Some(self.clock_at + 45.0);
+        if bot_check || matches!(kind, StreamErrorKind::RateLimited { .. }) {
+            let secs = kind.cooldown_secs().unwrap_or(45) as f32;
+            self.play.bot_cooldown_until = Some(self.clock_at + secs);
         } else if self.play.failures >= FAILURES_BEFORE_FRESH_START {
             self.start_fresh();
         }
@@ -1033,12 +1039,7 @@ impl Shell {
         let in_a_row = self.play.failures >= FAILURES_BEFORE_STOP;
         let auto_skip = should_auto_skip(self.play.failures, pref_bool(&self.settings, &["playback", "disableAutoSkip"], false), &message);
         self.alert_song = Some(self.index);
-        // the last one is the main button, drawn white
-        let actions = if bot_check {
-            vec![AlertAction::Help, AlertAction::Skip, AlertAction::Retry]
-        } else {
-            vec![AlertAction::Skip, AlertAction::Retry]
-        };
+        let actions = alert_actions_for_failure(&kind, self.ytmusic.connected);
         if auto_skip && self.index + 1 < self.queue.len() {
             let failed = self.index;
             self.play_index(failed + 1);
@@ -1074,8 +1075,52 @@ impl Shell {
                 }
             }
             AlertAction::Skip => self.next(),
-            AlertAction::Help => self.guide.open_topic(super::guide::GuideTopic::Troubleshooting),
+            AlertAction::SignInYouTube => {
+                self.settings_ui.open_at(super::settings_prefs::Category::Integrations, &self.backend);
+                self.settings_ui.integrations.sub = Some("youtube_music");
+            }
+            AlertAction::SwitchIpVersion => {
+                let next = if network_ip_version(&self.settings) == "v4" { "v6" } else { "v4" };
+                set_pref(&mut self.settings, &["network", "ipVersion"], serde_json::json!(next));
+                self.settings_ui.proxy_synced = false;
+                self.backend.update_settings(self.settings.clone());
+                self.play.bot_cooldown_until = None;
+                self.toast(if next == "v4" { "Switched to IPv4 — retrying.".into() } else { "Switched to IPv6 — retrying.".into() });
+                if let Some(i) = song.filter(|i| *i < self.queue.len()) {
+                    self.start_index(i, true);
+                }
+            }
+            AlertAction::ResetYouTubeSession => {
+                self.backend.reset_youtube_session();
+                self.play.bot_cooldown_until = None;
+                if let Some(i) = song.filter(|i| *i < self.queue.len()) {
+                    self.start_index(i, true);
+                }
+            }
             AlertAction::Dismiss => {}
+        }
+    }
+}
+
+pub(crate) fn alert_actions_for_failure(kind: &StreamErrorKind, yt_connected: bool) -> Vec<AlertAction> {
+    match kind {
+        StreamErrorKind::BotCheck { .. } if !yt_connected => {
+            vec![AlertAction::SignInYouTube, AlertAction::SwitchIpVersion, AlertAction::Retry]
+        }
+        StreamErrorKind::BotCheck { .. } => {
+            vec![AlertAction::SwitchIpVersion, AlertAction::ResetYouTubeSession, AlertAction::Retry]
+        }
+        StreamErrorKind::AuthExpired | StreamErrorKind::PremiumOrAgeRestricted => {
+            vec![AlertAction::SignInYouTube, AlertAction::Skip, AlertAction::Retry]
+        }
+        StreamErrorKind::RateLimited { .. } => {
+            vec![AlertAction::SwitchIpVersion, AlertAction::Skip, AlertAction::Retry]
+        }
+        StreamErrorKind::CdnForbidden { .. } => {
+            vec![AlertAction::ResetYouTubeSession, AlertAction::Skip, AlertAction::Retry]
+        }
+        StreamErrorKind::Network | StreamErrorKind::GeoOrUnavailable | StreamErrorKind::Other => {
+            vec![AlertAction::Skip, AlertAction::Retry]
         }
     }
 }
@@ -1479,4 +1524,37 @@ pub(crate) fn build_shuffled_queue(songs: &[SongItem], avoid_first_id: Option<&s
     out.swap(0, start_idx);
     shuffle_slice(&mut out[1..], &mut seed);
     out
+}
+
+#[cfg(test)]
+mod phase2_alert_tests {
+    use super::*;
+
+    #[test]
+    fn alert_actions_adapt_to_error_kind_and_login_state() {
+        assert_eq!(
+            alert_actions_for_failure(&StreamErrorKind::BotCheck { cooldown_secs: Some(45) }, false),
+            vec![AlertAction::SignInYouTube, AlertAction::SwitchIpVersion, AlertAction::Retry]
+        );
+        assert_eq!(
+            alert_actions_for_failure(&StreamErrorKind::BotCheck { cooldown_secs: Some(45) }, true),
+            vec![AlertAction::SwitchIpVersion, AlertAction::ResetYouTubeSession, AlertAction::Retry]
+        );
+        assert_eq!(
+            alert_actions_for_failure(&StreamErrorKind::AuthExpired, true),
+            vec![AlertAction::SignInYouTube, AlertAction::Skip, AlertAction::Retry]
+        );
+        assert_eq!(
+            alert_actions_for_failure(&StreamErrorKind::RateLimited { retry_after_secs: Some(60) }, false),
+            vec![AlertAction::SwitchIpVersion, AlertAction::Skip, AlertAction::Retry]
+        );
+        assert_eq!(
+            alert_actions_for_failure(&StreamErrorKind::CdnForbidden { cooldown_secs: Some(60) }, false),
+            vec![AlertAction::ResetYouTubeSession, AlertAction::Skip, AlertAction::Retry]
+        );
+        assert_eq!(
+            alert_actions_for_failure(&StreamErrorKind::Network, false),
+            vec![AlertAction::Skip, AlertAction::Retry]
+        );
+    }
 }

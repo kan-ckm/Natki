@@ -567,8 +567,8 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
         .opacity(open)
         .scale(0.95 + 0.05 * open)
         .offset(0.0, (1.0 - open) * -8.0)
-        .child(item(ui, id("local-act-folder"), "folder", "Add folder", "Index a folder in place (no copy)", false))
-        .child(item(ui, id("local-act-files"), "music", "Import songs", "Pick audio files directly (no copy)", false))
+        .child(item(ui, id("local-act-folder"), "folder", "Add folder", "Index a folder in place without copying", false))
+        .child(item(ui, id("local-act-files"), "music", "Import songs", "Pick audio files directly without copying", false))
         .child(item(
             ui,
             id("local-act-scan-os"),
@@ -1162,7 +1162,7 @@ fn folders_view<'a>(
             );
         }
         out = out
-            .child(text("Imported files (in place)", bold(17.0, Color::WHITE.with_alpha(0.75)).tracking(-0.03)).margin(10.0, 0.0, 0.0, 2.0))
+            .child(text("Imported files", bold(17.0, Color::WHITE.with_alpha(0.75)).tracking(-0.03)).margin(10.0, 0.0, 0.0, 2.0))
             .child(files_card);
     }
 

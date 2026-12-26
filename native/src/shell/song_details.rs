@@ -694,7 +694,7 @@ fn build_stat_cards(song: &SongItem, meta: Option<&StreamMeta>, stats: Option<&A
     out.push((fmt_title, fmt_lines));
 
     if let Some(st) = stats {
-        let mut dec = vec![("Decoder", "Symphonia".to_string()), ("Runs on", "CPU (pure Rust)".to_string())];
+        let mut dec = vec![("Decoder", "Symphonia".to_string()), ("Runs on", "CPU · Rust".to_string())];
         if let Some(c) = &st.decoded.codec {
             dec.push(("Codec", c.clone()));
         }

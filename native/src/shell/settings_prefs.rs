@@ -126,10 +126,11 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Updates", keywords: "update version github release", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Lyrics text size", keywords: "scale size font", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Romanise lyrics", keywords: "romaji korean hangul pinyin", cat: Category::NowPlaying, sub: None },
-    SearchEntry { title: "Readings in Hangul (Japanese, Chinese)", keywords: "korean hangul pronunciation japanese chinese 한글 발음", cat: Category::NowPlaying, sub: None },
+    SearchEntry { title: "Hangul pronunciation", keywords: "korean hangul pronunciation japanese chinese 한글 발음", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Apple Music animated covers", keywords: "animated covers apple music tidal motion canvas moving background mirror", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality animated covers", keywords: "sharpest best quality hd animated covers motion canvas", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "YouTube video background", keywords: "youtube video music video cover mv", cat: Category::NowPlaying, sub: None },
+    SearchEntry { title: "Audio-reactive visualizer", keywords: "visualizer spectrum fft eq bars glow audio reactive", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Distance blur", keywords: "lyrics blur", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality bloom", keywords: "glow bloom lyrics", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
@@ -143,12 +144,14 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     //some olaceholder for corner sadius
     SearchEntry { title: "Cover rounding", keywords: "corner radius artwork", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Theme", keywords: "obsidian native matugen monochrome colors palette", cat: Category::Appearance, sub: None },
-    SearchEntry { title: "Native theme (Matugen)", keywords: "dotfiles quickshell hyprland material you colors.json", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Native theme", keywords: "dotfiles quickshell hyprland matugen material you colors.json", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Living cover accent", keywords: "dynamic accent album artwork color", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Floating player island", keywords: "dock bottom bar glass island", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Player bar position", keywords: "bottom left right top dock position", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Panel rounding", keywords: "corner radius panel bento", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Auto-advance Home hero", keywords: "hero carousel", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Zen Home mode", keywords: "zen focus home hide recommendations minimal desk", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Quick Resume Bento", keywords: "bento quick resume pinned home desk", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Animated ambient backdrop", keywords: "background colors", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Blur", keywords: "glass frosted", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Blur quality", keywords: "blur ultra low high gpu smooth blocky", cat: Category::Appearance, sub: None },
@@ -158,6 +161,11 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Device integration", keywords: "phone pair remote sync", cat: Category::Devices, sub: None },
     SearchEntry { title: "Local music folders", keywords: "flac mp3 m4a local", cat: Category::Local, sub: None },
     SearchEntry { title: "Use my source order", keywords: "lyrics provider order priority custom sort override", cat: Category::Advanced, sub: None },
+    SearchEntry { title: "IP version", keywords: "ipv4 ipv6 auto network stack bot check youtube", cat: Category::Advanced, sub: None },
+    SearchEntry { title: "Proxy", keywords: "http socks5 proxy network bypass bot youtube", cat: Category::Advanced, sub: None },
+    SearchEntry { title: "PoToken server", keywords: "potoken bgutil botguard youtube guest network", cat: Category::Advanced, sub: None },
+    SearchEntry { title: "Reset YouTube session", keywords: "visitor id bot check clear youtube session", cat: Category::Advanced, sub: None },
+    SearchEntry { title: "Use account for playback", keywords: "youtube music cookie login auth playback bot check", cat: Category::Integrations, sub: Some("youtube_music") },
     SearchEntry { title: "First-user onboarding", keywords: "welcome setup intro wizard", cat: Category::Experimental, sub: None },
 ];
 
@@ -532,6 +540,18 @@ pub(crate) fn floating_island_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["appearance", "floatingIsland"], true)
 }
 
+pub(crate) fn home_zen_mode(s: &AppSettings) -> bool {
+    pref_bool(s, &["appearance", "homeZenMode"], false)
+}
+
+pub(crate) fn home_bento_enabled(s: &AppSettings) -> bool {
+    pref_bool(s, &["appearance", "homeBento"], true)
+}
+
+pub(crate) fn player_visualizer_enabled(s: &AppSettings) -> bool {
+    pref_bool(s, &["nowPlaying", "visualizer"], true)
+}
+
 pub(crate) fn panel_radius(s: &AppSettings) -> f32 {
     pref_f32(s, &["appearance", "panelRadius"], crate::theme::PANEL_RADIUS).clamp(0.0, 22.0)
 }
@@ -559,6 +579,50 @@ pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
                 || vi(e.cat.label())
         })
         .collect()
+}
+
+pub(crate) fn network_ip_version(s: &AppSettings) -> &str {
+    match pref_str(s, &["network", "ipVersion"], "auto") {
+        "v4" => "v4",
+        "v6" => "v6",
+        _ => "auto",
+    }
+}
+
+pub(crate) fn network_proxy_enabled(s: &AppSettings) -> bool {
+    pref_bool(s, &["network", "proxyEnabled"], false)
+}
+
+pub(crate) fn network_proxy_scheme(s: &AppSettings) -> &str {
+    if pref_str(s, &["network", "proxyScheme"], "http") == "socks5" {
+        "socks5"
+    } else {
+        "http"
+    }
+}
+
+pub(crate) fn network_proxy_host_port(s: &AppSettings) -> &str {
+    pref_str(s, &["network", "proxyHostPort"], "")
+}
+
+pub(crate) fn network_proxy_user(s: &AppSettings) -> &str {
+    pref_str(s, &["network", "proxyUser"], "")
+}
+
+pub(crate) fn network_proxy_pass(s: &AppSettings) -> &str {
+    pref_str(s, &["network", "proxyPass"], "")
+}
+
+pub(crate) fn network_potoken_url(s: &AppSettings) -> &str {
+    pref_str(s, &["network", "potokenUrl"], "")
+}
+
+pub(crate) fn yt_auth_playback(s: &AppSettings) -> bool {
+    pref_bool(s, &["ytmusic", "useAuthForPlayback"], true)
+}
+
+pub(crate) fn yt_auth_browse(s: &AppSettings) -> bool {
+    pref_bool(s, &["ytmusic", "useAuthForBrowse"], false)
 }
 
 #[cfg(test)]
@@ -674,5 +738,14 @@ mod tests {
         assert_eq!(player_bar_position(&s), "bottom");
         set_pref(&mut s, &["appearance", "playerBarPosition"], json!("top"));
         assert_eq!(player_bar_position(&s), "top");
+        assert!(!home_zen_mode(&s));
+        assert!(home_bento_enabled(&s));
+        assert!(player_visualizer_enabled(&s));
+        set_pref(&mut s, &["appearance", "homeZenMode"], json!(true));
+        set_pref(&mut s, &["appearance", "homeBento"], json!(false));
+        set_pref(&mut s, &["nowPlaying", "visualizer"], json!(false));
+        assert!(home_zen_mode(&s));
+        assert!(!home_bento_enabled(&s));
+        assert!(!player_visualizer_enabled(&s));
     }
 }

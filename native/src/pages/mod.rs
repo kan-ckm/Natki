@@ -6,6 +6,7 @@ pub mod collection;
 pub mod filter_bar;
 pub mod hero;
 pub mod home;
+pub mod insights;
 pub mod library;
 pub mod local;
 pub mod search;

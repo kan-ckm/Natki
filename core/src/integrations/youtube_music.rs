@@ -7,6 +7,7 @@ use crate::youtube::innertube::InnerTube;
 use crate::youtube::json::Json;
 use crate::youtube::models::{SongItem, YTItem};
 use crate::youtube::renderers;
+use crate::youtube::session::YouTubeSessionAuth;
 use ring::digest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -109,6 +110,10 @@ pub struct YtMusicSessionCapture {
     #[serde(default)]
     pub visitor_data: Option<String>,
     #[serde(default)]
+    pub data_sync_id: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
     pub display_name: Option<String>,
 }
 
@@ -121,6 +126,10 @@ struct YouTubeMusicStoreData {
     auth_user: Option<String>,
     #[serde(default)]
     visitor_data: Option<String>,
+    #[serde(default)]
+    data_sync_id: Option<String>,
+    #[serde(default)]
+    page_id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
     #[serde(default)]
@@ -217,6 +226,12 @@ impl YouTubeMusicStore {
         if let Some(vd) = cap.visitor_data.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
             data.visitor_data = Some(vd);
         }
+        if let Some(ds) = cap.data_sync_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            data.data_sync_id = Some(ds);
+        }
+        if let Some(pid) = cap.page_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            data.page_id = Some(pid);
+        }
         if let Some(name) = display_name.or(cap.display_name).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
             data.display_name = Some(name);
         }
@@ -254,6 +269,32 @@ impl YouTubeMusicStore {
         self.data.lock().unwrap_or_else(|e| e.into_inner()).visitor_data.clone()
     }
 
+    pub fn data_sync_id(&self) -> Option<String> {
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).data_sync_id.clone()
+    }
+
+    pub fn page_id(&self) -> Option<String> {
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).page_id.clone()
+    }
+
+    pub fn to_session_auth(&self, use_for_playback: bool, use_for_browse: bool) -> YouTubeSessionAuth {
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        let active = Self::has_session(&data);
+        YouTubeSessionAuth {
+            cookie: if active { data.cookie.clone() } else { None },
+            auth_user: data
+                .auth_user
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "0".to_string()),
+            visitor_data: if active { data.visitor_data.clone() } else { None },
+            data_sync_id: if active { data.data_sync_id.clone() } else { None },
+            page_id: if active { data.page_id.clone() } else { None },
+            use_for_playback: active && use_for_playback,
+            use_for_browse: active && use_for_browse,
+        }
+    }
+
     pub fn set_display_name(&self, name: String) {
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
@@ -275,6 +316,8 @@ impl YouTubeMusicStore {
         data.cookie = None;
         data.auth_user = None;
         data.visitor_data = None;
+        data.data_sync_id = None;
+        data.page_id = None;
         data.display_name = None;
         data.needs_reconnect = false;
         data.cached_playlists.clear();
@@ -436,6 +479,9 @@ async fn ytm_post(
 
     if let Some(v) = visitor.as_deref().filter(|s| !s.is_empty()) {
         req = req.header("X-Goog-Visitor-Id", v);
+    }
+    if let Some(pid) = store.page_id().filter(|s| !s.is_empty()) {
+        req = req.header("X-Goog-PageId", pid);
     }
 
     let resp = req

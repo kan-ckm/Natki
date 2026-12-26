@@ -1,6 +1,6 @@
 use crate::lyrics::models::LyricsProvider;
 use crate::youtube::models::SongItem;
-use chrono::{Datelike, Local, TimeZone, Utc};
+use chrono::{Datelike, Local, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -204,6 +204,8 @@ pub struct TopArtistEntry {
     pub name: String,
     pub id: Option<String>,
     pub plays: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -214,6 +216,53 @@ pub struct MonthRecap {
     pub minutes: usize,
     pub top_songs: Vec<TopSongEntry>,
     pub top_artists: Vec<TopArtistEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodStats {
+    pub plays: usize,
+    pub minutes: usize,
+    pub unique_songs: usize,
+    pub unique_artists: usize,
+    pub skips: usize,
+    pub hourly: [u32; 24],
+    pub peak_hour: Option<u8>,
+    pub top_songs: Vec<TopSongEntry>,
+    pub top_artists: Vec<TopArtistEntry>,
+}
+
+impl Default for PeriodStats {
+    fn default() -> Self {
+        Self {
+            plays: 0,
+            minutes: 0,
+            unique_songs: 0,
+            unique_artists: 0,
+            skips: 0,
+            hourly: [0; 24],
+            peak_hour: None,
+            top_songs: Vec::new(),
+            top_artists: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningInsights {
+    pub streak_days: usize,
+    pub active_days_30d: usize,
+    pub today_minutes: usize,
+    pub week: PeriodStats,
+    pub month: PeriodStats,
+    pub all_time: PeriodStats,
+}
+
+// returns (hour, minute, second, formatted date label) using the host's local timezone
+pub fn local_clock_now() -> (u32, u32, u32, String) {
+    let now = Local::now();
+    (now.hour(), now.minute(), now.second(), now.format("%A, %b %-d").to_string())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -484,6 +533,8 @@ pub struct LibrarySnapshot {
     pub lyrics_offsets: HashMap<String, i32>,
     #[serde(default)]
     pub saved_collections: Vec<SavedCollection>,
+    #[serde(default)]
+    pub insights: ListeningInsights,
 }
 
 impl LibrarySnapshot {
@@ -1617,24 +1668,29 @@ impl Library {
             .collect();
         top_songs.sort_by(|a, b| b.plays.cmp(&a.plays));
 
-        let mut artist_plays: HashMap<String, (Option<String>, usize)> = HashMap::new();
+        let mut artist_plays: HashMap<String, (Option<String>, usize, Option<String>, usize)> = HashMap::new();
         for (id, &plays) in &month_counts {
             if let Some(s) = store.songs.get(id) {
+                let thumb = (!s.item.thumbnail.is_empty()).then(|| s.item.thumbnail.clone());
                 for artist in s.item.artists.iter().take(2) {
                     let entry = artist_plays
                         .entry(artist.name.clone())
-                        .or_insert((artist.id.clone(), 0));
+                        .or_insert((artist.id.clone(), 0, None, 0));
                     if entry.0.is_none() && artist.id.is_some() {
                         entry.0 = artist.id.clone();
                     }
                     entry.1 += plays;
+                    if plays >= entry.3 && thumb.is_some() {
+                        entry.2 = thumb.clone();
+                        entry.3 = plays;
+                    }
                 }
             }
         }
 
         let mut top_artists: Vec<TopArtistEntry> = artist_plays
             .into_iter()
-            .map(|(name, (id, plays))| TopArtistEntry { name, id, plays })
+            .map(|(name, (id, plays, cover, _))| TopArtistEntry { name, id, plays, cover })
             .collect();
         top_artists.sort_by(|a, b| b.plays.cmp(&a.plays));
         top_songs.truncate(20);
@@ -1647,6 +1703,7 @@ impl Library {
             top_songs,
             top_artists,
         };
+        let insights = compute_insights(&store, Self::now_ms());
 
         let mut saved_collections = store.saved_collections.clone();
         saved_collections.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
@@ -1663,6 +1720,7 @@ impl Library {
             device_playlists,
             lyrics_offsets: store.lyrics_offsets.clone(),
             saved_collections,
+            insights,
         }
     }
 
@@ -2315,6 +2373,214 @@ mod tests {
         let snap2 = lib.snapshot().await;
         assert_eq!(snap2.playlists.iter().find(|p| p.id == "sp-map").unwrap().source, PlaylistSource::Spotify);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compute_insights_tracks_periods_streak_hours_and_artist_cover() {
+        let now_ms = Local
+            .with_ymd_and_hms(2026, 12, 26, 22, 15, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        let day_ms = 86_400_000i64;
+
+        let make_song = |id: &str, artist: &str, thumb: &str| SongItem {
+            id: id.into(),
+            title: id.into(),
+            artists: vec![crate::youtube::models::ArtistRef { name: artist.into(), id: Some(format!("ar_{artist}")) }],
+            album: None,
+            duration: Some(180),
+            thumbnail: thumb.into(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        let mut store = StoreData::default();
+        store.songs.insert(
+            "s1".into(),
+            LibrarySong { id: "s1".into(), item: make_song("s1", "Artist A", "https://img/a"), liked_at: None, last_played_at: Some(now_ms), play_count: 3, listened_ms: 0 },
+        );
+        store.songs.insert(
+            "s2".into(),
+            LibrarySong { id: "s2".into(), item: make_song("s2", "Artist B", "https://img/b"), liked_at: None, last_played_at: Some(now_ms - 10 * day_ms), play_count: 1, listened_ms: 0 },
+        );
+        store.events.push(PlayEvent { song_id: "s1".into(), played_at: now_ms - 60_000, play_time: 120_000 });
+        store.events.push(PlayEvent { song_id: "s1".into(), played_at: now_ms - day_ms, play_time: 180_000 });
+        store.events.push(PlayEvent { song_id: "s1".into(), played_at: now_ms - 2 * day_ms, play_time: 180_000 });
+        store.events.push(PlayEvent { song_id: "s2".into(), played_at: now_ms - 12 * day_ms, play_time: 240_000 });
+        store.events.push(PlayEvent { song_id: "s2".into(), played_at: now_ms - 45 * day_ms, play_time: 300_000 });
+        store.skips.push(Skip { song_id: "s2".into(), artists: vec!["Artist B".into()], at: now_ms - 2 * day_ms });
+
+        let ins = compute_insights(&store, now_ms);
+        assert_eq!(ins.streak_days, 3);
+        assert_eq!(ins.active_days_30d, 4);
+        assert_eq!(ins.today_minutes, 2);
+        assert_eq!(ins.week.plays, 3);
+        assert_eq!(ins.week.skips, 1);
+        assert_eq!(ins.week.peak_hour, Some(22));
+        assert_eq!(ins.week.hourly[22], 3);
+        assert_eq!(ins.week.top_artists[0].cover.as_deref(), Some("https://img/a"));
+        assert_eq!(ins.month.plays, 4);
+        assert_eq!(ins.all_time.plays, 5);
+        assert_eq!(ins.all_time.unique_songs, 2);
+        assert_eq!(ins.all_time.unique_artists, 2);
+    }
+}
+
+fn build_period_stats(
+    store: &StoreData,
+    since_ms: Option<i64>,
+    now_ms: i64,
+) -> PeriodStats {
+    let mut song_counts: HashMap<String, usize> = HashMap::new();
+    let mut artist_counts: HashMap<String, (Option<String>, usize, Option<String>, usize)> = HashMap::new();
+    let mut hourly = [0u32; 24];
+    let mut plays = 0usize;
+    let mut total_ms = 0i64;
+
+    for ev in &store.events {
+        if ev.played_at > now_ms {
+            continue;
+        }
+        if let Some(min_ms) = since_ms {
+            if ev.played_at < min_ms {
+                continue;
+            }
+        }
+        plays += 1;
+        *song_counts.entry(ev.song_id.clone()).or_insert(0) += 1;
+        total_ms += if ev.play_time > 0 {
+            ev.play_time
+        } else {
+            store.songs.get(&ev.song_id).and_then(|s| s.item.duration).unwrap_or(200).max(0) * 1000
+        };
+        if let Some(dt) = Local.timestamp_millis_opt(ev.played_at).single() {
+            hourly[dt.hour() as usize] += 1;
+        }
+    }
+
+    let skips = store
+        .skips
+        .iter()
+        .filter(|sk| sk.at <= now_ms && since_ms.is_none_or(|min_ms| sk.at >= min_ms))
+        .count();
+
+    let mut top_songs: Vec<TopSongEntry> = song_counts
+        .iter()
+        .filter_map(|(id, &count)| {
+            store.songs.get(id).map(|s| {
+                let thumb = (!s.item.thumbnail.is_empty()).then(|| s.item.thumbnail.clone());
+                for artist in s.item.artists.iter().take(2) {
+                    let entry = artist_counts
+                        .entry(artist.name.clone())
+                        .or_insert((artist.id.clone(), 0, None, 0));
+                    if entry.0.is_none() && artist.id.is_some() {
+                        entry.0 = artist.id.clone();
+                    }
+                    entry.1 += count;
+                    if count >= entry.3 && thumb.is_some() {
+                        entry.2 = thumb.clone();
+                        entry.3 = count;
+                    }
+                }
+                TopSongEntry { song: s.item.clone(), plays: count }
+            })
+        })
+        .collect();
+    top_songs.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| a.song.title.cmp(&b.song.title)));
+    let unique_songs = song_counts.len();
+    let unique_artists = artist_counts.len();
+
+    let mut top_artists: Vec<TopArtistEntry> = artist_counts
+        .into_iter()
+        .map(|(name, (id, count, cover, _))| TopArtistEntry { name, id, plays: count, cover })
+        .collect();
+    top_artists.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| a.name.cmp(&b.name)));
+    top_songs.truncate(20);
+    top_artists.truncate(12);
+
+    let peak_hour = hourly
+        .iter()
+        .enumerate()
+        .filter(|(_, &c)| c > 0)
+        .max_by_key(|(_, &c)| c)
+        .map(|(h, _)| h as u8);
+
+    PeriodStats {
+        plays,
+        minutes: (total_ms / 60_000) as usize,
+        unique_songs,
+        unique_artists,
+        skips,
+        hourly,
+        peak_hour,
+        top_songs,
+        top_artists,
+    }
+}
+
+fn compute_insights(store: &StoreData, now_ms: i64) -> ListeningInsights {
+    const DAY_MS: i64 = 86_400_000;
+    let week = build_period_stats(store, Some(now_ms - 7 * DAY_MS), now_ms);
+    let month = build_period_stats(store, Some(now_ms - 30 * DAY_MS), now_ms);
+    let all_time = build_period_stats(store, None, now_ms);
+
+    let mut today_ms = 0i64;
+    let mut active_days: HashSet<chrono::NaiveDate> = HashSet::new();
+    let today_date = Local
+        .timestamp_millis_opt(now_ms)
+        .single()
+        .unwrap_or_else(Local::now)
+        .date_naive();
+
+    for ev in &store.events {
+        if ev.played_at > now_ms {
+            continue;
+        }
+        let Some(dt) = Local.timestamp_millis_opt(ev.played_at).single() else { continue };
+        let date = dt.date_naive();
+        if date == today_date {
+            today_ms += if ev.play_time > 0 {
+                ev.play_time
+            } else {
+                store.songs.get(&ev.song_id).and_then(|s| s.item.duration).unwrap_or(200).max(0) * 1000
+            };
+        }
+        if ev.played_at >= now_ms - 30 * DAY_MS {
+            active_days.insert(date);
+        }
+    }
+
+    // count consecutive local days ending today (or yesterday if nothing played yet today)
+    let mut streak_days = 0usize;
+    let start_day = if active_days.contains(&today_date) {
+        Some(today_date)
+    } else {
+        today_date.pred_opt().filter(|d| active_days.contains(d))
+    };
+    if let Some(mut day) = start_day {
+        let mut all_dates: HashSet<chrono::NaiveDate> = active_days.clone();
+        for ev in &store.events {
+            if ev.played_at <= now_ms {
+                if let Some(dt) = Local.timestamp_millis_opt(ev.played_at).single() {
+                    all_dates.insert(dt.date_naive());
+                }
+            }
+        }
+        while all_dates.contains(&day) {
+            streak_days += 1;
+            let Some(prev) = day.pred_opt() else { break };
+            day = prev;
+        }
+    }
+
+    ListeningInsights {
+        streak_days,
+        active_days_30d: active_days.len(),
+        today_minutes: (today_ms / 60_000) as usize,
+        week,
+        month,
+        all_time,
     }
 }
 
