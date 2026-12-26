@@ -365,18 +365,22 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
 
     let header = row()
         .w_full()
-        .h(58.0)
+        .h(64.0)
+        .no_shrink()
         .px(20.0)
         .gap(12.0)
         .align_center()
         .justify_between()
         .child(
             row()
+                .grow(1.0)
+                .min_w(0.0)
                 .gap(10.0)
                 .align_center()
                 .child(
                     row()
                         .size(34.0, 34.0)
+                        .no_shrink()
                         .radius(10.0)
                         .center()
                         .bg(accent().with_alpha(0.16))
@@ -384,7 +388,9 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                 )
                 .child(
                     col()
-                        .gap(1.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
                         .child(text("Listening Insights", bold(16.5, text_color()).lines(1)))
                         .child(text("Your listening habits, on this device", font(11.5, text_tertiary()).lines(1))),
                 ),
@@ -473,7 +479,8 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
 
     let sub_toolbar = row()
         .w_full()
-        .h(46.0)
+        .h(50.0)
+        .no_shrink()
         .px(20.0)
         .gap(12.0)
         .align_center()
@@ -497,9 +504,10 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
     let body = if tab == InsightsTab::Story {
         col()
             .grow(1.0)
+            .h(0.0)
             .min_h(0.0)
             .w_full()
-            .pad(12.0, 20.0, 18.0, 20.0)
+            .pad(16.0, 20.0, 20.0, 20.0)
             .child(
                 col()
                     .grow(1.0)
@@ -735,9 +743,10 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         col()
             .scroll_y(id("ins-scroll"))
             .grow(1.0)
+            .h(0.0)
             .min_h(0.0)
             .w_full()
-            .pad(12.0, 20.0, 20.0, 20.0)
+            .pad(16.0, 20.0, 20.0, 20.0)
             .gap(14.0)
             .child(hero_card)
             .child(rhythm_card)
@@ -754,9 +763,9 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         .opacity(t)
         .clip()
         .child(header)
-        .child(div().w_full().h(1.0).bg(border_subtle()))
+        .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()))
         .child(sub_toolbar)
-        .child(div().w_full().h(1.0).bg(border_subtle()))
+        .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()))
         .child(body);
     ui.render(scene, text_system, card, panel_rect);
 }

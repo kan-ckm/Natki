@@ -5,7 +5,9 @@ use super::filter_bar::{self, SongSort, SortMenuSpec};
 use super::shelves::Frame;
 use super::{
     play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive,
-    sticky_progress, tab_sticky_thresholds, Covers, Opened, PagePlayback, STICKY_COMPACT_H, STICKY_HEADER_H,
+    sticky_expanding_height, sticky_glass_layers, sticky_progress, tab_sticky_thresholds, Covers, Opened,
+    PagePlayback, STICKY_COMPACT_H, STICKY_HEADER_H, STICKY_SUB_PAD_BOTTOM, STICKY_SUB_PAD_TOP,
+    STICKY_TAB_PAD_BOTTOM, STICKY_TAB_PAD_TOP,
 };
 use crate::backend::{Backend, CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect};
@@ -1448,13 +1450,6 @@ impl LibraryPage {
         );
 
         let sticky_overlay = (reveal_t > 0.005).then(|| {
-            let mut compact_bg = div()
-                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .bg(if glass { glass_tint() } else { panel() })
-                .opacity(reveal_t);
-            if glass {
-                compact_bg = compact_bg.glass(GLASS_BLUR, GLASS_SATURATION);
-            }
             let (cp_play, cp_shuf) = match sticky_compact_controls {
                 Some((p, s)) => (Some(p), Some(s)),
                 None => (None, None),
@@ -1465,59 +1460,40 @@ impl LibraryPage {
                 .no_shrink()
                 .gap(10.0)
                 .align_center()
-                .pad(4.0, frame.sticky_right, 8.0, frame.content_x)
+                .pad(7.0, frame.sticky_right, 7.0, frame.content_x)
                 .opacity(reveal_t)
                 .offset(0.0, (1.0 - reveal_t) * 8.0)
                 .child(text("Library", bold(15.0, text_color()).lines(1)).no_shrink())
                 .child(text(subtitle, font(12.0, text_secondary()).lines(1)).grow(1.0).min_w(0.0))
                 .child_opt(cp_play)
                 .child_opt(cp_shuf);
-            let compact_shell = div()
-                .w_full()
-                .h(STICKY_COMPACT_H)
-                .no_shrink()
-                .child(compact_bg)
-                .child(compact_row)
-                .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(border_subtle()).opacity(reveal_t * (1.0 - tab_bg_t)));
 
             let tab_section = sticky_toolbar.map(|tb| {
-                let mut tbg = div()
-                    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .bg(if glass { glass_tint() } else { panel() })
-                    .opacity(tab_bg_t);
-                if glass {
-                    tbg = tbg.glass(GLASS_BLUR, GLASS_SATURATION);
-                }
-                div()
-                    .w_full()
-                    .no_shrink()
-                    .child(tbg)
-                    .child(tb.pad(0.0, frame.gutter, 0.0, frame.content_x))
-                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(border_subtle()).opacity(tab_bg_t * (1.0 - pl_bg_t)))
+                tb.no_shrink().pad(STICKY_TAB_PAD_TOP, frame.gutter, STICKY_TAB_PAD_BOTTOM, frame.content_x)
             });
 
             let pl_section = sticky_pl_bar.map(|pb| {
-                let mut pbg = div()
-                    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .bg(if glass { glass_tint() } else { panel() })
-                    .opacity(pl_bg_t);
-                if glass {
-                    pbg = pbg.glass(GLASS_BLUR, GLASS_SATURATION);
-                }
-                div()
-                    .w_full()
-                    .no_shrink()
-                    .child(pbg)
-                    .child(pb.pad(4.0, frame.gutter, 6.0, frame.content_x))
-                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(border_subtle()).opacity(pl_bg_t))
+                pb.no_shrink().pad(STICKY_SUB_PAD_TOP, frame.gutter, STICKY_SUB_PAD_BOTTOM, frame.content_x)
             });
+
+            // ONE unified glass surface across all docked sticky rows eliminates the horizontal blur seam
+            let expanding_h = sticky_expanding_height(
+                STICKY_COMPACT_H,
+                &[
+                    (toolbar_sticky, cached_toolbar_h + STICKY_TAB_PAD_TOP + STICKY_TAB_PAD_BOTTOM, tab_bg_t),
+                    (pl_bar_sticky, cached_pl_bar_h + STICKY_SUB_PAD_TOP + STICKY_SUB_PAD_BOTTOM, pl_bg_t),
+                ],
+            );
+            let (sticky_bg, sticky_line) = sticky_glass_layers(glass, reveal_t, expanding_h);
 
             col()
                 .absolute(Some(0.0), Some(0.0), None, Some(0.0))
                 .w_full()
-                .child(compact_shell)
+                .child(sticky_bg)
+                .child(compact_row)
                 .child_opt(tab_section)
                 .child_opt(pl_section)
+                .child(sticky_line)
         });
 
         let active = this.active_picker();

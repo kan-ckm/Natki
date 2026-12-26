@@ -16,7 +16,7 @@ pub mod shelves;
 use crate::backend::{Backend, CollectionId};
 use crate::gfx::ImageId;
 use crate::images::Images;
-use crate::theme::{bold, accent, accent_ink, border_glass, border_subtle, pill_active, surface, surface_hover, text_color};
+use crate::theme::{bold, accent, accent_ink, border_glass, border_subtle, glass_tint, panel, pill_active, surface, surface_hover, text_color, GLASS_BLUR, GLASS_SATURATION};
 use crate::transport::play_glyph;
 use crate::ui::{div, icon, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
@@ -100,12 +100,53 @@ pub fn liked_heart_cover<'a>(size: f32, radius: f32) -> El<'a> {
 
 pub const STICKY_HEADER_H: f32 = 52.0;
 pub const STICKY_COMPACT_H: f32 = 44.0;
+pub const STICKY_TAB_PAD_TOP: f32 = 6.0;
+pub const STICKY_TAB_PAD_BOTTOM: f32 = 10.0;
+pub const STICKY_SUB_PAD_TOP: f32 = 0.0;
+pub const STICKY_SUB_PAD_BOTTOM: f32 = 10.0;
 
-// scroll offsets where (1) the tab bar docks at y = STICKY_COMPACT_H and (2) the secondary toolbar docks 4px beneath it with 0px jump regardless of tab-bar wrapping
+// scroll offsets where (1) the tab bar docks below compact header + top pad and (2) the secondary toolbar docks cleanly with 0px jump regardless of wrapping
 pub fn tab_sticky_thresholds(frame_top: f32) -> (f32, f32) {
-    let tab = (frame_top + STICKY_HEADER_H + 16.0 - STICKY_COMPACT_H).max(16.0);
-    let sub = (tab + 10.0).max(26.0);
+    let tab = (frame_top + STICKY_HEADER_H + 16.0 - (STICKY_COMPACT_H + STICKY_TAB_PAD_TOP)).max(16.0);
+    let sub = (tab + 14.0 - (STICKY_TAB_PAD_BOTTOM + STICKY_SUB_PAD_TOP)).max(tab);
     (tab, sub)
+}
+
+// returns Some(animated_height) while any docked sticky section is still expanding, or None once settled to full height
+pub fn sticky_expanding_height(base_h: f32, sections: &[(bool, f32, f32)]) -> Option<f32> {
+    let mut animating = false;
+    let mut h = base_h;
+    for &(active, sec_h, t) in sections {
+        if active {
+            if t < 0.999 {
+                animating = true;
+            }
+            h += sec_h * t.clamp(0.0, 1.0);
+        }
+    }
+    animating.then_some(h)
+}
+
+// single unified frosted-glass backdrop and bottom hairline for multi-row sticky headers (prevents horizontal blur seams)
+pub fn sticky_glass_layers<'a>(glass: bool, opacity: f32, expanding_h: Option<f32>) -> (El<'a>, El<'a>) {
+    let (mut bg, line) = match expanding_h {
+        Some(h) => {
+            let h = h.max(1.0);
+            (
+                div().absolute(Some(0.0), Some(0.0), None, Some(0.0)).h(h),
+                div().absolute(Some((h - 1.0).max(0.0)), Some(0.0), None, Some(0.0)).h(1.0),
+            )
+        }
+        None => (
+            div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+            div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0),
+        ),
+    };
+    bg = bg.bg(if glass { glass_tint() } else { panel() }).opacity(opacity);
+    if glass {
+        bg = bg.glass(GLASS_BLUR, GLASS_SATURATION);
+    }
+    (bg, line.bg(border_subtle()).opacity(opacity))
 }
 
 // smoothstep 0..1 progress driven purely by scroll offset (0 FPS at rest, reversible both directions)
@@ -119,7 +160,10 @@ pub fn sticky_progress(scroll_y: f32, start: f32, span: f32, animations: bool) -
 
 #[cfg(test)]
 mod tests {
-    use super::{sticky_progress, tab_sticky_thresholds, STICKY_COMPACT_H, STICKY_HEADER_H};
+    use super::{
+        sticky_expanding_height, sticky_progress, tab_sticky_thresholds, STICKY_COMPACT_H, STICKY_HEADER_H,
+        STICKY_SUB_PAD_TOP, STICKY_TAB_PAD_BOTTOM, STICKY_TAB_PAD_TOP,
+    };
 
     #[test]
     fn sticky_progress_eases_smoothly_and_respects_reduced_motion() {
@@ -140,13 +184,23 @@ mod tests {
         for frame_top in [40.0, 20.0] {
             let (tab_at, sub_at) = tab_sticky_thresholds(frame_top);
             let tab_screen_y = frame_top + STICKY_HEADER_H + 16.0 - tab_at;
-            assert!((tab_screen_y - STICKY_COMPACT_H).abs() < 1e-4, "tab handoff mismatch at frame_top={frame_top}");
+            let docked_tab_y = STICKY_COMPACT_H + STICKY_TAB_PAD_TOP;
+            assert!((tab_screen_y - docked_tab_y).abs() < 1e-4, "tab handoff mismatch at frame_top={frame_top}");
             for bar_h in [38.0, 84.0] {
                 let sub_screen_y = frame_top + STICKY_HEADER_H + 16.0 + bar_h + 14.0 - sub_at;
-                let docked_sub_y = STICKY_COMPACT_H + bar_h + 4.0;
+                let docked_sub_y = STICKY_COMPACT_H + STICKY_TAB_PAD_TOP + bar_h + STICKY_TAB_PAD_BOTTOM + STICKY_SUB_PAD_TOP;
                 assert!((sub_screen_y - docked_sub_y).abs() < 1e-4, "sub handoff mismatch at frame_top={frame_top}, bar_h={bar_h}");
             }
         }
+    }
+
+    #[test]
+    fn sticky_expanding_height_grows_smoothly_and_settles_to_full() {
+        assert_eq!(sticky_expanding_height(44.0, &[]), None);
+        assert_eq!(sticky_expanding_height(44.0, &[(false, 50.0, 0.2)]), None);
+        assert_eq!(sticky_expanding_height(44.0, &[(true, 50.0, 1.0), (true, 40.0, 0.999)]), None);
+        assert_eq!(sticky_expanding_height(44.0, &[(true, 50.0, 0.5)]), Some(69.0));
+        assert_eq!(sticky_expanding_height(44.0, &[(true, 50.0, 1.0), (true, 40.0, 0.25)]), Some(104.0));
     }
 }
 

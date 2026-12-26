@@ -272,6 +272,7 @@ pub(super) fn draw(
 
     let header = row()
         .w_full()
+        .no_shrink()
         .justify_between()
         .align_center()
         .gap(12.0)

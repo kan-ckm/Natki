@@ -304,6 +304,8 @@ pub struct StreamInfo {
     pub mime_type: Option<String>,
     #[serde(skip)]
     pub patched_init: Option<Vec<u8>>,
+    #[serde(skip)]
+    pub client_name: Option<&'static str>,
 }
 
 // adaptive h.264 video stream from youtube with dash init and segment index byte ranges

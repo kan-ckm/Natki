@@ -4043,6 +4043,7 @@ fn start_module_stream(innertube: &Arc<InnerTube>, song_id: &str, found: modules
         content_length: None,
         mime_type: None,
         patched_init: None,
+        client_name: None,
     };
     let buffer = StreamBuffer::new();
     tokio::spawn(download(innertube.clone(), song_id.to_string(), false, info, buffer.clone()));
@@ -4247,6 +4248,106 @@ async fn start_stream(innertube: &Arc<InnerTube>, song: &SongItem, high_quality:
     Ok(Playable { buffer, duration, loudness_db, meta })
 }
 
+pub(super) fn content_range_total(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit('/').next())
+        .and_then(|t| t.trim().parse::<u64>().ok())
+}
+
+pub(super) fn is_refreshable_chunk_status(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::FORBIDDEN
+            | reqwest::StatusCode::NOT_FOUND
+            | reqwest::StatusCode::GONE
+    )
+}
+
+pub(super) enum ChunkFetch {
+    Ready(reqwest::Response),
+    AlreadyComplete,
+    Failed(String),
+}
+
+pub(super) async fn fetch_stream_chunk(
+    innertube: &InnerTube,
+    info: &StreamInfo,
+    at: u64,
+    total: Option<u64>,
+) -> ChunkFetch {
+    // use the read-timeout-only client pinned to the URL's IP family so slow chunks aren't killed at 20s and concurrent prefetches can't break in-flight streams
+    let http = innertube.stream_http_for_url(&info.url);
+    let mut last_err = String::new();
+    for attempt in 0..DOWNLOAD_TRIES {
+        let mut request = http
+            .get(&info.url)
+            .header("Range", format!("bytes={}-{}", at, at + DOWNLOAD_CHUNK - 1));
+        for (k, v) in &info.headers {
+            request = request.header(k, v);
+        }
+        match request.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    return ChunkFetch::Ready(resp);
+                }
+                if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && at > 0 {
+                    let remote_total = content_range_total(resp.headers()).or(total);
+                    if remote_total.is_some_and(|t| at >= t) {
+                        return ChunkFetch::AlreadyComplete;
+                    }
+                }
+                last_err = format!("HTTP {}", status.as_u16());
+                if is_refreshable_chunk_status(status) {
+                    return ChunkFetch::Failed(last_err);
+                }
+            }
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+        if attempt + 1 < DOWNLOAD_TRIES {
+            tokio::time::sleep(Duration::from_millis(300 * (attempt as u64 + 1))).await;
+        }
+    }
+    ChunkFetch::Failed(if last_err.is_empty() { "unknown error".into() } else { last_err })
+}
+
+pub(super) async fn refresh_chunk_stream(
+    innertube: &InnerTube,
+    song_id: &str,
+    alias_id: Option<&str>,
+    high_quality: bool,
+    info: &StreamInfo,
+    at: u64,
+    total: Option<u64>,
+) -> Result<StreamInfo, String> {
+    if info.expires_at_unix <= 0 {
+        return Err("static stream has no refreshable source".into());
+    }
+    if let Some(alias) = alias_id.filter(|&a| a != song_id) {
+        innertube.invalidate_stream(alias).await;
+    }
+    match tokio::time::timeout(
+        STREAM_TIMEOUT,
+        innertube.refresh_stream_after_drop(
+            song_id,
+            high_quality,
+            info.client_name,
+            at,
+            total,
+            &info.codec,
+        ),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => Err(format!("refresh timed out after {}s", STREAM_TIMEOUT.as_secs())),
+    }
+}
+
 // the whole song a chunk at a time into the buffer the decoder reads from, a link that stops working is swapped for a fresh one and the download carries on from the same byte
 async fn download(innertube: Arc<InnerTube>, song_id: String, high_quality: bool, mut info: StreamInfo, buffer: Arc<StreamBuffer>) {
     let mut at = 0u64;
@@ -4258,48 +4359,93 @@ async fn download(innertube: Arc<InnerTube>, song_id: String, high_quality: bool
             buffer.finish(false);
             return;
         }
-        // asked for each piece, so a song still downloading moves onto the new connections once playback starts fresh
-        let http = innertube.play_http();
-        let mut fetched = None;
-        for attempt in 0..DOWNLOAD_TRIES {
-            let mut request = http.get(&info.url).header("Range", format!("bytes={}-{}", at, at + DOWNLOAD_CHUNK - 1)).timeout(Duration::from_secs(20));
-            for (k, v) in &info.headers {
-                request = request.header(k, v);
-            }
-            match request.send().await.and_then(|r| r.error_for_status()) {
-                Ok(r) => {
-                    fetched = Some(r);
-                    break;
-                }
-                Err(_) => tokio::time::sleep(Duration::from_millis(300 * (attempt as u64 + 1))).await,
-            }
-        }
-        let Some(response) = fetched else {
-            // the link probably ran out, so a fresh one for the same format picks up where this stopped, and a module's link has no expiry so youtube isn't asked about it
-            if refreshes < MAX_REFRESHES && info.expires_at_unix > 0 {
-                refreshes += 1;
-                innertube.invalidate_stream(&song_id).await;
-                if let Ok(Ok(fresh)) = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&song_id, high_quality)).await {
-                    if fresh.codec == info.codec {
-                        info = fresh;
-                        continue;
+        let response = match fetch_stream_chunk(&innertube, &info, at, total).await {
+            ChunkFetch::Ready(r) => r,
+            ChunkFetch::AlreadyComplete => return buffer.finish(true),
+            ChunkFetch::Failed(reason) => {
+                // the link probably ran out or started returning 403 mid-song; demote its client and pick up at the same byte
+                if refreshes < MAX_REFRESHES && info.expires_at_unix > 0 {
+                    refreshes += 1;
+                    let from_client = info.client_name.unwrap_or("unknown");
+                    crate::diag::log(&format!(
+                        "[stream] refreshing {song_id} at {at}/{total:?} ({from_client}, {reason}, attempt {refreshes}/{MAX_REFRESHES})"
+                    ));
+                    match refresh_chunk_stream(&innertube, &song_id, None, high_quality, &info, at, total).await {
+                        Ok(fresh) => {
+                            crate::diag::log(&format!(
+                                "[stream] refreshed {song_id} -> {} (codec={}, at={at})",
+                                fresh.client_name.unwrap_or("unknown"),
+                                fresh.codec
+                            ));
+                            info = fresh;
+                            stalls = 0;
+                            continue;
+                        }
+                        Err(e) => {
+                            crate::diag::log(&format!(
+                                "[stream] refresh failed for {song_id} at {at}/{total:?}: {e}"
+                            ));
+                        }
                     }
                 }
+                crate::diag::log(&format!(
+                    "[stream] dropped {song_id} at {at}/{total:?} (client={}, codec={}, reason={reason}, stalls={stalls}, refreshes={refreshes})",
+                    info.client_name.unwrap_or("unknown"),
+                    info.codec
+                ));
+                buffer.finish(false);
+                return;
             }
-            buffer.finish(false);
-            return;
         };
         let before = at;
         match take_answer(response, &buffer, &mut at, &mut total).await {
             Taken::Finished => return buffer.finish(true),
-            Taken::Stop => return buffer.finish(false),
-            Taken::More => {}
-        }
-        // a connection that keeps dropping without moving forward is given up on
-        stalls = if at > before { 0 } else { stalls + 1 };
-        if stalls > DOWNLOAD_TRIES {
-            buffer.finish(false);
-            return;
+            Taken::Unwanted => return buffer.finish(false),
+            Taken::SizeMismatch { expected, got } => {
+                crate::diag::log(&format!(
+                    "[stream] size mismatch for {song_id} at {at}: expected={expected} got={got} (client={})",
+                    info.client_name.unwrap_or("unknown")
+                ));
+                return buffer.finish(false);
+            }
+            Taken::More { cut_err } => {
+                // a connection that keeps dropping without moving forward tries a fresh client before giving up
+                stalls = if at > before { 0 } else { stalls + 1 };
+                if stalls >= DOWNLOAD_TRIES {
+                    if refreshes < MAX_REFRESHES && info.expires_at_unix > 0 {
+                        refreshes += 1;
+                        let why = cut_err.as_deref().unwrap_or("no forward progress");
+                        crate::diag::log(&format!(
+                            "[stream] stalled {song_id} at {at}/{total:?} ({why}, client={}, refresh {refreshes}/{MAX_REFRESHES})",
+                            info.client_name.unwrap_or("unknown")
+                        ));
+                        match refresh_chunk_stream(&innertube, &song_id, None, high_quality, &info, at, total).await {
+                            Ok(fresh) => {
+                                crate::diag::log(&format!(
+                                    "[stream] refreshed after stall {song_id} -> {} (at={at})",
+                                    fresh.client_name.unwrap_or("unknown")
+                                ));
+                                info = fresh;
+                                stalls = 0;
+                                continue;
+                            }
+                            Err(e) => {
+                                crate::diag::log(&format!(
+                                    "[stream] stall refresh failed for {song_id} at {at}/{total:?}: {e}"
+                                ));
+                            }
+                        }
+                    }
+                    crate::diag::log(&format!(
+                        "[stream] giving up on {song_id} at {at}/{total:?} (client={}, codec={}, stalls={stalls}, refreshes={refreshes}, err={})",
+                        info.client_name.unwrap_or("unknown"),
+                        info.codec,
+                        cut_err.as_deref().unwrap_or("stalled")
+                    ));
+                    buffer.finish(false);
+                    return;
+                }
+            }
         }
     }
 }
@@ -4312,14 +4458,15 @@ fn unwanted(buffer: &Arc<StreamBuffer>) -> bool {
 // how one ranged answer went, the whole song is here, more is still to come, or the download has to stop
 enum Taken {
     Finished,
-    More,
-    Stop,
+    More { cut_err: Option<String> },
+    Unwanted,
+    SizeMismatch { expected: u64, got: u64 },
 }
 
 // pours one ranged answer into the buffer from where the download got to
 async fn take_answer(mut response: reqwest::Response, buffer: &Arc<StreamBuffer>, at: &mut u64, total: &mut Option<u64>) -> Taken {
     // the content range header says the whole size, and a plain 200 means the server sent everything at once
-    let from_range = response.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit('/').next()).and_then(|t| t.parse::<u64>().ok());
+    let from_range = content_range_total(response.headers());
     let size = from_range.or(if *at == 0 { response.content_length() } else { None });
     match (*total, size) {
         (None, Some(t)) => {
@@ -4327,15 +4474,15 @@ async fn take_answer(mut response: reqwest::Response, buffer: &Arc<StreamBuffer>
             buffer.set_total(t);
         }
         // a fresh link to a different file would splice two songs together, so it's better to stop
-        (Some(known), Some(t)) if known != t => return Taken::Stop,
+        (Some(known), Some(t)) if known != t => return Taken::SizeMismatch { expected: known, got: t },
         _ => {}
     }
-    let mut cut = false;
+    let mut cut_err = None;
     // a server that ignored the range sent the song from its start, so what's already here is skipped
     let mut skip = if response.status().as_u16() == 200 { *at as usize } else { 0 };
     loop {
         if unwanted(buffer) {
-            return Taken::Stop;
+            return Taken::Unwanted;
         }
         match response.chunk().await {
             Ok(Some(bytes)) => {
@@ -4345,16 +4492,16 @@ async fn take_answer(mut response: reqwest::Response, buffer: &Arc<StreamBuffer>
                 buffer.push(fresh);
             }
             Ok(None) => break,
-            Err(_) => {
-                cut = true;
+            Err(e) => {
+                cut_err = Some(e.to_string());
                 break;
             }
         }
     }
-    if total.is_none_or(|t| *at >= t) && !cut {
+    if total.is_none_or(|t| *at >= t) && cut_err.is_none() {
         Taken::Finished
     } else {
-        Taken::More
+        Taken::More { cut_err }
     }
 }
 
@@ -4379,8 +4526,8 @@ async fn download_from_device(link: Arc<LinkHub>, device_id: String, path: Strin
         if let Some(response) = response {
             match take_answer(response, &buffer, &mut at, &mut total).await {
                 Taken::Finished => return buffer.finish(true),
-                Taken::Stop => return buffer.finish(false),
-                Taken::More => {}
+                Taken::Unwanted | Taken::SizeMismatch { .. } => return buffer.finish(false),
+                Taken::More { .. } => {}
             }
         }
         misses = if at > before { 0 } else { misses + 1 };
@@ -4777,5 +4924,31 @@ mod tests {
             let d = smart_download_pacing();
             assert!(d >= min && d < max, "unexpected smart pacing {d:?}");
         }
+    }
+
+    #[test]
+    fn content_range_total_parses_partial_and_416_headers() {
+        let mut h = reqwest::header::HeaderMap::new();
+        assert_eq!(content_range_total(&h), None);
+
+        h.insert("content-range", "bytes 0-1048575/4194304".parse().unwrap());
+        assert_eq!(content_range_total(&h), Some(4_194_304));
+
+        h.insert("content-range", "bytes */3456789".parse().unwrap());
+        assert_eq!(content_range_total(&h), Some(3_456_789));
+
+        h.insert("content-range", "bytes 0-100/*".parse().unwrap());
+        assert_eq!(content_range_total(&h), None);
+    }
+
+    #[test]
+    fn refreshable_chunk_status_flags_403_404_410_only() {
+        use reqwest::StatusCode;
+        assert!(is_refreshable_chunk_status(StatusCode::FORBIDDEN));
+        assert!(is_refreshable_chunk_status(StatusCode::NOT_FOUND));
+        assert!(is_refreshable_chunk_status(StatusCode::GONE));
+        assert!(!is_refreshable_chunk_status(StatusCode::INTERNAL_SERVER_ERROR));
+        assert!(!is_refreshable_chunk_status(StatusCode::TOO_MANY_REQUESTS));
+        assert!(!is_refreshable_chunk_status(StatusCode::RANGE_NOT_SATISFIABLE));
     }
 }

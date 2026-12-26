@@ -265,7 +265,7 @@ impl ArtistView {
                         .h(44.0)
                         .gap(10.0)
                         .align_center()
-                        .pad(4.0, frame.sticky_right, 8.0, frame.content_x)
+                        .pad(7.0, frame.sticky_right, 7.0, frame.content_x)
                         .opacity(sticky_t)
                         .offset(0.0, (1.0 - sticky_t) * 8.0)
                         .child(sback)

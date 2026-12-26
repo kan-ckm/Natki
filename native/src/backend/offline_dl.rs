@@ -276,47 +276,28 @@ pub(super) async fn download_song_to_disk(
                 return Err("Smart download yielded to playback or manual download.".into());
             }
         }
-        let http = innertube.play_http();
-        let mut fetched = None;
-        for attempt in 0..DOWNLOAD_TRIES {
-            let mut request = http
-                .get(&info.url)
-                .header("Range", format!("bytes={}-{}", at, at + DOWNLOAD_CHUNK - 1))
-                .timeout(Duration::from_secs(20));
-            for (k, v) in &info.headers {
-                request = request.header(k, v);
-            }
-            match request.send().await.and_then(|r| r.error_for_status()) {
-                Ok(r) => {
-                    fetched = Some(r);
-                    break;
-                }
-                Err(_) => tokio::time::sleep(Duration::from_millis(300 * (attempt as u64 + 1))).await,
-            }
-        }
-        let Some(mut response) = fetched else {
-            if refreshes < MAX_REFRESHES && info.expires_at_unix > 0 {
-                refreshes += 1;
-                innertube.invalidate_stream(&effective_id).await;
-                if effective_id != song_id {
-                    innertube.invalidate_stream(&song_id).await;
-                }
-                if let Ok(Ok(fresh)) = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(&effective_id, high_quality)).await {
-                    if fresh.codec == info.codec {
+        let mut response = match fetch_stream_chunk(innertube, &info, at, total).await {
+            ChunkFetch::Ready(r) => r,
+            ChunkFetch::AlreadyComplete => break,
+            ChunkFetch::Failed(reason) => {
+                if refreshes < MAX_REFRESHES && info.expires_at_unix > 0 {
+                    refreshes += 1;
+                    let alias = (effective_id != song_id).then_some(song_id.as_str());
+                    if let Ok(fresh) = refresh_chunk_stream(innertube, &effective_id, alias, high_quality, &info, at, total).await {
                         info = fresh;
+                        stalls = 0;
                         continue;
                     }
                 }
+                crate::diag::log(&format!(
+                    "[offline] dropped {effective_id} at {at}/{total:?} (client={}, reason={reason}, stalls={stalls}, refreshes={refreshes})",
+                    info.client_name.unwrap_or("unknown")
+                ));
+                return Err("Connection dropped while downloading.".into());
             }
-            return Err("Connection dropped while downloading.".into());
         };
 
-        let from_range = response
-            .headers()
-            .get("content-range")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.rsplit('/').next())
-            .and_then(|t| t.parse::<u64>().ok());
+        let from_range = content_range_total(response.headers());
         let size = from_range.or(if at == 0 { response.content_length() } else { None });
         match (total, size) {
             (None, Some(t)) => total = Some(t),
@@ -372,7 +353,16 @@ pub(super) async fn download_song_to_disk(
             break;
         }
         stalls = if at > before { 0 } else { stalls + 1 };
-        if stalls > DOWNLOAD_TRIES {
+        if stalls >= DOWNLOAD_TRIES {
+            if refreshes < MAX_REFRESHES && info.expires_at_unix > 0 {
+                refreshes += 1;
+                let alias = (effective_id != song_id).then_some(song_id.as_str());
+                if let Ok(fresh) = refresh_chunk_stream(innertube, &effective_id, alias, high_quality, &info, at, total).await {
+                    info = fresh;
+                    stalls = 0;
+                    continue;
+                }
+            }
             return Err("Download stalled repeatedly.".into());
         }
     }

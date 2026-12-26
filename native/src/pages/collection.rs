@@ -2,10 +2,10 @@
 
 use super::filter_bar::{self, SongSort, SortMenuSpec};
 use super::shelves::Frame;
-use super::{liked_heart_cover, play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive, sticky_progress, Covers, Opened, PagePlayback};
+use super::{liked_heart_cover, play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive, sticky_expanding_height, sticky_glass_layers, sticky_progress, Covers, Opened, PagePlayback};
 use crate::backend::{Collection, CollectionId};
 use crate::gfx::{Color, Fill, Rect, Scene};
-use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, text_raw, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::youtube::models::SongItem;
@@ -28,6 +28,8 @@ const PILL_H: f32 = 34.0;
 const COMPACT_BAR_H: f32 = 44.0;
 const STICKY_REVEAL_SPAN: f32 = 72.0;
 const FILTER_BAR_H: f32 = 38.0;
+const TABLE_PAD_TOP: f32 = 6.0;
+const TABLE_PAD_BOTTOM: f32 = 4.0;
 const THEME_SAMPLE: f32 = 56.0;
 const POCKET_EXPAND: f32 = 12.0;
 const POCKET_STIFFNESS: f32 = 520.0;
@@ -477,8 +479,8 @@ impl CollectionPage {
             .child(row().w_full().h(cover_size).gap(20.0).align_center().child(cover_box).child(meta_col));
 
         let scroll_y = ui.scroll_offset(id("collection-rows"));
-        // match list's exact filter_bar top (frame.top + hero_block_h + 2.0 gap) so handoff lands at y = COMPACT_BAR_H with 0px jump
-        let sticky_threshold = (frame.top + hero_block_h + 2.0 - COMPACT_BAR_H).max(40.0);
+        // match list's exact filter_bar top (frame.top + hero_block_h + 2.0 gap) so handoff lands at y = COMPACT_BAR_H + TABLE_PAD_TOP with 0px jump
+        let sticky_threshold = (frame.top + hero_block_h + 2.0 - (COMPACT_BAR_H + TABLE_PAD_TOP)).max(40.0);
         let loaded_ok = matches!(self.loaded, Some(Ok(_)));
         let sticky_on = loaded_ok && scroll_y >= sticky_threshold;
         let reveal_t = if loaded_ok { sticky_progress(scroll_y, sticky_threshold - STICKY_REVEAL_SPAN, STICKY_REVEAL_SPAN, animations) } else { 0.0 };
@@ -538,20 +540,13 @@ impl CollectionPage {
             let splay = play_pause_pill_interactive(ui, interactive.then(|| id("collection-sticky-play")), sounding_here, "Play", 30.0);
             let sshuffle = shuffle_pill_interactive(ui, interactive.then(|| id("collection-sticky-shuffle")), shuffle_here, 30.0);
 
-            let mut compact_bg = div()
-                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .bg(if glass { glass_tint() } else { panel() })
-                .opacity(reveal_t);
-            if glass {
-                compact_bg = compact_bg.glass(GLASS_BLUR, GLASS_SATURATION);
-            }
             let compact_row = row()
                 .w_full()
                 .h(COMPACT_BAR_H)
                 .no_shrink()
                 .gap(10.0)
                 .align_center()
-                .pad(4.0, frame.sticky_right, 8.0, frame.content_x)
+                .pad(7.0, frame.sticky_right, 7.0, frame.content_x)
                 .opacity(reveal_t)
                 .offset(0.0, (1.0 - reveal_t) * 8.0)
                 .child(sback)
@@ -560,41 +555,29 @@ impl CollectionPage {
                 .child(splay)
                 .child(sshuffle)
                 .child_opt(sdl_btn);
-            let compact_shell = div()
-                .w_full()
-                .h(COMPACT_BAR_H)
-                .no_shrink()
-                .child(compact_bg)
-                .child(compact_row)
-                .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(border_subtle()).opacity(reveal_t * (1.0 - table_bg_t)));
 
             let table_section = sticky_on.then(|| {
-                let mut tbg = div()
-                    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .bg(if glass { glass_tint() } else { panel() })
-                    .opacity(table_bg_t);
-                if glass {
-                    tbg = tbg.glass(GLASS_BLUR, GLASS_SATURATION);
-                }
-                let table_chrome = col()
-                    .w_full()
-                    .gap(2.0)
-                    .pad(0.0, frame.gutter, 0.0, frame.content_x)
-                    .child_opt(sticky_filter_bar)
-                    .child(header(show_album, album_w, can_reorder));
                 col()
                     .w_full()
                     .no_shrink()
-                    .child(tbg)
-                    .child(table_chrome)
-                    .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()).opacity(table_bg_t))
+                    .gap(2.0)
+                    .pad(TABLE_PAD_TOP, frame.gutter, TABLE_PAD_BOTTOM, frame.content_x)
+                    .child_opt(sticky_filter_bar)
+                    .child(header(show_album, album_w, can_reorder))
             });
+
+            // ONE unified glass surface across compact header + docked table header eliminates the horizontal blur seam
+            let table_sec_h = TABLE_PAD_TOP + (if has_filter_bar { FILTER_BAR_H + 2.0 } else { 0.0 }) + 30.0 + TABLE_PAD_BOTTOM;
+            let expanding_h = sticky_expanding_height(COMPACT_BAR_H, &[(sticky_on, table_sec_h, table_bg_t)]);
+            let (sticky_bg, sticky_line) = sticky_glass_layers(glass, reveal_t, expanding_h);
 
             col()
                 .absolute(Some(0.0), Some(0.0), None, Some(0.0))
                 .w_full()
-                .child(compact_shell)
+                .child(sticky_bg)
+                .child(compact_row)
                 .child_opt(table_section)
+                .child(sticky_line)
         });
 
         let filter_bar_extra = if has_filter_bar { FILTER_BAR_H + 2.0 } else { 0.0 };
