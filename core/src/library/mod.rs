@@ -218,6 +218,14 @@ pub struct MonthRecap {
     pub top_artists: Vec<TopArtistEntry>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopGenreEntry {
+    pub name: String,
+    pub plays: usize,
+    pub fraction: f32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeriodStats {
@@ -230,6 +238,10 @@ pub struct PeriodStats {
     pub peak_hour: Option<u8>,
     pub top_songs: Vec<TopSongEntry>,
     pub top_artists: Vec<TopArtistEntry>,
+    #[serde(default)]
+    pub top_genres: Vec<TopGenreEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_period_minutes: Option<usize>,
 }
 
 impl Default for PeriodStats {
@@ -244,6 +256,8 @@ impl Default for PeriodStats {
             peak_hour: None,
             top_songs: Vec::new(),
             top_artists: Vec::new(),
+            top_genres: Vec::new(),
+            prev_period_minutes: None,
         }
     }
 }
@@ -429,6 +443,119 @@ impl AppSettings {
     }
 }
 
+fn default_speed() -> f32 {
+    1.0
+}
+
+// per-song playback tuning saved alongside lyrics_offsets
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongTuning {
+    #[serde(default = "default_speed")]
+    pub speed: f32,
+    #[serde(default)]
+    pub pitch_semitones: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_preset_id: Option<String>,
+}
+
+impl Default for SongTuning {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            pitch_semitones: 0.0,
+            eq_preset_id: None,
+        }
+    }
+}
+
+impl SongTuning {
+    pub fn clamped(mut self) -> Self {
+        self.speed = if self.speed.is_finite() {
+            self.speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        self.pitch_semitones = if self.pitch_semitones.is_finite() {
+            self.pitch_semitones.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
+        self.eq_preset_id = self
+            .eq_preset_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    pub fn is_default(&self) -> bool {
+        (self.speed - 1.0).abs() < 1e-3
+            && self.pitch_semitones.abs() < 1e-2
+            && self.eq_preset_id.is_none()
+    }
+}
+
+// manual per-song metadata/video overrides stored separately so original files and synced caches stay untouched
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_video: bool,
+}
+
+impl SongEdit {
+    pub fn normalized(mut self) -> Self {
+        let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.title = clean(self.title);
+        self.artist = clean(self.artist);
+        self.album = clean(self.album);
+        self.cover = clean(self.cover);
+        self.video_id = clean(self.video_id);
+        if self.no_video {
+            self.video_id = None;
+        }
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.artist.is_none()
+            && self.album.is_none()
+            && self.cover.is_none()
+            && self.video_id.is_none()
+            && !self.no_video
+    }
+
+    pub fn apply_to(&self, song: &mut SongItem) {
+        if let Some(title) = &self.title {
+            song.title = title.clone();
+        }
+        if let Some(artist) = &self.artist {
+            song.artists = vec![crate::youtube::models::ArtistRef {
+                name: artist.clone(),
+                id: song.artists.first().and_then(|a| a.id.clone()),
+            }];
+        }
+        if let Some(album) = &self.album {
+            let id = song.album.as_ref().map(|a| a.id.clone()).unwrap_or_default();
+            song.album = Some(crate::youtube::models::AlbumRef { name: album.clone(), id });
+        }
+        if let Some(cover) = &self.cover {
+            song.thumbnail = cover.clone();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoreData {
@@ -456,6 +583,18 @@ struct StoreData {
     // per-song lyrics timing offsets in milliseconds, positive advances lyrics earlier
     #[serde(default)]
     lyrics_offsets: HashMap<String, i32>,
+    // per-song speed, pitch, and EQ preset overrides
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    song_tunings: HashMap<String, SongTuning>,
+    // manual per-song metadata/cover/video overrides
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    song_edits: HashMap<String, SongEdit>,
+    // user-marked AI artists (canonical key -> display name)
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    ai_artists: HashMap<String, String>,
+    // real genre tags collected from local files or SongAbout metadata
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    song_genres: HashMap<String, String>,
     // bookmarked external playlists and albums from YouTube Music
     #[serde(default)]
     saved_collections: Vec<SavedCollection>,
@@ -531,6 +670,12 @@ pub struct LibrarySnapshot {
     pub device_playlists: Vec<PlaylistSummary>,
     #[serde(default)]
     pub lyrics_offsets: HashMap<String, i32>,
+    #[serde(default)]
+    pub song_tunings: HashMap<String, SongTuning>,
+    #[serde(default)]
+    pub song_edits: HashMap<String, SongEdit>,
+    #[serde(default)]
+    pub ai_artists: HashMap<String, String>,
     #[serde(default)]
     pub saved_collections: Vec<SavedCollection>,
     #[serde(default)]
@@ -1719,6 +1864,9 @@ impl Library {
             recap,
             device_playlists,
             lyrics_offsets: store.lyrics_offsets.clone(),
+            song_tunings: store.song_tunings.clone(),
+            song_edits: store.song_edits.clone(),
+            ai_artists: store.ai_artists.clone(),
             saved_collections,
             insights,
         }
@@ -1793,6 +1941,81 @@ impl Library {
             store.lyrics_offsets.insert(song_id.to_string(), clamped);
         }
         self.save(&store).await;
+    }
+
+    // saves or clears per-song speed, pitch, and EQ preset tuning
+    pub async fn set_song_tuning(&self, song_id: &str, tuning: Option<SongTuning>) {
+        let mut store = self.data.write().await;
+        match tuning.map(SongTuning::clamped) {
+            Some(t) if !t.is_default() => {
+                store.song_tunings.insert(song_id.to_string(), t);
+            }
+            _ => {
+                store.song_tunings.remove(song_id);
+            }
+        }
+        self.save(&store).await;
+    }
+
+    // saves or clears manual per-song metadata/cover/video overrides
+    pub async fn set_song_edit(&self, song_id: &str, edit: Option<SongEdit>) {
+        let mut store = self.data.write().await;
+        match edit.map(SongEdit::normalized) {
+            Some(e) if !e.is_empty() => {
+                store.song_edits.insert(song_id.to_string(), e);
+            }
+            _ => {
+                store.song_edits.remove(song_id);
+            }
+        }
+        self.save(&store).await;
+    }
+
+    // marks one or more artists as AI-generated; returns how many new keys were added
+    pub async fn mark_ai_artists(&self, entries: Vec<(String, String)>) -> usize {
+        let mut store = self.data.write().await;
+        let mut added = 0usize;
+        for (key, name) in entries {
+            let k = key.trim().to_string();
+            let n = name.trim().to_string();
+            if !k.is_empty() && !n.is_empty() && !store.ai_artists.contains_key(&k) {
+                store.ai_artists.insert(k, n);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.save(&store).await;
+        }
+        added
+    }
+
+    pub async fn unmark_ai_artist(&self, key: &str) {
+        let mut store = self.data.write().await;
+        if store.ai_artists.remove(key).is_some() {
+            self.save(&store).await;
+        }
+    }
+
+    // stores real genre tags (from local files or SongAbout metadata); saves only when values change
+    pub async fn record_song_genres(&self, pairs: Vec<(String, String)>) {
+        if pairs.is_empty() {
+            return;
+        }
+        let mut store = self.data.write().await;
+        let mut changed = false;
+        for (song_id, genre) in pairs {
+            let g = genre.trim();
+            if song_id.is_empty() || g.is_empty() {
+                continue;
+            }
+            if store.song_genres.get(&song_id).map(String::as_str) != Some(g) {
+                store.song_genres.insert(song_id, g.to_string());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(&store).await;
+        }
     }
 
     pub async fn songs_by_ids(&self, ids: &[String]) -> Vec<SongItem> {
@@ -2344,6 +2567,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn set_song_tuning_persists_clamps_and_clears_default() {
+        let root = std::env::temp_dir().join(format!(
+            "natki-lib-song-tuning-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let lib = Library::open(root.join("Library.json"));
+
+        lib.set_song_tuning(
+            "s1",
+            Some(SongTuning {
+                speed: 3.5,
+                pitch_semitones: -20.0,
+                eq_preset_id: Some("  vocal  ".into()),
+            }),
+        )
+        .await;
+        let snap = lib.snapshot().await;
+        let t = snap.song_tunings.get("s1").expect("tuning saved");
+        assert_eq!(t.speed, 2.0);
+        assert_eq!(t.pitch_semitones, -12.0);
+        assert_eq!(t.eq_preset_id.as_deref(), Some("vocal"));
+
+        let json = lib.export_json().await.unwrap();
+        assert!(json.contains("\"songTunings\""));
+
+        lib.set_song_tuning("s1", Some(SongTuning::default())).await;
+        assert!(!lib.snapshot().await.song_tunings.contains_key("s1"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn song_edit_and_ai_artists_persist_and_apply() {
+        let root = std::env::temp_dir().join(format!(
+            "natki-lib-edit-ai-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let lib = Library::open(root.join("Library.json"));
+
+        let edit = SongEdit {
+            title: Some("  Fixed Title ".into()),
+            artist: Some("Custom Artist".into()),
+            album: Some("".into()),
+            cover: Some("file:///tmp/cover.png".into()),
+            video_id: Some("vid123".into()),
+            no_video: true,
+        };
+        lib.set_song_edit("s1", Some(edit)).await;
+        assert_eq!(lib.mark_ai_artists(vec![("UC1".into(), "Bot Band".into())]).await, 1);
+        assert_eq!(lib.mark_ai_artists(vec![("UC1".into(), "Bot Band".into())]).await, 0);
+
+        let snap = lib.snapshot().await;
+        let saved = snap.song_edits.get("s1").expect("edit saved");
+        assert_eq!(saved.title.as_deref(), Some("Fixed Title"));
+        assert_eq!(saved.album, None);
+        assert_eq!(saved.video_id, None);
+        assert!(saved.no_video);
+        assert_eq!(snap.ai_artists.get("UC1").map(String::as_str), Some("Bot Band"));
+
+        let mut song = yt_song("s1", 180);
+        saved.apply_to(&mut song);
+        assert_eq!(song.title, "Fixed Title");
+        assert_eq!(song.artist_names(), "Custom Artist");
+        assert_eq!(song.thumbnail, "file:///tmp/cover.png");
+
+        let json = lib.export_json().await.unwrap();
+        assert!(json.contains("\"songEdits\""));
+        assert!(json.contains("\"aiArtists\""));
+
+        lib.set_song_edit("s1", Some(SongEdit::default())).await;
+        lib.unmark_ai_artist("UC1").await;
+        let snap2 = lib.snapshot().await;
+        assert!(!snap2.song_edits.contains_key("s1"));
+        assert!(!snap2.ai_artists.contains_key("UC1"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
     async fn playlist_source_persists_infers_and_backfills() {
         let root = std::env::temp_dir().join(format!(
             "natki-lib-pl-src-{}",
@@ -2424,6 +2726,11 @@ mod tests {
         assert_eq!(ins.all_time.plays, 5);
         assert_eq!(ins.all_time.unique_songs, 2);
         assert_eq!(ins.all_time.unique_artists, 2);
+
+        // real genre tags override heuristic buckets
+        store.song_genres.insert("s1".into(), "Synthwave".into());
+        let ins_g = compute_insights(&store, now_ms);
+        assert_eq!(ins_g.week.top_genres[0].name, "Synthwave");
     }
 }
 
@@ -2516,6 +2823,85 @@ fn build_period_stats(
         peak_hour,
         top_songs,
         top_artists,
+        top_genres: build_top_genres(&song_counts, store, plays),
+        prev_period_minutes: prev_minutes(store, since_ms, now_ms),
+    }
+}
+
+fn prev_minutes(store: &StoreData, since_ms: Option<i64>, now_ms: i64) -> Option<usize> {
+    let min_ms = since_ms?;
+    let span = (now_ms - min_ms).max(1);
+    let prev_start = min_ms - span;
+    let mut ms = 0i64;
+    for ev in &store.events {
+        if ev.played_at >= prev_start && ev.played_at < min_ms {
+            ms += if ev.play_time > 0 {
+                ev.play_time
+            } else {
+                store.songs.get(&ev.song_id).and_then(|s| s.item.duration).unwrap_or(200).max(0) * 1000
+            };
+        }
+    }
+    (ms > 0).then_some((ms / 60_000) as usize)
+}
+
+// groups listening activity using real genre tags first, falling back to lightweight style buckets
+fn build_top_genres(song_counts: &HashMap<String, usize>, store: &StoreData, total_plays: usize) -> Vec<TopGenreEntry> {
+    if total_plays == 0 {
+        return Vec::new();
+    }
+    let mut buckets: HashMap<String, usize> = HashMap::new();
+    for (id, &count) in song_counts {
+        let Some(song) = store.songs.get(id) else { continue };
+        let label = store
+            .song_genres
+            .get(id)
+            .filter(|g| !g.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| infer_style_bucket(&song.item).to_string());
+        *buckets.entry(label).or_insert(0) += count;
+    }
+    let mut out: Vec<TopGenreEntry> = buckets
+        .into_iter()
+        .map(|(name, plays)| TopGenreEntry {
+            name,
+            plays,
+            fraction: plays as f32 / total_plays as f32,
+        })
+        .collect();
+    out.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| a.name.cmp(&b.name)));
+    out.truncate(5);
+    out
+}
+
+fn infer_style_bucket(song: &SongItem) -> &'static str {
+    let lower = format!(
+        "{} {}",
+        song.title,
+        song.album.as_ref().map(|a| a.name.as_str()).unwrap_or("")
+    )
+    .to_lowercase();
+    if song.id.starts_with("LOCAL_") {
+        return "Local Library";
+    }
+    if lower.contains("lo-fi") || lower.contains("lofi") || lower.contains("chill") || lower.contains("ambient") {
+        "Chill & Lo-Fi"
+    } else if lower.contains("remix") || lower.contains("edm") || lower.contains("house") || lower.contains("synth") {
+        "Electronic"
+    } else if lower.contains("acoustic") || lower.contains("piano") || lower.contains("ballad") {
+        "Acoustic & Ballad"
+    } else if lower.contains("rap") || lower.contains("hip hop") || lower.contains("hip-hop") || lower.contains("trap") {
+        "Hip-Hop"
+    } else if lower.contains("rock") || lower.contains("metal") || lower.contains("punk") || lower.contains("indie") {
+        "Rock & Indie"
+    } else if lower.contains("jazz") || lower.contains("blues") || lower.contains("soul") || lower.contains("r&b") {
+        "R&B & Jazz"
+    } else if lower.contains("ost") || lower.contains("soundtrack") || lower.contains("theme") || lower.contains("score") {
+        "Soundtracks"
+    } else if lower.contains("live") || lower.contains("session") || lower.contains("cover") {
+        "Live & Sessions"
+    } else {
+        "Pop & Vocal"
     }
 }
 

@@ -29,6 +29,8 @@ pub(crate) enum Command {
     Load { buffer: Arc<StreamBuffer>, gain: f32, duration: f64 },
     // the song to fade into (or follow with no gap) once this one nears its end
     Queue { buffer: Arc<StreamBuffer>, gain: f32, duration: f64 },
+    // seamlessly swaps the currently playing song to an upgraded lossless stream aligned by lag_secs
+    HotSwap { buffer: Arc<StreamBuffer>, gain: f32, lag_secs: f64, duration: f64 },
     Unqueue,
     Seek(f64),
     Stop,
@@ -75,6 +77,7 @@ struct Fade {
     out: Vec<f32>,
     inc: Vec<f32>,
     out_ended: bool,
+    hot_swap: bool,
 }
 
 struct Decoder {
@@ -89,10 +92,39 @@ struct Decoder {
     // samples ready for the ring, and the frames written into it so far
     ready: Vec<f32>,
     written: u64,
+    silence: super::silence::SilenceSkipper,
+    silence_out: Vec<f32>,
+    tempo: super::tempo::TempoPitch,
+    tempo_out: Vec<f32>,
+    clock_tx: Producer<(u64, i64)>,
+    pending_clock_delta: i64,
 }
 
-pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: Arc<Shared>, out_rate: u32, out_channels: usize) {
-    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, finished: false, ready: Vec::new(), written: 0 };
+pub(crate) fn run(
+    commands: Receiver<Command>,
+    mut ring: Producer<f32>,
+    clock_tx: Producer<(u64, i64)>,
+    shared: Arc<Shared>,
+    out_rate: u32,
+    out_channels: usize,
+) {
+    let mut d = Decoder {
+        shared,
+        rate: out_rate,
+        channels: out_channels,
+        current: None,
+        queued: None,
+        fade: None,
+        finished: false,
+        ready: Vec::new(),
+        written: 0,
+        silence: super::silence::SilenceSkipper::new(out_rate),
+        silence_out: Vec::new(),
+        tempo: super::tempo::TempoPitch::new(out_rate),
+        tempo_out: Vec::new(),
+        clock_tx,
+        pending_clock_delta: 0,
+    };
     loop {
         // sleep at 0% cpu when idle or waiting at eof (for repeat/seek) instead of spinning
         let command = if (d.current.is_none() || d.finished) && d.ready.is_empty() {
@@ -135,6 +167,9 @@ impl Decoder {
         match command {
             Command::Load { buffer, gain, duration } => {
                 self.ready.clear();
+                self.silence.reset();
+                self.tempo.reset();
+                self.pending_clock_delta = 0;
                 self.fade = None;
                 self.queued = None;
                 self.finished = false;
@@ -162,6 +197,33 @@ impl Decoder {
                     self.queued = Some(Queued { buffer, gain, duration });
                 }
             }
+            Command::HotSwap { buffer, gain, lag_secs, duration } => {
+                if let Some(cur) = &self.current {
+                    if let Ok(mut session) = open(buffer.clone(), self.rate) {
+                        let cur_secs = cur.frames as f64 / self.rate as f64;
+                        let target_secs = (cur_secs - lag_secs).max(0.0);
+                        if target_secs > 0.0 {
+                            let _ = session.seek(target_secs);
+                        }
+                        if let Ok(mut slot) = self.shared.decoded.lock() {
+                            *slot = session.meta.clone();
+                        }
+                        let cur_frames = cur.frames;
+                        let next = Track { session, buffer, gain, duration, frames: cur_frames };
+                        self.flush_dsp_buffers();
+                        let total = (0.15 * self.rate as f64) as u64;
+                        self.fade = Some(Fade {
+                            next,
+                            done: 0,
+                            total: total.max(1),
+                            out: Vec::new(),
+                            inc: Vec::new(),
+                            out_ended: false,
+                            hot_swap: true,
+                        });
+                    }
+                }
+            }
             Command::Unqueue => {
                 if self.fade.is_none() {
                     self.queued = None;
@@ -172,12 +234,19 @@ impl Decoder {
                 if self.shared.switch_at.swap(u64::MAX, Ordering::AcqRel) != u64::MAX {
                     self.shared.switched.store(true, Ordering::Release);
                 }
-                // a fade in progress is called off, and the next song goes back to waiting
+                // a fade in progress is called off; hot-swap keeps the upgraded stream as current, crossfade re-queues next
                 if let Some(fade) = self.fade.take() {
-                    self.queued = Some(Queued { buffer: fade.next.buffer, gain: fade.next.gain, duration: fade.next.duration });
+                    if fade.hot_swap {
+                        self.current = Some(fade.next);
+                    } else {
+                        self.queued = Some(Queued { buffer: fade.next.buffer, gain: fade.next.gain, duration: fade.next.duration });
+                    }
                 }
                 if let Some(track) = &mut self.current {
                     self.ready.clear();
+                    self.silence.reset();
+                    self.tempo.reset();
+                    self.pending_clock_delta = 0;
                     if self.finished {
                         // fragmented mp4/webm containers can stall or return empty when seeking backward from eof,
                         // so reopen the demuxer/decoder from the in-memory StreamBuffer while reusing the resampler
@@ -202,6 +271,9 @@ impl Decoder {
                 self.fade = None;
                 self.finished = false;
                 self.ready.clear();
+                self.silence.reset();
+                self.tempo.reset();
+                self.pending_clock_delta = 0;
                 self.flush(0.0);
             }
         }
@@ -231,7 +303,38 @@ impl Decoder {
         self.shared.crossfade_ms.load(Ordering::Acquire) as f64 / 1000.0
     }
 
+    fn push_clock_delta(&mut self, delta: i64) {
+        self.pending_clock_delta += delta;
+        if self.pending_clock_delta != 0 && self.clock_tx.push((self.produced(), self.pending_clock_delta)).is_ok() {
+            self.pending_clock_delta = 0;
+        }
+    }
+
+    fn flush_dsp_buffers(&mut self) {
+        let mut skipped = 0i64;
+        let mut extra = 0i64;
+        if self.silence.has_buffered() {
+            self.silence_out.clear();
+            skipped = self.silence.drain(&mut self.silence_out) as i64;
+            extra += (self.silence_out.len() / 2) as i64;
+            spread(&self.silence_out, self.channels, &mut self.ready);
+        }
+        if self.tempo.has_buffered() {
+            self.tempo_out.clear();
+            self.tempo.drain(&mut self.tempo_out);
+            extra += (self.tempo_out.len() / 2) as i64;
+            spread(&self.tempo_out, self.channels, &mut self.ready);
+        }
+        let delta = skipped - extra;
+        if delta != 0 {
+            self.push_clock_delta(delta);
+        }
+    }
+
     fn produce(&mut self) {
+        if self.pending_clock_delta != 0 {
+            self.push_clock_delta(0);
+        }
         if self.fade.is_some() {
             self.produce_fade();
             return;
@@ -243,9 +346,10 @@ impl Decoder {
         let due = fade > 0.05 && track.duration > fade * 2.0 && at >= track.duration - fade;
         if due && self.queued.as_ref().is_some_and(|q| q.buffer.has_enough(NEXT_READY_BYTES)) {
             if let Some(next) = self.open_queued() {
+                self.flush_dsp_buffers();
                 let total = (fade * self.rate as f64) as u64;
                 self.mark_switch();
-                self.fade = Some(Fade { next, done: 0, total: total.max(1), out: Vec::new(), inc: Vec::new(), out_ended: false });
+                self.fade = Some(Fade { next, done: 0, total: total.max(1), out: Vec::new(), inc: Vec::new(), out_ended: false, hot_swap: false });
                 return;
             }
         }
@@ -253,8 +357,44 @@ impl Decoder {
         match track.session.next_stereo() {
             Some(mut stereo) => {
                 scale(&mut stereo, track.gain);
-                track.frames += (stereo.len() / 2) as u64;
-                spread(&stereo, self.channels, &mut self.ready);
+                let in_frames = (stereo.len() / 2) as i64;
+                track.frames += in_frames as u64;
+                let after_silence: &[f32] = if self.shared.skip_silence.load(Ordering::Acquire) {
+                    self.silence_out.clear();
+                    let _ = self.silence.process(&stereo, &mut self.silence_out);
+                    &self.silence_out
+                } else if self.silence.has_buffered() {
+                    self.silence_out.clear();
+                    self.silence.drain(&mut self.silence_out);
+                    self.silence_out.extend_from_slice(&stereo);
+                    &self.silence_out
+                } else {
+                    &stereo
+                };
+                let speed = f32::from_bits(self.shared.speed_bits.load(Ordering::Acquire));
+                let pitch_st = f32::from_bits(self.shared.pitch_st_bits.load(Ordering::Acquire));
+                let out_frames = if (speed - 1.0).abs() >= 1e-3 || pitch_st.abs() >= 1e-2 {
+                    self.tempo_out.clear();
+                    self.tempo.process(after_silence, speed, pitch_st, &mut self.tempo_out);
+                    let n = (self.tempo_out.len() / 2) as i64;
+                    spread(&self.tempo_out, self.channels, &mut self.ready);
+                    n
+                } else if self.tempo.has_buffered() {
+                    self.tempo_out.clear();
+                    self.tempo.drain(&mut self.tempo_out);
+                    self.tempo_out.extend_from_slice(after_silence);
+                    let n = (self.tempo_out.len() / 2) as i64;
+                    spread(&self.tempo_out, self.channels, &mut self.ready);
+                    n
+                } else {
+                    let n = (after_silence.len() / 2) as i64;
+                    spread(after_silence, self.channels, &mut self.ready);
+                    n
+                };
+                let delta = in_frames - out_frames;
+                if delta != 0 {
+                    self.push_clock_delta(delta);
+                }
             }
             None => self.finish_current(),
         }
@@ -262,6 +402,24 @@ impl Decoder {
 
     // the song ran out, a failed download says so unless the song was skipped, a queued song follows with no gap, otherwise the speaker plays out what's left
     fn finish_current(&mut self) {
+        if self.silence.has_buffered() {
+            self.silence_out.clear();
+            let skipped = self.silence.flush_eof(&mut self.silence_out) as i64;
+            let emitted = (self.silence_out.len() / 2) as i64;
+            spread(&self.silence_out, self.channels, &mut self.ready);
+            if skipped - emitted != 0 {
+                self.push_clock_delta(skipped - emitted);
+            }
+        }
+        if self.tempo.has_buffered() {
+            self.tempo_out.clear();
+            self.tempo.drain(&mut self.tempo_out);
+            let emitted = (self.tempo_out.len() / 2) as i64;
+            spread(&self.tempo_out, self.channels, &mut self.ready);
+            if emitted != 0 {
+                self.push_clock_delta(-emitted);
+            }
+        }
         if let Some(track) = self.current.as_ref().filter(|t| t.buffer.failed()) {
             let skipped = track.buffer.dropped();
             self.current = None;
@@ -409,7 +567,7 @@ pub(crate) fn probe_file(path: &std::path::Path) -> Result<Option<f64>, String> 
     Ok(duration)
 }
 
-fn open_demuxer_and_decoder(buffer: Arc<StreamBuffer>) -> Result<(Box<dyn FormatReader>, Box<dyn AudioDecoder>, u32, super::DecodedMeta, u32), String> {
+pub(super) fn open_demuxer_and_decoder(buffer: Arc<StreamBuffer>) -> Result<(Box<dyn FormatReader>, Box<dyn AudioDecoder>, u32, super::DecodedMeta, u32), String> {
     let failed = buffer.clone();
     let source = MediaSourceStream::new(Box::new(Reader::new(buffer)), MediaSourceStreamOptions::default());
     let mut hint = Hint::new();
@@ -620,8 +778,9 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::channel();
         let (prod, mut cons) = RingBuffer::<f32>::new(16384);
+        let (clock_tx, _clock_rx) = RingBuffer::<(u64, i64)>::new(16);
         let shared_thread = shared.clone();
-        let handle = std::thread::spawn(move || run(rx, prod, shared_thread, out_rate, 2));
+        let handle = std::thread::spawn(move || run(rx, prod, clock_tx, shared_thread, out_rate, 2));
 
         tx.send(Command::Load { buffer: buf, gain: 1.0, duration: frames as f64 / in_rate as f64 }).unwrap();
         let wait_flag = |flag: &dyn Fn() -> bool| {

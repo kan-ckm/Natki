@@ -3,14 +3,13 @@
 use super::devices;
 use super::settings_integrations::{self, IntegrationsUi};
 use super::settings_prefs::{
-    animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality, build_eq_settings,
-    canvas_background_enabled, canvas_high_quality, element_blur_enabled, eq_gains, high_bloom_enabled, high_quality_stream, pref_bool, pref_f32, pref_str,
-    romanize_enabled, search_matches, set_eq_gains, set_pref, square_player, yt_video_enabled, Category, EQ_FREQS, EQ_LABELS, EQ_PRESETS,
+    animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality,
+    canvas_background_enabled, canvas_high_quality, element_blur_enabled, high_bloom_enabled, high_quality_stream, pref_bool, pref_f32, pref_str,
+    replay_gain_mode, romanize_enabled, search_matches, set_pref, square_player, yt_video_enabled, Category,
     network_ip_version, network_potoken_url, network_proxy_enabled, network_proxy_host_port, network_proxy_pass, network_proxy_scheme, network_proxy_user,
 };
 use super::transition_picture;
 use super::Shell;
-use crate::audio::eq::curve_db;
 use crate::backend::format_bytes;
 use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::theme::{
@@ -19,18 +18,19 @@ use crate::theme::{
 };
 use crate::ui::{col, div, droplet, icon, id, id_at, paint, row, text, text_raw, DropletStyle, El, Id, Painter, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, slider, text_field, toggle_switch, TextFieldOpts};
+use natki_core::autoeq::AutoEqModel;
 use natki_core::library::AppSettings;
 use natki_core::youtube::session::{ProxyConfig, ProxyScheme};
 use serde_json::json;
 
 const DANGER: Color = Color::hex(0xff8a80);
-const GREEN: Color = Color::hex(0x4ade80);
+pub(super) const GREEN: Color = Color::hex(0x4ade80);
 
 // desaturated accents for subtle top-right bento geometric motifs
-const MOTIF_SLATE: Color = Color::hex(0x6e84a3);
-const MOTIF_SAGE: Color = Color::hex(0x6b8c82);
-const MOTIF_AMBER: Color = Color::hex(0x9a8268);
-const MOTIF_PLUM: Color = Color::hex(0x837494);
+pub(super) const MOTIF_SLATE: Color = Color::hex(0x6e84a3);
+pub(super) const MOTIF_SAGE: Color = Color::hex(0x6b8c82);
+pub(super) const MOTIF_AMBER: Color = Color::hex(0x9a8268);
+pub(super) const MOTIF_PLUM: Color = Color::hex(0x837494);
 const MOTIF_ROSE: Color = Color::hex(0x8e727c);
 
 const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
@@ -56,8 +56,13 @@ pub(crate) struct SettingsUi {
     pub potoken_url: String,
     pub potoken_testing: bool,
     pub potoken_status: Option<Result<u64, String>>,
+    pub eq_selected_band: Option<usize>,
+    pub autoeq_open: bool,
+    pub autoeq_query: String,
+    pub autoeq_loading: bool,
+    pub autoeq_models: Option<Vec<AutoEqModel>>,
     // typing saves a moment after the last key, so each letter isn't a write to disk
-    save_at: Option<f32>,
+    pub save_at: Option<f32>,
     // on a phone the list of categories shows first and a tap opens one, and once settings cover the screen the page under them rests
     pub phone_page: bool,
     pub phone_covers: bool,
@@ -81,6 +86,11 @@ impl Default for SettingsUi {
             potoken_url: String::new(),
             potoken_testing: false,
             potoken_status: None,
+            eq_selected_band: None,
+            autoeq_open: false,
+            autoeq_query: String::new(),
+            autoeq_loading: false,
+            autoeq_models: None,
             save_at: None,
             phone_page: false,
             phone_covers: false,
@@ -390,7 +400,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
 fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaults: &mut bool, pad: (f32, f32, f32, f32), head: Option<El<'a>>) -> El<'a> {
     let scroll_id = id_at("sp-pane", shell.settings_ui.category as usize);
     let body = match shell.settings_ui.category {
-        Category::AudioLab => render_audio_lab(shell, ui, dirty),
+        Category::AudioLab => super::settings_audiolab::render(shell, ui, dirty),
         Category::Playback => render_playback(shell, ui, dirty),
         Category::NowPlaying => render_now_playing(shell, ui, dirty),
         Category::Behavior => render_behavior(shell, ui, dirty),
@@ -566,7 +576,7 @@ pub(super) fn slider_row<'a>(
 }
 
 #[derive(Clone, Copy)]
-enum BentoMotif {
+pub(super) enum BentoMotif {
     Arcs,
     Blocks,
     Bars,
@@ -640,7 +650,7 @@ fn paint_bento_motif(p: &mut Painter<'_>, r: Rect, motif: BentoMotif, tint: Colo
     p.scene.pop_clip();
 }
 
-fn bento_row<'a>(phone: bool, left: El<'a>, right: El<'a>) -> El<'a> {
+pub(super) fn bento_row<'a>(phone: bool, left: El<'a>, right: El<'a>) -> El<'a> {
     if phone {
         col().w_full().gap(10.0).child(left.w_full()).child(right.w_full())
     } else {
@@ -652,7 +662,7 @@ fn bento_row<'a>(phone: bool, left: El<'a>, right: El<'a>) -> El<'a> {
     }
 }
 
-fn bento_badge<'a>(icon_name: &'static str) -> El<'a> {
+pub(super) fn bento_badge<'a>(icon_name: &'static str) -> El<'a> {
     row()
         .size(34.0, 34.0)
         .radius(10.0)
@@ -663,7 +673,7 @@ fn bento_badge<'a>(icon_name: &'static str) -> El<'a> {
         .child(icon(icon_name, 16.0, text_color()))
 }
 
-fn bento_card_frame<'a>(me: Id, h: f32, active_border: bool, motif: BentoMotif, tint: Color, content: El<'a>) -> El<'a> {
+pub(super) fn bento_card_frame<'a>(me: Id, h: f32, active_border: bool, motif: BentoMotif, tint: Color, content: El<'a>) -> El<'a> {
     div()
         .id(me)
         .radius(16.0)
@@ -675,7 +685,7 @@ fn bento_card_frame<'a>(me: Id, h: f32, active_border: bool, motif: BentoMotif, 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn bento_toggle_card<'a>(
+pub(super) fn bento_toggle_card<'a>(
     ui: &mut Ui,
     me: Id,
     icon_name: &'static str,
@@ -712,467 +722,6 @@ fn bento_toggle_card<'a>(
     (bento_card_frame(me, h, false, motif, tint, inner), flipped)
 }
 
-// audio lab, with the 2-column bento hub, the equalizer, transition and audio quality
-
-fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    if ui.clicked(id("alab-back")) {
-        shell.settings_ui.audio_lab_sub = None;
-    }
-    if ui.clicked(id("alab-open-eq")) {
-        shell.settings_ui.audio_lab_sub = Some("eq");
-    }
-    if ui.clicked(id("alab-open-quality")) {
-        shell.settings_ui.audio_lab_sub = Some("quality");
-    }
-    if ui.clicked(id("alab-open-transition")) {
-        shell.settings_ui.audio_lab_sub = Some("transition");
-    }
-
-    match shell.settings_ui.audio_lab_sub {
-        Some("eq") => render_equalizer(shell, ui, dirty),
-        Some("quality") => render_audio_quality(shell, ui, dirty),
-        Some("transition") => render_transition_page(shell, ui, dirty),
-        _ => {
-            let eq = build_eq_settings(&shell.settings);
-            let eq_on = eq.enabled;
-            let quality_label = match shell.settings.audio_quality.as_str() {
-                "high" => "High",
-                "low" => "Low",
-                _ => "Auto",
-            };
-            let quality_sub = match shell.settings.audio_quality.as_str() {
-                "high" => "Highest stream quality",
-                "low" => "Reduced data usage",
-                _ => "Adaptive bitrate",
-            };
-            let t_mode = pref_str(&shell.settings, &["playback", "transition"], "gapless");
-            let t_secs = pref_f32(&shell.settings, &["playback", "crossfadeSecs"], 6.0).clamp(1.0, 12.0);
-            let t_cross = t_mode == "crossfade";
-            let t_label = if t_cross {
-                format!("Crossfade · {}s", t_secs.round() as i32)
-            } else {
-                "Gapless".to_string()
-            };
-            let t_overlap = if t_cross { 0.18 + 0.62 * (t_secs - 1.0) / 11.0 } else { 0.04 };
-
-            let eq_id = id("alab-open-eq");
-            let eq_h = hover(ui, eq_id);
-            let eq_card = bento_card_frame(
-                eq_id,
-                eq_h,
-                eq_on,
-                BentoMotif::Bars,
-                MOTIF_SLATE,
-                col()
-                    .w_full()
-                    .min_h(168.0)
-                    .p(16.0)
-                    .gap(12.0)
-                    .justify_between()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .align_center()
-                            .child(bento_badge("volume"))
-                            .child(
-                                row()
-                                    .gap(7.0)
-                                    .align_center()
-                                    .child(div().size(6.0, 6.0).radius(3.0).bg(if eq_on { GREEN } else { text_tertiary() }))
-                                    .child(text(if eq_on { "Active" } else { "Off" }, bold(11.5, if eq_on { text_color() } else { text_secondary() })))
-                                    .child(icon("chevron", 14.0, text_secondary())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(52.0)
-                            .radius(10.0)
-                            .bg(Color::hex(0x121215))
-                            .stroke(1.0, border_subtle())
-                            .px(8.0)
-                            .py(6.0)
-                            .child(paint(move |p: &mut Painter<'_>, r: Rect| draw_eq_curve(p, r, &eq, false)).w_full().h_full()),
-                    )
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text("Equalizer", bold(15.0, text_color()).lines(1)))
-                            .child(text(if eq_on { "6-band parametric · Active" } else { "6-band parametric · Off" }, font(12.0, text_secondary()).lines(1))),
-                    ),
-            );
-
-            let tr_id = id("alab-open-transition");
-            let tr_h = hover(ui, tr_id);
-            let trans_preview = transition_picture::picture(ui, id("alab-trans-pic"), t_overlap, t_cross).w_full().h_full();
-            let tr_card = bento_card_frame(
-                tr_id,
-                tr_h,
-                t_cross,
-                BentoMotif::Arcs,
-                MOTIF_SAGE,
-                col()
-                    .w_full()
-                    .min_h(168.0)
-                    .p(16.0)
-                    .gap(12.0)
-                    .justify_between()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .align_center()
-                            .child(bento_badge("shuffle"))
-                            .child(
-                                row()
-                                    .gap(7.0)
-                                    .align_center()
-                                    .child_if(t_cross, || div().size(6.0, 6.0).radius(3.0).bg(GREEN))
-                                    .child(icon("chevron", 14.0, text_secondary())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(52.0)
-                            .radius(10.0)
-                            .bg(Color::hex(0x121215))
-                            .stroke(1.0, border_subtle())
-                            .px(8.0)
-                            .py(6.0)
-                            .child(trans_preview),
-                    )
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text("Transition", bold(15.0, text_color()).lines(1)))
-                            .child(text(t_label, font(12.0, text_secondary()).lines(1))),
-                    ),
-            );
-
-            let q_id = id("alab-open-quality");
-            let q_h = hover(ui, q_id);
-            let q_card = bento_card_frame(
-                q_id,
-                q_h,
-                false,
-                BentoMotif::Blocks,
-                MOTIF_AMBER,
-                col()
-                    .w_full()
-                    .min_h(118.0)
-                    .p(16.0)
-                    .gap(14.0)
-                    .justify_between()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .align_center()
-                            .child(bento_badge("sparkles"))
-                            .child(
-                                row()
-                                    .gap(8.0)
-                                    .align_center()
-                                    .child(
-                                        row()
-                                            .px(10.0)
-                                            .py(3.0)
-                                            .radius(999.0)
-                                            .bg(pill_active())
-                                            .stroke(1.0, border_subtle())
-                                            .child(text(quality_label, bold(11.5, text_color()))),
-                                    )
-                                    .child(icon("chevron", 14.0, text_secondary())),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text("Audio Quality", bold(15.0, text_color()).lines(1)))
-                            .child(text(quality_sub, font(12.0, text_secondary()).lines(1))),
-                    ),
-            );
-
-            let (norm_card, flip_norm) = bento_toggle_card(
-                ui,
-                id("alab-norm-toggle"),
-                "volume",
-                "Even out songs",
-                if shell.settings.normalize_volume { "Loudness normalised" } else { "Original dynamics" },
-                shell.settings.normalize_volume,
-                BentoMotif::Pills,
-                MOTIF_PLUM,
-            );
-            if flip_norm {
-                shell.settings.normalize_volume = !shell.settings.normalize_volume;
-                *dirty = true;
-            }
-
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(page_title("Audio Lab"))
-                .child(bento_row(shell.phone, eq_card, tr_card))
-                .child(bento_row(shell.phone, q_card, norm_card))
-        }
-    }
-}
-
-fn render_transition_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let body = transition_section(shell, ui, dirty);
-    col().w_full().child(back_button(ui, id("alab-back"), "Audio Lab")).child(page_title("Transition")).child(body)
-}
-
-fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let enabled = pref_bool(&shell.settings, &["audioLab", "eq", "enabled"], false);
-    let auto_preamp = pref_bool(&shell.settings, &["audioLab", "eq", "autoPreamp"], true);
-    let preamp = pref_f32(&shell.settings, &["audioLab", "eq", "preamp"], 0.0);
-    let preset_id = pref_str(&shell.settings, &["audioLab", "eq", "presetId"], "flat").to_string();
-    let mut gains = eq_gains(&shell.settings);
-
-    let (master_row, flip_master) = toggle_row(ui, id("eq-master"), Some("volume"), "Enable equalizer", enabled);
-    if flip_master {
-        set_pref(&mut shell.settings, &["audioLab", "eq", "enabled"], json!(!enabled));
-        *dirty = true;
-    }
-
-    // preset chips
-    let active_preset_id = EQ_PRESETS.iter().position(|p| p.id == preset_id).map(|idx| id_at("eq-preset", idx));
-    let preset_drop = droplet(ui, id("eq-preset-drop"), active_preset_id, None, DropletStyle::accent(999.0));
-    let mut presets_row = row().w_full().wrap().gap(7.0).margin(10.0, 0.0, 12.0, 0.0).child(preset_drop.layer);
-    for (idx, preset) in EQ_PRESETS.iter().enumerate() {
-        let me = id_at("eq-preset", idx);
-        if ui.clicked(me) {
-            gains = preset.gains;
-            set_eq_gains(&mut shell.settings, gains, preset.id);
-            set_pref(&mut shell.settings, &["audioLab", "eq", "enabled"], json!(true));
-            *dirty = true;
-        }
-        let active = preset_id == preset.id;
-        let act_t = ui.active_t(me, active);
-        let h = hover(ui, me);
-        let bg = if active && !preset_drop.active_drawn {
-            accent()
-        } else if active {
-            Color::TRANSPARENT
-        } else {
-            surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
-        };
-        presets_row = presets_row.child(
-            row()
-                .id(me)
-                .px(13.0)
-                .py(7.0)
-                .radius(999.0)
-                .bg(bg)
-                .child(text(preset.name, bold(12.5, text_color().lerp(accent_ink(), act_t)))),
-        );
-    }
-
-    let eq_preview = build_eq_settings(&shell.settings);
-    let graph = div()
-        .w_full()
-        .h(132.0)
-        .radius(22.0)
-        .bg(Color::hex(0x111113))
-        .stroke(1.0, Color::WHITE.with_alpha(0.06))
-        .p(12.0)
-        .child(paint(move |p: &mut Painter<'_>, r: Rect| draw_eq_curve(p, r, &eq_preview, true)).w_full().h_full());
-
-    // 6 band sliders
-    let mut bands_card = card_group();
-    for i in 0..6 {
-        let me = id_at("eq-band", i);
-        let (sl, changed) = slider(ui, me, gains[i], -12.0, 12.0, 0.5);
-        if let Some(v) = changed {
-            gains[i] = v;
-            set_eq_gains(&mut shell.settings, gains, "custom");
-            *dirty = true;
-        }
-        let db_str = format!("{:+.1} dB", gains[i]);
-        bands_card = bands_card.child(
-            row()
-                .w_full()
-                .px(14.0)
-                .py(5.0)
-                .gap(12.0)
-                .align_center()
-                .child(text(format!("{} Hz", EQ_LABELS[i]), bold(12.5, text_secondary())).w(54.0).no_shrink())
-                .child(div().grow(1.0).min_w(0.0).child(sl))
-                .child(text(db_str, bold(12.0, text_color())).w(56.0).no_shrink()),
-        );
-    }
-
-    let (auto_row, flip_auto) = toggle_row(ui, id("eq-auto-pre"), None, "Auto-preamp", auto_preamp);
-    if flip_auto {
-        set_pref(&mut shell.settings, &["audioLab", "eq", "autoPreamp"], json!(!auto_preamp));
-        *dirty = true;
-    }
-    let (pre_row, pre_changed) = slider_row(
-        ui,
-        id("eq-preamp"),
-        "Preamp",
-        format!("{:+.1} dB", preamp),
-        preamp,
-        -12.0,
-        12.0,
-        0.5,
-    );
-    if let Some(v) = pre_changed {
-        set_pref(&mut shell.settings, &["audioLab", "eq", "preamp"], json!(v));
-        *dirty = true;
-    }
-    if ui.clicked(id("eq-reset")) {
-        set_eq_gains(&mut shell.settings, [0.0; 6], "flat");
-        set_pref(&mut shell.settings, &["audioLab", "eq", "preamp"], json!(0.0));
-        *dirty = true;
-    }
-
-    col()
-        .w_full()
-        .child(back_button(ui, id("alab-back"), "Audio Lab"))
-        .child(page_title("Equalizer"))
-        .child(card_group().child(master_row))
-        .child(presets_row)
-        .child(graph.margin(0.0, 0.0, 12.0, 0.0))
-        .child(bands_card)
-        .child(section_title("Headroom"))
-        .child(card_group().child(auto_row).child(row_divider()).child(pre_row))
-        .child(row().margin(12.0, 0.0, 0.0, 0.0).child(action_pill(ui, id("eq-reset"), "Reset to Flat", false, false)))
-}
-
-fn eq_freq_u(freq: f32) -> f32 {
-    ((freq / 20.0).ln() / (1000.0f32).ln()).clamp(0.0, 1.0)
-}
-
-fn draw_eq_curve(p: &mut Painter<'_>, r: Rect, eq: &crate::audio::eq::EqSettings, detailed: bool) {
-    let mid_y = r.y + r.h * 0.5;
-    if detailed {
-        for frac in [0.25, 0.75] {
-            p.scene.fill(Rect::new(r.x, r.y + r.h * frac, r.w, 1.0), 0.0, Color::WHITE.with_alpha(0.045));
-        }
-        // log-spaced vertical gridlines aligning near the 6 EQ center frequencies
-        for freq in EQ_FREQS {
-            let gx = r.x + eq_freq_u(freq) * r.w;
-            p.scene.fill(Rect::new(gx, r.y, 1.0, r.h), 0.0, Color::WHITE.with_alpha(0.045));
-        }
-    }
-    p.scene.fill(Rect::new(r.x, mid_y, r.w, 1.0), 0.0, Color::WHITE.with_alpha(if detailed { 0.14 } else { 0.11 }));
-
-    let samples = if detailed { 220 } else { 64 };
-    let color = if eq.enabled { accent() } else { text_tertiary() };
-    let flat_eq = crate::audio::eq::EqSettings { preamp_db: 0.0, ..eq.clone() };
-    let y_at_u = |u: f32| -> (f32, f32) {
-        let freq = 20.0 * (1000.0f32).powf(u);
-        let db = if eq.enabled { curve_db(&flat_eq, freq, 48_000.0).clamp(-13.0, 13.0) } else { 0.0 };
-        let x = r.x + u * r.w;
-        let y = mid_y - (db / 14.0) * (r.h * 0.44);
-        (x, y)
-    };
-
-    let pts: Vec<(f32, f32)> = (0..samples).map(|i| y_at_u(i as f32 / (samples - 1) as f32)).collect();
-
-    // soft layered fill under boosted/cut curve regions
-    if detailed {
-        let col_w = (r.w / (samples - 1) as f32) + 0.6;
-        for &(x, y) in &pts {
-            let dist = (y - mid_y).abs();
-            if dist > 0.6 {
-                p.scene.fill(Rect::new(x - col_w * 0.5, y.min(mid_y), col_w, dist), 0.0, color.with_alpha(0.08));
-            }
-        }
-    }
-
-    // continuous anti-aliased curve pass using feathered overlapping discs interpolated along steep slopes
-    let stroke_r = if detailed { 1.45 } else { 1.05 };
-    let feather = if detailed { 0.55 } else { 0.45 };
-    let draw_ribbon = |scene: &mut crate::gfx::Scene, radius: f32, blur: f32, col: Color| {
-        for pair in pts.windows(2) {
-            let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
-            let dist = ((x1 - x0).hypot(y1 - y0)).max(0.01);
-            let sub_steps = ((dist / 1.1).ceil() as usize).clamp(1, 8);
-            for s in 0..sub_steps {
-                let t = s as f32 / sub_steps as f32;
-                let cx = x0 + (x1 - x0) * t;
-                let cy = y0 + (y1 - y0) * t;
-                scene.soft(Rect::new(cx - radius, cy - radius, radius * 2.0, radius * 2.0), radius, blur, col);
-            }
-        }
-        if let Some(&(lx, ly)) = pts.last() {
-            scene.soft(Rect::new(lx - radius, ly - radius, radius * 2.0, radius * 2.0), radius, blur, col);
-        }
-    };
-
-    if detailed && eq.enabled {
-        draw_ribbon(p.scene, stroke_r * 2.4, 3.2, accent().with_alpha(0.14));
-    }
-    draw_ribbon(p.scene, stroke_r, feather, color);
-
-    // crisp frequency band handle dots along the curve in the editor view
-    if detailed {
-        for freq in EQ_FREQS {
-            let (nx, ny) = y_at_u(eq_freq_u(freq));
-            if eq.enabled {
-                p.scene.fill(Rect::new(nx - 5.5, ny - 5.5, 11.0, 11.0), 5.5, accent().with_alpha(0.20));
-                p.scene.fill(Rect::new(nx - 3.2, ny - 3.2, 6.4, 6.4), 3.2, accent());
-            } else {
-                p.scene.fill(Rect::new(nx - 2.4, ny - 2.4, 4.8, 4.8), 2.4, text_tertiary());
-            }
-        }
-    }
-}
-
-fn render_audio_quality<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let opts = [("auto", "Auto"), ("high", "High"), ("low", "Low")];
-    let active_id = opts.iter().position(|(val, _)| shell.settings.audio_quality == *val).map(|idx| id_at("aq-opt", idx));
-    let aq_drop = droplet(ui, id("aq-opt-drop"), active_id, None, DropletStyle::pill(20.0));
-    let mut group = card_group().child(aq_drop.layer);
-    for (idx, (val, title)) in opts.iter().enumerate() {
-        let me = id_at("aq-opt", idx);
-        if ui.clicked(me) {
-            shell.settings.audio_quality = (*val).to_string();
-            shell.settings.high_quality_audio = *val != "low";
-            *dirty = true;
-        }
-        let active = shell.settings.audio_quality == *val;
-        let act_t = ui.active_t(me, active);
-        let h = hover(ui, me);
-        let bg = if active && !aq_drop.active_drawn {
-            pill_active()
-        } else if active {
-            Color::TRANSPARENT
-        } else {
-            surface_hover().with_alpha(0.55 * h * (1.0 - act_t))
-        };
-        if idx > 0 {
-            group = group.child(row_divider());
-        }
-        group = group.child(
-            row()
-                .id(me)
-                .w_full()
-                .min_h(52.0)
-                .px(16.0)
-                .py(12.0)
-                .gap(12.0)
-                .radius(20.0)
-                .bg(bg)
-                .child(text(*title, bold(14.0, text_secondary().lerp(text_color(), act_t.max(h * 0.5)))).grow(1.0).min_w(0.0))
-                .child(
-                    div()
-                        .size(18.0, 18.0)
-                        .radius(9.0)
-                        .stroke(2.0, text_tertiary().lerp(accent(), act_t))
-                        .center()
-                        .child_if(act_t > 0.01, || div().size(8.0 * (0.4 + 0.6 * act_t), 8.0 * (0.4 + 0.6 * act_t)).radius(4.0).bg(accent().with_alpha(act_t))),
-                ),
-        );
-    }
-    col().w_full().child(back_button(ui, id("alab-back"), "Audio Lab")).child(page_title("Audio Quality")).child(group)
-}
-
 // playback
 
 fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
@@ -1196,6 +745,7 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         set_pref(&mut shell.settings, &["playback", "autoplay"], json!(!autoplay));
         *dirty = true;
     }
+    let r_rg = replaygain_mode_row(shell, ui, dirty);
     let transition = transition_section(shell, ui, dirty);
 
     if f_norm {
@@ -1230,15 +780,87 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     col()
         .w_full()
         .child(page_title("Playback"))
-        .child(card_group().child(r_auto).child(row_divider()).child(r_norm).child(row_divider()).child(r_mute).child(row_divider()).child(r_rem).child(row_divider()).child(r_shuf))
+        .child(
+            card_group()
+                .child(r_auto)
+                .child(row_divider())
+                .child(r_norm)
+                .child(row_divider())
+                .child(r_rg)
+                .child(row_divider())
+                .child(r_mute)
+                .child(row_divider())
+                .child(r_rem)
+                .child(row_divider())
+                .child(r_shuf),
+        )
         .child(section_title("Transition"))
         .child(transition)
         .child(section_title("Skipping & Recovery"))
         .child(card_group().child(r_sil).child(row_divider()).child(r_fail).child(row_divider()).child(r_to))
 }
 
+fn replaygain_mode_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    use natki_core::replaygain::ReplayGainMode;
+    let opts = [
+        (ReplayGainMode::Track, "Track"),
+        (ReplayGainMode::Album, "Album"),
+    ];
+    let current = replay_gain_mode(&shell.settings);
+    let active_id = opts
+        .iter()
+        .position(|(m, _)| *m == current)
+        .map(|idx| id_at("pb-rg", idx));
+    let rg_drop = droplet(ui, id("pb-rg-drop"), active_id, None, DropletStyle::accent(999.0));
+    let mut pills = row().gap(6.0).child(rg_drop.layer);
+    for (idx, (mode, label)) in opts.into_iter().enumerate() {
+        let me = id_at("pb-rg", idx);
+        if ui.clicked(me) && mode != current {
+            set_pref(&mut shell.settings, &["playback", "replayGainMode"], json!(mode.as_str()));
+            *dirty = true;
+        }
+        let active = mode == current;
+        let act_t = ui.active_t(me, active);
+        let h = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.94);
+        let bg = if active && !rg_drop.active_drawn {
+            accent()
+        } else if active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
+        };
+        pills = pills.child(
+            row()
+                .id(me)
+                .h(30.0)
+                .px(12.0)
+                .radius(999.0)
+                .center()
+                .bg(bg)
+                .scale(press)
+                .child(text(label, bold(12.0, text_color().lerp(accent_ink(), act_t)).lines(1))),
+        );
+    }
+    let copy = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(text("ReplayGain mode", bold(14.0, text_color())))
+        .child(text("Per-song or album loudness for local files", font(12.5, text_secondary())));
+    row()
+        .w_full()
+        .min_h(52.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(13.0)
+        .child(light_badge("volume"))
+        .child(copy)
+        .child(pills)
+}
+
 // gapless or crossfade, each a card with a sliding liquid droplet selection ring and fade length below
-fn transition_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+pub(super) fn transition_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let mode = pref_str(&shell.settings, &["playback", "transition"], "gapless").to_string();
     let secs = pref_f32(&shell.settings, &["playback", "crossfadeSecs"], 6.0).clamp(1.0, 12.0);
     let modes = [("gapless", "Gapless", 0.04), ("crossfade", "Crossfade", 0.18 + 0.62 * (secs - 1.0) / 11.0)];
@@ -1383,7 +1005,59 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
     let (r_cbg, f_cbg) = toggle_row(ui, id("np-canvas-bg"), Some("sparkles"), "Show it behind the player too", canvas_bg);
     let vis_on = super::settings_prefs::player_visualizer_enabled(&shell.settings);
     let (r_vis, f_vis) = toggle_row(ui, id("np-vis"), Some("graphicEq"), "Audio-reactive visualizer", vis_on);
+    let sync_mv = super::settings_prefs::sync_lyrics_to_video(&shell.settings);
+    let (r_mv_sync, f_mv_sync) = toggle_row(ui, id("np-mv-sync"), Some("lyrics"), "Auto-sync MV lyrics", sync_mv);
+
+    let tr_langs = [("", "Auto"), ("en", "EN"), ("vi", "VI"), ("ko", "KO"), ("ja", "JA"), ("zh", "ZH"), ("es", "ES"), ("fr", "FR")];
+    let cur_tr_lang = pref_str(&shell.settings, &["nowPlaying", "translateLang"], "").to_string();
+    let tr_active_id = tr_langs.iter().position(|(val, _)| cur_tr_lang == *val).map(|idx| id_at("np-tr-lang", idx));
+    let tr_drop = droplet(ui, id("np-tr-lang-drop"), tr_active_id, None, DropletStyle::pill(999.0));
+    let mut tr_chips = row().gap(6.0).wrap().child(tr_drop.layer);
+    let mut tr_changed = false;
+    for (idx, (val, label)) in tr_langs.iter().enumerate() {
+        let cid = id_at("np-tr-lang", idx);
+        if ui.clicked(cid) && cur_tr_lang != *val {
+            set_pref(&mut shell.settings, &["nowPlaying", "translateLang"], json!(*val));
+            *dirty = true;
+            tr_changed = true;
+        }
+        let active = cur_tr_lang == *val;
+        let act_t = ui.active_t(cid, active);
+        let h = hover(ui, cid);
+        let bg = if active && !tr_drop.active_drawn {
+            pill_active()
+        } else if active {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha(0.55 * h * (1.0 - act_t))
+        };
+        tr_chips = tr_chips.child(
+            row()
+                .id(cid)
+                .px(11.0)
+                .py(5.0)
+                .radius(999.0)
+                .bg(bg)
+                .stroke(1.0, border_subtle().with_alpha(0.5 + 0.5 * act_t))
+                .child(text(*label, bold(11.5, text_secondary().lerp(text_color(), act_t.max(h * 0.5))))),
+        );
+    }
+    let r_tr_lang = col()
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(10.0)
+        .child(text("Lyrics translation language", bold(13.5, text_color())))
+        .child(tr_chips);
+
     let style = player_style_section(shell, ui, dirty);
+    if f_mv_sync {
+        set_pref(&mut shell.settings, &["nowPlaying", "syncLyricsToVideo"], json!(!sync_mv));
+        *dirty = true;
+    }
+    if tr_changed && shell.lyrics_translate_on {
+        shell.apply_lyrics_translations_active(true);
+    }
     if f_cbg {
         set_pref(&mut shell.settings, &["nowPlaying", "canvasBackground"], json!(!canvas_bg));
         *dirty = true;
@@ -1483,7 +1157,11 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
                 .child_if(anim_covers || yt_vid, row_divider)
                 .child_if(anim_covers || yt_vid, || r_cbg)
                 .child(row_divider())
-                .child(r_vis),
+                .child(r_vis)
+                .child(row_divider())
+                .child(r_mv_sync)
+                .child(row_divider())
+                .child(r_tr_lang),
         )
 }
 
@@ -1609,10 +1287,12 @@ fn style_picture(p: &mut Painter<'_>, r: Rect, square: bool, cover: Option<Image
 fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let data_saver = pref_bool(&shell.settings, &["behavior", "dataSaver"], false);
     let bg_restrict = background_restriction_enabled(&shell.settings);
+    let ai_filter = super::settings_prefs::ai_filter_enabled(&shell.settings);
 
     let (r_data, f_data) = toggle_row(ui, id("bh-saver"), Some("download"), "Data saver", data_saver);
     let (r_bg, f_bg) = toggle_row(ui, id("bh-bg-restrict"), Some("clock"), "Background restriction", bg_restrict);
     let (r_exp, f_exp) = toggle_row(ui, id("bh-exp"), Some("close"), "Hide explicit songs on Home", shell.settings.hide_explicit);
+    let (r_ai, f_ai) = toggle_row(ui, id("bh-ai"), Some("sparkles"), "Filter AI-generated music", ai_filter);
 
     if f_data {
         set_pref(&mut shell.settings, &["behavior", "dataSaver"], json!(!data_saver));
@@ -1626,15 +1306,71 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         shell.settings.hide_explicit = !shell.settings.hide_explicit;
         *dirty = true;
     }
+    if f_ai {
+        set_pref(&mut shell.settings, &["behavior", "aiFilter"], json!(!ai_filter));
+        *dirty = true;
+    }
 
-    let group = card_group().child(language_row(shell, ui, dirty)).child(row_divider()).child(r_data).child(row_divider()).child(r_bg).child(row_divider()).child(r_exp);
+    let group = card_group()
+        .child(language_row(shell, ui, dirty))
+        .child(row_divider())
+        .child(r_data)
+        .child(row_divider())
+        .child(r_bg)
+        .child(row_divider())
+        .child(r_exp)
+        .child(row_divider())
+        .child(r_ai);
     #[cfg(any(target_os = "linux", windows))]
     let group = tray_rows(shell, ui, dirty, group);
+
+    let mut marked: Vec<(String, String)> = shell.ai_artists.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    marked.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    let mut ai_card = None;
+    if !marked.is_empty() {
+        let mut list = card_group();
+        for (i, (key, name)) in marked.iter().enumerate() {
+            let rm_id = id_at("bh-ai-rm", i);
+            if ui.clicked(rm_id) {
+                shell.backend.unmark_ai_artist(key.clone());
+            }
+            if i > 0 {
+                list = list.child(row_divider());
+            }
+            list = list.child(
+                row()
+                    .w_full()
+                    .min_h(44.0)
+                    .px(16.0)
+                    .py(8.0)
+                    .gap(10.0)
+                    .align_center()
+                    .justify_between()
+                    .child(text(name.clone(), bold(13.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
+                    .child(
+                        row()
+                            .id(rm_id)
+                            .px(10.0)
+                            .py(4.0)
+                            .radius(999.0)
+                            .bg(surface_hover())
+                            .child(text("Unmark", bold(11.5, text_secondary()))),
+                    ),
+            );
+        }
+        ai_card = Some(
+            col()
+                .w_full()
+                .child(section_title("Marked AI artists"))
+                .child(list),
+        );
+    }
 
     col()
         .w_full()
         .child(page_title("App behaviour"))
         .child(group)
+        .child_opt(ai_card)
 }
 
 // keep playing in the tray, and the gnome top bar buttons when gnome is the desktop

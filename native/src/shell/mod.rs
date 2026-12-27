@@ -1,6 +1,7 @@
 // the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane, or on an iphone the page under a mini player and tabs
 
 mod alert;
+mod audiolab_pictures;
 mod command_palette;
 mod cover_fade;
 mod devices;
@@ -33,6 +34,7 @@ mod remote;
 pub(crate) mod hangul;
 pub(crate) mod romanize;
 mod settings;
+mod settings_audiolab;
 #[cfg(target_os = "windows")]
 mod smtc_bridge;
 mod settings_integrations;
@@ -42,6 +44,8 @@ mod playlist_form;
 mod sheet;
 mod sleep_timer;
 mod song_details;
+mod song_edit;
+mod song_tuning;
 mod steer;
 mod rail;
 mod toast;
@@ -193,6 +197,18 @@ pub struct Shell {
     pub(crate) lyrics_url_busy: bool,
     // per-song lyrics timing offsets in milliseconds, mirrored from the library snapshot
     pub(crate) lyrics_offsets: HashMap<String, i32>,
+    pub(crate) prev_lyrics_offset: Option<(String, i32)>,
+    pub(crate) mv_synced_songs: std::collections::HashSet<String>,
+    pub(crate) song_tunings: HashMap<String, natki_core::library::SongTuning>,
+    pub(crate) song_edits: HashMap<String, natki_core::library::SongEdit>,
+    pub(crate) ai_artists: HashMap<String, String>,
+    pub(crate) audio_analysis: Option<(String, song_details::AnalysisState)>,
+    pub(crate) lyrics_auto_sync: Option<(String, lyrics_menu::AutoSyncState)>,
+    pub(crate) lyrics_translate_on: bool,
+    pub(crate) lyrics_translating: bool,
+    pub(crate) lyrics_translations: Option<(String, String, Vec<Option<String>>)>,
+    pub(crate) song_edit_ui: song_edit::SongEditDraft,
+    pub(crate) pending_transport: Option<playback::PendingTransport>,
     // replies that need the gpu, kept until the window draws again
     deferred: Vec<Reply>,
     // a message for the toast, when it first showed, and the last shown copy for smooth fade-out
@@ -449,6 +465,18 @@ impl Shell {
             lyrics_url_input: String::new(),
             lyrics_url_busy: false,
             lyrics_offsets: HashMap::new(),
+            prev_lyrics_offset: None,
+            mv_synced_songs: std::collections::HashSet::new(),
+            song_tunings: HashMap::new(),
+            song_edits: HashMap::new(),
+            ai_artists: HashMap::new(),
+            audio_analysis: None,
+            lyrics_auto_sync: None,
+            lyrics_translate_on: false,
+            lyrics_translating: false,
+            lyrics_translations: None,
+            song_edit_ui: song_edit::SongEditDraft::default(),
+            pending_transport: None,
             deferred: Vec::new(),
             toast: None,
             toast_shown: None,
@@ -631,6 +659,14 @@ impl Shell {
         romanize::HANGUL.store(settings_prefs::hangul_readings(&self.settings), std::sync::atomic::Ordering::Relaxed);
         self.player.set_eq(settings_prefs::build_eq_settings(&self.settings));
         self.player.set_crossfade(settings_prefs::crossfade_secs(&self.settings));
+        self.player.set_skip_silence(settings_prefs::skip_silence_enabled(&self.settings));
+        self.player.set_loudness(settings_prefs::loudness_params(&self.settings));
+        self.player.set_spatial(settings_prefs::spatial_params(&self.settings));
+        self.player.set_reverb(settings_prefs::reverb_params(&self.settings));
+        self.player.set_eight_d(settings_prefs::eight_d_params(&self.settings));
+        self.player.set_volume_curve(settings_prefs::volume_curve_params(&self.settings));
+        self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.ai_artists.clone());
+        self.apply_song_tuning();
         self.player.set_output(play_on::picked_output(self));
         self.restore_volume();
         crate::theme::set_panel_radius(settings_prefs::panel_radius(&self.settings));
@@ -1085,8 +1121,45 @@ impl Shell {
             Reply::Lyrics { song_id, lyrics, picked } => {
                 self.lyrics_url_busy = false;
                 if self.current.as_ref().is_some_and(|s| s.id == song_id) {
-                    self.lyrics = lyrics.map_or(LyricsState::Missing, LyricsState::Found);
+                    let mut next_lyrics = lyrics;
+                    // re-attach cached translations or fetch them automatically when translate mode is active
+                    if self.lyrics_translate_on {
+                        let lang = settings_prefs::lyrics_translate_lang(&self.settings);
+                        let matched = self
+                            .lyrics_translations
+                            .as_ref()
+                            .filter(|(tid, tlang, _)| tid == &song_id && tlang == &lang)
+                            .map(|(_, _, trs)| trs.clone());
+                        if let Some(ref mut l) = next_lyrics {
+                            if let Some(trs) = matched {
+                                Self::apply_translations_to_lyrics(l, &trs);
+                            } else {
+                                let lines: Vec<String> = l.lines.iter().map(|line| line.text.clone()).collect();
+                                self.lyrics_translating = true;
+                                self.backend.translate_lyrics(song_id.clone(), lines, lang);
+                            }
+                        }
+                    }
+                    self.lyrics = next_lyrics.map_or(LyricsState::Missing, LyricsState::Found);
                     self.lyrics_source = picked;
+                    // auto-sync lyrics offset once per Music Video when offset is still 0
+                    if settings_prefs::sync_lyrics_to_video(&self.settings) && self.song_lyrics_offset_ms() == 0 {
+                        let is_mv = self.current.as_ref().is_some_and(|s| {
+                            s.music_video_type.as_deref().is_some_and(|t| {
+                                matches!(t, "MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC")
+                            })
+                        }) || self.song_edits.get(&song_id).and_then(|e| e.video_id.as_ref()).is_some();
+                        if is_mv {
+                            if let LyricsState::Found(ref l) = self.lyrics {
+                                if l.is_synced && self.mv_synced_songs.insert(song_id.clone()) {
+                                    if let Some(src) = self.player.current_source() {
+                                        self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Running));
+                                        self.backend.auto_sync_lyrics(song_id, src, l.lines.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Reply::LyricsSynced => {
@@ -1107,7 +1180,93 @@ impl Shell {
                     }
                 }
             }
+            Reply::EqImported(res) | Reply::AutoEqPreset(res) => match res {
+                Ok(eq) => settings_audiolab::apply_parametric_eq(self, eq),
+                Err(msg) => self.toast(msg),
+            },
+            Reply::AutoEqIndex(res) => {
+                self.settings_ui.autoeq_loading = false;
+                match res {
+                    Ok(models) => self.settings_ui.autoeq_models = Some(models),
+                    Err(msg) => self.toast(msg),
+                }
+            }
+            Reply::AudioAnalyzed { song_id, result } => {
+                let state = match result {
+                    Ok(report) => song_details::AnalysisState::Done(report),
+                    Err(msg) => song_details::AnalysisState::Error(msg),
+                };
+                self.audio_analysis = Some((song_id, state));
+            }
+            Reply::LyricsAutoSynced { song_id, result } => match result {
+                Ok(res) => {
+                    let off = res.offset_ms;
+                    let prev = self.lyrics_offsets.get(&song_id).copied().unwrap_or(0);
+                    self.prev_lyrics_offset = Some((song_id.clone(), prev));
+                    self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Done(res.clone())));
+                    self.lyrics_offsets.insert(song_id.clone(), off);
+                    self.backend.set_lyrics_offset(song_id, off);
+                    let drift_note = match res.drift_ms {
+                        Some(d) => format!(" · drift {:+.0}ms", d),
+                        None => String::new(),
+                    };
+                    let tag = if res.sure { "Auto-synced" } else { "Best guess" };
+                    self.toast(format!("{tag}: {:+.2}s ({}% confidence{drift_note})", off as f32 / 1000.0, (res.confidence * 100.0).round() as i32));
+                }
+                Err(msg) => {
+                    self.lyrics_auto_sync = Some((song_id, lyrics_menu::AutoSyncState::Error));
+                    self.toast(msg);
+                }
+            },
+            Reply::LyricsTranslated { song_id, target_lang, result } => {
+                self.lyrics_translating = false;
+                match result {
+                    Ok(trs) => {
+                        self.lyrics_translations = Some((song_id.clone(), target_lang, trs.clone()));
+                        if self.current.as_ref().is_some_and(|s| s.id == song_id) && self.lyrics_translate_on {
+                            if let LyricsState::Found(ref mut l) = self.lyrics {
+                                Self::apply_translations_to_lyrics(l, &trs);
+                            }
+                        }
+                    }
+                    Err(msg) => {
+                        self.lyrics_translate_on = false;
+                        self.toast(msg);
+                    }
+                }
+            }
+            Reply::PickedCoverImage { song_id, path } => {
+                if self.song_edit_ui.song_id.as_deref() == Some(song_id.as_str()) {
+                    self.song_edit_ui.cover = path.to_string_lossy().into_owned();
+                }
+            }
             Reply::Stream { song_id, result } => self.accept_stream(song_id, result),
+            Reply::StreamUpgraded { song_id, playable, lag_ms, level_db } => {
+                if self.current.as_ref().is_some_and(|s| s.id == song_id) {
+                    let base = crate::audio::track_gain(
+                        self.settings.normalize_volume,
+                        playable.loudness_db,
+                        playable.replay_gain,
+                        settings_prefs::replay_gain_mode(&self.settings),
+                    );
+                    let gain = base * 10f32.powf((-level_db).clamp(-6.0, 6.0) / 20.0);
+                    let duration = playable
+                        .duration
+                        .or_else(|| self.current.as_ref().and_then(|s| s.duration).map(|d| d as f64))
+                        .unwrap_or(0.0);
+                    let codec = playable.meta.codec.clone();
+                    self.player.hot_swap(playable.buffer, gain, lag_ms as f64 / 1000.0, duration);
+                    self.stream_meta = Some(playable.meta);
+                    let msg = if lag_ms != 0 {
+                        format!("Upgraded to {codec} ({lag_ms:+}ms aligned)")
+                    } else {
+                        format!("Upgraded to {codec}")
+                    };
+                    self.toast(msg);
+                } else {
+                    playable.buffer.abandon();
+                }
+            }
             Reply::Next { song_id, result } => self.accept_next(song_id, result),
             Reply::More { seed, result } => self.accept_more(seed, result),
             Reply::Collection { id, result } => {
@@ -1295,6 +1454,99 @@ impl Shell {
     }
 
     // the library and Natki Link come on channels of their own
+    pub(crate) fn apply_song_tuning(&mut self) {
+        let tuning = self
+            .current
+            .as_ref()
+            .and_then(|s| self.song_tunings.get(&s.id))
+            .cloned()
+            .unwrap_or_default();
+        self.player.set_tempo_pitch(tuning.speed, tuning.pitch_semitones);
+        self.player.set_eq(settings_prefs::build_eq_settings_for(
+            &self.settings,
+            tuning.eq_preset_id.as_deref(),
+        ));
+    }
+
+    pub(crate) fn set_song_tuning(&mut self, song_id: String, tuning: Option<natki_core::library::SongTuning>) {
+        let normalized = tuning.map(natki_core::library::SongTuning::clamped).filter(|t| !t.is_default());
+        match &normalized {
+            Some(t) => {
+                self.song_tunings.insert(song_id.clone(), t.clone());
+            }
+            None => {
+                self.song_tunings.remove(&song_id);
+            }
+        }
+        self.backend.set_song_tuning(song_id.clone(), normalized);
+        if self.current.as_ref().is_some_and(|s| s.id == song_id) {
+            self.apply_song_tuning();
+        }
+    }
+
+    pub(crate) fn set_song_edit(&mut self, song_id: String, edit: Option<natki_core::library::SongEdit>) {
+        let normalized = edit.map(natki_core::library::SongEdit::normalized).filter(|e| !e.is_empty());
+        match &normalized {
+            Some(e) => {
+                self.song_edits.insert(song_id.clone(), e.clone());
+                if let Some(ref mut cur) = self.current {
+                    if cur.id == song_id {
+                        e.apply_to(cur);
+                    }
+                }
+                for q in &mut self.queue {
+                    if q.id == song_id {
+                        e.apply_to(q);
+                    }
+                }
+            }
+            None => {
+                self.song_edits.remove(&song_id);
+            }
+        }
+        self.backend.set_song_edit(song_id.clone(), normalized);
+        if self.current.as_ref().is_some_and(|s| s.id == song_id) {
+            self.yt_video_asked = None;
+            self.yt_video = None;
+            self.yt_video_image = None;
+            self.maybe_request_yt_video(true);
+        }
+    }
+
+    pub(crate) fn apply_lyrics_translations_active(&mut self, on: bool) {
+        self.lyrics_translate_on = on;
+        if !on {
+            self.lyrics_translating = false;
+            if let LyricsState::Found(ref mut l) = self.lyrics {
+                for line in &mut l.lines {
+                    line.translated = None;
+                }
+            }
+            return;
+        }
+        let Some(song) = self.current.clone() else { return };
+        let lang = settings_prefs::lyrics_translate_lang(&self.settings);
+        if let Some((ref sid, ref slang, ref trs)) = self.lyrics_translations {
+            if sid == &song.id && slang == &lang {
+                if let LyricsState::Found(ref mut l) = self.lyrics {
+                    Self::apply_translations_to_lyrics(l, trs);
+                }
+                return;
+            }
+        }
+        if let LyricsState::Found(ref l) = self.lyrics {
+            let lines: Vec<String> = l.lines.iter().map(|line| line.text.clone()).collect();
+            self.lyrics_translating = true;
+            self.backend.translate_lyrics(song.id, lines, lang);
+        }
+    }
+
+fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics, trs: &[Option<String>]) {
+    for (line, tr) in lyrics.lines.iter_mut().zip(trs.iter()) {
+        line.translated = tr.clone();
+    }
+}
+
     fn take_side_replies(&mut self) {
         let library: Vec<LibraryReply> = self.backend.library_replies().collect();
         for reply in library {
@@ -1302,6 +1554,21 @@ impl Shell {
                 LibraryReply::Snapshot(snapshot) => {
                     self.liked_ids = snapshot.liked_ids.iter().cloned().collect();
                     self.lyrics_offsets = snapshot.lyrics_offsets.clone();
+                    self.song_tunings = snapshot.song_tunings.clone();
+                    self.song_edits = snapshot.song_edits.clone();
+                    self.ai_artists = snapshot.ai_artists.clone();
+                    self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.ai_artists.clone());
+                    if let Some(ref mut cur) = self.current {
+                        if let Some(edit) = self.song_edits.get(&cur.id) {
+                            edit.apply_to(cur);
+                        }
+                    }
+                    for q in &mut self.queue {
+                        if let Some(edit) = self.song_edits.get(&q.id) {
+                            edit.apply_to(q);
+                        }
+                    }
+                    self.apply_song_tuning();
                     // cross-view sync: refresh an already-open local playlist or Liked Songs page when the library changes
                     if let Some(CollectionId::Playlist(pid)) = self.route.as_ref().map(|r| &r.opened.id) {
                         if pid == crate::backend::LOCAL_LIKED_ID || snapshot.playlists.iter().any(|p| p.id == *pid) {
@@ -1525,7 +1792,17 @@ impl Shell {
             self.bg_media_pending = true;
             return;
         }
-        let Some(song) = self.current.clone() else { return };
+        let Some(mut song) = self.current.clone() else { return };
+        if let Some(edit) = self.song_edits.get(&song.id) {
+            if edit.no_video {
+                self.yt_video = None;
+                self.yt_video_image = None;
+                return;
+            }
+            if let Some(ref vid) = edit.video_id {
+                song.id = vid.clone();
+            }
+        }
         let hq = settings_prefs::canvas_high_quality(&self.settings);
         if !force {
             if self.yt_video.as_ref().is_some_and(|v| v.song_id() == song.id) {
@@ -1906,8 +2183,14 @@ impl Shell {
         let m = Metrics::new(scene.width(), scene.height(), self.mac, self.phone, self.insets);
         self.tick_playback(time);
         self.tick_clock(time);
+        let want_lab_spec = self.settings_ui.open
+            && self.settings_ui.category == settings_prefs::Category::AudioLab
+            && self.playing()
+            && ui.animations
+            && !self.restricted;
+        let want_tune_spec = self.sheet.is_song_tuning() && self.playing() && ui.animations && !self.restricted;
         if !self.full_open {
-            self.player.set_spectrum_enabled(false);
+            self.player.set_spectrum_enabled(want_lab_spec || want_tune_spec);
         }
         if let Some(done) = self.focus_timer.tick(time) {
             if done.pause_music && self.playing() {

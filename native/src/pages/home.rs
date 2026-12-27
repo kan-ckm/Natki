@@ -60,6 +60,8 @@ pub struct Home {
     rows_built: bool,
     offline_rows: Vec<Row>,
     zen_rows: Vec<Row>,
+    ai_filter: bool,
+    ai_artists: HashMap<String, String>,
 }
 
 // home's recommendation rows by kind as they arrive, put in the phone's order, and the video rows from the artists played most
@@ -88,7 +90,18 @@ impl Home {
             rows_built: false,
             offline_rows: Vec::new(),
             zen_rows: Vec::new(),
+            ai_filter: false,
+            ai_artists: HashMap::new(),
         }
+    }
+
+    pub fn set_ai_filter(&mut self, enabled: bool, marked: HashMap<String, String>) {
+        if self.ai_filter == enabled && self.ai_artists == marked {
+            return;
+        }
+        self.ai_filter = enabled;
+        self.ai_artists = marked;
+        self.rebuild_rows();
     }
 
     pub fn set_offline_songs(&mut self, songs: Vec<SongItem>, smart_ids: HashSet<String>) {
@@ -262,7 +275,17 @@ impl Home {
             self.rebuild_zen_rows();
             return;
         };
-        self.rows = arrange_rows(&page.sections, self.library.as_ref(), &self.recommended);
+        let mut rows = arrange_rows(&page.sections, self.library.as_ref(), &self.recommended);
+        if self.ai_filter {
+            let marked = &self.ai_artists;
+            for r in &mut rows {
+                if matches!(r.kind, Kind::Feed(_)) {
+                    r.section.items.retain(|item| !natki_core::ai_filter::looks_ai_item(item, marked));
+                }
+            }
+            rows.retain(|r| !matches!(r.kind, Kind::Feed(_)) || !r.section.items.is_empty());
+        }
+        self.rows = rows;
         self.rows_built = true;
         self.rebuild_zen_rows();
     }
@@ -1079,6 +1102,9 @@ mod tests {
             recap: MonthRecap { month_label: "NOVEMBER".into(), plays: 5, minutes: 15, top_songs: vec![TopSongEntry { song: song("m1"), plays: 5 }], top_artists: vec![] },
             device_playlists: vec![],
             lyrics_offsets: std::collections::HashMap::new(),
+            song_tunings: std::collections::HashMap::new(),
+            song_edits: std::collections::HashMap::new(),
+            ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
             insights: Default::default(),
         };
@@ -1119,6 +1145,8 @@ mod tests {
             sample_rate: Some(44_100),
             bit_depth: Some(16),
             has_art: false,
+            replay_gain: None,
+            genre: None,
         };
         let snap = LibrarySnapshot {
             liked_ids: vec!["off1".into()],
@@ -1134,6 +1162,9 @@ mod tests {
             recap: MonthRecap { month_label: "DECEMBER".into(), plays: 0, minutes: 0, top_songs: vec![], top_artists: vec![] },
             device_playlists: vec![],
             lyrics_offsets: std::collections::HashMap::new(),
+            song_tunings: std::collections::HashMap::new(),
+            song_edits: std::collections::HashMap::new(),
+            ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
             insights: Default::default(),
         };
@@ -1164,6 +1195,9 @@ mod tests {
             recap: MonthRecap { month_label: "DECEMBER".into(), plays: 0, minutes: 0, top_songs: vec![], top_artists: vec![] },
             device_playlists: vec![],
             lyrics_offsets: std::collections::HashMap::new(),
+            song_tunings: std::collections::HashMap::new(),
+            song_edits: std::collections::HashMap::new(),
+            ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
             insights: Default::default(),
         };

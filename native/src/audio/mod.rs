@@ -1,11 +1,20 @@
 // playback, the song downloads into memory, a decoder thread turns it into samples and the speaker plays them from a ring
 
+pub mod analyzer;
 mod decode;
 pub(crate) use decode::probe_file;
 pub mod eq;
+pub mod limiter;
 mod output;
+pub mod reverb;
+mod silence;
+pub mod spatial;
 pub mod spectrum;
 pub mod stream;
+mod tempo;
+pub mod transport_fx;
+pub mod upgrade_align;
+pub mod vocal_sync;
 
 pub use output::{devices as output_devices, OutputChoice};
 
@@ -63,6 +72,15 @@ pub struct AudioStats {
     pub volume: f32,
     pub eq_bands: Option<usize>,
     pub crossfade_secs: f32,
+    pub skip_silence: bool,
+    pub loudness_compressor: bool,
+    pub peak_limiter: bool,
+    pub spatial: spatial::SpatialParams,
+    pub speed: f32,
+    pub pitch_semitones: f32,
+    pub reverb_enabled: bool,
+    pub eight_d_enabled: bool,
+    pub transport_effect: Option<transport_fx::TransportEffect>,
 }
 
 // what the decoder, the speaker and the ui share, all without locks except the rare error
@@ -84,6 +102,14 @@ pub(crate) struct Shared {
     pub switch_at: AtomicU64,
     pub switched: AtomicBool,
     pub crossfade_ms: AtomicU32,
+    pub skip_silence: AtomicBool,
+    pub loudness: limiter::LoudnessControl,
+    pub spatial: spatial::SpatialControl,
+    pub reverb: reverb::ReverbControl,
+    pub eight_d: reverb::EightDControl,
+    pub transport_fx: transport_fx::TransportFxControl,
+    pub speed_bits: AtomicU32,
+    pub pitch_st_bits: AtomicU32,
     // the sound output went away (unplugged, switched off), so the player opens it again
     pub lost: AtomicBool,
     // counts the speaker's calls for sound, a count that stops moving means the system quietly stopped playing us
@@ -108,6 +134,14 @@ impl Default for Shared {
             switch_at: AtomicU64::new(u64::MAX),
             switched: AtomicBool::new(false),
             crossfade_ms: AtomicU32::new(0),
+            skip_silence: AtomicBool::new(false),
+            loudness: limiter::LoudnessControl::default(),
+            spatial: spatial::SpatialControl::default(),
+            reverb: reverb::ReverbControl::default(),
+            eight_d: reverb::EightDControl::default(),
+            transport_fx: transport_fx::TransportFxControl::default(),
+            speed_bits: AtomicU32::new(1.0f32.to_bits()),
+            pitch_st_bits: AtomicU32::new(0.0f32.to_bits()),
             lost: AtomicBool::new(false),
             beats: AtomicU64::new(0),
             error: Mutex::new(None),
@@ -126,6 +160,37 @@ impl Shared {
     }
 }
 
+// maps linear 0..1 slider travel onto a smoother logarithmic power curve and optional safety limit
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VolumeCurveParams {
+    pub enabled: bool,
+    pub exponent: f32,
+    pub limit: f32,
+}
+
+impl Default for VolumeCurveParams {
+    fn default() -> Self {
+        Self { enabled: false, exponent: 2.0, limit: 1.0 }
+    }
+}
+
+impl VolumeCurveParams {
+    pub fn clamped(mut self) -> Self {
+        self.exponent = if self.exponent.is_finite() { self.exponent.clamp(1.0, 5.0) } else { 2.0 };
+        self.limit = if self.limit.is_finite() { self.limit.clamp(0.10, 1.0) } else { 1.0 };
+        self
+    }
+
+    pub fn gain(self, volume: f32) -> f32 {
+        let v = volume.clamp(0.0, 1.0);
+        if !self.enabled {
+            return v;
+        }
+        let p = self.clamped();
+        p.limit * v.powf(p.exponent)
+    }
+}
+
 // a song handed to the player with its bytes, its length and its loudness evening
 #[derive(Clone)]
 struct Song {
@@ -141,6 +206,7 @@ pub struct Player {
     current: Option<Song>,
     queued: Option<Song>,
     volume: f32,
+    volume_curve: VolumeCurveParams,
     eq: eq::EqSettings,
     device_checked: Instant,
     // the speaker's beat count last seen and when it last moved
@@ -167,6 +233,7 @@ impl Player {
             current: None,
             queued: None,
             volume: 1.0,
+            volume_curve: VolumeCurveParams::default(),
             eq: eq::EqSettings::default(),
             device_checked: Instant::now(),
             heard: (0, Instant::now()),
@@ -200,9 +267,9 @@ impl Player {
         self.shared.spectrum.read()
     }
 
-    // starts a downloaded (or downloading) song from the top, and loudness_db is youtube's measure used to even songs out
-    pub fn load(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>) {
-        self.start(Song { source, duration, gain: evening(loudness_db) });
+    // starts a downloaded (or downloading) song from the top with its precomputed normalization gain
+    pub fn load(&mut self, source: Arc<StreamBuffer>, duration: f64, gain: f32) {
+        self.start(Song { source, duration, gain });
     }
 
     // starts the song that was queued to follow right now from its top, false when there wasn't one
@@ -243,9 +310,16 @@ impl Player {
         self.current = Some(song);
     }
 
+    // seamlessly crossfades the active song into an upgraded lossless stream aligned by lag_secs
+    pub fn hot_swap(&mut self, source: Arc<StreamBuffer>, gain: f32, lag_secs: f64, duration: f64) {
+        let song = Song { source: source.clone(), duration, gain };
+        self.send(Command::HotSwap { buffer: source, gain, lag_secs, duration });
+        self.current = Some(song);
+    }
+
     // the song that follows, faded into (or joined with no gap) when this one ends
-    pub fn queue_next(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>) {
-        let song = Song { source, duration, gain: evening(loudness_db) };
+    pub fn queue_next(&mut self, source: Arc<StreamBuffer>, duration: f64, gain: f32) {
+        let song = Song { source, duration, gain };
         self.send(Command::Queue { buffer: song.source.clone(), gain: song.gain, duration });
         self.queued = Some(song);
     }
@@ -319,6 +393,53 @@ impl Player {
         self.shared.crossfade_ms.store((seconds.clamp(0.0, 12.0) * 1000.0) as u32, Ordering::Release);
     }
 
+    pub fn set_skip_silence(&self, on: bool) {
+        self.shared.skip_silence.store(on, Ordering::Release);
+    }
+
+    pub fn set_loudness(&self, params: limiter::LoudnessParams) {
+        self.shared.loudness.set(params);
+    }
+
+    pub fn set_spatial(&self, params: spatial::SpatialParams) {
+        self.shared.spatial.set(params);
+    }
+
+    pub fn set_reverb(&self, params: reverb::ReverbParams) {
+        self.shared.reverb.set(params);
+    }
+
+    pub fn set_eight_d(&self, params: reverb::EightDParams) {
+        self.shared.eight_d.set(params);
+    }
+
+    pub fn trigger_transport_fade_out(&self, effect: transport_fx::TransportEffect, duration_ms: f32) -> u32 {
+        self.shared.transport_fx.trigger_fade_out(effect, duration_ms)
+    }
+
+    pub fn trigger_transport_fade_in(&self, effect: transport_fx::TransportEffect, duration_ms: f32) -> u32 {
+        self.shared.transport_fx.trigger_fade_in(effect, duration_ms)
+    }
+
+    pub fn cancel_transport_fx(&self) {
+        self.shared.transport_fx.cancel();
+    }
+
+    pub fn transport_done_seq(&self) -> u32 {
+        self.shared.transport_fx.done_seq()
+    }
+
+    pub fn current_source(&self) -> Option<Arc<StreamBuffer>> {
+        self.current.as_ref().map(|s| s.source.clone())
+    }
+
+    pub fn set_tempo_pitch(&self, speed: f32, pitch_semitones: f32) {
+        let s = if speed.is_finite() { speed.clamp(0.5, 2.0) } else { 1.0 };
+        let p = if pitch_semitones.is_finite() { pitch_semitones.clamp(-12.0, 12.0) } else { 0.0 };
+        self.shared.speed_bits.store(s.to_bits(), Ordering::Release);
+        self.shared.pitch_st_bits.store(p.to_bits(), Ordering::Release);
+    }
+
     pub fn crossfade(&self) -> f32 {
         self.shared.crossfade_ms.load(Ordering::Acquire) as f32 / 1000.0
     }
@@ -329,7 +450,12 @@ impl Player {
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
-        self.shared.gain.store(self.volume.to_bits(), Ordering::Release);
+        self.shared.gain.store(self.volume_curve.gain(self.volume).to_bits(), Ordering::Release);
+    }
+
+    pub fn set_volume_curve(&mut self, params: VolumeCurveParams) {
+        self.volume_curve = params.clamped();
+        self.shared.gain.store(self.volume_curve.gain(self.volume).to_bits(), Ordering::Release);
     }
 
     // seconds into the song, from what the speaker has actually played
@@ -372,6 +498,15 @@ impl Player {
             volume: self.volume,
             eq_bands: self.eq.enabled.then_some(self.eq.bands.len()),
             crossfade_secs: self.crossfade(),
+            skip_silence: self.shared.skip_silence.load(Ordering::Acquire),
+            loudness_compressor: self.shared.loudness.get().enabled,
+            peak_limiter: true,
+            spatial: self.shared.spatial.get(),
+            speed: f32::from_bits(self.shared.speed_bits.load(Ordering::Acquire)),
+            pitch_semitones: f32::from_bits(self.shared.pitch_st_bits.load(Ordering::Acquire)),
+            reverb_enabled: self.shared.reverb.get().enabled,
+            eight_d_enabled: self.shared.eight_d.get().enabled,
+            transport_effect: None,
         })
     }
 
@@ -478,8 +613,15 @@ impl Player {
     fn fresh_shared(&self) -> Arc<Shared> {
         let fresh = Arc::new(Shared::default());
         fresh.paused.store(self.paused(), Ordering::Release);
-        fresh.gain.store(self.volume.to_bits(), Ordering::Release);
+        fresh.gain.store(self.volume_curve.gain(self.volume).to_bits(), Ordering::Release);
         fresh.crossfade_ms.store(self.shared.crossfade_ms.load(Ordering::Acquire), Ordering::Release);
+        fresh.skip_silence.store(self.shared.skip_silence.load(Ordering::Acquire), Ordering::Release);
+        fresh.loudness.set(self.shared.loudness.get());
+        fresh.spatial.set(self.shared.spatial.get());
+        fresh.reverb.set(self.shared.reverb.get());
+        fresh.eight_d.set(self.shared.eight_d.get());
+        fresh.speed_bits.store(self.shared.speed_bits.load(Ordering::Acquire), Ordering::Release);
+        fresh.pitch_st_bits.store(self.shared.pitch_st_bits.load(Ordering::Acquire), Ordering::Release);
         fresh.eq.set(self.eq.clone());
         fresh.spectrum.set_enabled(self.shared.spectrum.is_enabled());
         fresh
@@ -499,17 +641,19 @@ impl Player {
         let (send, receive) = mpsc::channel();
         let shared = self.shared.clone();
         let mut producer = None;
+        let (clock_tx, clock_rx) = rtrb::RingBuffer::<(u64, i64)>::new(256);
+        let mut clock_rx = Some(clock_rx);
         let output = output::open(shared.clone(), self.preferred.as_deref(), |rate, channels| {
             let capacity = ((rate as f32 * RING_SECONDS) as usize * channels).max(4096);
             let (p, c) = rtrb::RingBuffer::new(capacity);
             producer = Some(p);
-            c
+            (c, clock_rx.take().unwrap_or_else(|| rtrb::RingBuffer::new(1).1))
         })?;
         let producer = producer.ok_or("Couldn't set up playback.")?;
         let (rate, channels) = (output.rate, output.channels);
         std::thread::Builder::new()
             .name("natki-decoder".into())
-            .spawn(move || decode::run(receive, producer, shared, rate, channels))
+            .spawn(move || decode::run(receive, producer, clock_tx, shared, rate, channels))
             .map_err(|_| "Couldn't start playback. Try restarting the app.".to_string())?;
         self.commands = Some(send);
         self.output = Some(output);
@@ -519,7 +663,40 @@ impl Player {
     }
 }
 
+// prefers ReplayGain (Track/Album) for local/FLAC files and falls back to YouTube loudness_db
+pub fn track_gain(
+    normalize: bool,
+    loudness_db: Option<f64>,
+    replay_gain: Option<natki_core::replaygain::ReplayGainInfo>,
+    rg_mode: natki_core::replaygain::ReplayGainMode,
+) -> f32 {
+    if !normalize {
+        return 1.0;
+    }
+    if let Some(factor) =
+        replay_gain.and_then(|rg| rg.linear_gain(rg_mode, natki_core::replaygain::DEFAULT_PREAMP_DB))
+    {
+        return factor;
+    }
+    evening(loudness_db)
+}
+
 // loudness evening, louder songs come down and quiet ones up a little, within limits
 fn evening(loudness_db: Option<f64>) -> f32 {
     loudness_db.map_or(1.0, |db| 10f32.powf(-db as f32 / 20.0).clamp(0.18, 1.4))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_curve_maps_quiet_end_and_respects_limit() {
+        let linear = VolumeCurveParams::default();
+        assert!((linear.gain(0.5) - 0.5).abs() < 1e-5);
+        let curved = VolumeCurveParams { enabled: true, exponent: 2.0, limit: 1.0 };
+        assert!((curved.gain(0.5) - 0.25).abs() < 1e-5);
+        let limited = VolumeCurveParams { enabled: true, exponent: 2.0, limit: 0.7 };
+        assert!((limited.gain(1.0) - 0.7).abs() < 1e-5);
+    }
 }

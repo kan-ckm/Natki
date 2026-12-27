@@ -4,11 +4,19 @@ use super::settings_prefs::blur_enabled;
 use super::sheet::{panel, place, scrim};
 use super::{LyricsState, Shell};
 use crate::backend::{LyricsPick, LyricsSource};
+use crate::audio::vocal_sync::AutoSyncResult;
 use crate::gfx::{Color, Scene, TextSystem};
 use crate::theme::{accent, accent_ink, bold, font, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::lyrics::models::LyricsProvider;
+
+#[derive(Clone, Debug)]
+pub(crate) enum AutoSyncState {
+    Running,
+    Done(AutoSyncResult),
+    Error,
+}
 
 const WIDTH: f32 = 308.0;
 const ROW_H: f32 = 42.0;
@@ -70,6 +78,31 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     if ui.clicked(id("lm-off-p500")) {
         shell.adjust_lyrics_offset(Some(500));
+        return;
+    }
+    if ui.clicked(id("lm-off-undo")) {
+        if let Some((_, prev_off)) = shell.prev_lyrics_offset.take_if(|(sid, _)| sid == &song.id) {
+            shell.lyrics_offsets.insert(song.id.clone(), prev_off);
+            shell.backend.set_lyrics_offset(song.id, prev_off);
+        }
+        return;
+    }
+    if ui.clicked(id("lm-autosync")) {
+        if let (Some(src), LyricsState::Found(l)) = (shell.player.current_source(), &shell.lyrics) {
+            if l.is_synced {
+                shell.lyrics_auto_sync = Some((song.id.clone(), AutoSyncState::Running));
+                shell.backend.auto_sync_lyrics(song.id.clone(), src, l.lines.clone());
+            } else {
+                shell.toast("Auto-sync works with timed lyrics only.".into());
+            }
+        } else {
+            shell.toast("Play a song with timed lyrics to auto-sync.".into());
+        }
+        return;
+    }
+    if ui.clicked(id("lm-translate")) {
+        let next_on = !shell.lyrics_translate_on;
+        shell.apply_lyrics_translations_active(next_on);
         return;
     }
     if ui.clicked(id("lm-auto")) {
@@ -194,7 +227,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let total_offset = shell.lyrics_offset_ms();
 
     let imported = matches!(&shell.lyrics, LyricsState::Found(l) if l.is_imported());
-    let extra_rows = 4.0 + if imported { 1.0 } else { 0.0 };
+    let extra_rows = 5.0 + if imported { 1.0 } else { 0.0 };
     let url_extra = if shell.lyrics_url_open { URL_BOX_H } else { 0.0 };
     let list_h = ((lyric_mods.len() + order.len()) as f32 * ROW_H).min((h * 0.40).max(140.0));
     let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 8.0 + extra_rows * ROW_H + url_extra;
@@ -232,6 +265,23 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     } else {
         format_offset(song_offset)
     };
+    let sync_state = shell
+        .lyrics_auto_sync
+        .as_ref()
+        .filter(|(sid, _)| shell.current.as_ref().is_some_and(|c| &c.id == sid))
+        .map(|(_, st)| st);
+    let sync_busy = matches!(sync_state, Some(AutoSyncState::Running));
+    let sync_label = match sync_state {
+        Some(AutoSyncState::Running) => "Listening...".to_string(),
+        Some(AutoSyncState::Done(r)) => format!("{}%", (r.confidence * 100.0).round() as i32),
+        Some(AutoSyncState::Error) => "Retry sync".to_string(),
+        None => "Auto-sync".to_string(),
+    };
+    let sync_btn_id = id("lm-autosync");
+    let sync_lit = hover(ui, sync_btn_id);
+    let can_undo = shell.prev_lyrics_offset.as_ref().is_some_and(|(sid, _)| shell.current.as_ref().is_some_and(|c| &c.id == sid));
+    let undo_btn_id = id("lm-off-undo");
+    let undo_lit = hover(ui, undo_btn_id);
     let offset_card = col()
         .h(OFFSET_H)
         .px(12.0)
@@ -244,13 +294,38 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .w_full()
                 .align_center()
                 .justify_between()
-                .child(text("Timing offset", bold(13.0, text_color())))
+                .gap(6.0)
+                .child(text("Timing offset", bold(13.0, text_color())).grow(1.0).min_w(0.0))
+                .child_if(can_undo, || {
+                    row()
+                        .id(undo_btn_id)
+                        .px(8.0)
+                        .py(3.0)
+                        .radius(999.0)
+                        .no_shrink()
+                        .bg(surface_hover().with_alpha(0.55 + 0.45 * undo_lit))
+                        .scale(bounce(ui, undo_btn_id, 1.03, 0.94))
+                        .child(text("Undo", bold(11.0, text_secondary().lerp(text_color(), undo_lit))))
+                })
+                .child(
+                    row()
+                        .id(sync_btn_id)
+                        .px(9.0)
+                        .py(3.0)
+                        .radius(999.0)
+                        .no_shrink()
+                        .bg(surface_hover().with_alpha(0.65 + 0.35 * sync_lit))
+                        .opacity(if sync_busy { 0.65 } else { 1.0 })
+                        .scale(bounce(ui, sync_btn_id, 1.03, 0.94))
+                        .child(text(sync_label, bold(11.0, accent()))),
+                )
                 .child(
                     row()
                         .id(reset_id)
                         .px(9.0)
                         .py(3.0)
                         .radius(999.0)
+                        .no_shrink()
                         .bg(surface_hover().with_alpha(0.55 + 0.45 * reset_lit).lerp(accent(), reset_t))
                         .scale(reset_press)
                         .child(text(value_label, bold(11.5, text_secondary().lerp(accent_ink(), reset_t)))),
@@ -399,10 +474,39 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let remove_lit = hover(ui, remove_me);
     let order_me = id("lm-order");
     let order_lit = hover(ui, order_me);
+    let tr_me = id("lm-translate");
+    let tr_lit = hover(ui, tr_me);
+    let tr_on = shell.lyrics_translate_on;
+    let tr_t = ui.active_t(tr_me, tr_on);
+    let tr_lang = super::settings_prefs::lyrics_translate_lang(&shell.settings).to_uppercase();
+    let tr_label = if shell.lyrics_translating {
+        "Translating..."
+    } else {
+        "Translate lyrics"
+    };
     let footer = col()
         .radius(16.0)
         .bg(surface())
         .clip()
+        .child(
+            row()
+                .id(tr_me)
+                .h(ROW_H)
+                .px(14.0)
+                .gap(12.0)
+                .align_center()
+                .bg(surface_hover().with_alpha(tr_lit).lerp(accent().with_alpha(0.18), tr_t))
+                .child(icon("lyrics", 15.0, text_color().lerp(accent(), tr_t)))
+                .child(text(tr_label, font(13.5, text_color())).grow(1.0))
+                .child(
+                    row()
+                        .px(7.0)
+                        .py(2.0)
+                        .radius(999.0)
+                        .bg(Color::WHITE.with_alpha(0.08).lerp(accent(), tr_t))
+                        .child(text(tr_lang, bold(10.0, text_secondary().lerp(accent_ink(), tr_t)))),
+                ),
+        )
         .child(
             row()
                 .id(import_me)

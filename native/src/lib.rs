@@ -1503,7 +1503,7 @@ impl Running {
             let ph = (pages::insights::EXPORT_HEIGHT * pages::insights::EXPORT_SCALE) as u32;
             self.renderer.render(&self.gpu, &mut export_scene, &mut self.text, pw, ph, None);
             if let Some((ew, eh, pixels)) = self.renderer.read_pixels(&self.gpu) {
-                self.shell.backend.save_recap_png(ew, eh, pixels, pages::insights::export_filename(period));
+                self.shell.backend.save_recap_png(ew, eh, pixels, pages::insights::export_filename_for(period, self.shell.insights_ui.tab));
             } else {
                 self.shell.toast("Couldn't render recap card PNG.".into());
             }

@@ -13,7 +13,8 @@ use natki_core::profiles::{self, Check, Registry};
 use natki_core::updater::{self, Prepared, Release};
 use natki_core::link::{DeviceView, LinkHub, LinkStateView, PairingView, PlayerMirror};
 use natki_core::local::LocalMusic;
-use natki_core::lyrics::models::{Lyrics, LyricsProvider, LyricsQuery, IMPORTED_LYRICS_NAME, LOCAL_LYRICS_NAME};
+use natki_core::lyrics::models::{Lyrics, LyricsProvider, LyricsQuery, EMBEDDED_LYRICS_NAME, IMPORTED_LYRICS_NAME, LOCAL_LYRICS_NAME};
+use natki_core::replaygain::ReplayGainInfo;
 use natki_core::lyrics::service::LyricsService;
 use natki_core::recommend::{self, Recommender, RowKind, Taste};
 use natki_core::youtube::innertube::{InnerTube, IpFamily};
@@ -122,6 +123,7 @@ pub struct StreamMeta {
     pub sample_rate: Option<i64>,
     pub bitrate: Option<i64>,
     pub loudness_db: Option<f64>,
+    pub replay_gain: Option<ReplayGainInfo>,
     pub file_size: Option<u64>,
     pub media_id: String,
     // the paired phone a song streams from, named in the stream info
@@ -133,6 +135,7 @@ pub struct Playable {
     pub buffer: Arc<StreamBuffer>,
     pub duration: Option<f64>,
     pub loudness_db: Option<f64>,
+    pub replay_gain: Option<ReplayGainInfo>,
     pub meta: StreamMeta,
 }
 
@@ -210,9 +213,17 @@ pub enum Reply {
     LyricsSynced,
     // which sources have lyrics for a song and how well timed they are (3 word, 2 line, 1 plain)
     LyricsScan { song_id: String, found: Vec<(LyricsProvider, i32)>, module_found: Vec<(String, i32)>, recovered: Option<Lyrics> },
+    EqImported(Result<natki_core::autoeq::ParametricEq, String>),
+    AutoEqIndex(Result<Vec<natki_core::autoeq::AutoEqModel>, String>),
+    AutoEqPreset(Result<natki_core::autoeq::ParametricEq, String>),
+    AudioAnalyzed { song_id: String, result: Result<crate::audio::analyzer::AudioAnalysisReport, String> },
+    LyricsAutoSynced { song_id: String, result: Result<crate::audio::vocal_sync::AutoSyncResult, String> },
+    LyricsTranslated { song_id: String, target_lang: String, result: Result<Vec<Option<String>>, String> },
+    PickedCoverImage { song_id: String, path: PathBuf },
     Canvas { song_id: String, clip: Option<PathBuf> },
     CollectionCanvas { key: String, clip: Option<PathBuf> },
     Stream { song_id: String, result: Result<Playable, StreamFailure> },
+    StreamUpgraded { song_id: String, playable: Playable, lag_ms: i32, level_db: f32 },
     Next { song_id: String, result: Result<NextResult, String> },
     // more songs for autoplay, carrying on the radio that seed started
     More { seed: String, result: Result<NextResult, String> },
@@ -433,9 +444,21 @@ enum Request {
     ImportLyricsUrl { song: SongItem, url: String },
     RemoveImportedLyrics(SongItem),
     SetLyricsOffset { song_id: String, offset_ms: i32 },
+    SetSongTuning { song_id: String, tuning: Option<natki_core::library::SongTuning> },
+    SetSongEdit { song_id: String, edit: Option<natki_core::library::SongEdit> },
+    MarkAiArtists { entries: Vec<(String, String)> },
+    UnmarkAiArtist { key: String },
+    AnalyzeAudio { song_id: String, source: Arc<crate::audio::stream::StreamBuffer>, codec: String, sample_rate: Option<u32> },
+    AutoSyncLyrics { song_id: String, source: Arc<crate::audio::stream::StreamBuffer>, lines: Vec<natki_core::lyrics::models::LyricLine> },
+    TranslateLyrics { song_id: String, lines: Vec<String>, target_lang: String },
+    PickCoverImage { song_id: String },
+    ImportEqFile,
+    AutoEqIndex { refresh: bool },
+    AutoEqPreset(natki_core::autoeq::AutoEqEntry),
     Canvas { song: SongItem, high_quality: bool },
     CollectionCanvas { key: String, title: String, artist: String, is_album: bool, first_song: Option<SongItem>, high_quality: bool },
     Stream { song: SongItem, high_quality: bool, fresh: bool },
+    UpgradeStream { song: SongItem, main_source: Arc<crate::audio::stream::StreamBuffer>, position_secs: f64 },
     // songs keep failing, so playback's connections and youtube session start over
     Recover,
     ResetYouTubeSession,
@@ -1096,7 +1119,15 @@ impl Backend {
                                             if matches!(pick, LyricsPick::Auto) {
                                                 lyrics.forget(&song_id).await;
                                             }
-                                            (resolve_auto_lyrics(&song, true, &innertube, &library, &local, &lyrics, &mods).await, None)
+                                            let deps = LyricsDeps {
+                                                innertube: &innertube,
+                                                library: &library,
+                                                local: &local,
+                                                offline: &offline,
+                                                lyrics: &lyrics,
+                                                mods: &mods,
+                                            };
+                                            (resolve_auto_lyrics(&song, true, &deps).await, None)
                                         }
                                     };
                                     if let Some(ref mut found) = best {
@@ -1155,7 +1186,15 @@ impl Backend {
                                         let _ = outgoing.send(Reply::Toast("Removed imported lyrics.".into()));
                                     }
                                     lyrics.forget(&song_id).await;
-                                    let mut best = resolve_auto_lyrics(&song, false, &innertube, &library, &local, &lyrics, &mods).await;
+                                    let deps = LyricsDeps {
+                                        innertube: &innertube,
+                                        library: &library,
+                                        local: &local,
+                                        offline: &offline,
+                                        lyrics: &lyrics,
+                                        mods: &mods,
+                                    };
+                                    let mut best = resolve_auto_lyrics(&song, false, &deps).await;
                                     if let Some(ref mut found) = best {
                                         romanize_lyrics(found).await;
                                     }
@@ -1207,6 +1246,112 @@ impl Backend {
                                     }
                                     None
                                 }
+                                Request::SetSongTuning { song_id, tuning } => {
+                                    library.set_song_tuning(&song_id, tuning).await;
+                                    if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::SetSongEdit { song_id, edit } => {
+                                    library.set_song_edit(&song_id, edit).await;
+                                    if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::MarkAiArtists { entries } => {
+                                    let added = library.mark_ai_artists(entries).await;
+                                    if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                        wake();
+                                    }
+                                    if added > 0 {
+                                        Some(Reply::Toast("Marked artist as AI-generated.".into()))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Request::UnmarkAiArtist { key } => {
+                                    library.unmark_ai_artist(&key).await;
+                                    if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::AnalyzeAudio { song_id, source, codec, sample_rate } => {
+                                    let res = tokio::task::spawn_blocking(move || {
+                                        let cancel = std::sync::atomic::AtomicBool::new(false);
+                                        crate::audio::analyzer::analyze_buffer(source, &codec, sample_rate, &cancel)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|_| Err("Audio analysis stopped unexpectedly.".into()));
+                                    Some(Reply::AudioAnalyzed { song_id, result: res })
+                                }
+                                Request::AutoSyncLyrics { song_id, source, lines } => {
+                                    let res = tokio::task::spawn_blocking(move || {
+                                        let cancel = std::sync::atomic::AtomicBool::new(false);
+                                        crate::audio::vocal_sync::auto_sync_buffer(source, &lines, &cancel)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|_| Err("Lyrics auto-sync stopped unexpectedly.".into()));
+                                    Some(Reply::LyricsAutoSynced { song_id, result: res })
+                                }
+                                Request::TranslateLyrics { song_id, lines, target_lang } => {
+                                    let data_dir = library.data_dir();
+                                    let cached = natki_core::offline::load_lyrics_translation(&data_dir, &song_id, &target_lang)
+                                        .filter(|v| v.len() == lines.len());
+                                    let res = if let Some(hit) = cached {
+                                        Ok(hit)
+                                    } else {
+                                        let out = natki_core::lyrics::translate::translate_lines(&innertube.http, &lines, &target_lang).await;
+                                        if let Ok(ref translated) = out {
+                                            natki_core::offline::save_lyrics_translation(&data_dir, &song_id, &target_lang, translated);
+                                        }
+                                        out
+                                    };
+                                    Some(Reply::LyricsTranslated { song_id, target_lang, result: res })
+                                }
+                                Request::PickCoverImage { song_id } => {
+                                    let picked = crate::system::pick_file("Choose cover image", "Images", &["png", "jpg", "jpeg", "webp"]).await;
+                                    picked.map(|path| Reply::PickedCoverImage { song_id, path })
+                                }
+                                Request::ImportEqFile => {
+                                    let picked = crate::system::pick_file("Import Parametric EQ", "EQ profiles", &["txt"]).await;
+                                    if let Some(path) = picked {
+                                        let fallback_name = path
+                                            .file_stem()
+                                            .map(|s| s.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| "Imported EQ".into());
+                                        let res = tokio::task::spawn_blocking(move || {
+                                            let raw = std::fs::read_to_string(&path)
+                                                .map_err(|_| "Couldn't read that EQ file.".to_string())?;
+                                            natki_core::autoeq::parse_apo_text(&raw, &fallback_name)
+                                        })
+                                        .await
+                                        .unwrap_or_else(|_| Err("Couldn't read that EQ file.".into()));
+                                        Some(Reply::EqImported(res))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Request::AutoEqIndex { refresh } => {
+                                    let res = natki_core::autoeq::load_index(
+                                        &innertube.http,
+                                        &library.data_dir(),
+                                        refresh,
+                                    )
+                                    .await;
+                                    Some(Reply::AutoEqIndex(res))
+                                }
+                                Request::AutoEqPreset(entry) => {
+                                    let res = natki_core::autoeq::fetch_preset(
+                                        &innertube.http,
+                                        &library.data_dir(),
+                                        &entry,
+                                    )
+                                    .await;
+                                    Some(Reply::AutoEqPreset(res))
+                                }
                                 Request::Canvas { song, high_quality } => {
                                     let clip = crate::canvas::song_clip(&innertube.http, &song, high_quality).await;
                                     Some(Reply::Canvas { song_id: song.id, clip })
@@ -1226,8 +1371,16 @@ impl Backend {
                                     if result.is_none() && song.source.is_none() {
                                         match offline.lookup_for_playback(&song_id) {
                                             LookupResult::Ready { entry, path } => {
-                                                if let Some(buffer) = StreamBuffer::from_file(path) {
+                                                if let Some(buffer) = StreamBuffer::from_file(path.clone()) {
                                                     let file_size = Some(buffer.len());
+                                                    let replay_gain = if entry.loudness_db.is_none() {
+                                                        tokio::task::spawn_blocking(move || ReplayGainInfo::from_path(&path))
+                                                            .await
+                                                            .ok()
+                                                            .flatten()
+                                                    } else {
+                                                        None
+                                                    };
                                                     let meta = StreamMeta {
                                                         provider: "Offline (Natki)".into(),
                                                         codec: entry.codec,
@@ -1235,6 +1388,7 @@ impl Backend {
                                                         sample_rate: None,
                                                         bitrate: None,
                                                         loudness_db: entry.loudness_db,
+                                                        replay_gain,
                                                         file_size,
                                                         media_id: song_id.clone(),
                                                         device: None,
@@ -1243,6 +1397,7 @@ impl Backend {
                                                         buffer,
                                                         duration: entry.duration_secs.or_else(|| song.duration.map(|d| d as f64)),
                                                         loudness_db: entry.loudness_db,
+                                                        replay_gain,
                                                         meta,
                                                     }));
                                                 } else {
@@ -1276,9 +1431,10 @@ impl Backend {
                                             LookupResult::NotFound => {}
                                         }
                                     }
-                                    // a module that plays songs gets the next go, and youtube plays what none of them have
+                                    // a module that plays songs gets the next go when preferred, and youtube plays what none of them have
                                     let mut tried_modules = false;
-                                    if result.is_none() && song.source.is_none() {
+                                    let prefer_modules = crate::shell::settings_prefs::prefer_module_lossless(&library.get_settings().await);
+                                    if result.is_none() && song.source.is_none() && prefer_modules {
                                         tried_modules = true;
                                         let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
                                         for module in &sources {
@@ -1324,6 +1480,40 @@ impl Backend {
                                         wake();
                                     }
                                     Some(Reply::Stream { song_id, result })
+                                }
+                                Request::UpgradeStream { song, main_source, position_secs } => {
+                                    let song_id = song.id.clone();
+                                    let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
+                                    let mut upgraded = None;
+                                    for module in &sources {
+                                        if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
+                                            let playable = start_module_stream(&innertube, &song_id, found);
+                                            let copy_src = playable.buffer.clone();
+                                            let copy_wait = copy_src.clone();
+                                            // wait up to 4 s for initial chunks so symphonia can probe and align cleanly
+                                            for _ in 0..20 {
+                                                if copy_wait.has_enough(256 * 1024) || copy_wait.failed() {
+                                                    break;
+                                                }
+                                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                            }
+                                            if copy_wait.failed() {
+                                                copy_wait.abandon();
+                                                continue;
+                                            }
+                                            let align_main = main_source.clone();
+                                            let aligned = tokio::task::spawn_blocking(move || {
+                                                crate::audio::upgrade_align::align_streams(align_main, copy_src, position_secs)
+                                            })
+                                            .await
+                                            .ok()
+                                            .flatten();
+                                            let (lag_ms, level_db) = aligned.map_or((0, 0.0), |a| (if a.sure { a.lag_ms } else { 0 }, a.level_db));
+                                            upgraded = Some(Reply::StreamUpgraded { song_id, playable, lag_ms, level_db });
+                                            break;
+                                        }
+                                    }
+                                    upgraded
                                 }
                                 Request::Recover | Request::ResetYouTubeSession | Request::UpdateSettings(_) => unreachable!(),
                                 Request::TestProxy(cfg) => {
@@ -1838,6 +2028,12 @@ impl Backend {
                                     let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
                                     let _ = link_outgoing.send(LinkReply::State(link.state().await));
                                     let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
+                                    let tracks_now = local.all().await;
+                                    let genre_pairs: Vec<(String, String)> = tracks_now
+                                        .into_iter()
+                                        .filter_map(|t| t.genre.map(|g| (t.id, g)))
+                                        .collect();
+                                    library.record_song_genres(genre_pairs).await;
                                     Some(Reply::Toast(format!("Indexed {count} local tracks.")))
                                 }
                                 Request::LinkState => {
@@ -2082,7 +2278,16 @@ impl Backend {
                                     let song_id = song.id.clone();
                                     let out = outgoing.clone();
                                     let wk = wake.clone();
+                                    let lib_for_genre = library.clone();
+                                    let rt_handle = tokio::runtime::Handle::current();
                                     natki_core::song_about::load(&innertube, &song, move |about| {
+                                        if let Some(first_genre) = about.genre.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(str::to_string) {
+                                            let lib = lib_for_genre.clone();
+                                            let sid = song_id.clone();
+                                            rt_handle.spawn(async move {
+                                                lib.record_song_genres(vec![(sid, first_genre)]).await;
+                                            });
+                                        }
                                         if out.send(Reply::SongAbout { song_id: song_id.clone(), about }).is_ok() {
                                             wk();
                                         }
@@ -3106,6 +3311,50 @@ impl Backend {
         let _ = self.requests.send(Request::SetLyricsOffset { song_id, offset_ms });
     }
 
+    pub fn set_song_tuning(&self, song_id: String, tuning: Option<natki_core::library::SongTuning>) {
+        let _ = self.requests.send(Request::SetSongTuning { song_id, tuning });
+    }
+
+    pub fn set_song_edit(&self, song_id: String, edit: Option<natki_core::library::SongEdit>) {
+        let _ = self.requests.send(Request::SetSongEdit { song_id, edit });
+    }
+
+    pub fn mark_ai_artists(&self, entries: Vec<(String, String)>) {
+        let _ = self.requests.send(Request::MarkAiArtists { entries });
+    }
+
+    pub fn unmark_ai_artist(&self, key: String) {
+        let _ = self.requests.send(Request::UnmarkAiArtist { key });
+    }
+
+    pub fn analyze_audio(&self, song_id: String, source: Arc<crate::audio::stream::StreamBuffer>, codec: String, sample_rate: Option<u32>) {
+        let _ = self.requests.send(Request::AnalyzeAudio { song_id, source, codec, sample_rate });
+    }
+
+    pub fn auto_sync_lyrics(&self, song_id: String, source: Arc<crate::audio::stream::StreamBuffer>, lines: Vec<natki_core::lyrics::models::LyricLine>) {
+        let _ = self.requests.send(Request::AutoSyncLyrics { song_id, source, lines });
+    }
+
+    pub fn translate_lyrics(&self, song_id: String, lines: Vec<String>, target_lang: String) {
+        let _ = self.requests.send(Request::TranslateLyrics { song_id, lines, target_lang });
+    }
+
+    pub fn pick_cover_image(&self, song_id: String) {
+        let _ = self.requests.send(Request::PickCoverImage { song_id });
+    }
+
+    pub fn import_eq_file(&self) {
+        let _ = self.requests.send(Request::ImportEqFile);
+    }
+
+    pub fn autoeq_index(&self, refresh: bool) {
+        let _ = self.requests.send(Request::AutoEqIndex { refresh });
+    }
+
+    pub fn autoeq_preset(&self, entry: natki_core::autoeq::AutoEqEntry) {
+        let _ = self.requests.send(Request::AutoEqPreset(entry));
+    }
+
     pub fn canvas(&self, song: SongItem, high_quality: bool) {
         let _ = self.requests.send(Request::Canvas { song, high_quality });
     }
@@ -3117,6 +3366,10 @@ impl Backend {
     // fresh skips the link youtube gave last time, for a retry after it stopped working
     pub fn stream(&self, song: &SongItem, high_quality: bool, fresh: bool) {
         let _ = self.requests.send(Request::Stream { song: song.clone(), high_quality, fresh });
+    }
+
+    pub fn upgrade_stream(&self, song: SongItem, main_source: Arc<crate::audio::stream::StreamBuffer>, position_secs: f64) {
+        let _ = self.requests.send(Request::UpgradeStream { song, main_source, position_secs });
     }
 
     pub fn recover(&self) {
@@ -3763,19 +4016,20 @@ async fn romanize_lyrics(found: &mut Lyrics) {
     crate::shell::romanize::populate_romanisation(found, hangul, crate::i18n::korean()).await;
 }
 
-// resolves lyrics in priority order: imported .lrc -> local sidecar .lrc -> enabled lyrics modules -> built-in providers
-async fn resolve_auto_lyrics(
-    song: &SongItem,
-    include_imported: bool,
-    innertube: &Arc<InnerTube>,
-    library: &Arc<Library>,
-    local: &Arc<LocalMusic>,
-    lyrics: &Arc<LyricsService>,
-    mods: &Arc<tokio::sync::RwLock<Vec<Module>>>,
-) -> Option<Lyrics> {
+struct LyricsDeps<'a> {
+    innertube: &'a Arc<InnerTube>,
+    library: &'a Arc<Library>,
+    local: &'a Arc<LocalMusic>,
+    offline: &'a Arc<offline::OfflineStore>,
+    lyrics: &'a Arc<LyricsService>,
+    mods: &'a Arc<tokio::sync::RwLock<Vec<Module>>>,
+}
+
+// resolves lyrics in priority order: imported .lrc -> local sidecar .lrc -> embedded tags -> enabled lyrics modules -> built-in providers
+async fn resolve_auto_lyrics(song: &SongItem, include_imported: bool, deps: &LyricsDeps<'_>) -> Option<Lyrics> {
     let song_id = &song.id;
     let mut from_override = if include_imported {
-        offline::load_lyrics(&library.data_dir(), song_id).and_then(|lrc| {
+        offline::load_lyrics(&deps.library.data_dir(), song_id).and_then(|lrc| {
             let mut parsed = natki_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module)?;
             parsed.provider_name = IMPORTED_LYRICS_NAME.into();
             Some(parsed)
@@ -3784,7 +4038,7 @@ async fn resolve_auto_lyrics(
         None
     };
     if from_override.is_none() && song.source.as_deref() == Some("local") {
-        if let Some(lrc) = local.sidecar_lyrics(song_id).await {
+        if let Some(lrc) = deps.local.sidecar_lyrics(song_id).await {
             if let Some(mut parsed) = natki_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module) {
                 parsed.provider_name = LOCAL_LYRICS_NAME.into();
                 from_override = Some(parsed);
@@ -3792,7 +4046,32 @@ async fn resolve_auto_lyrics(
         }
     }
     if from_override.is_none() {
-        let lyric_mods: Vec<Module> = mods
+        let embedded_path = if song.source.as_deref() == Some("local") {
+            deps.local.get(song_id).await.map(|t| PathBuf::from(t.path))
+        } else if song.source.is_none() {
+            match deps.offline.lookup_for_playback(song_id) {
+                LookupResult::Ready { path, .. } => Some(path),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(path) = embedded_path {
+            if let Some(raw) = tokio::task::spawn_blocking(move || natki_core::lyrics::embedded::extract_embedded_lyrics(&path))
+                .await
+                .ok()
+                .flatten()
+            {
+                if let Some(mut parsed) = natki_core::lyrics::parser::LyricsParser::parse(&raw, LyricsProvider::Module) {
+                    parsed.provider_name = EMBEDDED_LYRICS_NAME.into();
+                    from_override = Some(parsed);
+                }
+            }
+        }
+    }
+    if from_override.is_none() {
+        let lyric_mods: Vec<Module> = deps
+            .mods
             .read()
             .await
             .iter()
@@ -3801,7 +4080,7 @@ async fn resolve_auto_lyrics(
             .collect();
         let track = track_of(song);
         for module in &lyric_mods {
-            if let Some(found) = modules::lyrics(&innertube.http, module, &track).await {
+            if let Some(found) = modules::lyrics(&deps.innertube.http, module, &track).await {
                 from_override = Some(found);
                 break;
             }
@@ -3810,11 +4089,11 @@ async fn resolve_auto_lyrics(
     match from_override {
         Some(found) => Some(found),
         None => {
-            let settings = library.get_settings().await;
+            let settings = deps.library.get_settings().await;
             let providers = settings.ordered_enabled_providers();
             let order_first = settings.prefs.pointer("/nowPlaying/lyricsOrderOverride").and_then(Value::as_bool).unwrap_or(false);
             let query = LyricsQuery::from_song(song, None, None);
-            lyrics.lyrics(query, &providers, order_first).await.best
+            deps.lyrics.lyrics(query, &providers, order_first).await.best
         }
     }
 }
@@ -4068,6 +4347,16 @@ async fn linked_or_local(link: &Arc<LinkHub>, local: &LocalMusic, song: &SongIte
         return Some(Err("Couldn't find this song's file on this computer any more.".into()));
     };
     let file_size = Some(buffer.len());
+    let replay_gain = match track.replay_gain {
+        Some(rg) => Some(rg),
+        None => {
+            let p = PathBuf::from(&track.path);
+            tokio::task::spawn_blocking(move || ReplayGainInfo::from_path(&p))
+                .await
+                .ok()
+                .flatten()
+        }
+    };
     let meta = StreamMeta {
         provider: "Local file".into(),
         codec: if ext.is_empty() { "FILE".into() } else { track.quality() },
@@ -4075,11 +4364,12 @@ async fn linked_or_local(link: &Arc<LinkHub>, local: &LocalMusic, song: &SongIte
         sample_rate: track.sample_rate.map(i64::from),
         bitrate: None,
         loudness_db: None,
+        replay_gain,
         file_size,
         media_id: song.id.clone(),
         device: None,
     };
-    Some(Ok(Playable { buffer, duration, loudness_db: None, meta }))
+    Some(Ok(Playable { buffer, duration, loudness_db: None, replay_gain, meta }))
 }
 
 // a song living on a paired phone, found again first when it moved, then downloaded over the wi-fi and never asked of youtube
@@ -4101,7 +4391,7 @@ async fn start_device_stream(link: &Arc<LinkHub>, device_id: &str, song: &SongIt
     };
     let buffer = StreamBuffer::new();
     tokio::spawn(download_from_device(link.clone(), device_id.to_string(), path, url, buffer.clone()));
-    Ok(Playable { buffer, duration, loudness_db: None, meta })
+    Ok(Playable { buffer, duration, loudness_db: None, replay_gain: None, meta })
 }
 
 // a module's stream downloads the same way as youtube's, it just never asks youtube for a fresh link
@@ -4128,7 +4418,7 @@ fn start_module_stream(innertube: &Arc<InnerTube>, song_id: &str, found: modules
     let buffer = StreamBuffer::new();
     tokio::spawn(download(innertube.clone(), song_id.to_string(), false, info, buffer.clone()));
     let meta = StreamMeta { provider, codec, media_id: song_id.to_string(), ..StreamMeta::default() };
-    Playable { buffer, duration: None, loudness_db: None, meta }
+    Playable { buffer, duration: None, loudness_db: None, replay_gain: None, meta }
 }
 
 fn is_unavailable_for_fallback(reason: &str) -> bool {
@@ -4358,12 +4648,13 @@ async fn start_stream(innertube: &Arc<InnerTube>, song: &SongItem, high_quality:
         sample_rate: info.sample_rate,
         bitrate: info.bitrate,
         loudness_db: info.loudness_db,
+        replay_gain: None,
         file_size: info.content_length,
         media_id: effective_id.clone(),
         device: None,
     };
     tokio::spawn(download(innertube.clone(), effective_id, high_quality, info, buffer.clone()));
-    Ok(Playable { buffer, duration, loudness_db, meta })
+    Ok(Playable { buffer, duration, loudness_db, replay_gain: None, meta })
 }
 
 pub(super) fn content_range_total(headers: &reqwest::header::HeaderMap) -> Option<u64> {

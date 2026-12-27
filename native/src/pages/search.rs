@@ -1513,6 +1513,9 @@ mod tests {
             recap: MonthRecap { month_label: String::new(), plays: 0, minutes: 0, top_songs: vec![], top_artists: vec![] },
             device_playlists: vec![],
             lyrics_offsets: std::collections::HashMap::new(),
+            song_tunings: std::collections::HashMap::new(),
+            song_edits: std::collections::HashMap::new(),
+            ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
             insights: Default::default(),
         }
@@ -1550,6 +1553,8 @@ mod tests {
             sample_rate: Some(44100),
             bit_depth: Some(16),
             has_art: false,
+            replay_gain: None,
+            genre: None,
         }];
         let local_hits = match_library(Some(&snap), &local, "aruarian", 0, false);
         assert_eq!(local_hits.len(), 1);

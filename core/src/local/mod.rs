@@ -33,6 +33,10 @@ pub struct LocalTrack {
     pub sample_rate: Option<u32>,
     pub bit_depth: Option<u8>,
     pub has_art: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_gain: Option<crate::replaygain::ReplayGainInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
 }
 
 impl LocalTrack {
@@ -346,12 +350,15 @@ fn read_track(path: &Path, bytes: u64, modified: u64) -> LocalTrack {
         sample_rate: None,
         bit_depth: None,
         has_art: false,
+        replay_gain: None,
+        genre: None,
     };
     if let Ok(tagged) = lofty::read_from_path(path) {
         let props = tagged.properties();
         track.duration = props.duration().as_secs() as i64;
         track.sample_rate = props.sample_rate();
         track.bit_depth = props.bit_depth();
+        track.replay_gain = crate::replaygain::ReplayGainInfo::from_tagged(&tagged);
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
             if let Some(t) = tag.title().filter(|t| !t.trim().is_empty()) {
                 track.title = t.trim().to_string();
@@ -366,6 +373,15 @@ fn read_track(path: &Path, bytes: u64, modified: u64) -> LocalTrack {
             }
             track.track = tag.track();
             track.has_art = !tag.pictures().is_empty();
+            if let Some(raw_g) = tag.genre() {
+                let first = raw_g
+                    .split([';', '/', ','])
+                    .map(str::trim)
+                    .find(|s| !s.is_empty());
+                if let Some(g) = first {
+                    track.genre = Some(g.to_string());
+                }
+            }
         }
     }
     // a file named artist dash title with no tags still reads well

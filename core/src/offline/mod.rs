@@ -180,6 +180,34 @@ pub fn lyrics_path(data_dir: &Path, song_id: &str) -> PathBuf {
         .join(format!("{}.lrc", safe_id(song_id)))
 }
 
+pub fn lyrics_translation_path(data_dir: &Path, song_id: &str, target_lang: &str) -> PathBuf {
+    let lang = safe_id(target_lang);
+    data_dir
+        .join("offline")
+        .join("lyrics_tr")
+        .join(format!("{}_{}.json", safe_id(song_id), lang))
+}
+
+pub fn load_lyrics_translation(data_dir: &Path, song_id: &str, target_lang: &str) -> Option<Vec<Option<String>>> {
+    let raw = fs::read_to_string(lyrics_translation_path(data_dir, song_id, target_lang)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn save_lyrics_translation(data_dir: &Path, song_id: &str, target_lang: &str, lines: &[Option<String>]) {
+    let path = lyrics_translation_path(data_dir, song_id, target_lang);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(lines) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, json.as_bytes()).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
 // saves user-imported lyrics atomically under <data_dir>/offline/lyrics/<safe_id>.lrc
 pub fn save_lyrics(data_dir: &Path, song_id: &str, raw: &str) -> Result<PathBuf, String> {
     let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);

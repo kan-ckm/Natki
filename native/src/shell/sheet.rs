@@ -54,6 +54,9 @@ enum Act {
     Pin,
     Delete,
     SongDetails,
+    Tune,
+    EditSong,
+    ToggleAiArtist,
     ToggleYtVideo,
     ToggleHqCovers,
     SleepTimer,
@@ -77,6 +80,8 @@ pub(super) enum Page {
     AboutSong,
     AboutSource,
     StreamInfo,
+    SongTuning,
+    SongEdit,
     SleepTimer,
     Output,
 }
@@ -119,6 +124,10 @@ impl SheetState {
         self.open
     }
 
+    pub fn is_song_tuning(&self) -> bool {
+        self.open && self.page == Page::SongTuning
+    }
+
     pub fn close(&mut self) {
         self.open = false;
     }
@@ -135,7 +144,7 @@ impl SheetState {
         match self.page {
             Page::AboutSource => self.page = Page::AboutSong,
             Page::AboutSong | Page::StreamInfo => self.page = Page::SongDetails,
-            Page::SongDetails | Page::SleepTimer | Page::Output if self.return_to_actions => self.page = Page::Actions,
+            Page::SongDetails | Page::SongTuning | Page::SongEdit | Page::SleepTimer | Page::Output if self.return_to_actions => self.page = Page::Actions,
             Page::Playlists | Page::Delete => self.page = Page::Actions,
             _ => self.open = false,
         }
@@ -243,13 +252,27 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 vec![Item(Act::AddToPlaylist, "playlistAdd", "Add to a playlist"), Item(Act::Share, "share", "Share"), Item(Act::ViewAlbum, "album", "View album"), Item(Act::ViewArtist, "artist", "View artist")],
                 vec![Item(Act::StartRadio, "radio", "Start radio"), Item(Act::AddToQueue, "queueMusic", "Add to queue")],
             ];
+            let ai_marked = song
+                .artists
+                .iter()
+                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.ai_artists));
+            let ai_label = if ai_marked { "Unmark AI artist" } else { "Mark artist as AI" };
             if from_player {
                 groups.push(vec![
                     Item(Act::SongDetails, "info", "Song details"),
+                    Item(Act::Tune, "volume", "Tune song"),
+                    Item(Act::EditSong, "edit", "Edit song"),
+                    Item(Act::ToggleAiArtist, "close", ai_label),
                     Item(Act::ToggleYtVideo, "play", "YouTube video"),
                     Item(Act::ToggleHqCovers, "sparkles", "High quality covers"),
                     Item(Act::SleepTimer, "clock", "Sleep timer"),
                     Item(Act::Output, "volume", "Device output"),
+                ]);
+            } else {
+                groups.push(vec![
+                    Item(Act::Tune, "volume", "Tune song"),
+                    Item(Act::EditSong, "edit", "Edit song"),
+                    Item(Act::ToggleAiArtist, "close", ai_label),
                 ]);
             }
             let mut take_out = Vec::new();
@@ -365,6 +388,16 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
                 super::song_details::clicks(shell, ui, page, &song);
             }
         }
+        Page::SongTuning => {
+            if let Target::Song { song, .. } = target {
+                super::song_tuning::clicks(shell, ui, &song);
+            }
+        }
+        Page::SongEdit => {
+            if let Target::Song { song, .. } = target {
+                super::song_edit::clicks(shell, ui, &song);
+            }
+        }
         Page::SleepTimer => super::sleep_timer::clicks(shell, ui),
         Page::Output => super::play_on::clicks(shell, ui),
     }
@@ -378,6 +411,8 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         Act::AddToPlaylist => Some(Page::Playlists),
         Act::Delete => Some(Page::Delete),
         Act::SongDetails => Some(Page::SongDetails),
+        Act::Tune => Some(Page::SongTuning),
+        Act::EditSong => Some(Page::SongEdit),
         Act::SleepTimer => Some(Page::SleepTimer),
         Act::Output => Some(Page::Output),
         _ => None,
@@ -530,6 +565,25 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         (Act::PlayNext, _) => with_songs(shell, &target, Then::PlayNext),
         (Act::AddToQueue, _) => with_songs(shell, &target, Then::AddToQueue),
         (Act::StartRadio, _) => with_songs(shell, &target, Then::Radio),
+        (Act::ToggleAiArtist, Target::Song { song, .. }) => {
+            let entries: Vec<(String, String)> = song
+                .artists
+                .iter()
+                .map(|a| (natki_core::ai_filter::artist_mark_key(a.id.as_deref(), &a.name), a.name.clone()))
+                .collect();
+            let already = song
+                .artists
+                .iter()
+                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.ai_artists));
+            if already {
+                for (key, _) in entries {
+                    shell.backend.unmark_ai_artist(key);
+                }
+                shell.toast("Removed artist from AI filter.".into());
+            } else if !entries.is_empty() {
+                shell.backend.mark_ai_artists(entries);
+            }
+        }
         _ => {}
     }
 }
@@ -715,7 +769,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     scrim(ui, scene, text_system, id("sheet-scrim"), open, w, h);
     let width = match page {
         Page::Actions | Page::Playlists | Page::Delete => WIDTH,
-        Page::SongDetails | Page::AboutSource | Page::SleepTimer | Page::Output => 320.0,
+        Page::SongDetails | Page::AboutSource | Page::SongTuning | Page::SongEdit | Page::SleepTimer | Page::Output => 320.0,
         Page::AboutSong | Page::StreamInfo => 360.0,
     }
     .min((w - 32.0).max(260.0));
@@ -727,12 +781,20 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             Target::Song { song, .. } => super::song_details::build(shell, ui, page, song, show_back, scale),
             _ => (Vec::new(), 120.0),
         },
+        Page::SongTuning => match &target {
+            Target::Song { song, .. } => super::song_tuning::build(shell, ui, song),
+            _ => (Vec::new(), 120.0),
+        },
+        Page::SongEdit => match &target {
+            Target::Song { song, .. } => super::song_edit::build(shell, ui, song),
+            _ => (Vec::new(), 120.0),
+        },
         Page::SleepTimer => super::sleep_timer::build(shell, ui, show_back),
         Page::Output => super::play_on::build(shell, ui, show_back),
     };
     let clamped = ph.min((h - 32.0).max(240.0));
     let (rect, rise) = place(ui, anchor, at, w, h, width, clamped);
-    let scrollable = ph > clamped || matches!(page, Page::AboutSong | Page::StreamInfo | Page::SongDetails | Page::SleepTimer);
+    let scrollable = ph > clamped || matches!(page, Page::AboutSong | Page::StreamInfo | Page::SongDetails | Page::SongTuning | Page::SongEdit | Page::SleepTimer);
     let inner = if scrollable {
         col().scroll_y(id("sheet-scroll")).w_full().grow(1.0).min_h(0.0).gap(GAP).children(body)
     } else {

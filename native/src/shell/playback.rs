@@ -2,7 +2,8 @@
 
 use super::alert::{Alert, AlertAction, AlertTone};
 use super::settings_prefs::{
-    animated_covers_enabled, autoplay_enabled, canvas_high_quality, crossfade_secs, high_quality_stream, network_ip_version, pref_bool, pref_f32, set_pref,
+    animated_covers_enabled, autoplay_enabled, canvas_high_quality, crossfade_secs, high_quality_stream, network_ip_version, pref_bool, pref_f32,
+    replay_gain_mode, set_pref,
 };
 use super::{LyricsState, Shell};
 use crate::backend::{Playable, StreamFailure};
@@ -137,6 +138,19 @@ const SESSION_SAVE_SECS: f32 = 10.0;
 pub(crate) struct Radio {
     pub seed: String,
     pub continuation: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TransportAction {
+    Pause(f64),
+    Next,
+    Prev,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PendingTransport {
+    pub action: TransportAction,
+    pub seq: u32,
 }
 
 // what autoplay and the stream requests are waiting on
@@ -491,13 +505,28 @@ impl Shell {
         }
         self.integrations.song_started(&song, self.clock_at);
         self.backend.record_play(song.clone(), self.integrations.started_ms());
+        let mut song = song;
+        if let Some(edit) = self.song_edits.get(&song.id) {
+            edit.apply_to(&mut song);
+        }
         self.current = Some(song);
+        self.apply_song_tuning();
         self.push_player_mirror(true);
     }
 
     pub fn toggle_play(&mut self) {
         if self.steered().is_some() {
             return self.backend.link_remote_command("toggle", None);
+        }
+        if matches!(self.pending_transport, Some(PendingTransport { action: TransportAction::Pause(_), .. })) {
+            // second press during a pause fade pauses right away
+            if let Some(PendingTransport { action: TransportAction::Pause(anchor), .. }) = self.pending_transport.take() {
+                self.player.cancel_transport_fx();
+                self.player.set_paused(true);
+                self.player.seek(anchor);
+                self.push_player_mirror(true);
+            }
+            return;
         }
         if self.playing() {
             self.pause_playback();
@@ -517,6 +546,7 @@ impl Shell {
         if self.current.is_none() {
             return;
         }
+        self.pending_transport = None;
         // after a song failed or stopped nothing is loaded, so play tries it again
         if !self.player.has_song() && self.play.want_now.is_none() {
             self.start_index(self.index, true);
@@ -524,6 +554,13 @@ impl Shell {
         }
         if self.player.paused() {
             self.player.set_paused(false);
+            if super::settings_prefs::transport_fade_enabled(&self.settings) && self.animations_enabled() {
+                let fx = super::settings_prefs::transport_effect(&self.settings);
+                let ms = super::settings_prefs::transport_fade_ms(&self.settings).min(1200.0);
+                self.player.trigger_transport_fade_in(fx, ms);
+            } else {
+                self.player.cancel_transport_fx();
+            }
             self.push_player_mirror(true);
         }
     }
@@ -539,6 +576,21 @@ impl Shell {
         if self.current.is_none() || self.player.paused() {
             return;
         }
+        if let Some(PendingTransport { action: TransportAction::Pause(anchor), .. }) = self.pending_transport.take() {
+            self.player.cancel_transport_fx();
+            self.player.set_paused(true);
+            self.player.seek(anchor);
+            self.push_player_mirror(true);
+            return;
+        }
+        if super::settings_prefs::transport_fade_enabled(&self.settings) && self.player.has_song() {
+            let fx = super::settings_prefs::transport_effect(&self.settings);
+            let ms = super::settings_prefs::transport_fade_ms(&self.settings);
+            let anchor = self.player.position();
+            let seq = self.player.trigger_transport_fade_out(fx, ms);
+            self.pending_transport = Some(PendingTransport { action: TransportAction::Pause(anchor), seq });
+            return;
+        }
         self.player.set_paused(true);
         self.push_player_mirror(true);
     }
@@ -551,6 +603,8 @@ impl Shell {
         if self.current.is_none() && !self.player.has_song() && self.play.want_now.is_none() {
             return;
         }
+        self.pending_transport = None;
+        self.player.cancel_transport_fx();
         self.player.stop();
         self.play.want_now = None;
         self.play.want_next = None;
@@ -572,6 +626,23 @@ impl Shell {
         if self.steered().is_some() {
             return self.backend.link_remote_command("next", None);
         }
+        if matches!(self.pending_transport, Some(PendingTransport { action: TransportAction::Next, .. })) {
+            self.pending_transport = None;
+            self.player.cancel_transport_fx();
+            self.next_immediate();
+            return;
+        }
+        if self.playing() && self.player.has_song() && super::settings_prefs::transport_fade_enabled(&self.settings) {
+            let fx = super::settings_prefs::transport_effect(&self.settings);
+            let ms = super::settings_prefs::transport_fade_ms(&self.settings).min(1200.0);
+            let seq = self.player.trigger_transport_fade_out(fx, ms);
+            self.pending_transport = Some(PendingTransport { action: TransportAction::Next, seq });
+            return;
+        }
+        self.next_immediate();
+    }
+
+    fn next_immediate(&mut self) {
         if self.index + 1 < self.queue.len() {
             self.play_index(self.index + 1);
         } else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
@@ -590,6 +661,23 @@ impl Shell {
         if self.steered().is_some() {
             return self.backend.link_remote_command("previous", None);
         }
+        if matches!(self.pending_transport, Some(PendingTransport { action: TransportAction::Prev, .. })) {
+            self.pending_transport = None;
+            self.player.cancel_transport_fx();
+            self.previous_immediate();
+            return;
+        }
+        if self.playing() && self.player.has_song() && super::settings_prefs::transport_fade_enabled(&self.settings) {
+            let fx = super::settings_prefs::transport_effect(&self.settings);
+            let ms = super::settings_prefs::transport_fade_ms(&self.settings).min(1200.0);
+            let seq = self.player.trigger_transport_fade_out(fx, ms);
+            self.pending_transport = Some(PendingTransport { action: TransportAction::Prev, seq });
+            return;
+        }
+        self.previous_immediate();
+    }
+
+    fn previous_immediate(&mut self) {
         if self.player.position() > RESTART_AFTER || self.index == 0 {
             self.seek_here(0.0);
         } else {
@@ -723,10 +811,15 @@ impl Shell {
             self.play.want_now = None;
             match result {
                 Ok(song) => {
-                    let loudness = if self.settings.normalize_volume { song.loudness_db } else { None };
+                    let gain = crate::audio::track_gain(
+                        self.settings.normalize_volume,
+                        song.loudness_db,
+                        song.replay_gain,
+                        replay_gain_mode(&self.settings),
+                    );
                     let duration = song.duration.or(listed(self)).unwrap_or(0.0);
                     self.stream_meta = Some(song.meta);
-                    self.player.load(song.buffer, duration, loudness);
+                    self.player.load(song.buffer, duration, gain);
                     // a song restored from last time carries on from the second it was left at
                     if let Some((_, at)) = self.play.seek_on_load.take_if(|(id, _)| *id == song_id) {
                         if at > 0.0 {
@@ -738,6 +831,14 @@ impl Shell {
                     self.play.stall = None;
                     // fetch video after audio lands so /player video formats cached by audio are reused with 0 extra calls
                     self.maybe_request_yt_video(false);
+                    if super::settings_prefs::module_lossless_mode(&self.settings) == "hotswap"
+                        && self.stream_meta.as_ref().is_some_and(|m| m.provider == "YouTube Music")
+                        && self.modules.list.iter().any(|m| m.enabled && m.plays_songs())
+                    {
+                        if let (Some(cur), Some(src)) = (self.current.clone(), self.player.current_source()) {
+                            self.backend.upgrade_stream(cur, src, self.position());
+                        }
+                    }
                 }
                 Err(failure) => self.playback_failed(failure),
             }
@@ -747,10 +848,15 @@ impl Shell {
             self.play.want_next = None;
             let still_next = self.next_queue_index().and_then(|i| self.queue.get(i)).is_some_and(|s| s.id == song_id);
             if let (Ok(song), true) = (result, still_next) {
-                let loudness = if self.settings.normalize_volume { song.loudness_db } else { None };
+                let gain = crate::audio::track_gain(
+                    self.settings.normalize_volume,
+                    song.loudness_db,
+                    song.replay_gain,
+                    replay_gain_mode(&self.settings),
+                );
                 let duration = song.duration.or(listed(self)).unwrap_or(0.0);
                 self.queued_stream_meta = Some(song.meta);
-                self.player.queue_next(song.buffer, duration, loudness);
+                self.player.queue_next(song.buffer, duration, gain);
                 self.play.queued_id = Some(song_id);
             }
         }
@@ -763,10 +869,24 @@ impl Shell {
         if self.queue.len() != 1 || self.queue[0].id != song_id || next.items.len() < 2 {
             return;
         }
+        let filter_ai = super::settings_prefs::ai_filter_enabled(&self.settings);
+        let mut items: Vec<SongItem> = next
+            .items
+            .into_iter()
+            .filter(|s| s.id == song_id || !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.ai_artists))
+            .collect();
+        for item in &mut items {
+            if let Some(edit) = self.song_edits.get(&item.id) {
+                edit.apply_to(item);
+            }
+        }
+        if items.len() < 2 {
+            return;
+        }
         self.play.radio = Some(Radio { seed: song_id.clone(), continuation: next.continuation.clone() });
-        let at = next.items.iter().position(|s| s.id == song_id).or(next.current_index).unwrap_or(0);
-        self.index = at.min(next.items.len() - 1);
-        self.queue = next.items;
+        let at = items.iter().position(|s| s.id == song_id).or(next.current_index).unwrap_or(0);
+        self.index = at.min(items.len() - 1);
+        self.queue = items;
         if self.shuffle {
             self.unshuffled = Some(self.queue.clone());
             self.shuffle_rest();
@@ -787,8 +907,19 @@ impl Shell {
                 return;
             }
         };
+        let filter_ai = super::settings_prefs::ai_filter_enabled(&self.settings);
         let known: HashSet<&str> = self.queue.iter().map(|s| s.id.as_str()).collect();
-        let fresh: Vec<SongItem> = next.items.into_iter().filter(|s| !known.contains(s.id.as_str())).collect();
+        let mut fresh: Vec<SongItem> = next
+            .items
+            .into_iter()
+            .filter(|s| !known.contains(s.id.as_str()))
+            .filter(|s| !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.ai_artists))
+            .collect();
+        for item in &mut fresh {
+            if let Some(edit) = self.song_edits.get(&item.id) {
+                edit.apply_to(item);
+            }
+        }
         // a radio page that ran dry makes the next ask start a new radio from the queue's last song
         self.play.radio = next.continuation.map(|c| Radio { seed, continuation: Some(c) });
         if fresh.is_empty() {
@@ -871,6 +1002,24 @@ impl Shell {
     // the player's news since the last frame, a song that finished, moved on by itself or couldn't play, and it runs while the window is hidden too
     pub(crate) fn tick_playback(&mut self, now: f32) {
         self.player.keep_output_alive();
+        if let Some(pending) = self.pending_transport {
+            if self.player.transport_done_seq().wrapping_sub(pending.seq) < (1u32 << 31) {
+                self.pending_transport = None;
+                match pending.action {
+                    TransportAction::Pause(anchor) => {
+                        self.player.set_paused(true);
+                        self.player.seek(anchor);
+                        self.push_player_mirror(true);
+                    }
+                    TransportAction::Next => {
+                        self.next_immediate();
+                    }
+                    TransportAction::Prev => {
+                        self.previous_immediate();
+                    }
+                }
+            }
+        }
         self.keep_session(now);
         let song_id = self.current.as_ref().map(|s| s.id.as_str());
         let (duration, actual) = (self.duration(), self.position());
@@ -1169,9 +1318,14 @@ impl Shell {
         self.play.saved = Some((song.id.clone(), session.index, session.queue.len(), true));
         self.play.saved_at = self.clock_at;
         self.play.seek_on_load = (at >= 1.0).then(|| (song.id.clone(), at));
+        let mut song = song;
+        if let Some(edit) = self.song_edits.get(&song.id) {
+            edit.apply_to(&mut song);
+        }
         self.queue = session.queue;
         self.index = session.index;
         self.current = Some(song);
+        self.apply_song_tuning();
         self.push_player_mirror(true);
     }
 

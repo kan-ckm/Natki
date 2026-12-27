@@ -4,25 +4,51 @@ use std::f64::consts::PI;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+pub const MAX_BANDS: usize = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BandKind {
     Peak,
     LowShelf,
     HighShelf,
+    LowPass,
+    HighPass,
 }
 
 impl BandKind {
-    // the audio lab's names for them, PK, LSC and HSC
+    // the audio lab's names for them, PK, LSC, HSC, LPQ, and HPQ
     pub fn parse(name: &str) -> Self {
-        match name {
-            "LSC" | "LS" => Self::LowShelf,
-            "HSC" | "HS" => Self::HighShelf,
+        match name.trim().to_ascii_uppercase().as_str() {
+            "LSC" | "LS" | "LSCQ" | "LOWSHELF" => Self::LowShelf,
+            "HSC" | "HS" | "HSCQ" | "HIGHSHELF" => Self::HighShelf,
+            "LPQ" | "LP" | "LOWPASS" => Self::LowPass,
+            "HPQ" | "HP" | "HIGHPASS" => Self::HighPass,
             _ => Self::Peak,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Peak => "PK",
+            Self::LowShelf => "LSC",
+            Self::HighShelf => "HSC",
+            Self::LowPass => "LPQ",
+            Self::HighPass => "HPQ",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Peak => Self::LowShelf,
+            Self::LowShelf => Self::HighShelf,
+            Self::HighShelf => Self::LowPass,
+            Self::LowPass => Self::HighPass,
+            Self::HighPass => Self::Peak,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Band {
     pub kind: BandKind,
     pub freq: f32,
@@ -51,7 +77,8 @@ pub struct Coeffs {
 impl Coeffs {
     pub fn design(band: &Band, rate: f32) -> Option<Self> {
         let gain = band.gain_db.clamp(-24.0, 24.0) as f64;
-        if !band.enabled || gain.abs() < 0.01 {
+        let is_pass = matches!(band.kind, BandKind::LowPass | BandKind::HighPass);
+        if !band.enabled || (!is_pass && gain.abs() < 0.01) {
             return None;
         }
         let freq = (band.freq as f64).clamp(10.0, rate as f64 * 0.49);
@@ -84,6 +111,22 @@ impl Coeffs {
                     (a + 1.0) - (a - 1.0) * cos - s,
                 )
             }
+            BandKind::LowPass => (
+                (1.0 - cos) * 0.5,
+                1.0 - cos,
+                (1.0 - cos) * 0.5,
+                1.0 + alpha,
+                -2.0 * cos,
+                1.0 - alpha,
+            ),
+            BandKind::HighPass => (
+                (1.0 + cos) * 0.5,
+                -(1.0 + cos),
+                (1.0 + cos) * 0.5,
+                1.0 + alpha,
+                -2.0 * cos,
+                1.0 - alpha,
+            ),
         };
         Some(Self { b0: (b0 / a0) as f32, b1: (b1 / a0) as f32, b2: (b2 / a0) as f32, a1: (a1 / a0) as f32, a2: (a2 / a0) as f32 })
     }
@@ -176,6 +219,13 @@ impl Equalizer {
         self.states.resize(self.filters.len() * self.channels, State::default());
     }
 
+    pub fn reset(&mut self) {
+        for s in &mut self.states {
+            *s = State::default();
+        }
+        self.preamp_now = self.preamp;
+    }
+
     pub fn process(&mut self, control: &EqControl, buffer: &mut [f32]) {
         self.refresh(control);
         if !self.active && (self.preamp_now - 1.0).abs() < 1e-4 {
@@ -194,7 +244,8 @@ impl Equalizer {
                     s.z2 = c.b2 * x - c.a2 * y;
                     x = y;
                 }
-                *sample = (x * self.preamp_now).clamp(-1.0, 1.0);
+                // pass full 32-bit float headroom to the downstream compressor and look-ahead peak limiter
+                *sample = x * self.preamp_now;
             }
         }
         self.preamp_now = self.preamp;
@@ -264,5 +315,29 @@ mod tests {
         let mut buf = vec![0.25f32; 256];
         eq.process(&control, &mut buf);
         assert!(buf.iter().all(|v| *v == 0.25));
+    }
+
+    #[test]
+    fn low_pass_and_high_pass_attenuate_stop_bands() {
+        let lp = Coeffs::design(&band(BandKind::LowPass, 1000.0, 0.0, 0.707), 48_000.0).unwrap();
+        assert!(lp.response_db(100.0, 48_000.0).abs() < 0.2);
+        assert!(lp.response_db(10_000.0, 48_000.0) < -30.0);
+
+        let hp = Coeffs::design(&band(BandKind::HighPass, 1000.0, 0.0, 0.707), 48_000.0).unwrap();
+        assert!(hp.response_db(10_000.0, 48_000.0).abs() < 0.2);
+        assert!(hp.response_db(100.0, 48_000.0) < -30.0);
+    }
+
+    #[test]
+    fn twenty_band_parametric_eq_runs_cleanly() {
+        let bands: Vec<Band> = (0..MAX_BANDS)
+            .map(|i| band(BandKind::Peak, 40.0 * 1.32f32.powi(i as i32), if i % 2 == 0 { 1.0 } else { -1.0 }, 2.0))
+            .collect();
+        let control = EqControl::default();
+        control.set(EqSettings { enabled: true, preamp_db: -2.0, bands });
+        let mut eq = Equalizer::new(48_000, 2);
+        let mut buf = vec![0.2f32; 1024];
+        eq.process(&control, &mut buf);
+        assert!(buf.iter().all(|v| v.is_finite()));
     }
 }

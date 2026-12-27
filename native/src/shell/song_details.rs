@@ -3,12 +3,20 @@
 use super::settings_prefs::{pref_str, set_pref};
 use super::sheet::{head, Page};
 use super::Shell;
+use crate::audio::analyzer::AudioAnalysisReport;
 use crate::audio::AudioStats;
 use crate::backend::{format_bytes, CollectionId, StreamMeta};
-use crate::gfx::{Align, Color};
+use crate::gfx::{Align, Color, Rect};
 use crate::pages::{Covers, Opened};
-use crate::theme::{accent, accent_ink, bold, border_subtle, font, surface, surface_hover, text_color, text_secondary};
-use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Id, Ui};
+use crate::theme::{accent, accent_ink, bold, border_subtle, font, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, El, Id, Painter, Ui};
+
+#[derive(Clone, Debug)]
+pub(crate) enum AnalysisState {
+    Running,
+    Done(AudioAnalysisReport),
+    Error(String),
+}
 use crate::widgets::{bounce, hover};
 use natki_core::song_about::{AboutSource, SongAbout, StoreKind};
 use natki_core::youtube::models::SongItem;
@@ -137,7 +145,23 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui, page: Page, song: &SongItem) {
                 }
             }
         }
-        Page::StreamInfo => {}
+        Page::StreamInfo => {
+            if ui.clicked(id("sd-analyze-btn")) {
+                if let Some(src) = shell.player.current_source() {
+                    let codec = shell
+                        .stream_meta
+                        .as_ref()
+                        .map(|m| m.codec.clone())
+                        .or_else(|| shell.player.stats().and_then(|s| s.decoded.codec))
+                        .unwrap_or_default();
+                    let sr = shell.player.stats().and_then(|s| s.decoded.sample_rate);
+                    shell.audio_analysis = Some((song.id.clone(), AnalysisState::Running));
+                    shell.backend.analyze_audio(song.id.clone(), src, codec, sr);
+                } else {
+                    shell.toast("Play a song here first to analyze its audio.".into());
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -147,7 +171,13 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, page: Page, song: &SongI
     let source = picked_source(shell);
     let stream_meta = shell.stream_meta.clone();
     let audio_stats = shell.player.stats();
+    let analysis = shell.audio_analysis.as_ref().filter(|(sid, _)| sid == &song.id).map(|(_, st)| st.clone());
+    let has_source = shell.player.current_source().is_some();
     let normalize = shell.settings.normalize_volume;
+    let rg_mode = crate::shell::settings_prefs::replay_gain_mode(&shell.settings);
+    let transport_fx = crate::shell::settings_prefs::transport_fade_enabled(&shell.settings)
+        .then(|| crate::shell::settings_prefs::transport_effect(&shell.settings))
+        .filter(|e| *e != crate::audio::transport_fx::TransportEffect::Off);
     let steered = steered_stream(shell, song);
     let shell_steering = shell.steered().is_some();
     let mut covers = shell.covers(scale);
@@ -157,7 +187,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, page: Page, song: &SongI
         Page::AboutSource => build_about_source(ui, &about, source),
         Page::StreamInfo => match &steered {
             Some((phone, stream)) => build_remote_stream(ui, &mut covers, song, phone, stream),
-            None => build_stream(ui, &mut covers, song, stream_meta.as_ref(), audio_stats.as_ref(), normalize),
+            None => build_stream(ui, &mut covers, song, stream_meta.as_ref(), audio_stats.as_ref(), normalize, rg_mode, transport_fx, analysis.as_ref(), has_source),
         },
         _ => (Vec::new(), 120.0),
     }
@@ -532,6 +562,10 @@ fn build_stream<'a>(
     meta: Option<&StreamMeta>,
     stats: Option<&AudioStats>,
     normalize: bool,
+    rg_mode: natki_core::replaygain::ReplayGainMode,
+    transport_fx: Option<crate::audio::transport_fx::TransportEffect>,
+    analysis: Option<&AnalysisState>,
+    has_source: bool,
 ) -> (Vec<El<'a>>, f32) {
     let provider_name = meta.map(|m| m.provider.as_str()).unwrap_or("YouTube Music");
     let codec = meta
@@ -575,9 +609,177 @@ fn build_stream<'a>(
                 .child(text(quality_sub, font(12.0, MUTED))),
         );
 
-    let cards = build_stat_cards(song, meta, stats, normalize).into_iter().map(|(title, lines)| (title, lines.into_iter().map(|(l, v)| (l.to_string(), v)).collect())).collect();
-    let body = vec![head(ui, "Stream info"), song_header(covers, song), provider_card, nerds_divider(), card_stack(cards)];
-    (body, 540.0)
+    let cards = build_stat_cards(song, meta, stats, normalize, rg_mode, transport_fx).into_iter().map(|(title, lines)| (title, lines.into_iter().map(|(l, v)| (l.to_string(), v)).collect())).collect();
+    let analyzer_card = build_analyzer_card(ui, analysis, has_source);
+    let est_h = if matches!(analysis, Some(AnalysisState::Done(_))) { 840.0 } else { 610.0 };
+    let body = vec![head(ui, "Stream info"), song_header(covers, song), provider_card, analyzer_card, nerds_divider(), card_stack(cards)];
+    (body, est_h)
+}
+
+fn build_analyzer_card<'a>(ui: &mut Ui, analysis: Option<&AnalysisState>, has_source: bool) -> El<'a> {
+    let btn_id = id("sd-analyze-btn");
+    let lit = hover(ui, btn_id);
+    let press = bounce(ui, btn_id, 1.02, 0.96);
+    let running = matches!(analysis, Some(AnalysisState::Running));
+
+    let btn_label = match analysis {
+        Some(AnalysisState::Running) => "Analyzing...",
+        Some(AnalysisState::Done(_)) => "Re-analyze",
+        _ => "Analyze audio",
+    };
+
+    let header = row()
+        .w_full()
+        .justify_between()
+        .align_center()
+        .gap(8.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text("Audio Analyzer", bold(13.5, text_color())))
+                .child(text("LUFS · True Peak · Fidelity", font(11.0, text_tertiary()))),
+        )
+        .child(
+            row()
+                .id(btn_id)
+                .h(28.0)
+                .px(11.0)
+                .radius(999.0)
+                .center()
+                .no_shrink()
+                .bg(accent().with_alpha(if has_source && !running { 0.88 + 0.12 * lit } else { 0.35 }))
+                .scale(press)
+                .child(text(btn_label, bold(11.5, accent_ink()))),
+        );
+
+    let mut card = col()
+        .w_full()
+        .pad(12.0, 14.0, 12.0, 14.0)
+        .gap(10.0)
+        .radius(16.0)
+        .bg(surface())
+        .child(header);
+
+    match analysis {
+        Some(AnalysisState::Error(msg)) => {
+            card = card.child(text(msg.clone(), font(11.5, Color::hex(0xff9f0a))));
+        }
+        Some(AnalysisState::Done(report)) => {
+            let v_col = if report.verdict.is_warn() {
+                Color::hex(0xff9f0a)
+            } else if matches!(report.verdict, crate::audio::analyzer::FidelityVerdict::AuthenticLossless) {
+                Color::hex(0x34d399)
+            } else {
+                text_secondary()
+            };
+            let cutoff_txt = report
+                .verdict
+                .cutoff_khz()
+                .map(|khz| format!(" · ~{khz:.1} kHz"))
+                .unwrap_or_default();
+            card = card.child(
+                row()
+                    .w_full()
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(10.0)
+                    .justify_between()
+                    .align_center()
+                    .bg(v_col.with_alpha(0.14))
+                    .stroke(1.0, v_col.with_alpha(0.32))
+                    .child(text(format!("{}{cutoff_txt}", report.verdict.label()), bold(11.5, v_col).lines(1)))
+                    .child(text(report.dynamic_label, font(11.0, text_color())).no_shrink()),
+            );
+
+            // static painted spectrogram heatmap (0 FPS)
+            let spec_data = report.spectrogram.clone();
+            let cutoff_frac = report.cutoff_row_frac;
+            let spec_canvas = paint(move |p: &mut Painter<'_>, r: Rect| {
+                let cols = crate::audio::analyzer::SPEC_COLS;
+                let rows = crate::audio::analyzer::SPEC_ROWS;
+                let cw = r.w / cols as f32;
+                let rh = r.h / rows as f32;
+                p.scene.fill(r, 8.0, Color::hex(0x0b0b0f));
+                let ac = accent();
+                for c in 0..cols {
+                    let x = r.x + c as f32 * cw;
+                    for rr in (0..rows).step_by(2) {
+                        let v0 = spec_data[c * rows + rr] as f32 / 255.0;
+                        let v1 = spec_data[c * rows + (rr + 1).min(rows - 1)] as f32 / 255.0;
+                        let v = (v0 + v1) * 0.5;
+                        if v < 0.08 {
+                            continue;
+                        }
+                        let col = if v < 0.5 {
+                            Color::hex(0x1f2240).lerp(ac, (v - 0.08) / 0.42)
+                        } else {
+                            ac.lerp(Color::hex(0xfff1d6), (v - 0.5) / 0.5)
+                        };
+                        let y = r.bottom() - (rr as f32 + 2.0) * rh;
+                        p.scene.fill(Rect::new(x, y, cw + 0.5, rh * 2.0 + 0.4), 0.0, col.with_alpha(0.35 + 0.65 * v));
+                    }
+                }
+                if let Some(frac) = cutoff_frac {
+                    let ly = r.bottom() - frac * r.h;
+                    let mut dx = r.x + 4.0;
+                    while dx < r.right() - 4.0 {
+                        p.scene.fill(Rect::new(dx, ly, 5.0, 1.2), 0.0, Color::hex(0xff9f0a).with_alpha(0.85));
+                        dx += 9.0;
+                    }
+                }
+            })
+            .w_full()
+            .h(74.0)
+            .radius(8.0)
+            .clip();
+            card = card.child(spec_canvas);
+
+            let stat = |label: &'static str, val: String| -> El<'static> {
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text(val, bold(12.5, text_color()).tabular().lines(1)))
+                    .child(text(label, font(10.0, text_tertiary()).lines(1)))
+            };
+            card = card.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(stat("LUFS", format!("{:.1}", report.integrated_lufs)))
+                    .child(stat("True Peak", format!("{:+.1} dBTP", report.true_peak_dbtp)))
+                    .child(stat("LRA", format!("{:.1} LU", report.loudness_range_lu)))
+                    .child(stat("Crest", format!("{:.1} dB", report.crest_db))),
+            );
+            card = card.child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(text(format!("{} · {} ch · {:.0}s", khz(report.sample_rate), report.channels, report.duration_secs), font(10.0, text_tertiary()).tabular()))
+                    .child(text(format!("{} overs", report.overs), font(10.0, if report.overs > 0 { Color::hex(0xff9f0a) } else { text_tertiary() }).tabular())),
+            );
+
+            let bands = ["Bass", "Low-mid", "Mid", "Presence", "Air"];
+            let mut tone = row().w_full().gap(6.0).h(34.0).align_end();
+            for (i, label) in bands.iter().enumerate() {
+                let frac = report.tone_bands[i].clamp(0.08, 1.0);
+                tone = tone.child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .align_center()
+                        .child(div().w_full().h(20.0 * frac).radius(3.0).bg(accent().with_alpha(0.35 + 0.55 * frac)))
+                        .child(text(*label, font(9.0, text_tertiary()).lines(1))),
+                );
+            }
+            card = card.child(tone);
+        }
+        _ => {}
+    }
+    card
 }
 
 // a steered phone's stream info, the cards it worked out itself shown as they came
@@ -649,14 +851,31 @@ pub(super) fn stream_wire(shell: &Shell) -> Option<serde_json::Value> {
     let song = shell.current.as_ref()?;
     let meta = shell.stream_meta.as_ref()?;
     let stats = shell.player.stats();
-    let cards: Vec<serde_json::Value> = build_stat_cards(song, Some(meta), stats.as_ref(), shell.settings.normalize_volume)
+    let transport_fx = crate::shell::settings_prefs::transport_fade_enabled(&shell.settings)
+        .then(|| crate::shell::settings_prefs::transport_effect(&shell.settings))
+        .filter(|e| *e != crate::audio::transport_fx::TransportEffect::Off);
+    let cards: Vec<serde_json::Value> = build_stat_cards(
+        song,
+        Some(meta),
+        stats.as_ref(),
+        shell.settings.normalize_volume,
+        crate::shell::settings_prefs::replay_gain_mode(&shell.settings),
+        transport_fx,
+    )
         .into_iter()
         .map(|(title, lines)| json!({ "title": title, "lines": lines.into_iter().map(|(label, value)| json!([label, value])).collect::<Vec<_>>() }))
         .collect();
     Some(json!({ "songId": song.id, "provider": meta.provider, "from": meta.device, "cards": cards }))
 }
 
-fn build_stat_cards(song: &SongItem, meta: Option<&StreamMeta>, stats: Option<&AudioStats>, normalize: bool) -> Vec<(String, Vec<(&'static str, String)>)> {
+fn build_stat_cards(
+    song: &SongItem,
+    meta: Option<&StreamMeta>,
+    stats: Option<&AudioStats>,
+    normalize: bool,
+    rg_mode: natki_core::replaygain::ReplayGainMode,
+    transport_fx: Option<crate::audio::transport_fx::TransportEffect>,
+) -> Vec<(String, Vec<(&'static str, String)>)> {
     let mut out = Vec::new();
     let codec = meta
         .map(|m| m.codec.clone())
@@ -687,6 +906,13 @@ fn build_stat_cards(song: &SongItem, meta: Option<&StreamMeta>, stats: Option<&A
     }
     if let Some(db) = meta.and_then(|m| m.loudness_db) {
         fmt_lines.push(("Loudness", format!("{db:+.1} dB")));
+    }
+    if let Some((db, used_mode)) = meta.and_then(|m| m.replay_gain).and_then(|rg| rg.selected_gain_db(rg_mode)) {
+        let label = match used_mode {
+            natki_core::replaygain::ReplayGainMode::Track => "Track",
+            natki_core::replaygain::ReplayGainMode::Album => "Album",
+        };
+        fmt_lines.push(("ReplayGain", format!("{db:+.1} dB ({label})")));
     }
     if let Some(bytes) = meta.and_then(|m| m.file_size).filter(|&b| b > 0) {
         fmt_lines.push(("File size", format_bytes(bytes)));
@@ -723,6 +949,41 @@ fn build_stat_cards(song: &SongItem, meta: Option<&StreamMeta>, stats: Option<&A
         let mut chain = Vec::new();
         if let Some(bands) = st.eq_bands {
             chain.push(format!("Equalizer ({bands} bands)"));
+        }
+        if st.spatial.crossfeed_enabled {
+            chain.push("Crossfeed".into());
+        }
+        if st.spatial.mono {
+            chain.push("Mono".into());
+        } else if (st.spatial.width - 1.0).abs() > 0.02 {
+            chain.push(format!("Stereo width {}%", (st.spatial.width * 100.0).round() as i32));
+        }
+        if st.spatial.mono_bass_hz >= 40.0 {
+            chain.push(format!("Mono bass {} Hz", st.spatial.mono_bass_hz.round() as i32));
+        }
+        if st.reverb_enabled {
+            chain.push("Reverb".into());
+        }
+        if st.eight_d_enabled {
+            chain.push("8D Audio".into());
+        }
+        if let Some(eff) = st.transport_effect.or(transport_fx) {
+            chain.push(format!("Transport {}", eff.label()));
+        }
+        if (st.speed - 1.0).abs() >= 0.01 {
+            chain.push(format!("Speed {:.2}x", st.speed));
+        }
+        if st.pitch_semitones.abs() >= 0.05 {
+            chain.push(format!("Pitch {:+.1} st", st.pitch_semitones));
+        }
+        if st.loudness_compressor {
+            chain.push("Loudness compressor".into());
+        }
+        if st.peak_limiter {
+            chain.push("Peak limiter".into());
+        }
+        if st.skip_silence {
+            chain.push("Skip silence".into());
         }
         if st.crossfade_secs > 0.05 {
             chain.push(format!("Crossfade ({:.0}s)", st.crossfade_secs));
