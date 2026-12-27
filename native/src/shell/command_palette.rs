@@ -151,16 +151,15 @@ fn clamp_selected(selected: usize, len: usize) -> usize {
 }
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
+    let scrim_id = id("cmd-palette-scrim");
+    if shell.palette_ui.open && ui.clicked(scrim_id) {
+        shell.palette_ui.close();
+    }
     let anim = animations_enabled(&shell.settings);
     let dur = if !anim { 0.0 } else if shell.palette_ui.open { 0.22 } else { 0.16 };
     let t = ui.flag(id("cmd-palette-open"), shell.palette_ui.open, dur);
     if t <= 0.01 {
         return;
-    }
-
-    let scrim_id = id("cmd-palette-scrim");
-    if shell.palette_ui.open && ui.clicked(scrim_id) {
-        shell.palette_ui.close();
     }
 
     let mut all = static_entries();
@@ -288,7 +287,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(card_r)
         .bg(if glass_on { glass_tint() } else { panel() })
         .stroke(1.0, border_glass())
-        .shadow(16.0, 42.0, Color::BLACK.with_alpha(0.55 * t))
+        .shadow(16.0, 42.0, Color::BLACK.with_alpha(0.55 * t * t))
         .clip()
         .opacity(t)
         .scale(0.95 + 0.05 * t)

@@ -738,7 +738,7 @@ pub(super) fn panel<'a>(me: Id, open: f32, rise: f32, width: f32, ph: f32, pad: 
         .radius(16.0)
         .bg(if glass { glass_tint() } else { theme_panel() })
         .stroke(1.0, border_glass())
-        .shadow(16.0, 40.0, Color::BLACK.with_alpha(0.45))
+        .shadow(16.0, 40.0, Color::BLACK.with_alpha(0.45 * open * open))
         .opacity(open)
         .scale(0.94 + 0.06 * open)
         .offset(width * 0.03 * (1.0 - open), rise * ph * 0.04 * (1.0 - open));

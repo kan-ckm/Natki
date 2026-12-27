@@ -1930,6 +1930,10 @@ pub(super) fn draw_presets_modal(
     w: f32,
     h: f32,
 ) -> bool {
+    if shell.settings_ui.preset_modal.is_some() && (ui.clicked(id("pm-scrim")) || ui.clicked(id("pm-close"))) {
+        shell.settings_ui.close_preset_modal();
+    }
+
     let anim = animations_enabled(&shell.settings);
     let dur = if !anim {
         0.0
@@ -1947,11 +1951,6 @@ pub(super) fn draw_presets_modal(
         shell.settings_ui.preset_modal_last = k;
     }
     let kind = shell.settings_ui.preset_modal.unwrap_or(shell.settings_ui.preset_modal_last);
-
-    if interactive && (ui.clicked(id("pm-scrim")) || ui.clicked(id("pm-close"))) {
-        shell.settings_ui.close_preset_modal();
-        return false;
-    }
 
     let mut dirty = false;
     let full = Rect::new(0.0, 0.0, w, h);
@@ -2278,7 +2277,7 @@ pub(super) fn draw_presets_modal(
         .radius(panel_radius())
         .bg(panel())
         .stroke(1.0, border_glass())
-        .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open))
+        .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open * open))
         .opacity(open)
         .scale(0.95 + 0.05 * open)
         .offset(0.0, 12.0 * (1.0 - open))

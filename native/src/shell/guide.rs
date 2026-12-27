@@ -266,6 +266,17 @@ pub(super) fn draw(
     w: f32,
     h: f32,
 ) -> GuideAction {
+    let mut action = GuideAction::None;
+    if shell.guide.open && (ui.clicked(id("guide-scrim")) || ui.clicked(id("guide-close"))) {
+        shell.guide.close();
+    } else if shell.guide.open && ui.clicked(id("guide-whats-new")) {
+        shell.guide.close();
+        action = GuideAction::OpenTour;
+    } else if shell.guide.open && ui.clicked(id("guide-replay")) {
+        shell.guide.close();
+        action = GuideAction::ReplayOnboarding;
+    }
+
     let anim = animations_enabled(&shell.settings);
     let dur = if !anim {
         0.0
@@ -276,20 +287,7 @@ pub(super) fn draw(
     };
     let open = ui.flag(id("guide-sheet"), shell.guide.open, dur);
     if open < 0.001 {
-        return GuideAction::None;
-    }
-
-    let mut action = GuideAction::None;
-    if shell.guide.open && (ui.clicked(id("guide-scrim")) || ui.clicked(id("guide-close"))) {
-        shell.guide.close();
-    }
-    if shell.guide.open && ui.clicked(id("guide-whats-new")) {
-        shell.guide.close();
-        action = GuideAction::OpenTour;
-    }
-    if shell.guide.open && ui.clicked(id("guide-replay")) {
-        shell.guide.close();
-        action = GuideAction::ReplayOnboarding;
+        return action;
     }
 
     let full = Rect::new(0.0, 0.0, w, h);
@@ -523,7 +521,7 @@ pub(super) fn draw(
         .radius(panel_radius())
         .bg(panel())
         .stroke(1.0, border_glass())
-        .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open))
+        .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open * open))
         .opacity(open)
         .scale(0.95 + 0.05 * open)
         .offset(0.0, 12.0 * (1.0 - open))

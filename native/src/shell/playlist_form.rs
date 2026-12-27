@@ -120,13 +120,13 @@ fn submit(shell: &mut Shell) {
 }
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, scale: f32) {
+    if shell.playlist_form.open && (ui.clicked(id("pf-scrim")) || ui.clicked(id("pf-close"))) {
+        shell.playlist_form.open = false;
+    }
     let showing = shell.playlist_form.open;
     let open = ui.flag(id("playlist-form"), showing, if showing { 0.32 } else { 0.22 });
     if open < 0.001 {
         return;
-    }
-    if ui.clicked(id("pf-scrim")) || ui.clicked(id("pf-close")) {
-        shell.playlist_form.open = false;
     }
     let cards = CoverStyle::ALL.len() + 1;
     if let Some(i) = (0..cards).find(|i| ui.clicked(id_at("pf-card", *i))) {

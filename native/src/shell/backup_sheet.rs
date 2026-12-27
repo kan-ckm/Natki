@@ -116,7 +116,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let card_h = (h - 48.0).min(650.0).max(360.0);
     let card_rect = Rect::new((w - card_w) * 0.5, (h - card_h) * 0.5, card_w, card_h);
 
-    let card = build_card(ui, &flow)
+    let card = build_card(ui, &flow, open)
         .opacity(open)
         .scale(0.95 + 0.05 * open)
         .offset(0.0, 14.0 * (1.0 - open));
@@ -222,7 +222,7 @@ fn handle_clicks(shell: &mut Shell, ui: &Ui) {
     }
 }
 
-fn build_card<'a>(ui: &mut Ui, flow: &BackupFlow) -> El<'a> {
+fn build_card<'a>(ui: &mut Ui, flow: &BackupFlow, open: f32) -> El<'a> {
     let (is_import, summary, scope, avail, mode, busy, title, subtitle) = match flow {
         BackupFlow::Export { summary, scope, busy } => {
             let av = BackupScope {
@@ -492,7 +492,7 @@ fn build_card<'a>(ui: &mut Ui, flow: &BackupFlow) -> El<'a> {
         .radius(20.0)
         .bg(panel())
         .stroke(1.0, border_glass())
-        .shadow(24.0, 72.0, Color::BLACK.with_alpha(0.58))
+        .shadow(24.0, 72.0, Color::BLACK.with_alpha(0.58 * open * open))
         .clip()
         .child(header)
         .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()))

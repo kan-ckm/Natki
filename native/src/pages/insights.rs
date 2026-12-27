@@ -775,7 +775,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         .radius(rad)
         .bg(panel())
         .stroke(1.0, border_glass())
-        .shadow(18.0, 48.0, Color::BLACK.with_alpha(0.55 * t))
+        .shadow(18.0, 48.0, Color::BLACK.with_alpha(0.55 * t * t))
         .opacity(t)
         .clip()
         .child(header)

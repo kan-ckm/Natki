@@ -88,8 +88,19 @@ pub(super) fn clicked(shell: &Shell, ui: &Ui) -> Option<AlertAction> {
 }
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
-    let open = ui.flag(id("alert"), shell.alert.is_some(), if shell.alert.is_some() { 0.34 } else { 0.22 });
+    let anim = super::settings_prefs::animations_enabled(&shell.settings);
+    let dur = if !anim {
+        0.0
+    } else if shell.alert.is_some() {
+        0.34
+    } else {
+        0.22
+    };
+    let open = ui.flag(id("alert"), shell.alert.is_some(), dur);
     if open < 0.001 {
+        if shell.alert.is_none() {
+            shell.alert_shown = None;
+        }
         return;
     }
     // the card stays readable while it fades out, so it keeps the last words it showed
@@ -123,7 +134,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(30.0)
         .bg(panel())
         .stroke(1.0, border_glass())
-        .shadow(24.0, 70.0, Color::BLACK.with_alpha(0.5 * open))
+        .shadow(24.0, 70.0, Color::BLACK.with_alpha(0.5 * open * open))
         .opacity(open)
         .scale(0.94 + 0.06 * open)
         .offset(0.0, 12.0 * (1.0 - open))

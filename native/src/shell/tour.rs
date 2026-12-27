@@ -570,6 +570,46 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 }
 
 fn draw_tour(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, time: f32) {
+    let slide_count = TOUR_SLIDES.len();
+    if shell.tour.tour_open {
+        let cur_idx = shell.tour.slide.min(slide_count.saturating_sub(1));
+        let is_last = cur_idx + 1 >= slide_count;
+        let key_prev = ui.input.text_ops.iter().any(|op| matches!(op, TextOp::MoveLeft { .. }));
+        let key_next = ui.input.text_ops.iter().any(|op| matches!(op, TextOp::MoveRight { .. }));
+
+        if ui.clicked(id("tour-scrim")) || ui.clicked(id("tour-close")) || ui.clicked(id("tour-skip")) {
+            shell.tour.close_tour(&mut shell.settings, &shell.backend);
+        } else if ui.clicked(id("tour-guide-me")) {
+            let deck = TOUR_SLIDES[cur_idx].spotlight_deck;
+            start_deck_by_id(shell, deck);
+        } else if ui.clicked(id("tour-next")) {
+            if is_last {
+                shell.tour.close_tour(&mut shell.settings, &shell.backend);
+            } else {
+                shell.tour.slide = cur_idx + 1;
+                shell.tour.slide_dir = 1.0;
+                shell.tour.slide_at = time;
+            }
+        } else if key_next && !is_last {
+            shell.tour.slide = cur_idx + 1;
+            shell.tour.slide_dir = 1.0;
+            shell.tour.slide_at = time;
+        } else if key_prev && cur_idx > 0 {
+            shell.tour.slide = cur_idx - 1;
+            shell.tour.slide_dir = -1.0;
+            shell.tour.slide_at = time;
+        } else {
+            for i in 0..slide_count {
+                if ui.clicked(id_at("tour-dot", i)) && i != cur_idx {
+                    shell.tour.slide_dir = if i > cur_idx { 1.0 } else { -1.0 };
+                    shell.tour.slide = i;
+                    shell.tour.slide_at = time;
+                    break;
+                }
+            }
+        }
+    }
+
     let anim = animations_enabled(&shell.settings);
     let dur = if !anim {
         0.0
@@ -581,50 +621,6 @@ fn draw_tour(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mu
     let open = ui.flag(id("tour-modal"), shell.tour.tour_open, dur);
     if open < 0.001 {
         return;
-    }
-
-    let slide_count = TOUR_SLIDES.len();
-    let cur_idx = shell.tour.slide.min(slide_count.saturating_sub(1));
-    let spec = &TOUR_SLIDES[cur_idx];
-    let is_last = cur_idx + 1 >= slide_count;
-
-    if shell.tour.tour_open {
-        let key_prev = ui.input.text_ops.iter().any(|op| matches!(op, TextOp::MoveLeft { .. }));
-        let key_next = ui.input.text_ops.iter().any(|op| matches!(op, TextOp::MoveRight { .. }));
-
-        if ui.clicked(id("tour-scrim")) || ui.clicked(id("tour-close")) || ui.clicked(id("tour-skip")) {
-            shell.tour.close_tour(&mut shell.settings, &shell.backend);
-            return;
-        }
-        if ui.clicked(id("tour-guide-me")) {
-            let deck = spec.spotlight_deck;
-            start_deck_by_id(shell, deck);
-            return;
-        }
-        if ui.clicked(id("tour-next")) {
-            if is_last {
-                shell.tour.close_tour(&mut shell.settings, &shell.backend);
-                return;
-            }
-            shell.tour.slide = cur_idx + 1;
-            shell.tour.slide_dir = 1.0;
-            shell.tour.slide_at = time;
-        } else if key_next && !is_last {
-            shell.tour.slide = cur_idx + 1;
-            shell.tour.slide_dir = 1.0;
-            shell.tour.slide_at = time;
-        } else if key_prev && cur_idx > 0 {
-            shell.tour.slide = cur_idx - 1;
-            shell.tour.slide_dir = -1.0;
-            shell.tour.slide_at = time;
-        }
-        for i in 0..slide_count {
-            if ui.clicked(id_at("tour-dot", i)) && i != cur_idx {
-                shell.tour.slide_dir = if i > cur_idx { 1.0 } else { -1.0 };
-                shell.tour.slide = i;
-                shell.tour.slide_at = time;
-            }
-        }
     }
 
     let cur_idx = shell.tour.slide.min(slide_count.saturating_sub(1));
@@ -798,7 +794,7 @@ fn draw_tour(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mu
         .radius(panel_radius())
         .bg(panel())
         .stroke(1.0, border_glass())
-        .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open))
+        .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open * open))
         .opacity(open)
         .scale(0.95 + 0.05 * open)
         .offset(0.0, 14.0 * (1.0 - open))
@@ -1292,6 +1288,37 @@ fn draw_stage<'a>(ui: &mut Ui, stage: TourStage, time: f32, anim: bool) -> El<'a
 }
 
 fn draw_spotlight(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, time: f32) {
+    // handle spotlight clicks/keys before computing open flag so close starts fading on this frame with zero flash
+    if let Some(spot) = shell.tour.spotlight.as_mut() {
+        let step_count = spot.steps.len();
+        let idx = spot.index.min(step_count.saturating_sub(1));
+        let key_prev = ui.input.text_ops.iter().any(|op| matches!(op, TextOp::MoveLeft { .. }));
+        let key_next = ui.input.text_ops.iter().any(|op| matches!(op, TextOp::MoveRight { .. }));
+        if ui.clicked(id("spot-close"))
+            || ui.clicked(id("spot-scrim-t"))
+            || ui.clicked(id("spot-scrim-b"))
+            || ui.clicked(id("spot-scrim-l"))
+            || ui.clicked(id("spot-scrim-r"))
+        {
+            shell.tour.close_spotlight();
+            shell.lyrics_menu = None;
+        } else if ui.clicked(id("spot-prev")) || key_prev {
+            spot.prev();
+        } else if ui.clicked(id("spot-next")) || key_next {
+            if !spot.next() {
+                shell.tour.close_spotlight();
+                shell.lyrics_menu = None;
+            }
+        } else {
+            for i in 0..step_count {
+                if ui.clicked(id_at("spot-dot", i)) && i != idx {
+                    spot.index = i;
+                    break;
+                }
+            }
+        }
+    }
+
     let anim = animations_enabled(&shell.settings);
     let dur = if !anim {
         0.0
@@ -1302,6 +1329,9 @@ fn draw_spotlight(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system
     };
     let open = ui.flag(id("spot-open"), shell.tour.spotlight.is_some(), dur);
     if open < 0.001 {
+        if shell.tour.spotlight.is_none() {
+            shell.tour.last_spot = None;
+        }
         return;
     }
 
@@ -1322,31 +1352,6 @@ fn draw_spotlight(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system
         let Some(spot) = shell.tour.spotlight.as_mut() else {
             return;
         };
-
-        // input handling
-        let key_prev = ui.input.text_ops.iter().any(|op| matches!(op, TextOp::MoveLeft { .. }));
-        let key_next = ui.input.text_ops.iter().any(|op| matches!(op, TextOp::MoveRight { .. }));
-        if ui.clicked(id("spot-close")) || ui.clicked(id("spot-scrim-t")) || ui.clicked(id("spot-scrim-b")) || ui.clicked(id("spot-scrim-l")) || ui.clicked(id("spot-scrim-r")) {
-            shell.tour.close_spotlight();
-            shell.lyrics_menu = None;
-            return;
-        }
-        if (ui.clicked(id("spot-prev")) || key_prev) && spot.prev() {
-            return;
-        }
-        if ui.clicked(id("spot-next")) || key_next {
-            if !spot.next() {
-                shell.tour.close_spotlight();
-                shell.lyrics_menu = None;
-            }
-            return;
-        }
-        for i in 0..step_count {
-            if ui.clicked(id_at("spot-dot", i)) && i != idx {
-                spot.index = i;
-                return;
-            }
-        }
 
         // locate target widget
         let raw_target = ui
@@ -1512,7 +1517,7 @@ fn draw_spotlight(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system
         .radius(panel_radius())
         .bg(panel())
         .stroke(1.0, border_glass())
-        .shadow(18.0, 48.0, Color::BLACK.with_alpha(0.55 * open))
+        .shadow(18.0, 48.0, Color::BLACK.with_alpha(0.55 * open * open))
         .opacity(open)
         .scale(0.96 + 0.04 * open)
         .child(

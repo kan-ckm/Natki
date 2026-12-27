@@ -209,7 +209,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .max_w(560.0)
         .bg(if glass_on { glass_tint() } else { panel() })
         .stroke(1.0, border_glass())
-        .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.42 * on))
+        .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.42 * on * on))
         .opacity(on)
         .scale(0.96 + 0.04 * on)
         .offset(0.0, 12.0 * (1.0 - on))

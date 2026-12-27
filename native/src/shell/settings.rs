@@ -13,8 +13,8 @@ use super::Shell;
 use crate::backend::format_bytes;
 use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::theme::{
-    accent, accent_ink, bold, border_glass, border_subtle, font, glass_tint, panel, pill_active, surface, surface_hover,
-    text_color, text_secondary, text_tertiary, GLASS_BLUR, GLASS_SATURATION,
+    accent, accent_ink, bold, border_glass, border_subtle, font, panel, pill_active, surface, surface_hover,
+    text_color, text_secondary, text_tertiary,
 };
 use crate::ui::{col, div, droplet, icon, id, id_at, paint, row, text, text_raw, DropletStyle, El, Id, Painter, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, slider, text_field, toggle_switch, TextFieldOpts};
@@ -201,11 +201,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let card_h = (h - 56.0).min(720.0).max(460.0);
     let card_rect = Rect::new((w - card_w) * 0.5, (h - card_h) * 0.5, card_w, card_h);
 
-    let glass_on = blur_enabled(&shell.settings);
     let mut dirty_settings = false;
     let mut reset_defaults = false;
     let sidebar_w = (card_w * 0.29).clamp(236.0, 296.0);
-    let sidebar = build_sidebar(shell, ui, sidebar_w, (28.0, 14.0, 0.0, 18.0), glass_on);
+    let sidebar = build_sidebar(shell, ui, sidebar_w, (28.0, 14.0, 0.0, 18.0));
     let right = build_right_pane(shell, ui, &mut dirty_settings, &mut reset_defaults, (52.0, 40.0, 44.0, 36.0), None);
     apply_changes(shell, ui, dirty_settings, reset_defaults);
 
@@ -223,7 +222,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(icon("close", 14.0, text_color()))
         .absolute(Some(18.0), Some(18.0), None, None);
 
-    // Two-layer glass discipline: translucent functional sidebar on the left, crisp opaque panel() for content on the right
+    // Two-layer opaque modal surface (no inner backdrop blur over the opaque card/scrim that double-darkens on close fade)
     let card = row()
         .id(id("sp-card"))
         .w_full()
@@ -231,7 +230,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(20.0)
         .bg(panel())
         .stroke(1.0, border_glass())
-        .shadow(28.0, 90.0, Color::BLACK.with_alpha(0.55 * open))
+        .shadow(28.0, 90.0, Color::BLACK.with_alpha(0.55 * open * open))
         .clip()
         .opacity(open)
         .scale(0.96 + 0.04 * open)
@@ -328,7 +327,7 @@ fn draw_phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
         let back = back_button(ui, id("sp-phone-back"), "Settings");
         build_right_pane(shell, ui, &mut dirty, &mut reset, (top, 18.0, 40.0, 18.0), Some(back))
     } else {
-        build_sidebar(shell, ui, w, (top + 6.0, 18.0, 0.0, 18.0), false)
+        build_sidebar(shell, ui, w, (top + 6.0, 18.0, 0.0, 18.0))
     };
     apply_changes(shell, ui, dirty, reset);
     let page = col().id(id("sp-card")).w_full().h_full().bg(Color::BLACK).opacity(open).offset(0.0, 24.0 * (1.0 - open)).child(body);
@@ -339,7 +338,7 @@ fn draw_phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
     shell.settings_ui.phone_covers = open >= 0.999;
 }
 
-fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32, f32, f32), glass_on: bool) -> El<'a> {
+fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32, f32, f32)) -> El<'a> {
     let (search_el, _, _) = text_field(
         ui,
         id("sp-search"),
@@ -440,19 +439,15 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
 
     let list_wrap = col().grow(1.0).min_h(0.0).w_full().clip().child(cat_drop.layer).child(list);
 
-    let mut side = col()
+    col()
         .w(width)
         .h_full()
         .no_shrink()
         .pad(pad.0, pad.1, pad.2, pad.3)
-        .bg(if glass_on { glass_tint() } else { panel() })
+        .bg(panel())
         .child(text("Settings", bold(28.0, text_color()).tracking(-0.03)).margin(0.0, 0.0, 12.0, 6.0))
         .child(search_el)
-        .child(list_wrap);
-    if glass_on {
-        side = side.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
-    side
+        .child(list_wrap)
 }
 
 fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaults: &mut bool, pad: (f32, f32, f32, f32), head: Option<El<'a>>) -> El<'a> {

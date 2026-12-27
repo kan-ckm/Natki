@@ -372,7 +372,7 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
         .radius(SHEET_RADIUS)
         .bg(if glass { glass_tint() } else { panel() })
         .stroke(1.0, border_glass())
-        .shadow(20.0, 56.0, Color::BLACK.with_alpha(0.48 * open))
+        .shadow(20.0, 56.0, Color::BLACK.with_alpha(0.48 * open * open))
         .opacity(open)
         .scale(0.94 + 0.06 * open)
         .offset(0.0, 12.0 * (1.0 - open))
