@@ -41,6 +41,10 @@ Natki is a fast, distraction-free desktop music player rendered natively on the 
 > [!NOTE]
 > All data, libraries, caches, and credentials stay local on your machine (`~/.local/share/Natki` on Linux, `%APPDATA%\Natki` on Windows). There is no central Natki server or telemetry.
 
+<p align="center">
+  <img src="native/assets/img_readme/natki-collage.png" width="100%" alt="Natki — Home, Full Player with synced lyrics, Focus timer, and Audio Lab"/>
+</p>
+
 ---
 
 ## Features
@@ -54,12 +58,13 @@ Natki is a fast, distraction-free desktop music player rendered natively on the 
 ### Sync & Library Management
 - **Spotify, Apple Music & YouTube Music Sync:** Sign in through an isolated embedded WebView helper (0 MB RAM when idle), browse cached playlists with cover art and search, import public links or XML/CSV/JSON files, and match tracks via a 5-tier YouTube Music matcher with undo and live cross-view updates.
 - **Save external playlists & albums:** Bookmark YouTube Music playlists and albums with custom cover art, pin favorites, filter by platform source (`All`, `Local`, `YouTube Music`, `Spotify`, `Apple Music`, `From devices`, `Pinned`, `Albums`), reverse sort (`↑`/`↓`), and reorder songs with hold-to-lift drag & drop.
+- **Follow Artists & Local Release Radar:** Follow and pin artists locally (included in Backup v2 `Merge` / `Replace`), browse them in **Library → Artists** with search, sort, smart suggestions, and `Ctrl+K` quick jump, import followed artists from **YouTube Music** and **Spotify**, and get quiet background checks for new releases with a **New releases** shelf and unseen badges.
 
 ### Playback, Lyrics & Desktop Polish
 - **Instant replay, resilience & fallback:** 3-state Repeat Mode (`Off → All → One`) with in-RAM replay and post-EOF seeking without re-downloading. Automatically searches for an official Audio (`ATV`) companion when a video stream is unavailable, recovers mid-stream drops, supports `Auto / IPv4 / IPv6` auto-flip/pinning and `HTTP / SOCKS5` proxy, and keeps optional YouTube account playback + built-in PoToken opt-in (off by default, suggested if both IPv4 & IPv6 are blocked).
-- **Floating Miniplayer, Focus Mode & Insights:** Dual-window **Miniplayer (PiP)** (`Ctrl+M`) with synced lyrics & queue drawer, **Focus / Study Mode** with Pomodoro timer and audio-reactive FFT spectrum visualizer, **Personal Music Desk** Home (`Desk` / `Zen`), **Listening Insights** dashboard with `4:5` PNG Recap export, dynamic theming, and **Command Palette (`Ctrl+K`)**.
+- **Floating Miniplayer, Focus Mode & Insights:** Dual-window **Miniplayer (PiP)** (`Ctrl+M`) with synced lyrics & queue drawer, **Focus / Study Mode** with Pomodoro timer and audio-reactive FFT spectrum visualizer, **Personal Music Desk** Home, **Listening Insights** dashboard with `4:5` PNG Recap export, dynamic theming, and **Command Palette (`Ctrl+K`)**.
 - **Lyrics & local `.lrc`:** Multi-provider synced lyrics with custom modules support, Japanese/Chinese/Korean Hangul romanization, improved YouTube title cleanup, and per-song **Import `.lrc` / `.txt`**, **URL import**, and **clipboard paste** (with optional Natki Link v2 sync across devices).
-- **Native feel & localization:** Smooth GPU transitions on Vulkan / DirectX 12, system tray & MPRIS / SMTC media controls, full **English**, **Tiếng Việt**, and **Korean** interface, plus proper multilingual IME input support.
+- **Native feel & localization:** Smooth GPU transitions on Vulkan / DirectX 12, system tray & MPRIS / SMTC media controls, full **English** and **Tiếng Việt** interface, plus proper multilingual IME input support.
 
 ---
 
