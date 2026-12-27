@@ -1,10 +1,8 @@
-// the app's words in korean and vietnamese: the english text written in the code is the key, so text() swaps a &'static str as it's drawn and call sites stay as they are
+// the app's words in vietnamese: the english text written in the code is the key, so text() swaps a &'static str as it's drawn and call sites stay as they are
 // owned text (song titles, lyrics, typed words) is never looked up, so a song called "Home" stays "Home"; formatted ui lines go through tr() by hand
 
-mod ko;
 mod vi;
 
-use ko::{KO, PATTERNS};
 use vi::{PATTERNS_VI, VI};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -13,58 +11,40 @@ use std::sync::OnceLock;
 
 const SYSTEM: u8 = 0;
 const ENGLISH: u8 = 1;
-const KOREAN: u8 = 2;
-const VIETNAMESE: u8 = 3;
+const VIETNAMESE: u8 = 2;
 
 static CHOICE: AtomicU8 = AtomicU8::new(SYSTEM);
 
-// "system", "en", "ko" or "vi", from the language setting
+// "system", "en" or "vi", from the language setting (legacy "ko" falls back to system/English)
 pub fn set_choice(choice: &str) {
     let v = match choice {
         "en" => ENGLISH,
-        "ko" => KOREAN,
         "vi" => VIETNAMESE,
         _ => SYSTEM,
     };
     CHOICE.store(v, Ordering::Relaxed);
 }
 
-// returns ENGLISH, KOREAN or VIETNAMESE for the effective language (also used as a tray snapshot key)
+// returns ENGLISH or VIETNAMESE for the effective language (also used as a tray snapshot key)
 pub fn active() -> u8 {
     match CHOICE.load(Ordering::Relaxed) {
         ENGLISH => ENGLISH,
-        KOREAN => KOREAN,
         VIETNAMESE => VIETNAMESE,
         _ => system_lang(),
     }
 }
 
-pub fn korean() -> bool {
-    active() == KOREAN
-}
-
 fn system_lang() -> u8 {
     static L: OnceLock<u8> = OnceLock::new();
     *L.get_or_init(|| match sys_locale::get_locale() {
-        Some(l) if l.to_ascii_lowercase().starts_with("ko") => KOREAN,
         Some(l) if l.to_ascii_lowercase().starts_with("vi") => VIETNAMESE,
         _ => ENGLISH,
     })
 }
 
-fn table() -> &'static HashMap<&'static str, &'static str> {
-    static T: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    T.get_or_init(|| KO.iter().copied().collect())
-}
-
 fn vi_table() -> &'static HashMap<&'static str, &'static str> {
     static T: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     T.get_or_init(|| VI.iter().copied().collect())
-}
-
-// the korean for one exact english string, whatever the language setting
-pub fn ko(s: &str) -> Option<&'static str> {
-    table().get(s).copied()
 }
 
 // the vietnamese for one exact english string, whatever the language setting
@@ -74,20 +54,14 @@ pub fn vi(s: &str) -> Option<&'static str> {
 
 // what to draw for s in the app's language
 pub fn tr<'a>(s: Cow<'a, str>) -> Cow<'a, str> {
-    let lang = active();
-    if lang == ENGLISH || s.is_empty() {
+    if active() != VIETNAMESE || s.is_empty() {
         return s;
     }
-    let (lookup, patterns): (fn(&str) -> Option<&'static str>, &[(&str, &str)]) = if lang == VIETNAMESE {
-        (vi, PATTERNS_VI)
-    } else {
-        (ko, PATTERNS)
-    };
-    if let Some(t) = lookup(&s) {
+    if let Some(t) = vi(&s) {
         return Cow::Borrowed(t);
     }
-    for (en, pat) in patterns {
-        if let Some(out) = fill_with(en, pat, &s, lookup) {
+    for (en, pat) in PATTERNS_VI {
+        if let Some(out) = fill_with(en, pat, &s, vi) {
             return Cow::Owned(out);
         }
     }
@@ -95,17 +69,11 @@ pub fn tr<'a>(s: Cow<'a, str>) -> Cow<'a, str> {
 }
 
 pub fn tr_str(s: &'static str) -> &'static str {
-    match active() {
-        KOREAN => ko(s).unwrap_or(s),
-        VIETNAMESE => vi(s).unwrap_or(s),
-        _ => s,
+    if active() == VIETNAMESE {
+        vi(s).unwrap_or(s)
+    } else {
+        s
     }
-}
-
-// matches s against an english pattern and writes the translated one: {} is any text and {n} only a number, while in the target {} takes the holes in order and {0} {1} pick one
-#[cfg(test)]
-fn fill(en: &str, target_pat: &str, s: &str) -> Option<String> {
-    fill_with(en, target_pat, s, ko)
 }
 
 fn fill_with(en: &str, target_pat: &str, s: &str, lookup: fn(&str) -> Option<&'static str>) -> Option<String> {
@@ -164,21 +132,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fills_patterns_in_korean_order() {
-        assert_eq!(fill("{n} songs", "{}곡", "12 songs").as_deref(), Some("12곡"));
-        assert_eq!(fill("Added {n} songs to {}.", "{1}에 {0}곡을 추가했어요.", "Added 3 songs to Liked songs.").as_deref(), Some("좋아요 표시한 곡에 3곡을 추가했어요."));
-        // a shelf called "Love songs" isn't a count
-        assert_eq!(fill("{n} songs", "{}곡", "Love songs"), None);
-        assert_eq!(fill("Playing on {}.", "{}에서 재생 중이에요.", "Playing on"), None);
-        assert_eq!(fill("Hello, {}", "안녕하세요, {}님", "Hello, "), None);
-    }
-
-    #[test]
     fn fills_patterns_in_vietnamese_order() {
         assert_eq!(fill_with("{n} songs", "{} bài hát", "12 songs", vi).as_deref(), Some("12 bài hát"));
         assert_eq!(
-            fill_with("Added {n} songs to {}.", "Đã thêm {0} bài hát vào {1}.", "Added 3 songs to Liked songs.", vi).as_deref(),
-            Some("Đã thêm 3 bài hát vào Bài hát đã thích.")
+            fill_with("Added {n} songs to {}.", "Đã thêm {0} bài vào {1}.", "Added 3 songs to Liked songs.", vi).as_deref(),
+            Some("Đã thêm 3 bài vào Bài đã thích.")
         );
         assert_eq!(
             fill_with("Downloading {n}/{n} · {n} failed", "Đang tải {}/{} · {} lỗi", "Downloading 2/5 · 1 failed", vi).as_deref(),
@@ -189,18 +147,9 @@ mod tests {
 
     #[test]
     fn table_has_no_duplicate_keys() {
-        assert_eq!(table().len(), KO.len());
         assert_eq!(vi_table().len(), VI.len());
-    }
-
-    #[test]
-    fn vietnamese_covers_all_korean_keys_and_patterns() {
-        for (k, _) in KO {
-            assert!(vi_table().contains_key(k), "missing Vietnamese translation for key: {k:?}");
-        }
-        for (en, _) in PATTERNS {
-            assert!(PATTERNS_VI.iter().any(|(p, _)| p == en), "missing Vietnamese pattern for: {en:?}");
-        }
+        let pat_set: std::collections::HashSet<&str> = PATTERNS_VI.iter().map(|(k, _)| *k).collect();
+        assert_eq!(pat_set.len(), PATTERNS_VI.len());
     }
 
     #[test]
@@ -208,12 +157,13 @@ mod tests {
         let prev = CHOICE.load(Ordering::Relaxed);
         set_choice("vi");
         assert_eq!(active(), VIETNAMESE);
-        assert!(!korean());
         assert_eq!(tr_str("Settings"), "Cài đặt");
         assert_eq!(tr("5 songs".into()).as_ref(), "5 bài hát");
         set_choice("en");
         assert_eq!(active(), ENGLISH);
         assert_eq!(tr_str("Settings"), "Settings");
+        set_choice("ko");
+        assert_eq!(active(), system_lang());
         CHOICE.store(prev, Ordering::Relaxed);
     }
 }
