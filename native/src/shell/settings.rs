@@ -1689,7 +1689,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
 
 // the app's language: the computer's own, or english, korean or vietnamese whatever the computer uses
 fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let opts = [("system", "System"), ("en", "English"), ("ko", "한국어"), ("vi", "Tiếng Việt")];
+    let opts = [("system", "System"), ("en", "English"), ("vi", "Tiếng Việt")];
     let current = super::settings_prefs::language(&shell.settings).to_string();
     let active_id = opts.iter().position(|(value, _)| *value == current).map(|idx| id_at("bh-lang", idx));
     let lang_drop = droplet(ui, id("bh-lang-drop"), active_id, None, DropletStyle::accent(999.0));
@@ -1785,10 +1785,19 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.backend.clear_cache();
     }
     if ui.clicked(id("st-export")) {
-        shell.backend.export_user_data();
+        shell.backend.prepare_backup_export();
     }
     if ui.clicked(id("st-import")) {
-        shell.backend.import_user_data();
+        shell.backend.pick_backup_import();
+    }
+    let mut restore_path: Option<String> = None;
+    for (idx, entry) in shell.backup_ui.auto_backups.iter().enumerate() {
+        if ui.clicked(id_at("st-auto-bk", idx)) {
+            restore_path = Some(entry.path.clone());
+        }
+    }
+    if let Some(path) = restore_path {
+        shell.backend.preview_backup_path(path);
     }
     if ui.clicked(id("st-dl-all")) {
         shell.offline_clear_armed = false;
@@ -2010,6 +2019,44 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             }),
     );
 
+    let mut maintenance_card = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(12.0).child(
+        row()
+            .w_full()
+            .wrap()
+            .gap(10.0)
+            .child(action_pill(ui, id("st-clear"), "Clear Cache", false, false))
+            .child(action_pill(ui, id("st-export"), "Export backup", false, false))
+            .child(action_pill(ui, id("st-import"), "Import backup", false, false)),
+    );
+    if !shell.backup_ui.auto_backups.is_empty() {
+        maintenance_card = maintenance_card
+            .child(row_divider())
+            .child(text("Recent safety snapshots", bold(12.5, text_secondary())));
+        for (idx, entry) in shell.backup_ui.auto_backups.iter().take(5).enumerate() {
+            let when = super::backup_sheet::format_timestamp_ms(entry.created_at);
+            let meta = if when.is_empty() {
+                format_bytes(entry.bytes)
+            } else {
+                format!("{when} · {}", format_bytes(entry.bytes))
+            };
+            maintenance_card = maintenance_card.child(
+                row()
+                    .w_full()
+                    .align_center()
+                    .gap(10.0)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text_raw(entry.reason.clone(), bold(13.0, text_color()).lines(1)))
+                            .child(text_raw(meta, font(11.5, text_tertiary()).lines(1))),
+                    )
+                    .child(action_pill(ui, id_at("st-auto-bk", idx), "Preview", false, false)),
+            );
+        }
+    }
+
     col()
         .w_full()
         .child(page_title("Storage"))
@@ -2053,17 +2100,7 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(section_title("Smart Downloads"))
         .child(smart_card)
         .child(section_title("Maintenance & Backups"))
-        .child(
-            card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
-                row()
-                    .w_full()
-                    .wrap()
-                    .gap(10.0)
-                    .child(action_pill(ui, id("st-clear"), "Clear Cache", false, false))
-                    .child(action_pill(ui, id("st-export"), "Export backup", false, false))
-                    .child(action_pill(ui, id("st-import"), "Import backup", false, false)),
-            ),
-        )
+        .child(maintenance_card)
 }
 
 // local music

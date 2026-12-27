@@ -2,6 +2,7 @@
 
 pub mod ai_filter;
 pub mod autoeq;
+pub mod backup;
 pub mod integrations;
 pub mod library;
 pub mod link;

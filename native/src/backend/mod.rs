@@ -231,6 +231,10 @@ pub enum Reply {
     ProxyTested(Result<u64, String>),
     PoTokenTested(Result<u64, String>),
     Storage(StorageStats),
+    BackupExportReady(natki_core::backup::BackupSummary),
+    BackupImportReady(Result<natki_core::backup::BackupPreview, String>),
+    BackupFinished { is_import: bool, result: Result<String, String> },
+    AutoBackups(Vec<natki_core::backup::AutoBackupEntry>),
     Toast(String),
     // every speaker this computer has, for the device output page
     Outputs(Vec<crate::audio::OutputChoice>),
@@ -497,8 +501,12 @@ enum Request {
     UpdateSettings(AppSettings),
     StorageStats,
     ClearCache,
-    ExportUserData,
     ImportUserData,
+    PrepareBackupExport,
+    RunBackupExport { scope: natki_core::backup::BackupScope },
+    PickBackupImport,
+    PreviewBackupPath(String),
+    RunBackupImport { path: String, scope: natki_core::backup::BackupScope, mode: natki_core::backup::BackupMode },
     PickMusicFolder,
     PickLocalFiles,
     ScanOsLocal,
@@ -1680,7 +1688,10 @@ impl Backend {
                                     None
                                 }
                                 Request::GetSettings => Some(Reply::Settings(library.get_settings().await)),
-                                Request::StorageStats => Some(Reply::Storage(compute_storage(&library, &local, &offline).await)),
+                                Request::StorageStats => {
+                                    let _ = outgoing.send(Reply::AutoBackups(natki_core::backup::list_auto_backups(&library.data_dir())));
+                                    Some(Reply::Storage(compute_storage(&library, &local, &offline).await))
+                                }
                                 Request::ClearCache => {
                                     let cleared = clear_covers_cache(&library);
                                     let stats = compute_storage(&library, &local, &offline).await;
@@ -1917,12 +1928,26 @@ impl Backend {
                                     }
                                     None
                                 }
-                                Request::ExportUserData => {
-                                    export_user_data(&library, &outgoing, &wake).await;
+                                Request::PrepareBackupExport => {
+                                    let mod_count = mods.read().await.len();
+                                    let summary = library.backup_summary(mod_count).await;
+                                    Some(Reply::BackupExportReady(summary))
+                                }
+                                Request::RunBackupExport { scope } => {
+                                    run_backup_export(&library, &mods, scope, &outgoing, &wake).await;
                                     None
                                 }
-                                Request::ImportUserData => {
-                                    import_user_data(&library, &outgoing, &lib_outgoing, &wake).await;
+                                Request::ImportUserData | Request::PickBackupImport => {
+                                    pick_backup_import(&outgoing, &wake).await;
+                                    None
+                                }
+                                Request::PreviewBackupPath(path) => {
+                                    let _ = outgoing.send(Reply::BackupImportReady(read_backup_preview(&path)));
+                                    wake();
+                                    None
+                                }
+                                Request::RunBackupImport { path, scope, mode } => {
+                                    run_backup_import(&library, &mods, path, scope, mode, &outgoing, &lib_outgoing, &wake).await;
                                     None
                                 }
                                 Request::LocalTracks => Some(Reply::LocalTracks { tracks: local.all().await, scanning: false }),
@@ -3524,12 +3549,33 @@ impl Backend {
         let _ = self.requests.send(Request::ClearCache);
     }
 
-    pub fn export_user_data(&self) {
-        let _ = self.requests.send(Request::ExportUserData);
-    }
-
     pub fn import_user_data(&self) {
         let _ = self.requests.send(Request::ImportUserData);
+    }
+
+    pub fn prepare_backup_export(&self) {
+        let _ = self.requests.send(Request::PrepareBackupExport);
+    }
+
+    pub fn run_backup_export(&self, scope: natki_core::backup::BackupScope) {
+        let _ = self.requests.send(Request::RunBackupExport { scope });
+    }
+
+    pub fn pick_backup_import(&self) {
+        let _ = self.requests.send(Request::PickBackupImport);
+    }
+
+    pub fn preview_backup_path(&self, path: String) {
+        let _ = self.requests.send(Request::PreviewBackupPath(path));
+    }
+
+    pub fn run_backup_import(
+        &self,
+        path: String,
+        scope: natki_core::backup::BackupScope,
+        mode: natki_core::backup::BackupMode,
+    ) {
+        let _ = self.requests.send(Request::RunBackupImport { path, scope, mode });
     }
 
     pub fn pick_music_folder(&self) {
@@ -4013,7 +4059,7 @@ async fn finish_imported_lyrics(
 
 async fn romanize_lyrics(found: &mut Lyrics) {
     let hangul = crate::shell::romanize::HANGUL.load(std::sync::atomic::Ordering::Relaxed);
-    crate::shell::romanize::populate_romanisation(found, hangul, crate::i18n::korean()).await;
+    crate::shell::romanize::populate_romanisation(found, hangul, false).await;
 }
 
 struct LyricsDeps<'a> {
@@ -4271,36 +4317,113 @@ async fn recommend(recommender: &Recommender, library: &Library, hide_explicit: 
     tokio::join!(songs, genres, artists);
 }
 
-async fn export_user_data(library: &Library, out: &mpsc::Sender<Reply>, wake: &Wake) {
-    let Some(file) = crate::system::save_file("Export Natki backup", "natki-backup.json", "JSON", &["json"]).await else { return };
-    let msg = match library.export_json().await {
-        Ok(json) => match std::fs::write(&file, json) {
-            Ok(()) => "Exported your library and settings.".into(),
-            Err(_) => "Couldn't write the backup file.".into(),
-        },
-        Err(e) => format!("Couldn't export your data ({e})."),
-    };
-    if out.send(Reply::Toast(msg)).is_ok() {
+async fn run_backup_export(
+    library: &Library,
+    mods: &Arc<tokio::sync::RwLock<Vec<Module>>>,
+    scope: natki_core::backup::BackupScope,
+    out: &mpsc::Sender<Reply>,
+    wake: &Wake,
+) {
+    let default_name = natki_core::backup::backup_default_filename();
+    let Some(file) = crate::system::save_file("Export Natki backup", &default_name, "JSON", &["json"]).await else {
+        let _ = out.send(Reply::BackupFinished { is_import: false, result: Ok(String::new()) });
         wake();
-    }
+        return;
+    };
+    let mod_list = if scope.modules {
+        mods.read().await.clone()
+    } else {
+        Vec::new()
+    };
+    let result = match library.export_backup(scope, &mod_list).await {
+        Ok(json) => {
+            let tmp = file.with_extension("json.tmp");
+            match std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, &file)) {
+                Ok(()) => Ok("Exported your backup.".into()),
+                Err(_) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Err("Couldn't write the backup file.".into())
+                }
+            }
+        }
+        Err(e) => Err(format!("Couldn't export your backup ({e}).")),
+    };
+    let _ = out.send(Reply::BackupFinished { is_import: false, result });
+    wake();
 }
 
-async fn import_user_data(library: &Library, out: &mpsc::Sender<Reply>, lib_out: &mpsc::Sender<LibraryReply>, wake: &Wake) {
+fn read_backup_preview(path: &str) -> Result<natki_core::backup::BackupPreview, String> {
+    let raw = std::fs::read_to_string(path).map_err(|_| "Couldn't read that file.".to_string())?;
+    let file_name = std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "natki-backup.json".into());
+    Library::preview_backup(&raw, file_name, path.to_string())
+}
+
+async fn pick_backup_import(out: &mpsc::Sender<Reply>, wake: &Wake) {
     let Some(file) = crate::system::pick_file("Import Natki backup", "JSON", &["json"]).await else { return };
-    let msg = match std::fs::read_to_string(&file) {
-        Ok(raw) => match library.import_json(&raw).await {
-            Ok(snap) => {
-                let _ = lib_out.send(LibraryReply::Snapshot(snap));
-                let _ = out.send(Reply::Settings(library.get_settings().await));
-                "Imported your backup.".into()
-            }
-            Err(e) => format!("Couldn't import that backup ({e})."),
-        },
-        Err(_) => "Couldn't read that file.".into(),
+    let path = file.to_string_lossy().into_owned();
+    let _ = out.send(Reply::BackupImportReady(read_backup_preview(&path)));
+    wake();
+}
+
+async fn run_backup_import(
+    library: &Library,
+    mods: &Arc<tokio::sync::RwLock<Vec<Module>>>,
+    path: String,
+    scope: natki_core::backup::BackupScope,
+    mode: natki_core::backup::BackupMode,
+    out: &mpsc::Sender<Reply>,
+    lib_out: &mpsc::Sender<LibraryReply>,
+    wake: &Wake,
+) {
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(r) => r,
+        Err(_) => {
+            let _ = out.send(Reply::BackupFinished { is_import: true, result: Err("Couldn't read that file.".into()) });
+            wake();
+            return;
+        }
     };
-    if out.send(Reply::Toast(msg)).is_ok() {
-        wake();
-    }
+    let result = match library.import_backup(&raw, scope, mode).await {
+        Ok((snap, _summary)) => {
+            if scope.modules {
+                let incoming = natki_core::backup::parse_backup_modules(&raw);
+                if !incoming.is_empty() || matches!(mode, natki_core::backup::BackupMode::Replace) {
+                    let updated = {
+                        let mut guard = mods.write().await;
+                        match mode {
+                            natki_core::backup::BackupMode::Replace => {
+                                *guard = incoming;
+                            }
+                            natki_core::backup::BackupMode::Merge => {
+                                for m in incoming {
+                                    if !guard.iter().any(|existing| existing.id == m.id) {
+                                        guard.push(m);
+                                    }
+                                }
+                            }
+                        }
+                        guard.clone()
+                    };
+                    let _ = modules::save(&library.data_dir(), &updated);
+                    let _ = out.send(Reply::Modules(updated));
+                }
+            }
+            let _ = lib_out.send(LibraryReply::Snapshot(snap));
+            let _ = out.send(Reply::Settings(library.get_settings().await));
+            let _ = out.send(Reply::AutoBackups(natki_core::backup::list_auto_backups(&library.data_dir())));
+            let msg = match mode {
+                natki_core::backup::BackupMode::Merge => "Merged backup safely (snapshot saved).",
+                natki_core::backup::BackupMode::Replace => "Restored backup (snapshot saved).",
+            };
+            Ok(msg.into())
+        }
+        Err(e) => Err(format!("Couldn't import that backup ({e}).")),
+    };
+    let _ = out.send(Reply::BackupFinished { is_import: true, result });
+    wake();
 }
 
 pub fn format_bytes(bytes: u64) -> String {

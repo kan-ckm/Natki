@@ -2,6 +2,7 @@
 
 mod alert;
 mod audiolab_pictures;
+pub(crate) mod backup_sheet;
 mod command_palette;
 mod cover_fade;
 mod devices;
@@ -232,6 +233,7 @@ pub struct Shell {
     pub(crate) mini_volume_at: f32,
     pub(crate) palette_ui: command_palette::CommandPaletteUi,
     pub(crate) insights_ui: crate::pages::insights::InsightsUi,
+    pub(crate) backup_ui: backup_sheet::BackupSheetUi,
     pub(crate) pending_recap_export: bool,
     pub(crate) fp_focus_mode: bool,
     pub(crate) focus_timer: player_focus::FocusTimer,
@@ -496,6 +498,7 @@ impl Shell {
             mini_volume_at: 0.0,
             palette_ui: command_palette::CommandPaletteUi::default(),
             insights_ui: crate::pages::insights::InsightsUi::default(),
+            backup_ui: backup_sheet::BackupSheetUi::default(),
             pending_recap_export: false,
             fp_focus_mode: false,
             focus_timer: player_focus::FocusTimer::default(),
@@ -1312,6 +1315,27 @@ impl Shell {
                 self.maybe_check_update();
             }
             Reply::Storage(stats) => self.storage = stats,
+            Reply::BackupExportReady(summary) => self.backup_ui.open_export(summary),
+            Reply::BackupImportReady(res) => match res {
+                Ok(preview) => self.backup_ui.open_import(preview),
+                Err(err) => self.toast(err),
+            },
+            Reply::BackupFinished { is_import, result } => {
+                self.backup_ui.set_busy(false);
+                match result {
+                    Ok(msg) => {
+                        if !msg.is_empty() {
+                            self.backup_ui.close();
+                            self.toast(msg);
+                            if is_import {
+                                self.apply_settings();
+                            }
+                        }
+                    }
+                    Err(err) => self.toast(err),
+                }
+            }
+            Reply::AutoBackups(list) => self.backup_ui.auto_backups = list,
             Reply::Session(session) => self.restore_session(session),
             Reply::LocalTracks { tracks, scanning } => {
                 self.home.set_local_tracks(&tracks);
@@ -2325,6 +2349,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
         let guide_action = guide::draw(self, ui, scene, text, m.width, m.height);
         self.apply_guide_action(guide_action);
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
+        backup_sheet::draw(self, ui, scene, text, m.width, m.height);
         update::draw_sheet(self, ui, scene, text, m.width, m.height);
         alert::draw(self, ui, scene, text, m.width, m.height);
         // on a phone the toast floats over the mini player, on desktop just above the bottom player bar
@@ -2444,6 +2469,10 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
 
     // escape, the mouse's back button and a two finger swipe right step back one layer at a time through settings, a menu, the remote, the queue, the player, then an open page
     fn step_back(&mut self) -> bool {
+        if self.backup_ui.is_open() {
+            self.backup_ui.close();
+            return true;
+        }
         if self.onboarding.open {
             if self.onboarding.phone_modal != onboarding::PhoneModal::Closed {
                 if self.onboarding.phone_modal == onboarding::PhoneModal::Connect {
