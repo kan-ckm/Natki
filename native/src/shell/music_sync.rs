@@ -1450,6 +1450,44 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     }
     page = page.child(card_group().child(r_auto).child(row_divider()).child(r_dl));
 
+    if matches!(svc, SyncService::Spotify | SyncService::YouTubeMusic) {
+        let importing_artists = match svc {
+            SyncService::Spotify => shell.settings_ui.integrations.spotify.importing_artists,
+            SyncService::YouTubeMusic => shell.settings_ui.integrations.ytmusic.importing_artists,
+            SyncService::AppleMusic => false,
+        };
+        if ui.clicked(id("sync-import-artists")) && !importing_artists {
+            match svc {
+                SyncService::Spotify => shell.backend.spotify_import_artists(),
+                SyncService::YouTubeMusic => shell.backend.ytmusic_import_artists(),
+                SyncService::AppleMusic => {}
+            }
+        }
+        let imp_row = row()
+            .w_full()
+            .min_h(52.0)
+            .pad(10.0, 14.0, 10.0, 14.0)
+            .gap(12.0)
+            .align_center()
+            .child(icon("artist", 16.0, text_secondary()))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text("Followed artists", bold(13.5, text_color()).lines(1)))
+                    .child(text("Import artists you follow into Library → Artists", font(12.0, text_secondary()).lines(1))),
+            )
+            .child(action_pill(
+                ui,
+                id("sync-import-artists"),
+                if importing_artists { "Importing..." } else { "Import artists" },
+                false,
+                importing_artists,
+            ));
+        page = page.child(card_group().child(imp_row));
+    }
+
     // Step 3: Needs review (only when unmatched items exist)
     if !unmatched.is_empty() {
         let playing_id = shell.current.as_ref().map(|s| s.id.clone());
@@ -1623,6 +1661,9 @@ pub(super) fn accept_spotify(shell: &mut Shell, news: SpotifyNews) {
                 Err(msg) => shell.toast(msg),
             }
         }
+        SpotifyNews::ImportingArtists(waiting) => {
+            shell.settings_ui.integrations.spotify.importing_artists = waiting;
+        }
     }
 }
 
@@ -1717,6 +1758,9 @@ pub(super) fn accept_ytmusic(shell: &mut Shell, news: YouTubeMusicNews) {
                 }
                 Err(msg) => shell.toast(msg),
             }
+        }
+        YouTubeMusicNews::ImportingArtists(waiting) => {
+            shell.settings_ui.integrations.ytmusic.importing_artists = waiting;
         }
     }
 }

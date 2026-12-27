@@ -32,7 +32,7 @@ pub(crate) enum Target {
     Playlist(PlaylistItem),
     // a playlist living here, editable when it was made on this computer rather than mirrored from a phone or the liked songs
     Own { id: String, name: String, editable: bool },
-    Artist { id: String },
+    Artist { id: String, name: String, thumbnail: Option<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +63,7 @@ enum Act {
     Output,
     InMyPlaylists,
     ToggleSave,
+    ToggleFollow,
 }
 
 // one card or row, what it does, its icon and its words
@@ -195,7 +196,7 @@ pub(super) fn open_item(shell: &mut Shell, item: YTItem, anchor: Id, at: Option<
     let target = match item {
         YTItem::Song(song) => Target::Song { song, playlist: None, queued: None },
         YTItem::Album(album) => Target::Album(album),
-        YTItem::Artist(artist) => Target::Artist { id: artist.id },
+        YTItem::Artist(artist) => Target::Artist { id: artist.id, name: artist.title, thumbnail: artist.thumbnail },
         YTItem::Playlist(p) => match own_playlist(shell, &p.id) {
             Some(editable) => Target::Own { id: p.id, name: p.title, editable },
             None => Target::Playlist(p),
@@ -339,7 +340,17 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             }
             (play, groups)
         }
-        Target::Artist { .. } => ([Item(Act::Shuffle, "shuffle", "Shuffle"), Item(Act::StartRadio, "radio", "Start radio")], vec![vec![Item(Act::Share, "share", "Share")]]),
+        Target::Artist { id, .. } => {
+            let snap = shell.library.snapshot();
+            let followed = snap.is_some_and(|s| s.is_artist_followed(id));
+            let pinned = snap.is_some_and(|s| s.followed_artists.iter().any(|a| a.id == *id && a.is_pinned));
+            let mut rows = vec![Item(Act::ToggleFollow, if followed { "check" } else { "plus" }, if followed { "Unfollow" } else { "Follow" })];
+            if followed {
+                rows.push(Item(Act::Pin, "pin", if pinned { "Unpin" } else { "Pin" }));
+            }
+            rows.push(Item(Act::Share, "share", "Share"));
+            ([Item(Act::Shuffle, "shuffle", "Shuffle"), Item(Act::StartRadio, "radio", "Start radio")], vec![rows])
+        }
     }
 }
 
@@ -535,6 +546,13 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             }
         }
         (Act::Pin, Target::Own { id, .. }) => shell.backend.playlist(PlaylistEdit::TogglePin(id.clone())),
+        (Act::Pin, Target::Artist { id, .. }) => shell.backend.playlist(PlaylistEdit::TogglePinArtist(id.clone())),
+        (Act::ToggleFollow, Target::Artist { id, name, thumbnail }) => shell.backend.playlist(PlaylistEdit::ToggleFollowArtist {
+            id: id.clone(),
+            name: name.clone(),
+            thumbnail: thumbnail.clone(),
+            subscribers: None,
+        }),
         (Act::InMyPlaylists, Target::Own { id, .. }) => shell.backend.playlist(PlaylistEdit::ToggleInMine(id.clone())),
         (Act::ToggleSave, Target::Playlist(p)) => shell.backend.playlist(PlaylistEdit::ToggleSavedCollection {
             id: p.id.clone(),

@@ -331,6 +331,7 @@ pub struct Shell {
     artist_canvas: Option<crate::canvas::CanvasPlayer>,
     artist_canvas_image: Option<crate::gfx::ImageId>,
     artist_banner_visible: bool,
+    release_check_busy: bool,
     pub(crate) backend: Backend,
     pub(crate) images: Images,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -569,6 +570,7 @@ impl Shell {
             artist_canvas: None,
             artist_canvas_image: None,
             artist_banner_visible: true,
+            release_check_busy: false,
             backend,
             images: Images::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1439,6 +1441,17 @@ impl Shell {
             Reply::MoodCovers { browse_id, params, covers } => self.search.accept_mood_covers(browse_id, params, covers),
             Reply::Artist { id, result } => {
                 sheet::artist_arrived(self, &id, result.as_ref().ok().map(|d| crate::pages::artist::artist_songs(&d.page)));
+                if let Ok(data) = &result {
+                    if self.library.snapshot().is_some_and(|s| s.is_artist_followed(&id)) {
+                        self.backend.playlist(PlaylistEdit::RefreshFollowedArtist {
+                            id: id.clone(),
+                            name: Some(data.page.artist.title.clone()),
+                            thumbnail: data.page.artist.thumbnail.clone(),
+                            subscribers: data.page.subscribers.clone(),
+                            latest_release: data.page.latest_release().cloned(),
+                        });
+                    }
+                }
                 if let Some(view) = self.artist.as_mut().filter(|a| a.id == id) {
                     if let Ok(data) = &result {
                         view.name = data.page.artist.title.clone();
@@ -1465,6 +1478,7 @@ impl Shell {
                     }
                 }
             }
+            Reply::ReleaseCheckBusy(busy) => self.release_check_busy = busy,
             Reply::SongAbout { song_id, about } => self.song_about.accept(&song_id, about),
             gpu @ (Reply::Canvas { .. } | Reply::CollectionCanvas { .. } | Reply::ArtistClip { .. } | Reply::VideoStream { .. }) => {
                 // keep only the newest pending gpu reply of each kind while hidden
@@ -2529,7 +2543,7 @@ impl Shell {
             self.close_route();
             self.close_artist();
             self.library.close_picker();
-            let _ = self.library.handle(LibraryAction::Filter(2), &self.backend);
+            let _ = self.library.handle(LibraryAction::Filter(crate::pages::library::FILTER_LIKED), &self.backend);
         }
         if ui.clicked(id("rail-new")) {
             playlist_form::open_new(self, Vec::new());
@@ -2756,7 +2770,7 @@ impl Shell {
             self.tab = Tab::Library;
             self.close_route();
             self.close_artist();
-            let _ = self.library.handle(LibraryAction::Filter(3), &self.backend);
+            let _ = self.library.handle(LibraryAction::Filter(crate::pages::library::FILTER_DOWNLOADED), &self.backend);
         }
     }
 
@@ -2920,9 +2934,23 @@ impl Shell {
         let playback = crate::pages::PagePlayback { playing_id: playing_id.as_deref(), sounding: self.playing(), shuffle: self.shuffle };
         let animations = settings_prefs::animations_enabled(&self.settings);
         let glass = settings_prefs::blur_enabled(&self.settings);
+        let followed = self.library.snapshot().is_some_and(|s| s.is_artist_followed(&view.id));
         let (action, picks) = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-            let (el, action) = view.view(ui, &mut covers, &frame, main, live, fade, playback, animations, glass);
+            let (el, action) = view.view(
+                ui,
+                &mut covers,
+                crate::pages::artist::ArtistViewArgs {
+                    frame: &frame,
+                    area: main,
+                    live,
+                    live_fade: fade,
+                    playback,
+                    followed,
+                    animations,
+                    glass,
+                },
+            );
             ui.render(scene, text, el, main);
             (action, covers.take())
         };
@@ -2953,6 +2981,24 @@ impl Shell {
             }
             ArtistAction::TogglePlay => self.toggle_play(),
             ArtistAction::ToggleShuffle => self.set_shuffle(!self.shuffle),
+            ArtistAction::ToggleFollow => {
+                if let Some(a) = &self.artist {
+                    let (name, thumbnail, subscribers) = match &a.loaded {
+                        Some(Ok(d)) => (
+                            d.page.artist.title.clone(),
+                            d.page.artist.thumbnail.clone(),
+                            d.page.subscribers.clone(),
+                        ),
+                        _ => (a.name.clone(), None, None),
+                    };
+                    self.backend.playlist(PlaylistEdit::ToggleFollowArtist {
+                        id: a.id.clone(),
+                        name,
+                        thumbnail,
+                        subscribers,
+                    });
+                }
+            }
             ArtistAction::Radio => match songs.first().cloned() {
                 Some(first) => self.pick(first),
                 None => self.toast("No songs available to start radio.".into()),
@@ -3027,6 +3073,7 @@ impl Shell {
                         liked_drag: &liked_drag,
                         offline_ids: &self.offline_ids,
                         offline_active: &self.offline_active,
+                        release_check_busy: self.release_check_busy,
                         playback,
                         animations,
                         glass,
@@ -3039,6 +3086,16 @@ impl Shell {
                     LibraryAction::Shuffle(songs) => self.play_list_shuffled(songs),
                     LibraryAction::TogglePlay => self.toggle_play(),
                     LibraryAction::ToggleShuffle => self.set_shuffle(!self.shuffle),
+                    LibraryAction::OpenArtist { id, name } => {
+                        if self.library.snapshot().is_some_and(|s| s.followed_artists.iter().any(|a| a.id == id && a.has_unseen_release)) {
+                            self.backend.playlist(PlaylistEdit::MarkArtistReleaseSeen(id.clone()));
+                        }
+                        self.open_artist(id, name, clicked_rect);
+                    }
+                    LibraryAction::OpenArtistRelease { artist_id, opened } => {
+                        self.backend.playlist(PlaylistEdit::MarkArtistReleaseSeen(artist_id));
+                        self.open(opened, clicked_rect);
+                    }
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
                     LibraryAction::DownloadAllLibrary => {

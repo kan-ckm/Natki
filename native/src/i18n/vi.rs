@@ -156,6 +156,22 @@ pub(super) const PATTERNS_VI: &[(&str, &str)] = &[
     ("{n} bands · {} dB", "{} dải · {} dB"),
     ("Custom {n} ({n} bands)", "Tùy chỉnh {} ({} dải)"),
     ("Saved preset: {}", "Đã lưu preset “{}”."),
+    // Follow Artist
+    ("Following {}.", "Đã theo dõi {}."),
+    ("Unfollowed {}.", "Đã bỏ theo dõi {}."),
+    ("{n} artists", "{} nghệ sĩ"),
+    ("{n} plays", "{} lượt nghe"),
+    ("{n} liked · {n} playlists · {n} saved · {n} artists · {n} covers", "{} thích · {} danh sách phát · {} đã lưu · {} nghệ sĩ · {} ảnh bìa"),
+    ("{n} liked · {n} playlists · {n} saved · {n} artists", "{} thích · {} danh sách phát · {} đã lưu · {} nghệ sĩ"),
+    ("{n} liked · {n} playlists · {n} saved · {n} covers", "{} thích · {} danh sách phát · {} đã lưu · {} ảnh bìa"),
+    ("{n} liked · {n} playlists · {n} saved", "{} thích · {} danh sách phát · {} đã lưu"),
+    // Follow Artist Phase 2 (Release Radar & Import)
+    ("New release from {}.", "Phát hành mới từ {}."),
+    ("{n} new releases from artists you follow.", "{} phát hành mới từ nghệ sĩ bạn theo dõi."),
+    ("Imported {n} artists from YouTube Music.", "Đã nhập {} nghệ sĩ từ YouTube Music."),
+    ("Imported {n} artists from Spotify.", "Đã nhập {} nghệ sĩ từ Spotify."),
+    ("All {n} YouTube Music artists are already followed.", "Tất cả {} nghệ sĩ trên YouTube Music đều đã được theo dõi."),
+    ("All {n} Spotify artists are already followed.", "Tất cả {} nghệ sĩ trên Spotify đều đã được theo dõi."),
 ];
 
 pub(super) const VI: &[(&str, &str)] = &[
@@ -1742,5 +1758,33 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Limiter", "Limiter"),
     ("Comp", "Nén"),
     ("Paste a module URL or .zip link", "Dán URL module hoặc liên kết .zip"),
+    // Follow Artist
+    ("Follow", "Theo dõi"),
+    ("Following", "Đang theo dõi"),
+    ("Unfollow", "Bỏ theo dõi"),
+    ("Filter artists...", "Lọc nghệ sĩ..."),
+    ("No artists yet", "Chưa có nghệ sĩ"),
+    ("1 artist", "1 nghệ sĩ"),
+    ("No followed artists yet", "Chưa theo dõi nghệ sĩ nào"),
+    ("Follow artists to keep them here and shape your recommendations.", "Theo dõi nghệ sĩ để lưu tại đây và cá nhân hóa gợi ý nghe nhạc."),
+    ("Suggested from your listening", "Gợi ý từ lịch sử nghe"),
+    ("No artists match your filter.", "Không có nghệ sĩ phù hợp với bộ lọc."),
+    ("Pinned artist.", "Đã ghim nghệ sĩ."),
+    ("Unpinned artist.", "Đã bỏ ghim nghệ sĩ."),
+    // Follow Artist Phase 2 (Release Radar & Import)
+    ("Check releases", "Kiểm tra phát hành"),
+    ("New releases", "Phát hành mới"),
+    ("Mark all read", "Đánh dấu đã xem"),
+    ("Followed artists", "Nghệ sĩ theo dõi"),
+    ("Import artists", "Nhập nghệ sĩ"),
+    ("Importing...", "Đang nhập..."),
+    ("Import artists you follow into Library → Artists", "Nhập nghệ sĩ bạn theo dõi vào Thư viện → Nghệ sĩ"),
+    ("All followed artists are up to date.", "Tất cả nghệ sĩ đang theo dõi đã cập nhật."),
+    ("Follow artists first to check for new releases.", "Hãy theo dõi nghệ sĩ trước để kiểm tra phát hành mới."),
+    ("YouTube is rate-limiting right now. Try again later.", "YouTube đang giới hạn yêu cầu. Vui lòng thử lại sau."),
+    ("No subscribed artists found on YouTube Music.", "Không tìm thấy nghệ sĩ đã đăng ký trên YouTube Music."),
+    ("No followed artists found on Spotify.", "Không tìm thấy nghệ sĩ đã theo dõi trên Spotify."),
+    ("Imported 1 artist from YouTube Music.", "Đã nhập 1 nghệ sĩ từ YouTube Music."),
+    ("Imported 1 artist from Spotify.", "Đã nhập 1 nghệ sĩ từ Spotify."),
 ];
 

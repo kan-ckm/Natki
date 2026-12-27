@@ -89,6 +89,8 @@ pub struct BackupSummary {
     pub liked_songs: usize,
     pub playlists: usize,
     pub saved_collections: usize,
+    #[serde(default)]
+    pub followed_artists: usize,
     pub play_events: usize,
     pub listening_minutes: usize,
     pub song_tunings: usize,
@@ -105,7 +107,7 @@ pub struct BackupSummary {
 impl BackupSummary {
     pub fn available_scope(&self) -> BackupScope {
         BackupScope {
-            library: self.liked_songs + self.playlists + self.saved_collections > 0,
+            library: self.liked_songs + self.playlists + self.saved_collections + self.followed_artists > 0,
             history: self.play_events > 0 || self.listening_minutes > 0,
             per_song: self.song_tunings + self.song_edits + self.lyrics_offsets + self.imported_lyrics + self.ai_artists > 0,
             settings: self.has_settings,

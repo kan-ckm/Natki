@@ -188,5 +188,13 @@ mod tests {
         assert_eq!(tr_vi("Could not match lyrics to vocals."), "Không thể khớp lời với giọng hát.");
         assert_eq!(tr_vi("Backup exported."), "Đã xuất bản sao lưu.");
         assert_eq!(tr_vi("Found 12 local songs."), "Tìm thấy 12 bài nhạc trên máy.");
+        assert_eq!(tr_vi("Following Sơn Tùng M-TP."), "Đã theo dõi Sơn Tùng M-TP.");
+        assert_eq!(tr_vi("Unfollowed Sơn Tùng M-TP."), "Đã bỏ theo dõi Sơn Tùng M-TP.");
+        assert_eq!(tr_vi("3 artists"), "3 nghệ sĩ");
+        assert_eq!(tr_vi("12 plays"), "12 lượt nghe");
+        assert_eq!(tr_vi("New release from Sơn Tùng M-TP."), "Phát hành mới từ Sơn Tùng M-TP.");
+        assert_eq!(tr_vi("3 new releases from artists you follow."), "3 phát hành mới từ nghệ sĩ bạn theo dõi.");
+        assert_eq!(tr_vi("Imported 5 artists from YouTube Music."), "Đã nhập 5 nghệ sĩ từ YouTube Music.");
+        assert_eq!(tr_vi("Imported 2 artists from Spotify."), "Đã nhập 2 nghệ sĩ từ Spotify.");
     }
 }

@@ -598,6 +598,9 @@ struct StoreData {
     // bookmarked external playlists and albums from YouTube Music
     #[serde(default)]
     saved_collections: Vec<SavedCollection>,
+    // artists followed by the listener on this device
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    followed_artists: Vec<FollowedArtist>,
     // custom drag-and-drop ordering of liked songs; empty falls back to newest liked_at first
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     liked_order: Vec<String>,
@@ -628,6 +631,56 @@ pub struct SavedCollection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_cover: Option<String>,
     pub saved_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistRelease {
+    pub browse_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_id: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub explicit: bool,
+    pub discovered_at: i64,
+}
+
+impl ArtistRelease {
+    pub fn from_album(album: &crate::youtube::models::AlbumItem, discovered_at: i64) -> Self {
+        Self {
+            browse_id: album.browse_id.clone(),
+            playlist_id: album.playlist_id.clone(),
+            title: album.title.clone(),
+            year: album.year,
+            cover: (!album.thumbnail.trim().is_empty()).then(|| album.thumbnail.clone()),
+            explicit: album.explicit,
+            discovered_at,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowedArtist {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscribers: Option<String>,
+    #[serde(default)]
+    pub is_pinned: bool,
+    pub followed_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_release: Option<ArtistRelease>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<i64>,
+    #[serde(default)]
+    pub has_unseen_release: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -679,12 +732,22 @@ pub struct LibrarySnapshot {
     #[serde(default)]
     pub saved_collections: Vec<SavedCollection>,
     #[serde(default)]
+    pub followed_artists: Vec<FollowedArtist>,
+    #[serde(default)]
     pub insights: ListeningInsights,
 }
 
 impl LibrarySnapshot {
     pub fn is_collection_saved(&self, kind: SavedCollectionKind, id: &str) -> bool {
         self.saved_collections.iter().any(|c| c.kind == kind && c.id == id)
+    }
+
+    pub fn is_artist_followed(&self, id: &str) -> bool {
+        self.followed_artists.iter().any(|a| a.id == id)
+    }
+
+    pub fn unseen_release_count(&self) -> usize {
+        self.followed_artists.iter().filter(|a| a.has_unseen_release && a.latest_release.is_some()).count()
     }
 }
 
@@ -724,7 +787,7 @@ impl Library {
         *self.data.write().await = parsed;
     }
 
-    fn now_ms() -> i64 {
+    pub fn now_ms() -> i64 {
         Utc::now().timestamp_millis()
     }
 
@@ -989,6 +1052,17 @@ impl Library {
                 let Some(id) = artist.id.as_deref().filter(|id| id.starts_with("UC")) else { continue };
                 artists.entry(id.to_string()).or_insert_with(|| (artist.name.clone(), 0)).1 += 1;
             }
+        }
+        // boost explicitly followed artists so recommendations stay anchored to who the listener chose
+        for followed in &store.followed_artists {
+            if !followed.id.starts_with("UC") {
+                continue;
+            }
+            let bonus = if followed.is_pinned { 6 } else { 4 };
+            let entry = artists
+                .entry(followed.id.clone())
+                .or_insert_with(|| (followed.name.clone(), 0));
+            entry.1 += bonus;
         }
         let mut top_artists: Vec<(String, String, usize)> = artists.into_iter().map(|(id, (name, plays))| (id, name, plays)).collect();
         top_artists.sort_by(|a, b| b.2.cmp(&a.2));
@@ -1622,6 +1696,7 @@ impl Library {
         if scope.library {
             filtered.playlists = store.playlists.clone();
             filtered.saved_collections = store.saved_collections.clone();
+            filtered.followed_artists = store.followed_artists.clone();
             filtered.liked_order = store.liked_order.clone();
             let mut keep_ids: HashSet<&str> = HashSet::new();
             for p in &store.playlists {
@@ -1760,6 +1835,7 @@ impl Library {
             "events",
             "settings",
             "savedCollections",
+            "followedArtists",
             "songTunings",
             "songEdits",
             "lyricsOffsets",
@@ -1922,6 +1998,7 @@ impl Library {
                         }
                         store.playlists = parsed.playlists.clone();
                         store.saved_collections = parsed.saved_collections.clone();
+                        store.followed_artists = parsed.followed_artists.clone();
                         store.liked_order = parsed.liked_order.clone();
                     }
                     crate::backup::BackupMode::Merge => {
@@ -1975,6 +2052,12 @@ impl Library {
                         for inc_col in &parsed.saved_collections {
                             if seen_saved.insert(inc_col.id.clone()) {
                                 store.saved_collections.push(inc_col.clone());
+                            }
+                        }
+                        let mut seen_artists: HashSet<String> = store.followed_artists.iter().map(|a| a.id.clone()).collect();
+                        for inc_artist in &parsed.followed_artists {
+                            if seen_artists.insert(inc_artist.id.clone()) {
+                                store.followed_artists.push(inc_artist.clone());
                             }
                         }
                     }
@@ -2308,6 +2391,14 @@ impl Library {
         let mut saved_collections = store.saved_collections.clone();
         saved_collections.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
 
+        let mut followed_artists = store.followed_artists.clone();
+        followed_artists.sort_by(|a, b| {
+            b.is_pinned
+                .cmp(&a.is_pinned)
+                .then_with(|| b.has_unseen_release.cmp(&a.has_unseen_release))
+                .then_with(|| b.followed_at.cmp(&a.followed_at))
+        });
+
         LibrarySnapshot {
             liked_ids,
             liked_songs,
@@ -2323,8 +2414,235 @@ impl Library {
             song_edits: store.song_edits.clone(),
             ai_artists: store.ai_artists.clone(),
             saved_collections,
+            followed_artists,
             insights,
         }
+    }
+
+    // follows or unfollows an artist locally; returns true when now followed
+    pub async fn toggle_follow_artist(
+        &self,
+        id: String,
+        name: String,
+        thumbnail: Option<String>,
+        subscribers: Option<String>,
+    ) -> bool {
+        let id = id.trim().to_string();
+        if id.is_empty() {
+            return false;
+        }
+        let name = name.trim().to_string();
+        let thumbnail = thumbnail.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let subscribers = subscribers.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let mut store = self.data.write().await;
+        if let Some(pos) = store.followed_artists.iter().position(|a| a.id == id) {
+            store.followed_artists.remove(pos);
+            self.save(&store).await;
+            false
+        } else {
+            store.followed_artists.push(FollowedArtist {
+                id,
+                name,
+                thumbnail,
+                subscribers,
+                is_pinned: false,
+                followed_at: Self::now_ms(),
+                latest_release: None,
+                last_checked_at: None,
+                has_unseen_release: false,
+            });
+            self.save(&store).await;
+            true
+        }
+    }
+
+    pub async fn toggle_pin_artist(&self, id: &str) -> Option<bool> {
+        let mut store = self.data.write().await;
+        let artist = store.followed_artists.iter_mut().find(|a| a.id == id)?;
+        artist.is_pinned = !artist.is_pinned;
+        let pinned = artist.is_pinned;
+        self.save(&store).await;
+        Some(pinned)
+    }
+
+    // refreshes cached metadata on an already-followed artist without redundant disk writes
+    pub async fn update_followed_artist_meta(
+        &self,
+        id: &str,
+        name: Option<String>,
+        thumbnail: Option<String>,
+        subscribers: Option<String>,
+    ) -> bool {
+        let mut store = self.data.write().await;
+        let Some(artist) = store.followed_artists.iter_mut().find(|a| a.id == id) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(n) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            if artist.name != n {
+                artist.name = n;
+                changed = true;
+            }
+        }
+        if let Some(t) = thumbnail.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            if artist.thumbnail.as_deref() != Some(t.as_str()) {
+                artist.thumbnail = Some(t);
+                changed = true;
+            }
+        }
+        if let Some(sub) = subscribers.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            if artist.subscribers.as_deref() != Some(sub.as_str()) {
+                artist.subscribers = Some(sub);
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(&store).await;
+        }
+        changed
+    }
+
+    // follows multiple artists in one atomic write, deduplicating by trimmed id
+    pub async fn follow_artists_batch(
+        &self,
+        artists: Vec<(String, String, Option<String>, Option<String>)>,
+    ) -> usize {
+        if artists.is_empty() {
+            return 0;
+        }
+        let now = Self::now_ms();
+        let mut store = self.data.write().await;
+        let mut seen: HashSet<String> = store.followed_artists.iter().map(|a| a.id.clone()).collect();
+        let mut added = 0usize;
+        for (raw_id, raw_name, raw_thumb, raw_subs) in artists {
+            let id = raw_id.trim().to_string();
+            let name = raw_name.trim().to_string();
+            if id.is_empty() || name.is_empty() || !seen.insert(id.clone()) {
+                continue;
+            }
+            let thumbnail = raw_thumb.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let subscribers = raw_subs.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            store.followed_artists.push(FollowedArtist {
+                id,
+                name,
+                thumbnail,
+                subscribers,
+                is_pinned: false,
+                followed_at: now,
+                latest_release: None,
+                last_checked_at: None,
+                has_unseen_release: false,
+            });
+            added += 1;
+        }
+        if added > 0 {
+            self.save(&store).await;
+        }
+        added
+    }
+
+    // returns followed YouTube channel artists due for a Release Radar check (pinned first, oldest checked first)
+    pub async fn due_release_check_artists(&self, min_interval_ms: i64, max_batch: usize) -> Vec<FollowedArtist> {
+        let now = Self::now_ms();
+        let store = self.data.read().await;
+        let mut due: Vec<FollowedArtist> = store
+            .followed_artists
+            .iter()
+            .filter(|a| {
+                a.id.starts_with("UC")
+                    && (min_interval_ms <= 0
+                        || a.last_checked_at.is_none_or(|ts| now.saturating_sub(ts) >= min_interval_ms))
+            })
+            .cloned()
+            .collect();
+        due.sort_by(|a, b| {
+            b.is_pinned
+                .cmp(&a.is_pinned)
+                .then_with(|| a.last_checked_at.unwrap_or(0).cmp(&b.last_checked_at.unwrap_or(0)))
+        });
+        due.truncate(max_batch);
+        due
+    }
+
+    // records a release check result; first discovery sets a quiet baseline (has_unseen_release = false)
+    pub async fn record_artist_release(
+        &self,
+        artist_id: &str,
+        release: Option<ArtistRelease>,
+        mark_seen: bool,
+    ) -> (bool, bool) {
+        let now = Self::now_ms();
+        let mut store = self.data.write().await;
+        let Some(artist) = store.followed_artists.iter_mut().find(|a| a.id == artist_id) else {
+            return (false, false);
+        };
+        artist.last_checked_at = Some(now);
+        let changed = true;
+        let mut newly_unseen = false;
+        match release {
+            Some(rel) => match artist.latest_release.as_mut() {
+                None => {
+                    artist.latest_release = Some(rel);
+                    artist.has_unseen_release = false;
+                }
+                Some(existing) if existing.browse_id != rel.browse_id => {
+                    artist.latest_release = Some(rel);
+                    artist.has_unseen_release = !mark_seen;
+                    newly_unseen = !mark_seen;
+                }
+                Some(existing) => {
+                    if existing.cover.is_none() && rel.cover.is_some() {
+                        existing.cover = rel.cover;
+                    }
+                    if existing.year.is_none() && rel.year.is_some() {
+                        existing.year = rel.year;
+                    }
+                    if existing.playlist_id.is_none() && rel.playlist_id.is_some() {
+                        existing.playlist_id = rel.playlist_id;
+                    }
+                    if mark_seen && artist.has_unseen_release {
+                        artist.has_unseen_release = false;
+                    }
+                }
+            },
+            None => {
+                if mark_seen && artist.has_unseen_release {
+                    artist.has_unseen_release = false;
+                }
+            }
+        }
+        if changed {
+            self.save(&store).await;
+        }
+        (changed, newly_unseen)
+    }
+
+    pub async fn mark_artist_release_seen(&self, artist_id: &str) -> bool {
+        let mut store = self.data.write().await;
+        let Some(artist) = store.followed_artists.iter_mut().find(|a| a.id == artist_id) else {
+            return false;
+        };
+        if !artist.has_unseen_release {
+            return false;
+        }
+        artist.has_unseen_release = false;
+        self.save(&store).await;
+        true
+    }
+
+    pub async fn mark_all_releases_seen(&self) -> bool {
+        let mut store = self.data.write().await;
+        let mut changed = false;
+        for artist in &mut store.followed_artists {
+            if artist.has_unseen_release {
+                artist.has_unseen_release = false;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(&store).await;
+        }
+        changed
     }
 
     // bookmarks or unbookmarks an external playlist or album; returns true when saved
@@ -2575,6 +2893,7 @@ fn summarize_store(
         liked_songs,
         playlists: store.playlists.len(),
         saved_collections: store.saved_collections.len(),
+        followed_artists: store.followed_artists.len(),
         play_events: store.events.len(),
         listening_minutes: (listened_ms / 60_000) as usize,
         song_tunings: store.song_tunings.len(),
@@ -3000,7 +3319,202 @@ mod tests {
         let legacy = r#"{"songs":{},"playlists":[],"events":[]}"#;
         let parsed: StoreData = serde_json::from_str(legacy).unwrap();
         assert!(parsed.saved_collections.is_empty());
+        assert!(parsed.followed_artists.is_empty());
         assert!(parsed.liked_order.is_empty());
+    }
+
+    #[tokio::test]
+    async fn followed_artists_toggle_pin_refresh_and_persist() {
+        let dir = std::env::temp_dir().join(format!("natki-follow-artist-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("Library.json");
+        let lib = Library::open(path.clone());
+
+        assert!(
+            !lib.toggle_follow_artist("  ".into(), "Empty".into(), None, None).await
+        );
+        assert!(
+            lib.toggle_follow_artist(
+                "UC111".into(),
+                "Artist One".into(),
+                Some("https://img/1".into()),
+                Some("1M subscribers".into()),
+            )
+            .await
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        assert!(
+            lib.toggle_follow_artist("UC222".into(), "Artist Two".into(), None, None).await
+        );
+
+        let snap = lib.snapshot().await;
+        assert_eq!(snap.followed_artists.len(), 2);
+        assert!(snap.is_artist_followed("UC111"));
+        assert_eq!(snap.followed_artists[0].id, "UC222");
+
+        assert_eq!(lib.toggle_pin_artist("UC111").await, Some(true));
+        let changed = lib
+            .update_followed_artist_meta(
+                "UC111",
+                Some("Artist One Updated".into()),
+                None,
+                Some("2M subscribers".into()),
+            )
+            .await;
+        assert!(changed);
+        assert!(
+            !lib.update_followed_artist_meta(
+                "UC111",
+                Some("Artist One Updated".into()),
+                None,
+                Some("2M subscribers".into()),
+            )
+            .await
+        );
+        assert!(
+            !lib.update_followed_artist_meta("UC999", Some("Ghost".into()), None, None).await
+        );
+
+        let reopened = Library::open(path);
+        let snap2 = reopened.snapshot().await;
+        assert_eq!(snap2.followed_artists[0].id, "UC111");
+        assert!(snap2.followed_artists[0].is_pinned);
+        assert_eq!(snap2.followed_artists[0].name, "Artist One Updated");
+        assert_eq!(snap2.followed_artists[0].thumbnail.as_deref(), Some("https://img/1"));
+        assert_eq!(snap2.followed_artists[0].subscribers.as_deref(), Some("2M subscribers"));
+
+        assert!(
+            !reopened.toggle_follow_artist("UC111".into(), "Artist One Updated".into(), None, None).await
+        );
+        assert!(!reopened.snapshot().await.is_artist_followed("UC111"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn listening_prioritizes_followed_artists_in_top_artists() {
+        let dir = std::env::temp_dir().join(format!("natki-follow-listen-{}", uuid::Uuid::new_v4()));
+        let lib = Library::open(dir.join("Library.json"));
+
+        lib.toggle_follow_artist("UCfollow1".into(), "Followed One".into(), None, None).await;
+        lib.toggle_follow_artist("UCfollow2".into(), "Followed Pinned".into(), None, None).await;
+        lib.toggle_pin_artist("UCfollow2").await;
+
+        let listen = lib.listening().await;
+        assert_eq!(listen.top_artists.len(), 2);
+        assert_eq!(listen.top_artists[0].0, "UCfollow2");
+        assert_eq!(listen.top_artists[0].2, 6);
+        assert_eq!(listen.top_artists[1].0, "UCfollow1");
+        assert_eq!(listen.top_artists[1].2, 4);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backup_v2_roundtrips_followed_artists_merge_and_replace() {
+        let dir1 = std::env::temp_dir().join(format!("natki-bk-fa-1-{}", uuid::Uuid::new_v4()));
+        let dir2 = std::env::temp_dir().join(format!("natki-bk-fa-2-{}", uuid::Uuid::new_v4()));
+        let lib1 = Library::open(dir1.join("Library.json"));
+        let lib2 = Library::open(dir2.join("Library.json"));
+
+        lib1.toggle_follow_artist("UCa".into(), "Alpha".into(), None, None).await;
+        lib1.toggle_follow_artist("UCb".into(), "Beta".into(), None, None).await;
+        let exported = lib1.export_backup(crate::backup::BackupScope::all(), &[]).await.unwrap();
+        let preview = Library::preview_backup(&exported, "b.json".into(), "/b.json".into()).unwrap();
+        assert_eq!(preview.summary.followed_artists, 2);
+        assert!(preview.available.library);
+
+        lib2.toggle_follow_artist("UCb".into(), "Beta Existing".into(), None, None).await;
+        lib2.toggle_follow_artist("UCc".into(), "Gamma".into(), None, None).await;
+        let (merged, _) = lib2
+            .import_backup(&exported, crate::backup::BackupScope::all(), crate::backup::BackupMode::Merge)
+            .await
+            .unwrap();
+        assert_eq!(merged.followed_artists.len(), 3);
+        let beta = merged.followed_artists.iter().find(|a| a.id == "UCb").unwrap();
+        assert_eq!(beta.name, "Beta Existing");
+
+        let (replaced, _) = lib2
+            .import_backup(&exported, crate::backup::BackupScope::all(), crate::backup::BackupMode::Replace)
+            .await
+            .unwrap();
+        assert_eq!(replaced.followed_artists.len(), 2);
+        assert!(!replaced.is_artist_followed("UCc"));
+
+        let _ = fs::remove_dir_all(&dir1);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[tokio::test]
+    async fn release_radar_baseline_new_release_seen_and_batch_follow() {
+        let dir = std::env::temp_dir().join(format!("natki-release-radar-{}", uuid::Uuid::new_v4()));
+        let lib = Library::open(dir.join("Library.json"));
+
+        let added = lib
+            .follow_artists_batch(vec![
+                ("UCa".into(), "Alpha".into(), Some("https://img/a".into()), None),
+                ("UCa".into(), "Alpha Dup".into(), None, None),
+                ("  ".into(), "Empty".into(), None, None),
+                ("UCb".into(), "Beta".into(), None, None),
+            ])
+            .await;
+        assert_eq!(added, 2);
+
+        let due = lib.due_release_check_artists(60_000, 10).await;
+        assert_eq!(due.len(), 2);
+
+        // First discovery sets a quiet baseline (not marked unseen)
+        let rel1 = ArtistRelease {
+            browse_id: "MPRE1".into(),
+            playlist_id: None,
+            title: "First Album".into(),
+            year: Some(2025),
+            cover: None,
+            explicit: false,
+            discovered_at: 100,
+        };
+        let (changed, newly_unseen) = lib.record_artist_release("UCa", Some(rel1), false).await;
+        assert!(changed && !newly_unseen);
+        assert_eq!(lib.snapshot().await.unseen_release_count(), 0);
+        // Recently checked artist drops out of due list
+        assert_eq!(lib.due_release_check_artists(60_000, 10).await.len(), 1);
+
+        // New browse_id triggers unseen flag
+        let rel2 = ArtistRelease {
+            browse_id: "MPRE2".into(),
+            playlist_id: None,
+            title: "Brand New Single".into(),
+            year: Some(2026),
+            cover: Some("https://img/new".into()),
+            explicit: false,
+            discovered_at: 200,
+        };
+        let (changed, newly_unseen) = lib.record_artist_release("UCa", Some(rel2), false).await;
+        assert!(changed && newly_unseen);
+        let snap = lib.snapshot().await;
+        assert_eq!(snap.unseen_release_count(), 1);
+        assert_eq!(snap.followed_artists[0].id, "UCa");
+
+        // Mark seen clears flag
+        assert!(lib.mark_artist_release_seen("UCa").await);
+        assert!(!lib.mark_artist_release_seen("UCa").await);
+        assert_eq!(lib.snapshot().await.unseen_release_count(), 0);
+
+        // Second unseen release cleared by mark_all_releases_seen
+        let rel3 = ArtistRelease {
+            browse_id: "MPRE3".into(),
+            playlist_id: None,
+            title: "Another Drop".into(),
+            year: Some(2026),
+            cover: None,
+            explicit: false,
+            discovered_at: 300,
+        };
+        let (_, newly_unseen) = lib.record_artist_release("UCa", Some(rel3), false).await;
+        assert!(newly_unseen);
+        assert!(lib.mark_all_releases_seen().await);
+        assert_eq!(lib.snapshot().await.unseen_release_count(), 0);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

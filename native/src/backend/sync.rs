@@ -1237,3 +1237,269 @@ pub(super) async fn sync_playlist_cover(
     Some(raw_url.to_string())
 }
 
+pub(super) const RELEASE_STARTUP_DELAY: Duration = Duration::from_secs(20);
+pub(super) const RELEASE_TICK_INTERVAL: Duration = Duration::from_secs(3600);
+const RELEASE_AUTO_COOLDOWN_MS: i64 = 6 * 60 * 60 * 1000;
+const RELEASE_AUTO_BATCH: usize = 12;
+const RELEASE_MANUAL_BATCH: usize = 24;
+const RELEASE_PACING_BASE_MS: u64 = 650;
+const RELEASE_PACING_JITTER_MS: u64 = 350;
+
+fn release_pacing_delay(step: usize) -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let mix = nanos.wrapping_add((step as u64).wrapping_mul(97));
+    Duration::from_millis(RELEASE_PACING_BASE_MS + (mix % RELEASE_PACING_JITTER_MS))
+}
+
+pub(super) async fn run_release_radar_pass(
+    manual: bool,
+    lock: &Arc<tokio::sync::Mutex<()>>,
+    innertube: &Arc<InnerTube>,
+    library: &Arc<Library>,
+    outgoing: &mpsc::Sender<Reply>,
+    lib_outgoing: &mpsc::Sender<LibraryReply>,
+    wake: &Wake,
+) {
+    let Ok(_guard) = lock.try_lock() else {
+        return;
+    };
+    if innertube.bot_cooldown_remaining().is_some() {
+        if manual {
+            let _ = outgoing.send(Reply::Toast("YouTube is rate-limiting right now. Try again later.".into()));
+            wake();
+        }
+        return;
+    }
+    let cooldown = if manual { 0 } else { RELEASE_AUTO_COOLDOWN_MS };
+    let limit = if manual { RELEASE_MANUAL_BATCH } else { RELEASE_AUTO_BATCH };
+    let due = library.due_release_check_artists(cooldown, limit).await;
+    if due.is_empty() {
+        if manual {
+            let has_any = !library.snapshot().await.followed_artists.is_empty();
+            let msg = if has_any {
+                "All followed artists are up to date."
+            } else {
+                "Follow artists first to check for new releases."
+            };
+            let _ = outgoing.send(Reply::Toast(msg.into()));
+            wake();
+        }
+        return;
+    }
+
+    if manual {
+        let _ = outgoing.send(Reply::ReleaseCheckBusy(true));
+        wake();
+    }
+
+    let mut any_changed = false;
+    let mut new_artists: Vec<String> = Vec::new();
+    for (idx, artist) in due.iter().enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(release_pacing_delay(idx)).await;
+        }
+        if innertube.bot_cooldown_remaining().is_some() {
+            if manual {
+                let _ = outgoing.send(Reply::Toast("YouTube is rate-limiting right now. Try again later.".into()));
+            }
+            break;
+        }
+        match innertube.artist(&artist.id).await {
+            Ok(page) => {
+                let meta_changed = library
+                    .update_followed_artist_meta(
+                        &artist.id,
+                        Some(page.artist.title.clone()),
+                        page.artist.thumbnail.clone(),
+                        page.subscribers.clone(),
+                    )
+                    .await;
+                let rel = page
+                    .latest_release()
+                    .map(|a| ArtistRelease::from_album(a, Library::now_ms()));
+                let (rel_changed, newly_unseen) = library.record_artist_release(&artist.id, rel, false).await;
+                if meta_changed || rel_changed {
+                    any_changed = true;
+                }
+                if newly_unseen {
+                    new_artists.push(artist.name.clone());
+                }
+            }
+            Err(err) => {
+                if InnerTube::is_bot_check_error(&err) {
+                    crate::diag::log("[release-radar] stopped early on bot check");
+                    if manual {
+                        let _ = outgoing.send(Reply::Toast("YouTube is rate-limiting right now. Try again later.".into()));
+                    }
+                    break;
+                }
+                crate::diag::log(&format!("[release-radar] {} failed: {err}", artist.id));
+            }
+        }
+    }
+
+    if any_changed {
+        let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+    }
+    if manual {
+        let _ = outgoing.send(Reply::ReleaseCheckBusy(false));
+    }
+    if new_artists.len() == 1 {
+        let _ = outgoing.send(Reply::Toast(format!("New release from {}.", new_artists[0])));
+    } else if new_artists.len() > 1 {
+        let _ = outgoing.send(Reply::Toast(format!("{} new releases from artists you follow.", new_artists.len())));
+    } else if manual {
+        let _ = outgoing.send(Reply::Toast("All followed artists are up to date.".into()));
+    }
+    wake();
+}
+
+pub(super) async fn run_ytmusic_artist_import(store: &YouTubeMusicStore, svc: &SyncServices) {
+    let _ = svc.outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::ImportingArtists(true)));
+    (svc.wake)();
+    let res = youtube_music::fetch_subscribed_artists_session(&svc.innertube.yt_http(), store).await;
+    match res {
+        Ok(list) => {
+            let total = list.len();
+            let batch: Vec<(String, String, Option<String>, Option<String>)> = list
+                .into_iter()
+                .map(|a| (a.id, a.title, a.thumbnail, a.subtitle))
+                .collect();
+            let added = svc.library.follow_artists_batch(batch).await;
+            if added > 0 {
+                let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
+            }
+            let msg = if total == 0 {
+                "No subscribed artists found on YouTube Music.".to_string()
+            } else if added == 0 {
+                format!("All {total} YouTube Music artists are already followed.")
+            } else if added == 1 {
+                "Imported 1 artist from YouTube Music.".to_string()
+            } else {
+                format!("Imported {added} artists from YouTube Music.")
+            };
+            let _ = svc.outgoing.send(Reply::Toast(msg));
+        }
+        Err(err) => {
+            let _ = svc.outgoing.send(Reply::Toast(err));
+        }
+    }
+    let _ = svc.outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::ImportingArtists(false)));
+    (svc.wake)();
+}
+
+fn pick_best_yt_artist(
+    items: &[YTItem],
+    target_name: &str,
+    fallback_cover: Option<&str>,
+) -> Option<(String, String, Option<String>, Option<String>)> {
+    let target_folded = natki_core::youtube::search::fold_phrase(target_name);
+    let mut best: Option<(i32, &natki_core::youtube::models::ArtistItem)> = None;
+    for item in items {
+        let YTItem::Artist(a) = item else { continue };
+        if !a.id.starts_with("UC") {
+            continue;
+        }
+        let cand_folded = natki_core::youtube::search::fold_phrase(&a.title);
+        let score = if !target_folded.is_empty() && cand_folded == target_folded {
+            3
+        } else if !target_folded.is_empty()
+            && (cand_folded.contains(&target_folded) || target_folded.contains(&cand_folded))
+        {
+            2
+        } else {
+            1
+        };
+        if best.is_none_or(|(bs, _)| score > bs) {
+            best = Some((score, a));
+        }
+    }
+    best.map(|(_, a)| {
+        let thumb = a
+            .thumbnail
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| fallback_cover.map(str::to_string));
+        (a.id.clone(), a.title.clone(), thumb, a.subtitle.clone())
+    })
+}
+
+pub(super) async fn run_spotify_artist_import(store: &SpotifyStore, svc: &SyncServices) {
+    let _ = svc.outgoing.send(Reply::Spotify(SpotifyNews::ImportingArtists(true)));
+    (svc.wake)();
+    let res = spotify::fetch_followed_artists_session(&svc.innertube.http, store).await;
+    match res {
+        Ok(list) => {
+            let total = list.len();
+            if total == 0 {
+                let _ = svc.outgoing.send(Reply::Toast("No followed artists found on Spotify.".into()));
+                let _ = svc.outgoing.send(Reply::Spotify(SpotifyNews::ImportingArtists(false)));
+                (svc.wake)();
+                return;
+            }
+            let existing_names: HashSet<String> = svc
+                .library
+                .snapshot()
+                .await
+                .followed_artists
+                .into_iter()
+                .map(|a| natki_core::youtube::search::fold_phrase(&a.name))
+                .collect();
+            let mut batch: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
+            let mut step = 0usize;
+            for sp_artist in &list {
+                let folded = natki_core::youtube::search::fold_phrase(&sp_artist.name);
+                if !folded.is_empty() && existing_names.contains(&folded) {
+                    continue;
+                }
+                if step > 0 {
+                    tokio::time::sleep(sync_pacing_delay(step)).await;
+                }
+                step += 1;
+                if svc.innertube.bot_cooldown_remaining().is_some() {
+                    crate::diag::log("[spotify-artists] stopped early on bot cooldown");
+                    break;
+                }
+                match svc.innertube.search(&sp_artist.name, "artists").await {
+                    Ok(found) => {
+                        if let Some(matched) = pick_best_yt_artist(
+                            &found.items,
+                            &sp_artist.name,
+                            sp_artist.cover_url.as_deref(),
+                        ) {
+                            batch.push(matched);
+                        }
+                    }
+                    Err(err) => {
+                        if InnerTube::is_bot_check_error(&err) {
+                            crate::diag::log("[spotify-artists] stopped early on bot check");
+                            break;
+                        }
+                        crate::diag::log(&format!("[spotify-artists] search failed for {}: {err}", sp_artist.name));
+                    }
+                }
+            }
+            let added = svc.library.follow_artists_batch(batch).await;
+            if added > 0 {
+                let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
+            }
+            let msg = if added == 0 {
+                format!("All {total} Spotify artists are already followed.")
+            } else if added == 1 {
+                "Imported 1 artist from Spotify.".to_string()
+            } else {
+                format!("Imported {added} artists from Spotify.")
+            };
+            let _ = svc.outgoing.send(Reply::Toast(msg));
+        }
+        Err(err) => {
+            let _ = svc.outgoing.send(Reply::Toast(err));
+        }
+    }
+    let _ = svc.outgoing.send(Reply::Spotify(SpotifyNews::ImportingArtists(false)));
+    (svc.wake)();
+}
+

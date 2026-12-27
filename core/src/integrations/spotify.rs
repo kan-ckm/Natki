@@ -1749,6 +1749,133 @@ pub async fn fetch_playlists_session(http: &reqwest::Client, store: &SpotifyStor
     web_res
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyArtistMeta {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+}
+
+pub fn collect_pathfinder_artists(val: &Value, parent_uri: Option<&str>, out: &mut HashMap<String, SpotifyArtistMeta>) {
+    static AR_RE: OnceLock<Regex> = OnceLock::new();
+    let re = AR_RE.get_or_init(|| Regex::new(r"^spotify:artist:([A-Za-z0-9]+)$").unwrap());
+    match val {
+        Value::Array(arr) => {
+            for item in arr {
+                collect_pathfinder_artists(item, None, out);
+            }
+        }
+        Value::Object(map) => {
+            let uri = map.get("uri").and_then(Value::as_str).or(parent_uri);
+            let name = map
+                .get("profile")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .or_else(|| map.get("name").and_then(Value::as_str));
+            if let (Some(u), Some(n)) = (uri, name) {
+                let n_trim = n.trim();
+                if !n_trim.is_empty() {
+                    if let Some(aid) = re.captures(u).and_then(|c| c.get(1)).map(|m| m.as_str()) {
+                        let cover_url = map
+                            .get("visuals")
+                            .and_then(|v| v.get("avatarImage"))
+                            .and_then(|a| a.get("sources"))
+                            .and_then(pick_image_url)
+                            .or_else(|| map.get("images").and_then(pick_image_url));
+                        out.entry(aid.to_string()).or_insert_with(|| SpotifyArtistMeta {
+                            id: aid.to_string(),
+                            name: n_trim.to_string(),
+                            cover_url,
+                        });
+                        return;
+                    }
+                }
+            }
+            for (k, v) in map {
+                let child_uri = if k == "data" { map.get("_uri").and_then(Value::as_str) } else { None };
+                collect_pathfinder_artists(v, child_uri, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub async fn fetch_followed_artists(http: &reqwest::Client, token: &str) -> Result<Vec<SpotifyArtistMeta>, String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next_url = Some("https://api.spotify.com/v1/me/following?type=artist&limit=50".to_string());
+    while let Some(url) = next_url {
+        let page = spotify_get_json(http, token, &url).await.map_err(ApiError::into_message)?;
+        let Some(artists_obj) = page.get("artists") else { break };
+        for item in artists_obj.get("items").and_then(Value::as_array).into_iter().flatten() {
+            let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+            let Some(name) = item.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { continue };
+            if seen.insert(id.to_string()) {
+                let cover_url = item.get("images").and_then(pick_image_url);
+                out.push(SpotifyArtistMeta {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    cover_url,
+                });
+            }
+        }
+        next_url = artists_obj
+            .get("next")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    Ok(out)
+}
+
+pub async fn fetch_followed_artists_session(http: &reqwest::Client, store: &SpotifyStore) -> Result<Vec<SpotifyArtistMeta>, String> {
+    let _ = ensure_session_token(http, store).await?;
+
+    if best_library_query(&store.web_session().pathfinder_queries).is_none() {
+        let _ = discover_pathfinder_queries_from_web(http, store).await;
+    }
+
+    // 1. Pathfinder libraryV* first
+    let queries = store.web_session().pathfinder_queries;
+    if let Some(q) = best_library_query(&queries) {
+        let mut out = HashMap::new();
+        let mut offset = 0usize;
+        let mut pages = 0usize;
+        let mut ok_first = false;
+        while pages < 40 {
+            pages += 1;
+            let Some(page) = run_pathfinder(http, store, &q, default_library_variables(offset, 50)).await else { break };
+            if pages == 1 && page.pointer("/data/me").is_some_and(Value::is_object) {
+                ok_first = true;
+            }
+            let before = out.len();
+            collect_pathfinder_artists(&page, None, &mut out);
+            let count = library_page_size(&page, &q.name);
+            if count == 0 || (out.len() == before && count < 50) {
+                break;
+            }
+            offset += count;
+        }
+        if ok_first {
+            let mut list: Vec<SpotifyArtistMeta> = out.into_values().collect();
+            list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+            return Ok(list);
+        }
+    }
+
+    // 2. Fallback to Web API
+    let token = ensure_session_token(http, store).await?;
+    let mut web_res = fetch_followed_artists(http, &token).await;
+    if web_res.as_ref().is_err_and(|e| e.contains("expired")) && store.has_sp_dc() {
+        if let Ok(fresh) = refresh_access_token_from_cookie(http, store).await {
+            web_res = fetch_followed_artists(http, &fresh).await;
+        }
+    }
+    web_res
+}
+
 pub async fn fetch_playlist_tracks_session(
     http: &reqwest::Client,
     store: &SpotifyStore,
@@ -2390,6 +2517,47 @@ spotify:track:2222222222222222222222,Đom Đóm,Jack,Single,245000,\r\n";
         assert_eq!(tracks[0].artist, "Carly Rae Jepsen");
         assert_eq!(tracks[0].album, "Dedicated");
         assert_eq!(tracks[0].duration_ms, 207959);
+    }
+
+    #[test]
+    fn collects_pathfinder_followed_artists() {
+        let lib_json = serde_json::json!({
+            "data": {
+                "me": {
+                    "libraryV3": {
+                        "items": [
+                            {
+                                "item": {
+                                    "_uri": "spotify:artist:1Xyo4u8uXC1ZmMpatF05PJ",
+                                    "data": {
+                                        "__typename": "Artist",
+                                        "profile": { "name": "The Weeknd" },
+                                        "visuals": {
+                                            "avatarImage": {
+                                                "sources": [
+                                                    { "url": "https://i.scdn.co/image/weeknd.jpg", "width": 640 }
+                                                ]
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "item": {
+                                    "_uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+                                    "data": { "__typename": "Playlist", "name": "Ignored" }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+        let mut out = HashMap::new();
+        collect_pathfinder_artists(&lib_json, None, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out["1Xyo4u8uXC1ZmMpatF05PJ"].name, "The Weeknd");
+        assert_eq!(out["1Xyo4u8uXC1ZmMpatF05PJ"].cover_url.as_deref(), Some("https://i.scdn.co/image/weeknd.jpg"));
     }
 
     #[test]

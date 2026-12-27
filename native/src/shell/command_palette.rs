@@ -74,6 +74,7 @@ enum PaletteAction {
     ToggleCoverAccent,
     ToggleFloatingIsland,
     OpenPlaylist(Opened),
+    OpenArtist { id: String, name: String },
     SearchYouTube(String),
 }
 
@@ -129,12 +130,22 @@ fn static_entries() -> Vec<PaletteEntry> {
 
 fn filter_entries(entries: Vec<PaletteEntry>, query: &str) -> Vec<PaletteEntry> {
     let q = query.trim().to_lowercase();
+    let q_folded = natki_core::youtube::search::fold_phrase(query.trim());
     if q.is_empty() {
         return entries;
     }
     let mut matched: Vec<PaletteEntry> = entries
         .into_iter()
-        .filter(|e| e.title.to_lowercase().contains(&q) || e.keywords.contains(&q) || e.subtitle.to_lowercase().contains(&q))
+        .filter(|e| {
+            let title_l = e.title.to_lowercase();
+            let sub_l = e.subtitle.to_lowercase();
+            title_l.contains(&q)
+                || e.keywords.contains(&q)
+                || sub_l.contains(&q)
+                || (!q_folded.is_empty()
+                    && (natki_core::youtube::search::fold_phrase(&e.title).contains(&q_folded)
+                        || e.keywords.contains(&q_folded)))
+        })
         .collect();
     matched.push(PaletteEntry {
         title: format!("Search YouTube Music for \"{}\"", query.trim()),
@@ -169,13 +180,28 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             title: name.clone(),
             subtitle: "Playlist",
             icon: "playlistPlay",
-            keywords: format!("playlist {}", name.to_lowercase()),
+            keywords: format!("playlist {} {}", name.to_lowercase(), natki_core::youtube::search::fold_phrase(&name)),
             action: PaletteAction::OpenPlaylist(Opened {
                 id: pl.collection_id,
                 title: pl.name,
                 cover: pl.art,
             }),
         });
+    }
+    if let Some(snap) = shell.library.snapshot() {
+        for artist in &snap.followed_artists {
+            let name = artist.name.clone();
+            all.push(PaletteEntry {
+                title: name.clone(),
+                subtitle: "Artist",
+                icon: "artist",
+                keywords: format!("artist ca si nghe si {} {}", name.to_lowercase(), natki_core::youtube::search::fold_phrase(&name)),
+                action: PaletteAction::OpenArtist {
+                    id: artist.id.clone(),
+                    name,
+                },
+            });
+        }
     }
 
     let field_id = id("cmd-palette-input");
@@ -392,6 +418,7 @@ fn apply_action(shell: &mut Shell, action: PaletteAction) {
             shell.backend.update_settings(shell.settings.clone());
         }
         PaletteAction::OpenPlaylist(opened) => shell.open(opened, None),
+        PaletteAction::OpenArtist { id, name } => shell.open_artist(id, name, None),
         PaletteAction::SearchYouTube(query) => {
             shell.tab = Tab::Search;
             shell.close_route();

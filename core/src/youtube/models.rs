@@ -266,6 +266,83 @@ pub struct ArtistPage {
     pub sections: Vec<FeedSection>,
 }
 
+impl ArtistPage {
+    // Picks the newest album or single across shelves (YouTube lists newest first within each shelf).
+    pub fn latest_release(&self) -> Option<&AlbumItem> {
+        let candidates: Vec<&AlbumItem> = self
+            .sections
+            .iter()
+            .filter_map(|s| {
+                s.items.iter().find_map(|i| match i {
+                    YTItem::Album(a) => Some(a),
+                    _ => None,
+                })
+            })
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let mut best = candidates[0];
+        for cand in candidates.into_iter().skip(1) {
+            match (cand.year, best.year) {
+                (Some(cy), Some(by)) if cy > by => best = cand,
+                (Some(_), None) => best = cand,
+                _ => {}
+            }
+        }
+        Some(best)
+    }
+}
+
+#[cfg(test)]
+mod artist_page_tests {
+    use super::*;
+
+    fn mk_album(id: &str, title: &str, year: Option<i64>) -> YTItem {
+        YTItem::Album(AlbumItem {
+            browse_id: id.into(),
+            playlist_id: None,
+            title: title.into(),
+            artists: vec![],
+            year,
+            thumbnail: String::new(),
+            explicit: false,
+        })
+    }
+
+    #[test]
+    fn latest_release_prefers_newest_year_across_shelves() {
+        let page = ArtistPage {
+            artist: ArtistItem { id: "UC1".into(), title: "Artist".into(), thumbnail: None, subtitle: None },
+            banner: None,
+            subscribers: None,
+            monthly_listeners: None,
+            description: None,
+            shuffle_endpoint: None,
+            radio_endpoint: None,
+            sections: vec![
+                FeedSection {
+                    title: "Albums".into(),
+                    label: None,
+                    thumbnail: None,
+                    more_browse_id: None,
+                    more_params: None,
+                    items: vec![mk_album("MPREold", "Old Album", Some(2023))],
+                },
+                FeedSection {
+                    title: "Singles".into(),
+                    label: None,
+                    thumbnail: None,
+                    more_browse_id: None,
+                    more_params: None,
+                    items: vec![mk_album("MPREnew", "New Single", Some(2026))],
+                },
+            ],
+        };
+        assert_eq!(page.latest_release().map(|a| a.browse_id.as_str()), Some("MPREnew"));
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistPage {

@@ -6,7 +6,7 @@ use natki_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use natki_core::integrations::scrobble::{self, Accounts, Listen};
 use natki_core::integrations::spotify::{self, SpotifyConfig, SpotifyLinkKind, SpotifyPlaylistMeta, SpotifySnapshot, SpotifyStore, SpotifyTrack, SyncedPlaylist, UndoBatch, UnmatchedTrack};
 use natki_core::integrations::youtube_music::{self, SyncedYtMusicPlaylist, YouTubeMusicConfig, YouTubeMusicSnapshot, YouTubeMusicStore, YtMusicPlaylistMeta};
-use natki_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession, SavedCollectionKind};
+use natki_core::library::{AppSettings, ArtistRelease, Library, LibrarySnapshot, PendingListen, PlayerSession, SavedCollectionKind};
 use natki_core::modules::{self, Module};
 use natki_core::offline::{self, DownloadOrigin, LookupResult, OfflineEntry, OfflineSnapshot, OfflineStatus, OfflineStore, SMART_BATCH_CAP};
 use natki_core::profiles::{self, Check, Registry};
@@ -18,7 +18,7 @@ use natki_core::replaygain::ReplayGainInfo;
 use natki_core::lyrics::service::LyricsService;
 use natki_core::recommend::{self, Recommender, RowKind, Taste};
 use natki_core::youtube::innertube::{InnerTube, IpFamily};
-use natki_core::youtube::models::{ArtistPage, FeedSection, HomePage, MoodSection, NextResult, SearchSuggestions, SongItem, StreamInfo, WatchEndpoint, YTItem};
+use natki_core::youtube::models::{AlbumItem, ArtistPage, FeedSection, HomePage, MoodSection, NextResult, SearchSuggestions, SongItem, StreamInfo, WatchEndpoint, YTItem};
 use natki_core::youtube::session::{classify_stream_error_kind, ProxyConfig, ProxyScheme, StreamErrorKind, YouTubeNetworkConfig};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -250,6 +250,7 @@ pub enum Reply {
     MoodCovers { browse_id: String, params: Option<String>, covers: Vec<String> },
     Artist { id: String, result: Result<ArtistData, String> },
     ArtistEditorial { id: String, apple: Option<crate::canvas::ArtistEditorial> },
+    ReleaseCheckBusy(bool),
     Profiles(ProfileNews),
     Modules(Vec<Module>),
     McpStatus(natki_core::mcp::McpStatus),
@@ -330,6 +331,7 @@ pub enum SpotifyNews {
     Candidates { source_id: String, candidates: Vec<SongItem> },
     RemotePlaylists(Result<Vec<SpotifyPlaylistMeta>, String>),
     RemoteTracks { collection_id: String, result: Result<Vec<SpotifyTrack>, String> },
+    ImportingArtists(bool),
 }
 
 // updates from the Apple Music sync worker and WebView sign-in flow
@@ -351,6 +353,7 @@ pub enum YouTubeMusicNews {
     Finished { ok: bool, message: String },
     RemotePlaylists(Result<Vec<YtMusicPlaylistMeta>, String>),
     RemoteTracks { collection_id: String, result: Result<Vec<SpotifyTrack>, String> },
+    ImportingArtists(bool),
 }
 
 // changes to the playlists made on this computer
@@ -380,6 +383,22 @@ pub enum PlaylistEdit {
         id: String,
         kind: SavedCollectionKind,
     },
+    ToggleFollowArtist {
+        id: String,
+        name: String,
+        thumbnail: Option<String>,
+        subscribers: Option<String>,
+    },
+    TogglePinArtist(String),
+    RefreshFollowedArtist {
+        id: String,
+        name: Option<String>,
+        thumbnail: Option<String>,
+        subscribers: Option<String>,
+        latest_release: Option<AlbumItem>,
+    },
+    MarkArtistReleaseSeen(String),
+    MarkAllReleasesSeen,
 }
 
 // a playlist cover chosen in its sheet, one of the drawn styles by its key, or a picture on disk still to be cropped
@@ -566,6 +585,7 @@ enum Request {
     SpotifyPinMatch { track: UnmatchedTrack, song: SongItem },
     SpotifyFetchRemotePlaylists,
     SpotifyFetchRemoteTracks { collection_id: String },
+    SpotifyImportArtists,
     AppleMusicSaveConfig(AppleMusicConfig),
     AppleMusicConnect,
     AppleMusicConnectToken(String),
@@ -590,6 +610,8 @@ enum Request {
     YtMusicUndo,
     YtMusicFetchRemotePlaylists,
     YtMusicFetchRemoteTracks { collection_id: String },
+    YtMusicImportArtists,
+    CheckArtistReleases,
 }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -752,6 +774,7 @@ impl Backend {
                     let smart_failures: Arc<tokio::sync::Mutex<HashMap<String, (u8, Instant)>>> = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
                     let smart_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let smart_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
+                    let release_check_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let spotify = SpotifyStore::open(&library.data_dir());
                     let spotify_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let spotify_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
@@ -819,6 +842,32 @@ impl Backend {
                                     spawn_smart_cycle(&sctx, &lock_bg, &act_bg).await;
                                 }
                                 tokio::time::sleep(SMART_TICK_INTERVAL).await;
+                            }
+                        });
+                    }
+
+                    // background Release Radar scheduler: checks followed YouTube artists quietly every hour (6h cooldown per artist)
+                    {
+                        let r_lock = release_check_lock.clone();
+                        let r_innertube = innertube.clone();
+                        let r_library = library.clone();
+                        let r_out = outgoing.clone();
+                        let r_lib_out = lib_outgoing.clone();
+                        let r_wake = wake.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(RELEASE_STARTUP_DELAY).await;
+                            loop {
+                                run_release_radar_pass(
+                                    false,
+                                    &r_lock,
+                                    &r_innertube,
+                                    &r_library,
+                                    &r_out,
+                                    &r_lib_out,
+                                    &r_wake,
+                                )
+                                .await;
+                                tokio::time::sleep(RELEASE_TICK_INTERVAL).await;
                             }
                         });
                     }
@@ -1039,6 +1088,7 @@ impl Backend {
                         let smart_failures = smart_failures.clone();
                         let smart_lock = smart_lock.clone();
                         let smart_active = smart_active.clone();
+                        let release_check_lock = release_check_lock.clone();
                         let spotify = spotify.clone();
                         let spotify_sync_lock = spotify_sync_lock.clone();
                         let spotify_active = spotify_active.clone();
@@ -1586,15 +1636,15 @@ impl Backend {
                                     None
                                 }
                                 Request::Playlist(edit) => {
-                                    let note = match edit {
+                                    let (emit, note) = match edit {
                                         PlaylistEdit::AddAll { songs, playlist_id, name } => {
                                             let count = songs.len();
                                             library.add_all_to_playlist(songs, &playlist_id).await;
-                                            Some(if count == 1 { format!("Added to {name}.") } else { format!("Added {count} songs to {name}.") })
+                                            (true, Some(if count == 1 { format!("Added to {name}.") } else { format!("Added {count} songs to {name}.") }))
                                         }
                                         PlaylistEdit::Remove { song_id, playlist_id } => {
                                             library.remove_from_playlist(&song_id, &playlist_id).await;
-                                            Some("Taken out of the playlist.".to_string())
+                                            (true, Some("Taken out of the playlist.".to_string()))
                                         }
                                         PlaylistEdit::Move { playlist_id, song_id, onto } => {
                                             if playlist_id == LOCAL_LIKED_ID {
@@ -1602,14 +1652,15 @@ impl Backend {
                                             } else {
                                                 library.move_in_playlist(&playlist_id, &song_id, &onto).await;
                                             }
-                                            None
+                                            (true, None)
                                         }
                                         PlaylistEdit::Edit { id, name, description, cover } => {
                                             library.edit_playlist(&id, name, description).await;
-                                            match cover {
+                                            let trouble = match cover {
                                                 Some(pick) => apply_cover(&library, &id, pick).await,
                                                 None => None,
-                                            }
+                                            };
+                                            (true, trouble)
                                         }
                                         PlaylistEdit::Create { id, name, description, cover, songs } => {
                                             library.create_playlist(id.clone(), name.clone(), description, None).await;
@@ -1620,39 +1671,70 @@ impl Backend {
                                                 Some(pick) => apply_cover(&library, &id, pick).await,
                                                 None => None,
                                             };
-                                            trouble.or_else(|| Some(format!("Made \u{201c}{name}\u{201d}.")))
+                                            (true, trouble.or_else(|| Some(format!("Made \u{201c}{name}\u{201d}."))))
                                         }
                                         PlaylistEdit::Delete(id) => {
                                             library.delete_playlist(&id).await;
-                                            Some("Playlist deleted.".to_string())
+                                            (true, Some("Playlist deleted.".to_string()))
                                         }
                                         PlaylistEdit::TogglePin(id) => {
                                             library.toggle_pin(&id).await;
-                                            None
+                                            (true, None)
                                         }
-                                        PlaylistEdit::ToggleInMine(id) => Some(if library.toggle_in_my_playlists(&id).await {
+                                        PlaylistEdit::ToggleInMine(id) => (true, Some(if library.toggle_in_my_playlists(&id).await {
                                             "Added to your playlists.".to_string()
                                         } else {
                                             "Removed from your playlists. It stays in From devices.".to_string()
-                                        }),
+                                        })),
                                         PlaylistEdit::ToggleSavedCollection { id, kind, title, subtitle, cover } => {
                                             let saved = library.toggle_saved_collection(id, kind, title, subtitle, cover).await;
                                             let noun = match kind {
                                                 SavedCollectionKind::Album => "album",
                                                 SavedCollectionKind::Playlist => "playlist",
                                             };
-                                            Some(if saved {
+                                            (true, Some(if saved {
                                                 format!("Saved {noun} to your library.")
                                             } else {
                                                 format!("Removed {noun} from your library.")
-                                            })
+                                            }))
                                         }
                                         PlaylistEdit::RemoveSavedCollection { id, kind } => {
                                             let removed = library.remove_saved_collection(kind, &id).await;
-                                            removed.then(|| "Removed from your library.".to_string())
+                                            (true, removed.then(|| "Removed from your library.".to_string()))
+                                        }
+                                        PlaylistEdit::ToggleFollowArtist { id, name, thumbnail, subscribers } => {
+                                            let label = if name.trim().is_empty() { "artist".to_string() } else { name.trim().to_string() };
+                                            let followed = library.toggle_follow_artist(id, name, thumbnail, subscribers).await;
+                                            (true, Some(if followed {
+                                                format!("Following {label}.")
+                                            } else {
+                                                format!("Unfollowed {label}.")
+                                            }))
+                                        }
+                                        PlaylistEdit::TogglePinArtist(id) => {
+                                            let note = library.toggle_pin_artist(&id).await.map(|pinned| {
+                                                if pinned { "Pinned artist." } else { "Unpinned artist." }.to_string()
+                                            });
+                                            (note.is_some(), note)
+                                        }
+                                        PlaylistEdit::RefreshFollowedArtist { id, name, thumbnail, subscribers, latest_release } => {
+                                            let meta_changed = library.update_followed_artist_meta(&id, name, thumbnail, subscribers).await;
+                                            let rel_changed = if let Some(album) = latest_release {
+                                                let rel = ArtistRelease::from_album(&album, Library::now_ms());
+                                                library.record_artist_release(&id, Some(rel), true).await.0
+                                            } else {
+                                                library.mark_artist_release_seen(&id).await
+                                            };
+                                            (meta_changed || rel_changed, None)
+                                        }
+                                        PlaylistEdit::MarkArtistReleaseSeen(id) => {
+                                            (library.mark_artist_release_seen(&id).await, None)
+                                        }
+                                        PlaylistEdit::MarkAllReleasesSeen => {
+                                            (library.mark_all_releases_seen().await, None)
                                         }
                                     };
-                                    if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                    if emit && lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
                                         wake();
                                     }
                                     note.map(Reply::Toast)
@@ -3266,6 +3348,57 @@ impl Backend {
                                     let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(ytmusic.snapshot())));
                                     Some(Reply::YouTubeMusic(YouTubeMusicNews::RemoteTracks { collection_id, result }))
                                 }
+                                Request::SpotifyImportArtists => {
+                                    let sp_bg = spotify.clone();
+                                    let svc = SyncServices {
+                                        innertube: innertube.clone(),
+                                        library: library.clone(),
+                                        local: local.clone(),
+                                        offline: offline.clone(),
+                                        download_sem: download_sem.clone(),
+                                        active_downloads: active_downloads.clone(),
+                                        fail_streak: consecutive_dl_failures.clone(),
+                                        outgoing: outgoing.clone(),
+                                        lib_outgoing: lib_outgoing.clone(),
+                                        wake: wake.clone(),
+                                    };
+                                    tokio::spawn(async move {
+                                        run_spotify_artist_import(&sp_bg, &svc).await;
+                                    });
+                                    None
+                                }
+                                Request::YtMusicImportArtists => {
+                                    let ytm_bg = ytmusic.clone();
+                                    let svc = SyncServices {
+                                        innertube: innertube.clone(),
+                                        library: library.clone(),
+                                        local: local.clone(),
+                                        offline: offline.clone(),
+                                        download_sem: download_sem.clone(),
+                                        active_downloads: active_downloads.clone(),
+                                        fail_streak: consecutive_dl_failures.clone(),
+                                        outgoing: outgoing.clone(),
+                                        lib_outgoing: lib_outgoing.clone(),
+                                        wake: wake.clone(),
+                                    };
+                                    tokio::spawn(async move {
+                                        run_ytmusic_artist_import(&ytm_bg, &svc).await;
+                                    });
+                                    None
+                                }
+                                Request::CheckArtistReleases => {
+                                    run_release_radar_pass(
+                                        true,
+                                        &release_check_lock,
+                                        &innertube,
+                                        &library,
+                                        &outgoing,
+                                        &lib_outgoing,
+                                        &wake,
+                                    )
+                                    .await;
+                                    None
+                                }
                             };
                             if innertube.take_auth_expired() {
                                 ytmusic.mark_needs_reconnect();
@@ -3837,6 +3970,10 @@ impl Backend {
         let _ = self.requests.send(Request::SpotifyFetchRemoteTracks { collection_id });
     }
 
+    pub fn spotify_import_artists(&self) {
+        let _ = self.requests.send(Request::SpotifyImportArtists);
+    }
+
     pub fn apple_music_save_config(&self, config: AppleMusicConfig) {
         let _ = self.requests.send(Request::AppleMusicSaveConfig(config));
     }
@@ -3931,6 +4068,14 @@ impl Backend {
 
     pub fn ytmusic_fetch_remote_tracks(&self, collection_id: String) {
         let _ = self.requests.send(Request::YtMusicFetchRemoteTracks { collection_id });
+    }
+
+    pub fn ytmusic_import_artists(&self) {
+        let _ = self.requests.send(Request::YtMusicImportArtists);
+    }
+
+    pub fn check_artist_releases(&self) {
+        let _ = self.requests.send(Request::CheckArtistReleases);
     }
 
     pub fn reset_youtube_session(&self) {

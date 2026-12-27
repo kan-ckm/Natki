@@ -114,6 +114,7 @@ pub(crate) struct SyncPickerUi {
     pub(super)track_search: String,
     pub(super)unmatched_search: String,
     pub(super)more_open: bool,
+    pub(super)importing_artists: bool,
     pub(super)last_banner: Option<(bool, String)>,
 }
 
@@ -127,6 +128,7 @@ impl SyncPickerUi {
         self.track_search.clear();
         self.unmatched_search.clear();
         self.more_open = false;
+        self.importing_artists = false;
     }
 
     pub(super) fn clear_candidates(&mut self) {

@@ -354,16 +354,43 @@ fn build_card<'a>(ui: &mut Ui, flow: &BackupFlow, open: f32) -> El<'a> {
                 .child(tiny_link(ui, id("bk-sel-none"), "None")),
         );
 
-    let lib_sub = if summary.custom_covers > 0 {
-        format!(
-            "{} liked · {} playlists · {} saved · {} covers",
-            summary.liked_songs, summary.playlists, summary.saved_collections, summary.custom_covers
+    let lib_sub = match (summary.followed_artists > 0, summary.custom_covers > 0) {
+        (true, true) => crate::i18n::tr(
+            format!(
+                "{} liked · {} playlists · {} saved · {} artists · {} covers",
+                summary.liked_songs,
+                summary.playlists,
+                summary.saved_collections,
+                summary.followed_artists,
+                summary.custom_covers
+            )
+            .into(),
         )
-    } else {
-        format!(
-            "{} liked · {} playlists · {} saved",
-            summary.liked_songs, summary.playlists, summary.saved_collections
+        .into_owned(),
+        (true, false) => crate::i18n::tr(
+            format!(
+                "{} liked · {} playlists · {} saved · {} artists",
+                summary.liked_songs, summary.playlists, summary.saved_collections, summary.followed_artists
+            )
+            .into(),
         )
+        .into_owned(),
+        (false, true) => crate::i18n::tr(
+            format!(
+                "{} liked · {} playlists · {} saved · {} covers",
+                summary.liked_songs, summary.playlists, summary.saved_collections, summary.custom_covers
+            )
+            .into(),
+        )
+        .into_owned(),
+        (false, false) => crate::i18n::tr(
+            format!(
+                "{} liked · {} playlists · {} saved",
+                summary.liked_songs, summary.playlists, summary.saved_collections
+            )
+            .into(),
+        )
+        .into_owned(),
     };
     let hist_sub = format!("{} plays · {} min listened", summary.play_events, summary.listening_minutes);
     let song_sub = format!(

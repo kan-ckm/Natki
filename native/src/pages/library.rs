@@ -14,8 +14,8 @@ use crate::gfx::{Color, Rect};
 use crate::theme::{bold, font, accent, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, row, sub, text, text_raw, Curve, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
-use natki_core::library::{LibrarySnapshot, PlaylistSource, PlaylistSummary, SavedCollection, SavedCollectionKind};
-use natki_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
+use natki_core::library::{ArtistRelease, FollowedArtist, LibrarySnapshot, PlaylistSource, PlaylistSummary, SavedCollection, SavedCollectionKind};
+use natki_core::youtube::models::{AlbumItem, ArtistItem, ArtistRef, PlaylistItem, SongItem, YTItem};
 use natki_core::youtube::search::fold_phrase;
 use std::collections::{HashMap, HashSet};
 
@@ -70,6 +70,11 @@ pub fn parse_cover_choice(raw: Option<&str>) -> Option<CoverChoice> {
 pub enum LibraryAction {
     None,
     Open(Opened),
+    OpenArtist { id: String, name: String },
+    OpenArtistRelease { artist_id: String, opened: Opened },
+    ToggleFollowArtist { id: String, name: String, thumbnail: Option<String> },
+    CheckArtistReleases,
+    MarkAllReleasesSeen,
     OpenPicker(String),
     OpenSavedPicker {
         id: String,
@@ -120,8 +125,51 @@ struct PickerItem<'a> {
     anchor_tile: crate::ui::Id,
 }
 
-// the chips along the top, keeping "Liked" at index 2 for the rail shortcut
-pub const FILTERS: [&str; 6] = ["All", "Playlists", "Liked", "Downloaded", "History", "From devices"];
+// the chips along the top, with named indices so shortcuts never drift
+pub const FILTER_ALL: usize = 0;
+pub const FILTER_PLAYLISTS: usize = 1;
+pub const FILTER_ARTISTS: usize = 2;
+pub const FILTER_LIKED: usize = 3;
+pub const FILTER_DOWNLOADED: usize = 4;
+pub const FILTER_HISTORY: usize = 5;
+pub const FILTER_DEVICES: usize = 6;
+pub const FILTERS: [&str; 7] = ["All", "Playlists", "Artists", "Liked", "Downloaded", "History", "From devices"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArtistFilter {
+    #[default]
+    All,
+    Pinned,
+}
+
+impl ArtistFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Pinned => "Pinned",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArtistSort {
+    #[default]
+    Recent,
+    Name,
+    MostPlayed,
+}
+
+impl ArtistSort {
+    pub const ALL: [Self; 3] = [Self::Recent, Self::Name, Self::MostPlayed];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recent => "Recent",
+            Self::Name => "A–Z",
+            Self::MostPlayed => "Most played",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlaylistFilter {
@@ -223,6 +271,11 @@ pub struct LibraryPage {
     playlist_sort: PlaylistSort,
     playlist_sort_desc: bool,
     playlist_sort_menu_open: bool,
+    artist_query: String,
+    artist_filter: ArtistFilter,
+    artist_sort: ArtistSort,
+    artist_sort_desc: bool,
+    artist_sort_menu_open: bool,
     liked_query: String,
     liked_filter: LikedSongFilter,
     liked_sort: SongSort,
@@ -244,6 +297,7 @@ pub struct LibraryViewArgs<'a> {
     pub liked_drag: &'a Reorder,
     pub offline_ids: &'a HashSet<String>,
     pub offline_active: &'a HashMap<String, f32>,
+    pub release_check_busy: bool,
     pub playback: PagePlayback<'a>,
     pub animations: bool,
     pub glass: bool,
@@ -380,9 +434,35 @@ impl LibraryPage {
             }
             LibraryAction::Filter(i) => {
                 self.filter = i.min(FILTERS.len() - 1);
-                if self.filter != 1 {
+                if self.filter != FILTER_PLAYLISTS {
                     self.playlist_sort_menu_open = false;
                 }
+                if self.filter != FILTER_ARTISTS {
+                    self.artist_sort_menu_open = false;
+                }
+                if self.filter != FILTER_LIKED {
+                    self.liked_sort_menu_open = false;
+                }
+                if self.filter != FILTER_DOWNLOADED {
+                    self.offline_sort_menu_open = false;
+                }
+                None
+            }
+            LibraryAction::ToggleFollowArtist { id, name, thumbnail } => {
+                backend.playlist(PlaylistEdit::ToggleFollowArtist {
+                    id,
+                    name,
+                    thumbnail,
+                    subscribers: None,
+                });
+                None
+            }
+            LibraryAction::CheckArtistReleases => {
+                backend.check_artist_releases();
+                None
+            }
+            LibraryAction::MarkAllReleasesSeen => {
+                backend.playlist(PlaylistEdit::MarkAllReleasesSeen);
                 None
             }
             LibraryAction::TogglePin(id) => {
@@ -414,6 +494,8 @@ impl LibraryPage {
             | LibraryAction::Shuffle(..)
             | LibraryAction::TogglePlay
             | LibraryAction::ToggleShuffle
+            | LibraryAction::OpenArtist { .. }
+            | LibraryAction::OpenArtistRelease { .. }
             | LibraryAction::Menu(_)
             | LibraryAction::NewPlaylist
             | LibraryAction::DownloadAllLibrary
@@ -428,7 +510,7 @@ impl LibraryPage {
 
     // reads hold-or-grip drag for Liked Songs tab and moves the song immediately on drop
     pub fn reorder_liked(&mut self, ui: &mut Ui, animations: bool) -> (Reorder, Option<(String, String)>) {
-        if self.filter != 2 || self.picker.is_some() || self.playlist_sort_menu_open || self.liked_sort_menu_open || self.liked_is_filtered_or_sorted() {
+        if self.filter != FILTER_LIKED || self.picker.is_some() || self.playlist_sort_menu_open || self.artist_sort_menu_open || self.liked_sort_menu_open || self.liked_is_filtered_or_sorted() {
             return (Reorder::default(), None);
         }
         let count = self.snapshot.as_ref().map_or(0, |s| s.liked_songs.len().min(LIKED_MAX));
@@ -472,7 +554,7 @@ impl LibraryPage {
         covers: &mut Covers<'_>,
         args: LibraryViewArgs<'a>,
     ) -> (El<'a>, LibraryAction) {
-        let LibraryViewArgs { frame, area, liked_drag, offline_ids, offline_active, playback, animations, glass } = args;
+        let LibraryViewArgs { frame, area, liked_drag, offline_ids, offline_active, release_check_busy, playback, animations, glass } = args;
         let mut action = LibraryAction::None;
         for i in 0..FILTERS.len() {
             if ui.clicked(id_at("lib-chip", i)) {
@@ -540,13 +622,16 @@ impl LibraryPage {
         }
 
         let mut playlist_search_el = None;
+        let mut artist_search_el = None;
+        let mut artist_filter_opts: Vec<ArtistFilter> = Vec::new();
         let mut liked_search_el = None;
         let mut liked_filter_opts: Vec<LikedSongFilter> = Vec::new();
         let mut offline_search_el = None;
         let mut offline_filter_opts: Vec<OfflineSongFilter> = Vec::new();
         let mut history_search_el = None;
 
-        if self.filter == 1 {
+        if self.filter == FILTER_PLAYLISTS {
+            self.artist_sort_menu_open = false;
             self.liked_sort_menu_open = false;
             self.offline_sort_menu_open = false;
             for (k, &opt) in playlist_filter_options.iter().enumerate() {
@@ -601,8 +686,81 @@ impl LibraryPage {
                 },
             );
             playlist_search_el = Some(field.w(210.0).no_shrink());
-        } else if self.filter == 2 {
+        } else if self.filter == FILTER_ARTISTS {
             self.playlist_sort_menu_open = false;
+            self.liked_sort_menu_open = false;
+            self.offline_sort_menu_open = false;
+            let has_artists = self.snapshot.as_ref().is_some_and(|s| !s.followed_artists.is_empty());
+            if has_artists {
+                let any_pinned = self.snapshot.as_ref().is_some_and(|s| s.followed_artists.iter().any(|a| a.is_pinned));
+                artist_filter_opts.push(ArtistFilter::All);
+                if any_pinned {
+                    artist_filter_opts.push(ArtistFilter::Pinned);
+                }
+                for (k, &opt) in artist_filter_opts.iter().enumerate() {
+                    if ui.clicked(id_at("lib-ar-filter", k)) {
+                        self.artist_filter = if self.artist_filter == opt { ArtistFilter::All } else { opt };
+                    }
+                }
+                if !artist_filter_opts.contains(&self.artist_filter) {
+                    self.artist_filter = ArtistFilter::All;
+                }
+                if ui.clicked(id("lib-ar-sort")) {
+                    self.artist_sort_menu_open = !self.artist_sort_menu_open;
+                } else if self.artist_sort_menu_open {
+                    if ui.clicked(id("lib-ar-sort-asc")) {
+                        self.artist_sort_desc = false;
+                    } else if ui.clicked(id("lib-ar-sort-desc")) {
+                        self.artist_sort_desc = true;
+                    } else if let Some(k) = (0..ArtistSort::ALL.len()).find(|&k| ui.clicked(id_at("lib-ar-sort-opt", k))) {
+                        let picked = ArtistSort::ALL[k];
+                        if picked == self.artist_sort {
+                            self.artist_sort_desc = !self.artist_sort_desc;
+                        } else {
+                            self.artist_sort = picked;
+                            self.artist_sort_desc = false;
+                            self.artist_sort_menu_open = false;
+                        }
+                    } else if ui.input.escape || (ui.input.pressed && !ui.pointer_in(id("lib-ar-sort-menu")) && !ui.pointer_in(id("lib-ar-sort"))) {
+                        self.artist_sort_menu_open = false;
+                    }
+                }
+                if ui.clicked(id("lib-ar-empty-reset")) {
+                    self.artist_query.clear();
+                    self.artist_filter = ArtistFilter::All;
+                    self.artist_sort = ArtistSort::Recent;
+                    self.artist_sort_desc = false;
+                    self.artist_sort_menu_open = false;
+                }
+                if ui.clicked(id("lib-ar-check")) && !release_check_busy {
+                    action = LibraryAction::CheckArtistReleases;
+                }
+                if ui.clicked(id("lib-ar-mark-read")) {
+                    action = LibraryAction::MarkAllReleasesSeen;
+                }
+                let (field, _, _) = text_field(
+                    ui,
+                    id("lib-ar-search"),
+                    &mut self.artist_query,
+                    TextFieldOpts {
+                        placeholder: "Filter artists...",
+                        max_len: 80,
+                        height: 32.0,
+                        radius: 16.0,
+                        px: 12.0,
+                        icon_size: 13.0,
+                        icon: Some("search"),
+                        clearable: false,
+                        ..TextFieldOpts::default()
+                    },
+                );
+                artist_search_el = Some(field.w(210.0).no_shrink());
+            } else {
+                self.artist_sort_menu_open = false;
+            }
+        } else if self.filter == FILTER_LIKED {
+            self.playlist_sort_menu_open = false;
+            self.artist_sort_menu_open = false;
             self.offline_sort_menu_open = false;
             let liked_total = self.snapshot.as_ref().map_or(0, |s| s.liked_songs.len());
             if liked_total > 1 {
@@ -668,8 +826,9 @@ impl LibraryPage {
                 );
                 liked_search_el = Some(field.w(210.0).no_shrink());
             }
-        } else if self.filter == 3 {
+        } else if self.filter == FILTER_DOWNLOADED {
             self.playlist_sort_menu_open = false;
+            self.artist_sort_menu_open = false;
             self.liked_sort_menu_open = false;
             if self.offline_songs.len() > 1 {
                 offline_filter_opts.push(OfflineSongFilter::All);
@@ -730,8 +889,9 @@ impl LibraryPage {
                 );
                 offline_search_el = Some(field.w(210.0).no_shrink());
             }
-        } else if self.filter == 4 {
+        } else if self.filter == FILTER_HISTORY {
             self.playlist_sort_menu_open = false;
+            self.artist_sort_menu_open = false;
             self.liked_sort_menu_open = false;
             self.offline_sort_menu_open = false;
             if self.snapshot.as_ref().is_some_and(|s| s.recent_songs.len() > 1) {
@@ -755,6 +915,7 @@ impl LibraryPage {
             }
         } else {
             self.playlist_sort_menu_open = false;
+            self.artist_sort_menu_open = false;
             self.liked_sort_menu_open = false;
             self.offline_sort_menu_open = false;
         }
@@ -768,13 +929,14 @@ impl LibraryPage {
         let cached_pl_bar_h = (*ui.memory::<f32>(id("lib-pl-bar-h"))).max(34.0);
 
         let scroll_y = ui.scroll_offset(id("library"));
-        let (tab_threshold, pl_bar_threshold) = tab_sticky_thresholds(frame.top);
+        let (tab_threshold, sub_bar_threshold) = tab_sticky_thresholds(frame.top);
         let reveal_span = tab_threshold.min(56.0);
         let reveal_t = sticky_progress(scroll_y, (tab_threshold - reveal_span).max(0.0), reveal_span, animations);
         let toolbar_sticky = scroll_y >= tab_threshold;
         let tab_bg_t = if toolbar_sticky { sticky_progress(scroll_y, tab_threshold, 28.0, animations) } else { 0.0 };
-        let pl_bar_sticky = self.filter == 1 && scroll_y >= pl_bar_threshold;
-        let pl_bg_t = if pl_bar_sticky { sticky_progress(scroll_y, pl_bar_threshold, 28.0, animations) } else { 0.0 };
+        let sub_bar_tab = self.filter == FILTER_PLAYLISTS || (self.filter == FILTER_ARTISTS && artist_search_el.is_some());
+        let sub_bar_sticky = sub_bar_tab && scroll_y >= sub_bar_threshold;
+        let sub_bg_t = if sub_bar_sticky { sticky_progress(scroll_y, sub_bar_threshold, 28.0, animations) } else { 0.0 };
 
         let this: &'a Self = self;
         let mut page = col().scroll_y(id("library")).w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x);
@@ -852,7 +1014,7 @@ impl LibraryPage {
         let interactive_compact = reveal_t >= 0.35;
         let width = frame.width - frame.content_x - frame.gutter;
         match this.filter {
-            0 => {
+            FILTER_ALL => {
                 page = page.child(stats_card(covers, snap, width).margin(18.0, 0.0, 0.0, 0.0));
                 page = page.child(category_cards(ui, snap, &mut action).margin(12.0, 0.0, 0.0, 0.0));
                 let pinned: Vec<(usize, &PlaylistSummary)> = snap.playlists.iter().enumerate().filter(|(_, p)| p.is_pinned).collect();
@@ -867,6 +1029,37 @@ impl LibraryPage {
                     }
                     page = page.child(heading("Pinned")).child(tiles);
                 }
+                if !snap.followed_artists.is_empty() {
+                    let play_counts = artist_play_counts(snap);
+                    let see_all_id = id("lib-following-see-all");
+                    if ui.clicked(see_all_id) {
+                        action = LibraryAction::Filter(FILTER_ARTISTS);
+                    }
+                    let sa_lit = hover(ui, see_all_id);
+                    let section_head = row()
+                        .w_full()
+                        .align_center()
+                        .justify_between()
+                        .margin(22.0, 0.0, 10.0, 0.0)
+                        .child(text("Following", bold(18.0, text_secondary())))
+                        .child_if(snap.followed_artists.len() > 12, || {
+                            row()
+                                .id(see_all_id)
+                                .h(26.0)
+                                .px(10.0)
+                                .radius(13.0)
+                                .center()
+                                .bg(surface().lerp(surface_hover(), sa_lit))
+                                .stroke(1.0, border_subtle())
+                                .child(text("See all", font(11.5, text_secondary().lerp(text_color(), sa_lit))))
+                        });
+                    let mut tiles = row().wrap().align_start().gap(TILE_GAP);
+                    for (i, artist) in snap.followed_artists.iter().take(12).enumerate() {
+                        let plays = play_counts.get(&artist.id).copied().or_else(|| play_counts.get(&artist.name.to_lowercase()).copied()).unwrap_or(0);
+                        tiles = tiles.child(artist_tile(ui, covers, artist, plays, i, "lib-follow-all", "lib-follow-all-more", &mut action));
+                    }
+                    page = page.child(section_head).child(tiles);
+                }
                 let unpinned_saved: Vec<(usize, &SavedCollection)> = snap.saved_collections.iter().enumerate().filter(|(_, c)| !c.is_pinned).collect();
                 if !unpinned_saved.is_empty() {
                     let mut tiles = row().wrap().align_start().gap(TILE_GAP);
@@ -880,7 +1073,7 @@ impl LibraryPage {
                     page = page.child(heading("Played lately")).child(song_list_indexed(ui, covers, &snap.recent_songs, &recent_idx, SongListOpts { max: 8, width, key: "lib-recent", more_key: "lib-recent-more", smart_ids: None }, &mut action));
                 }
             }
-            1 => {
+            FILTER_PLAYLISTS => {
                 let query_folded = fold_phrase(&this.playlist_query);
                 let (pl_indices, dev_indices, saved_indices) = filter_and_sort_playlists(
                     &snap.playlists,
@@ -923,7 +1116,7 @@ impl LibraryPage {
                         .child(div().grow(1.0))
                         .child_opt(count)
                         .child(sort_pill);
-                    if pl_bar_sticky {
+                    if sub_bar_sticky {
                         page = page.child(div().w_full().h(cached_pl_bar_h).no_shrink().margin(14.0, 0.0, 0.0, 0.0));
                         sticky_pl_bar = Some(bar);
                     } else {
@@ -1082,7 +1275,146 @@ impl LibraryPage {
                     );
                 }
             }
-            2 => {
+            FILTER_ARTISTS => {
+                if snap.followed_artists.is_empty() {
+                    page = page.child(artists_empty_state(ui, covers, snap, &mut action));
+                } else {
+                    let query_folded = fold_phrase(&this.artist_query);
+                    let play_counts = artist_play_counts(snap);
+                    let artist_indices = filter_and_sort_artists(
+                        &snap.followed_artists,
+                        &play_counts,
+                        &query_folded,
+                        this.artist_filter,
+                        this.artist_sort,
+                        this.artist_sort_desc,
+                    );
+                    if let Some(search) = artist_search_el {
+                        let chip_labels: Vec<&'static str> = artist_filter_opts.iter().map(|o| o.label()).collect();
+                        let active_chip = artist_filter_opts.iter().position(|&opt| opt == this.artist_filter);
+                        let chips = (chip_labels.len() > 1).then(|| filter_bar::filter_chips(ui, id("lib-ar-filter-drop"), "lib-ar-filter", &chip_labels, active_chip));
+                        let count = filter_bar::count_badge(ui, id("lib-ar-count"), artist_indices.len(), snap.followed_artists.len());
+                        let sort_pill = filter_bar::sort_pill(
+                            ui,
+                            id("lib-ar-sort"),
+                            this.artist_sort.label(),
+                            this.artist_sort != ArtistSort::Recent || this.artist_sort_desc,
+                            this.artist_sort_desc,
+                            this.artist_sort_menu_open,
+                        );
+                        let check_id = id("lib-ar-check");
+                        let check_lit = hover(ui, check_id);
+                        let check_t = ui.active_t(check_id, release_check_busy);
+                        let check_press = bounce(ui, check_id, 1.0, 0.95);
+                        let check_pill = row()
+                            .id(check_id)
+                            .h(32.0)
+                            .px(12.0)
+                            .gap(6.0)
+                            .radius(16.0)
+                            .align_center()
+                            .no_shrink()
+                            .bg(surface().lerp(surface_hover(), check_lit).lerp(pill_active(), check_t))
+                            .stroke(1.0, border_subtle())
+                            .scale(check_press)
+                            .child(icon("update", 12.5, text_color().lerp(accent(), check_t)))
+                            .child(text(if release_check_busy { "Checking..." } else { "Check releases" }, font(12.5, text_color()).lines(1)));
+                        let bar = row()
+                            .w_full()
+                            .wrap()
+                            .align_center()
+                            .gap(8.0)
+                            .child(search)
+                            .child_opt(chips)
+                            .child(div().grow(1.0))
+                            .child_opt(count)
+                            .child(check_pill)
+                            .child(sort_pill);
+                        if sub_bar_sticky {
+                            page = page.child(div().w_full().h(cached_pl_bar_h).no_shrink().margin(14.0, 0.0, 0.0, 0.0));
+                            sticky_pl_bar = Some(bar);
+                        } else {
+                            page = page.child(div().sensor(id("lib-pl-bar-box")).w_full().margin(14.0, 0.0, 0.0, 0.0).child(bar));
+                        }
+                    }
+                    if artist_indices.is_empty() {
+                        let empty_clear_id = id("lib-ar-empty-reset");
+                        let empty_clear_lit = hover(ui, empty_clear_id);
+                        page = page.child(
+                            row()
+                                .gap(10.0)
+                                .align_center()
+                                .margin(20.0, 0.0, 0.0, 4.0)
+                                .child(text("No artists match your filter.", font(14.0, text_tertiary())))
+                                .child(
+                                    row()
+                                        .id(empty_clear_id)
+                                        .h(28.0)
+                                        .px(12.0)
+                                        .radius(14.0)
+                                        .center()
+                                        .no_shrink()
+                                        .bg(surface().lerp(surface_hover(), empty_clear_lit))
+                                        .stroke(1.0, border_subtle())
+                                        .child(text("Show all", bold(12.0, text_color()))),
+                                ),
+                        );
+                    } else {
+                        if query_folded.is_empty() && this.artist_filter == ArtistFilter::All {
+                            let releases = collect_artist_releases(&snap.followed_artists, 12);
+                            if !releases.is_empty() {
+                                let unseen_total = snap.unseen_release_count();
+                                let mark_id = id("lib-ar-mark-read");
+                                let mark_lit = hover(ui, mark_id);
+                                let rel_header = row()
+                                    .w_full()
+                                    .align_center()
+                                    .justify_between()
+                                    .margin(20.0, 0.0, 10.0, 0.0)
+                                    .child(
+                                        row()
+                                            .gap(8.0)
+                                            .align_center()
+                                            .child(text("New releases", bold(18.0, text_secondary())))
+                                            .child_if(unseen_total > 0, || {
+                                                row()
+                                                    .h(20.0)
+                                                    .px(7.0)
+                                                    .radius(10.0)
+                                                    .center()
+                                                    .bg(accent())
+                                                    .child(text_raw(unseen_total.to_string(), bold(10.5, crate::theme::accent_ink())))
+                                            }),
+                                    )
+                                    .child_if(unseen_total > 0, || {
+                                        row()
+                                            .id(mark_id)
+                                            .h(26.0)
+                                            .px(10.0)
+                                            .radius(13.0)
+                                            .center()
+                                            .bg(surface().lerp(surface_hover(), mark_lit))
+                                            .stroke(1.0, border_subtle())
+                                            .child(text("Mark all read", font(11.5, text_secondary().lerp(text_color(), mark_lit))))
+                                    });
+                                let mut rel_tiles = row().wrap().align_start().gap(TILE_GAP);
+                                for (k, (artist, rel)) in releases.into_iter().enumerate() {
+                                    rel_tiles = rel_tiles.child(release_tile(ui, covers, artist, rel, k, &mut action));
+                                }
+                                page = page.child(rel_header).child(rel_tiles).child(heading("Following"));
+                            }
+                        }
+                        let mut tiles = row().wrap().align_start().gap(TILE_GAP).margin(if query_folded.is_empty() && this.artist_filter == ArtistFilter::All && snap.followed_artists.iter().any(|a| a.latest_release.is_some()) { 0.0 } else { 16.0 }, 0.0, 0.0, 0.0);
+                        for i in artist_indices {
+                            let artist = &snap.followed_artists[i];
+                            let plays = play_counts.get(&artist.id).copied().or_else(|| play_counts.get(&artist.name.to_lowercase()).copied()).unwrap_or(0);
+                            tiles = tiles.child(artist_tile(ui, covers, artist, plays, i, "lib-ar", "lib-ar-more", &mut action));
+                        }
+                        page = page.child(tiles);
+                    }
+                }
+            }
+            FILTER_LIKED => {
                 let query_folded = fold_phrase(&this.liked_query);
                 let liked_filtered = this.liked_is_filtered_or_sorted();
                 let visible_liked_idx = filter_and_sort_liked(&snap.liked_songs, &query_folded, this.liked_filter, this.liked_sort, this.liked_sort_desc, offline_ids);
@@ -1212,7 +1544,7 @@ impl LibraryPage {
                     page = page.child(text("Songs you like show up here.", font(14.0, text_tertiary())).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
-            3 => {
+            FILTER_DOWNLOADED => {
                 let query_folded = fold_phrase(&this.offline_query);
                 let visible_off_idx = filter_and_sort_offline(&this.offline_songs, &this.smart_offline_ids, &query_folded, this.offline_filter, this.offline_sort, this.offline_sort_desc);
                 let mine = playback.playing_id.is_some_and(|pid| visible_off_idx.iter().any(|&i| this.offline_songs[i].id == pid));
@@ -1324,7 +1656,7 @@ impl LibraryPage {
                     page = page.child(text("Downloaded songs show up here for offline playback. Click the download button on the player bar or any song menu.", font(14.0, text_tertiary())).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
-            4 => {
+            FILTER_HISTORY => {
                 let query_folded = fold_phrase(&this.history_query);
                 let visible_hist_idx: Vec<usize> = snap
                     .recent_songs
@@ -1368,7 +1700,7 @@ impl LibraryPage {
             }
         }
 
-        let liked_drag_overlay = if this.filter == 2 && !this.liked_is_filtered_or_sorted() {
+        let liked_drag_overlay = if this.filter == FILTER_LIKED && !this.liked_is_filtered_or_sorted() {
             build_liked_drag_overlay(ui, covers, &snap.liked_songs, DragOverlayArgs { frame, area, width, drag: liked_drag, animations, glass })
         } else {
             let pocket = ui.memory::<LikedPocketAnim>(id("lib-liked-pocket-y"));
@@ -1392,10 +1724,34 @@ impl LibraryPage {
                 options: &pl_sort_labels,
                 active_idx: pl_sort_idx,
                 desc: this.playlist_sort_desc,
-                open: this.filter == 1 && this.playlist_sort_menu_open,
+                open: this.filter == FILTER_PLAYLISTS && this.playlist_sort_menu_open,
                 width: SORT_MENU_W,
                 area,
                 fallback_pos: (frame.top + 140.0, (frame.content_x + 220.0).min((area.w - SORT_MENU_W - 8.0).max(8.0))),
+                animations,
+                glass,
+            },
+        );
+        let ar_sort_labels: Vec<&'static str> = ArtistSort::ALL.iter().map(|o| o.label()).collect();
+        let ar_sort_idx = ArtistSort::ALL.iter().position(|&o| o == this.artist_sort).unwrap_or(0);
+        let ar_sort_menu = filter_bar::sort_popover(
+            ui,
+            SortMenuSpec {
+                menu_id: id("lib-ar-sort-menu"),
+                trigger_id: id("lib-ar-sort"),
+                open_flag_id: id("lib-ar-sort-menu-open"),
+                drop_id: id("lib-ar-sort-drop"),
+                dir_drop_id: id("lib-ar-sort-dir-drop"),
+                opt_prefix: "lib-ar-sort-opt",
+                asc_id: id("lib-ar-sort-asc"),
+                desc_id: id("lib-ar-sort-desc"),
+                options: &ar_sort_labels,
+                active_idx: ar_sort_idx,
+                desc: this.artist_sort_desc,
+                open: this.filter == FILTER_ARTISTS && this.artist_sort_menu_open,
+                width: SORT_MENU_W,
+                area,
+                fallback_pos: (frame.top + 140.0, (area.w - frame.gutter - SORT_MENU_W).max(8.0)),
                 animations,
                 glass,
             },
@@ -1416,7 +1772,7 @@ impl LibraryPage {
                 options: &liked_sort_labels,
                 active_idx: liked_sort_idx,
                 desc: this.liked_sort_desc,
-                open: this.filter == 2 && this.liked_sort_menu_open,
+                open: this.filter == FILTER_LIKED && this.liked_sort_menu_open,
                 width: 196.0,
                 area,
                 fallback_pos: (frame.top + 140.0, (area.w - frame.gutter - 196.0).max(8.0)),
@@ -1440,7 +1796,7 @@ impl LibraryPage {
                 options: &off_sort_labels,
                 active_idx: off_sort_idx,
                 desc: this.offline_sort_desc,
-                open: this.filter == 3 && this.offline_sort_menu_open,
+                open: this.filter == FILTER_DOWNLOADED && this.offline_sort_menu_open,
                 width: 196.0,
                 area,
                 fallback_pos: (frame.top + 140.0, (area.w - frame.gutter - 196.0).max(8.0)),
@@ -1481,7 +1837,7 @@ impl LibraryPage {
                 STICKY_COMPACT_H,
                 &[
                     (toolbar_sticky, cached_toolbar_h + STICKY_TAB_PAD_TOP + STICKY_TAB_PAD_BOTTOM, tab_bg_t),
-                    (pl_bar_sticky, cached_pl_bar_h + STICKY_SUB_PAD_TOP + STICKY_SUB_PAD_BOTTOM, pl_bg_t),
+                    (sub_bar_sticky, cached_pl_bar_h + STICKY_SUB_PAD_TOP + STICKY_SUB_PAD_BOTTOM, sub_bg_t),
                 ],
             );
             let (sticky_bg, sticky_line) = sticky_glass_layers(glass, reveal_t, expanding_h);
@@ -1512,6 +1868,7 @@ impl LibraryPage {
                 .child_opt(sticky_overlay)
                 .child_opt(liked_drag_overlay)
                 .child_opt(pl_sort_menu)
+                .child_opt(ar_sort_menu)
                 .child_opt(liked_sort_menu)
                 .child_opt(offline_sort_menu)
                 .child_opt(overlay),
@@ -1623,19 +1980,28 @@ fn stats_card<'a>(covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, width: f32
     col().w_full().p(16.0).radius(14.0).bg(surface()).stroke(1.0, border_subtle()).child(body)
 }
 
-// 4 compact bento shortcut cards
+// compact bento shortcut cards
 fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut LibraryAction) -> El<'a> {
-    let cards: [(&'static str, &'static str, String, usize); 4] = [
-        ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), 2),
+    let artist_text = match snap.followed_artists.len() {
+        0 => crate::i18n::tr_str("No artists yet").to_string(),
+        1 => crate::i18n::tr_str("1 artist").to_string(),
+        n => crate::i18n::tr(format!("{n} artists").into()).into_owned(),
+    };
+    let mut cards: Vec<(&'static str, &'static str, String, usize)> = vec![
+        ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), FILTER_LIKED),
         (
             "libraryFilled",
             "Playlists",
             format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() + snap.saved_collections.len()),
-            1,
+            FILTER_PLAYLISTS,
         ),
-        ("clock", "Played lately", song_count(snap.recent_songs.len()), 4),
-        ("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), 5),
+        ("artist", "Artists", artist_text, FILTER_ARTISTS),
+        ("clock", "Played lately", song_count(snap.recent_songs.len()), FILTER_HISTORY),
     ];
+    if !snap.device_playlists.is_empty() {
+        cards.push(("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), FILTER_DEVICES));
+    }
+    let unseen_artists = snap.unseen_release_count();
     let mut grid = row().w_full().gap(10.0).wrap();
     for (k, (glyph, title, count, filter)) in cards.into_iter().enumerate() {
         let me = id_at("lib-cat", k);
@@ -1644,6 +2010,22 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut Libra
         }
         let lit = hover(ui, me);
         let press = bounce(ui, me, 1.0, 0.97);
+        let has_dot = filter == FILTER_ARTISTS && unseen_artists > 0;
+        let icon_box = row()
+            .size(36.0, 36.0)
+            .radius(10.0)
+            .center()
+            .no_shrink()
+            .bg(surface_hover())
+            .child(icon(glyph, 16.0, text_color()))
+            .child_if(has_dot, || {
+                div()
+                    .absolute(Some(-2.0), Some(-2.0), None, None)
+                    .size(9.0, 9.0)
+                    .radius(4.5)
+                    .bg(accent())
+                    .stroke(1.5, surface())
+            });
         grid = grid.child(
             row()
                 .id(me)
@@ -1658,7 +2040,7 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut Libra
                 .bg(surface().lerp(surface_hover(), lit))
                 .stroke(1.0, border_subtle())
                 .scale(press)
-                .child(row().size(36.0, 36.0).radius(10.0).center().no_shrink().bg(surface_hover()).child(icon(glyph, 16.0, text_color())))
+                .child(icon_box)
                 .child(
                     col()
                         .grow(1.0)
@@ -2499,22 +2881,385 @@ fn song_count(count: usize) -> String {
 }
 
 fn library_summary(snap: &LibrarySnapshot) -> String {
-    let playlists = match snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() + snap.saved_collections.len() {
-        0 => None,
-        1 => Some("1 playlist".to_string()),
-        n => Some(format!("{n} playlists")),
-    };
-    let liked = match snap.liked_songs.len() {
-        0 => None,
-        1 => Some("1 liked song".to_string()),
-        n => Some(format!("{n} liked songs")),
-    };
-    match (playlists, liked) {
-        (Some(p), Some(l)) => format!("{p} · {l}"),
-        (Some(p), None) => p,
-        (None, Some(l)) => l,
-        (None, None) => "Your playlists and liked songs".into(),
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    match snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() + snap.saved_collections.len() {
+        0 => {}
+        1 => parts.push(crate::i18n::tr_str("1 playlist").to_string()),
+        n => parts.push(crate::i18n::tr(format!("{n} playlists").into()).into_owned()),
     }
+    match snap.followed_artists.len() {
+        0 => {}
+        1 => parts.push(crate::i18n::tr_str("1 artist").to_string()),
+        n => parts.push(crate::i18n::tr(format!("{n} artists").into()).into_owned()),
+    }
+    match snap.liked_songs.len() {
+        0 => {}
+        1 => parts.push(crate::i18n::tr_str("1 liked song").to_string()),
+        n => parts.push(crate::i18n::tr(format!("{n} liked songs").into()).into_owned()),
+    }
+    if parts.is_empty() {
+        crate::i18n::tr_str("Your playlists and liked songs").to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn artist_play_counts(snap: &LibrarySnapshot) -> HashMap<String, usize> {
+    let mut map = HashMap::new();
+    for entry in &snap.insights.all_time.top_artists {
+        if let Some(id) = entry.id.as_deref().filter(|s| !s.is_empty()) {
+            map.insert(id.to_string(), entry.plays);
+        }
+        map.entry(entry.name.to_lowercase()).or_insert(entry.plays);
+    }
+    map
+}
+
+fn filter_and_sort_artists(
+    artists: &[FollowedArtist],
+    play_counts: &HashMap<String, usize>,
+    query_folded: &str,
+    filter: ArtistFilter,
+    sort: ArtistSort,
+    desc: bool,
+) -> Vec<usize> {
+    let mut indices: Vec<usize> = artists
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| {
+            if filter == ArtistFilter::Pinned && !a.is_pinned {
+                return false;
+            }
+            if query_folded.is_empty() {
+                return true;
+            }
+            fold_phrase(&a.name).contains(query_folded)
+                || a.subscribers.as_deref().is_some_and(|s| fold_phrase(s).contains(query_folded))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let plays_of = |a: &FollowedArtist| {
+        play_counts
+            .get(&a.id)
+            .copied()
+            .or_else(|| play_counts.get(&a.name.to_lowercase()).copied())
+            .unwrap_or(0)
+    };
+    match sort {
+        ArtistSort::Recent => {
+            indices.sort_by(|&a, &b| {
+                let (aa, ab) = (&artists[a], &artists[b]);
+                if desc {
+                    aa.followed_at.cmp(&ab.followed_at).then_with(|| aa.name.cmp(&ab.name))
+                } else {
+                    ab.is_pinned
+                        .cmp(&aa.is_pinned)
+                        .then_with(|| ab.followed_at.cmp(&aa.followed_at))
+                        .then_with(|| aa.name.cmp(&ab.name))
+                }
+            });
+        }
+        ArtistSort::Name => {
+            indices.sort_by(|&a, &b| {
+                let ord = fold_phrase(&artists[a].name).cmp(&fold_phrase(&artists[b].name));
+                if desc { ord.reverse() } else { ord }
+            });
+        }
+        ArtistSort::MostPlayed => {
+            indices.sort_by(|&a, &b| {
+                let ord = plays_of(&artists[b]).cmp(&plays_of(&artists[a])).then_with(|| fold_phrase(&artists[a].name).cmp(&fold_phrase(&artists[b].name)));
+                if desc { ord.reverse() } else { ord }
+            });
+        }
+    }
+    indices
+}
+
+#[allow(clippy::too_many_arguments)]
+fn artist_tile<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    artist: &'a FollowedArtist,
+    plays: usize,
+    index: usize,
+    id_prefix: &'static str,
+    more_prefix: &'static str,
+    action: &mut LibraryAction,
+) -> El<'a> {
+    let me = id_at(id_prefix, index);
+    let more = id_at(more_prefix, index);
+    let over = ui.pointer_in(me);
+    let h = ui.anim(sub(me, 2), if over { 1.0 } else { 0.0 }, HOVER, Curve::Ease);
+    let press = bounce(ui, me, 1.0, 0.97);
+    let more_h = hover(ui, more);
+    let more_press = bounce(ui, more, 1.06, 0.9);
+    let item = YTItem::Artist(ArtistItem {
+        id: artist.id.clone(),
+        title: artist.name.clone(),
+        thumbnail: artist.thumbnail.clone(),
+        subtitle: artist.subscribers.clone(),
+    });
+    if ui.context_clicked(me) || ui.clicked(more) {
+        *action = LibraryAction::Menu(item);
+    } else if ui.clicked(me) {
+        *action = LibraryAction::OpenArtist {
+            id: artist.id.clone(),
+            name: artist.name.clone(),
+        };
+    }
+    let radius = ART_SIZE * 0.5;
+    let face = match artist.thumbnail.as_deref().and_then(|u| covers.get(u, ART_SIZE, ART_SIZE)) {
+        Some(img) => crate::ui::image(img).size(ART_SIZE, ART_SIZE).radius(radius).stroke(1.0, border_subtle()),
+        None => row()
+            .size(ART_SIZE, ART_SIZE)
+            .radius(radius)
+            .center()
+            .bg(surface())
+            .stroke(1.0, border_subtle())
+            .child(icon("artist", 34.0, text_secondary())),
+    };
+    let more_btn = row()
+        .id(more)
+        .absolute(Some(6.0), Some(6.0), None, None)
+        .size(28.0, 28.0)
+        .radius(14.0)
+        .center()
+        .bg(Color::BLACK.with_alpha(0.56 + 0.24 * more_h))
+        .stroke(0.75, Color::WHITE.with_alpha(0.14))
+        .opacity(h)
+        .scale(more_press)
+        .child(icon("more", 14.0, text_color()));
+    let avatar = div()
+        .size(ART_SIZE, ART_SIZE)
+        .no_shrink()
+        .child(face)
+        .child(more_btn)
+        .child_if(artist.has_unseen_release && artist.latest_release.is_some(), || {
+            div()
+                .absolute(None, Some(8.0), Some(8.0), None)
+                .size(11.0, 11.0)
+                .radius(5.5)
+                .bg(accent())
+                .stroke(2.0, panel())
+        });
+    let sub_text = if let Some(subs) = artist.subscribers.as_deref().filter(|s| !s.is_empty()) {
+        subs.to_string()
+    } else if plays > 0 {
+        crate::i18n::tr(format!("{plays} plays").into()).into_owned()
+    } else {
+        crate::i18n::tr_str("Artist").to_string()
+    };
+    let sub_row = row()
+        .gap(4.0)
+        .align_center()
+        .justify_center()
+        .child_if(artist.is_pinned, || icon("pin", 10.5, accent()))
+        .child(text(sub_text, font(11.5, text_secondary()).lines(1)));
+    col()
+        .id(me)
+        .w(TILE_W)
+        .no_shrink()
+        .p(TILE_PAD)
+        .radius(12.0)
+        .align_center()
+        .bg(surface_hover().with_alpha(h))
+        .scale(press)
+        .child(avatar)
+        .child(
+            col()
+                .w_full()
+                .align_center()
+                .margin(8.0, 0.0, 2.0, 0.0)
+                .gap(2.0)
+                .min_w(0.0)
+                .child(text_raw(artist.name.as_str(), font(13.0, text_color()).lines(1)))
+                .child(sub_row),
+        )
+}
+
+fn collect_artist_releases(artists: &[FollowedArtist], limit: usize) -> Vec<(&FollowedArtist, &ArtistRelease)> {
+    let mut out: Vec<(&FollowedArtist, &ArtistRelease)> = artists
+        .iter()
+        .filter_map(|a| a.latest_release.as_ref().map(|r| (a, r)))
+        .collect();
+    out.sort_by(|(aa, ra), (ab, rb)| {
+        ab.has_unseen_release
+            .cmp(&aa.has_unseen_release)
+            .then_with(|| rb.year.unwrap_or(0).cmp(&ra.year.unwrap_or(0)))
+            .then_with(|| rb.discovered_at.cmp(&ra.discovered_at))
+    });
+    out.truncate(limit);
+    out
+}
+
+fn release_tile<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    artist: &'a FollowedArtist,
+    rel: &'a ArtistRelease,
+    index: usize,
+    action: &mut LibraryAction,
+) -> El<'a> {
+    let me = id_at("lib-ar-rel", index);
+    let over = ui.pointer_in(me);
+    let h = ui.anim(sub(me, 2), if over { 1.0 } else { 0.0 }, HOVER, Curve::Ease);
+    let press = bounce(ui, me, 1.0, 0.97);
+    let album_item = AlbumItem {
+        browse_id: rel.browse_id.clone(),
+        playlist_id: rel.playlist_id.clone(),
+        title: rel.title.clone(),
+        artists: vec![ArtistRef { name: artist.name.clone(), id: Some(artist.id.clone()) }],
+        year: rel.year,
+        thumbnail: rel.cover.clone().unwrap_or_default(),
+        explicit: rel.explicit,
+    };
+    if ui.context_clicked(me) {
+        *action = LibraryAction::Menu(YTItem::Album(album_item));
+    } else if ui.clicked(me) {
+        *action = LibraryAction::OpenArtistRelease {
+            artist_id: artist.id.clone(),
+            opened: Opened {
+                id: CollectionId::Album(rel.browse_id.clone()),
+                title: rel.title.clone(),
+                cover: rel.cover.clone(),
+            },
+        };
+    }
+    let face = match rel.cover.as_deref().and_then(|u| covers.get(u, ART_SIZE, ART_SIZE)) {
+        Some(img) => crate::ui::image(img).size(ART_SIZE, ART_SIZE).radius(ART_RADIUS).stroke(1.0, border_subtle()),
+        None => row()
+            .size(ART_SIZE, ART_SIZE)
+            .radius(ART_RADIUS)
+            .center()
+            .bg(surface())
+            .stroke(1.0, border_subtle())
+            .child(icon("album", 30.0, text_secondary())),
+    };
+    let art = div()
+        .size(ART_SIZE, ART_SIZE)
+        .no_shrink()
+        .child(face)
+        .child_if(artist.has_unseen_release, || {
+            div()
+                .absolute(Some(8.0), Some(8.0), None, None)
+                .size(10.0, 10.0)
+                .radius(5.0)
+                .bg(accent())
+                .stroke(1.5, panel())
+        });
+    let sub_text = match rel.year {
+        Some(y) => format!("{} · {y}", artist.name),
+        None => artist.name.clone(),
+    };
+    col()
+        .id(me)
+        .w(TILE_W)
+        .no_shrink()
+        .p(TILE_PAD)
+        .radius(12.0)
+        .bg(surface_hover().with_alpha(h))
+        .scale(press)
+        .child(art)
+        .child(
+            col()
+                .w_full()
+                .margin(8.0, 0.0, 2.0, 0.0)
+                .gap(2.0)
+                .min_w(0.0)
+                .child(text_raw(rel.title.as_str(), font(13.0, text_color()).lines(1)))
+                .child(text_raw(sub_text, font(11.5, text_secondary()).lines(1))),
+        )
+}
+
+fn artists_empty_state<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    snap: &'a LibrarySnapshot,
+    action: &mut LibraryAction,
+) -> El<'a> {
+    let mut wrap = col()
+        .w_full()
+        .margin(24.0, 0.0, 0.0, 0.0)
+        .gap(16.0)
+        .child(
+            col()
+                .gap(6.0)
+                .child(text("No followed artists yet", bold(17.0, text_color())))
+                .child(text("Follow artists to keep them here and shape your recommendations.", font(13.5, text_secondary()))),
+        );
+    let suggested: Vec<&natki_core::library::TopArtistEntry> = snap
+        .insights
+        .all_time
+        .top_artists
+        .iter()
+        .filter(|a| a.id.as_deref().is_some_and(|id| id.starts_with("UC")))
+        .take(6)
+        .collect();
+    if !suggested.is_empty() {
+        let mut list = col().w_full().gap(6.0);
+        for (i, entry) in suggested.into_iter().enumerate() {
+            let Some(artist_id) = entry.id.as_deref() else { continue };
+            let open_id = id_at("lib-ar-sug", i);
+            let btn_id = id_at("lib-ar-sug-follow", i);
+            if ui.clicked(btn_id) {
+                *action = LibraryAction::ToggleFollowArtist {
+                    id: artist_id.to_string(),
+                    name: entry.name.clone(),
+                    thumbnail: entry.cover.clone(),
+                };
+            } else if ui.clicked(open_id) {
+                *action = LibraryAction::OpenArtist {
+                    id: artist_id.to_string(),
+                    name: entry.name.clone(),
+                };
+            }
+            let lit = hover(ui, open_id);
+            let b_lit = hover(ui, btn_id);
+            let b_press = bounce(ui, btn_id, 1.0, 0.95);
+            let avatar = match entry.cover.as_deref().and_then(|u| covers.get(u, 44.0, 44.0)) {
+                Some(img) => crate::ui::image(img).size(44.0, 44.0).radius(22.0).no_shrink().stroke(1.0, border_subtle()),
+                None => row().size(44.0, 44.0).radius(22.0).no_shrink().center().bg(surface_hover()).child(icon("artist", 18.0, text_secondary())),
+            };
+            let plays_label = crate::i18n::tr(format!("{} plays", entry.plays).into()).into_owned();
+            let follow_btn = row()
+                .id(btn_id)
+                .h(30.0)
+                .px(12.0)
+                .gap(5.0)
+                .radius(15.0)
+                .align_center()
+                .no_shrink()
+                .bg(surface().lerp(surface_hover(), b_lit))
+                .stroke(1.0, border_subtle())
+                .scale(b_press)
+                .child(icon("plus", 12.0, text_color()))
+                .child(text("Follow", bold(12.0, text_color())));
+            list = list.child(
+                row()
+                    .id(open_id)
+                    .w_full()
+                    .h(60.0)
+                    .px(10.0)
+                    .gap(12.0)
+                    .radius(12.0)
+                    .align_center()
+                    .bg(surface().lerp(surface_hover(), lit))
+                    .stroke(1.0, border_subtle())
+                    .child(avatar)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text_raw(entry.name.as_str(), bold(13.5, text_color()).lines(1)))
+                            .child(text(plays_label, font(12.0, text_secondary()).lines(1))),
+                    )
+                    .child(follow_btn),
+            );
+        }
+        wrap = wrap.child(text("Suggested from your listening", bold(15.0, text_secondary())).margin(6.0, 0.0, 0.0, 0.0)).child(list);
+    }
+    wrap
 }
 
 fn playlist_matches_query(p: &PlaylistSummary, query_folded: &str) -> bool {
@@ -2821,5 +3566,102 @@ mod tests {
         assert_eq!(filter_and_sort_liked(&songs, "", LikedSongFilter::NotDownloaded, SongSort::Custom, false, &offline), vec![1]);
         assert_eq!(filter_and_sort_offline(&songs, &smart, "", OfflineSongFilter::Manual, SongSort::Custom, false), vec![0, 1]);
         assert_eq!(filter_and_sort_offline(&songs, &smart, "", OfflineSongFilter::Smart, SongSort::Custom, false), vec![2]);
+    }
+
+    #[test]
+    fn filter_and_sort_artists_handles_diacritics_pinned_and_sort_orders() {
+        let mk = |id: &str, name: &str, subs: Option<&str>, pinned: bool, at: i64| FollowedArtist {
+            id: id.into(),
+            name: name.into(),
+            thumbnail: None,
+            subscribers: subs.map(str::to_string),
+            is_pinned: pinned,
+            followed_at: at,
+            latest_release: None,
+            last_checked_at: None,
+            has_unseen_release: false,
+        };
+        let artists = vec![
+            mk("UC1", "Sơn Tùng M-TP", Some("10M subscribers"), false, 100),
+            mk("UC2", "Đen Vâu", Some("5M subscribers"), true, 50),
+            mk("UC3", "Hoàng Dũng", None, false, 200),
+        ];
+        let mut plays = HashMap::new();
+        plays.insert("UC1".into(), 42);
+        plays.insert("UC3".into(), 10);
+
+        // diacritic-insensitive query
+        let found = filter_and_sort_artists(&artists, &plays, &fold_phrase("son tung"), ArtistFilter::All, ArtistSort::Recent, false);
+        assert_eq!(found, vec![0]);
+
+        // pinned filter
+        let pinned = filter_and_sort_artists(&artists, &plays, "", ArtistFilter::Pinned, ArtistSort::Recent, false);
+        assert_eq!(pinned, vec![1]);
+
+        // recent default: pinned first, then newest followed_at
+        let recent = filter_and_sort_artists(&artists, &plays, "", ArtistFilter::All, ArtistSort::Recent, false);
+        assert_eq!(recent, vec![1, 2, 0]);
+
+        // A-Z
+        let by_name = filter_and_sort_artists(&artists, &plays, "", ArtistFilter::All, ArtistSort::Name, false);
+        assert_eq!(by_name, vec![1, 2, 0]);
+
+        // Most played descending (default) and ascending (desc=true)
+        let most = filter_and_sort_artists(&artists, &plays, "", ArtistFilter::All, ArtistSort::MostPlayed, false);
+        assert_eq!(most, vec![0, 2, 1]);
+        let least = filter_and_sort_artists(&artists, &plays, "", ArtistFilter::All, ArtistSort::MostPlayed, true);
+        assert_eq!(least, vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn collect_artist_releases_orders_unseen_then_newest_year() {
+        let mk_rel = |id: &str, year: Option<i64>, disc: i64| ArtistRelease {
+            browse_id: id.into(),
+            playlist_id: None,
+            title: id.into(),
+            year,
+            cover: None,
+            explicit: false,
+            discovered_at: disc,
+        };
+        let artists = vec![
+            FollowedArtist {
+                id: "UC1".into(),
+                name: "Old Seen".into(),
+                thumbnail: None,
+                subscribers: None,
+                is_pinned: false,
+                followed_at: 1,
+                latest_release: Some(mk_rel("R1", Some(2026), 100)),
+                last_checked_at: Some(100),
+                has_unseen_release: false,
+            },
+            FollowedArtist {
+                id: "UC2".into(),
+                name: "New Unseen".into(),
+                thumbnail: None,
+                subscribers: None,
+                is_pinned: false,
+                followed_at: 2,
+                latest_release: Some(mk_rel("R2", Some(2025), 200)),
+                last_checked_at: Some(200),
+                has_unseen_release: true,
+            },
+            FollowedArtist {
+                id: "UC3".into(),
+                name: "No Release".into(),
+                thumbnail: None,
+                subscribers: None,
+                is_pinned: false,
+                followed_at: 3,
+                latest_release: None,
+                last_checked_at: None,
+                has_unseen_release: false,
+            },
+        ];
+        let collected = collect_artist_releases(&artists, 12);
+        assert_eq!(collected.len(), 2);
+        assert_eq!(collected[0].1.browse_id, "R2");
+        assert_eq!(collected[1].1.browse_id, "R1");
     }
 }

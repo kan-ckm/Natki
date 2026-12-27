@@ -7,7 +7,7 @@ use crate::backend::ArtistData;
 use crate::canvas::{apple_art, apple_art_format, ArtistEditorial};
 use crate::gfx::{Color, Fill, ImageId, Rect};
 use crate::theme::{bold, font, accent, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary};
-use crate::ui::{col, div, icon, id, image, paint, row, sub, text, text_raw, El, Painter, Ui};
+use crate::ui::{col, div, icon, id, image, paint, row, sub, text, text_raw, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::youtube::models::{ArtistPage, SongItem, YTItem};
 
@@ -29,8 +29,20 @@ pub enum ArtistAction {
     Play(Vec<SongItem>, bool),
     TogglePlay,
     ToggleShuffle,
+    ToggleFollow,
     Radio,
     Open(YTItem),
+}
+
+pub struct ArtistViewArgs<'a> {
+    pub frame: &'a Frame,
+    pub area: Rect,
+    pub live: Option<ImageId>,
+    pub live_fade: f32,
+    pub playback: PagePlayback<'a>,
+    pub followed: bool,
+    pub animations: bool,
+    pub glass: bool,
 }
 
 impl ArtistView {
@@ -84,19 +96,13 @@ impl ArtistView {
         Some((img, w, h))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         &'a self,
         ui: &mut Ui,
         covers: &mut Covers<'_>,
-        frame: &Frame,
-        area: Rect,
-        live: Option<ImageId>,
-        live_fade: f32,
-        playback: PagePlayback<'_>,
-        animations: bool,
-        glass: bool,
+        args: ArtistViewArgs<'a>,
     ) -> (El<'a>, ArtistAction) {
+        let ArtistViewArgs { frame, area, live, live_fade, playback, followed, animations, glass } = args;
         let mut action = ArtistAction::None;
         let songs = self.songs();
         let mine = playback.playing_id.is_some_and(|pid| songs.iter().any(|s| s.id == pid));
@@ -111,6 +117,9 @@ impl ArtistView {
         }
         if ui.clicked(id("artist-play")) || ui.clicked(id("artist-sticky-play")) {
             action = if mine { ArtistAction::TogglePlay } else { ArtistAction::Play(songs.clone(), false) };
+        }
+        if ui.clicked(id("artist-follow")) || ui.clicked(id("artist-sticky-follow")) {
+            action = ArtistAction::ToggleFollow;
         }
         if ui.clicked(id("artist-shuffle")) || ui.clicked(id("artist-sticky-shuffle")) {
             action = if mine { ArtistAction::ToggleShuffle } else { ArtistAction::Play(songs, true) };
@@ -164,6 +173,7 @@ impl ArtistView {
             .gap(8.0)
             .align_center()
             .child(play_pause_pill(ui, id("artist-play"), sounding_here, "Play", 36.0))
+            .child(follow_pill_interactive(ui, Some(id("artist-follow")), followed, 36.0))
             .child(shuffle_round(ui, "artist-shuffle", shuffle_here))
             .child(round(ui, "artist-radio", "radio"));
         let logo_fade = ui.flag(sub(id("artist-logo-fade"), id(&self.id)), logo.is_some(), 0.35);
@@ -247,6 +257,7 @@ impl ArtistView {
                 None => row().size(30.0, 30.0).radius(15.0).no_shrink().center().bg(surface()).stroke(1.0, border_subtle()).child(icon("artist", 14.0, text_secondary())),
             };
             let splay = play_pause_pill_interactive(ui, interactive.then(|| id("artist-sticky-play")), sounding_here, "Play", 30.0);
+            let sfollow = follow_pill_interactive(ui, interactive.then(|| id("artist-sticky-follow")), followed, 30.0);
             let sshuffle = shuffle_pill_interactive(ui, interactive.then(|| id("artist-sticky-shuffle")), shuffle_here, 30.0);
             let mut bg = div()
                 .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -272,6 +283,7 @@ impl ArtistView {
                         .child(mini_avatar)
                         .child(text_raw(self.name.as_str(), bold(15.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
                         .child(splay)
+                        .child(sfollow)
                         .child(sshuffle),
                 )
                 .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()).opacity(sticky_t))
@@ -300,18 +312,18 @@ impl ArtistView {
             .child(text(bio, font(13.0, text_secondary()).line_height(1.4).lines(3)));
 
         // youtube's newest album or single when it has one since that's what can open, and apple's details fill in the rest
-        let latest_item = data.page.sections.iter().filter(|s| s.items.iter().any(|i| matches!(i, YTItem::Album(_)))).flat_map(|s| s.items.iter()).find(|i| matches!(i, YTItem::Album(_)));
+        let latest_album = data.page.latest_release();
         let apple_latest = apple.and_then(|a| a.latest.clone());
         let me = id("artist-latest");
         let lit = hover(ui, me);
         let press = bounce(ui, me, 1.0, 0.98);
         if ui.clicked(me) {
-            if let Some(item) = latest_item {
-                *action = ArtistAction::Open(item.clone());
+            if let Some(album) = latest_album {
+                *action = ArtistAction::Open(YTItem::Album(album.clone()));
             }
         }
-        let (name, detail, cover) = match (latest_item, &apple_latest) {
-            (Some(YTItem::Album(a)), apple) => {
+        let (name, detail, cover) = match (latest_album, &apple_latest) {
+            (Some(a), apple) => {
                 let kind = apple.as_ref().map(|r| if r.single { "Single" } else { "Album" }).unwrap_or("Album");
                 let when = apple.as_ref().and_then(|r| r.date.clone()).or_else(|| a.year.map(|y| y.to_string())).unwrap_or_default();
                 (a.title.clone(), if when.is_empty() { kind.to_string() } else { format!("{kind} · {when}") }, Some(a.thumbnail.clone()))
@@ -397,6 +409,31 @@ fn shuffle_round<'a>(ui: &mut Ui, me: &'static str, active: bool) -> El<'a> {
         .scale(press)
         .child(icon("shuffle", 15.0, text_color()))
         .child_if(act_t > 0.01, || div().absolute(None, None, Some(4.0), None).size(3.5, 3.5).radius(2.0).bg(accent().with_alpha(act_t)))
+}
+
+fn follow_pill_interactive<'a>(ui: &mut Ui, btn_id: Option<Id>, followed: bool, height: f32) -> El<'a> {
+    let (lit, act_t, press) = match btn_id {
+        Some(me) => (hover(ui, me), ui.active_t(me, followed), bounce(ui, me, 1.0, 0.95)),
+        None => (0.0, if followed { 1.0 } else { 0.0 }, 1.0),
+    };
+    let icon_size = if height <= 32.0 { 12.0 } else { 13.0 };
+    let px = if height <= 32.0 { 12.0 } else { 15.0 };
+    let mut el = row()
+        .h(height)
+        .px(px)
+        .gap(6.0)
+        .radius(height * 0.5)
+        .align_center()
+        .no_shrink()
+        .bg(surface().lerp(surface_hover(), lit).lerp(pill_active(), act_t))
+        .stroke(1.0, border_subtle().lerp(accent().with_alpha(0.45), act_t))
+        .scale(press)
+        .child(icon(if followed { "check" } else { "plus" }, icon_size, text_color().lerp(accent(), act_t)))
+        .child(text(if followed { "Following" } else { "Follow" }, bold(13.0, text_color()).lines(1)));
+    if let Some(me) = btn_id {
+        el = el.id(me);
+    }
+    el
 }
 
 fn round<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str) -> El<'a> {

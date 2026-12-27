@@ -1517,6 +1517,7 @@ mod tests {
             song_edits: std::collections::HashMap::new(),
             ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
+            followed_artists: vec![],
             insights: Default::default(),
         }
     }

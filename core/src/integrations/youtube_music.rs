@@ -5,7 +5,7 @@ use crate::integrations::spotify::{SpotifyTrack, UndoBatch};
 use crate::youtube::client::YouTubeClient;
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::json::Json;
-use crate::youtube::models::{SongItem, YTItem};
+use crate::youtube::models::{ArtistItem, SongItem, YTItem};
 use crate::youtube::renderers;
 use crate::youtube::session::YouTubeSessionAuth;
 use ring::digest;
@@ -731,6 +731,157 @@ pub async fn fetch_playlists_session(
     Ok(playlists)
 }
 
+pub fn normalize_artist_channel_id(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix("MPLA") {
+        if rest.starts_with("UC") && rest.len() > 2 {
+            return Some(rest.to_string());
+        }
+        return None;
+    }
+    if s.starts_with("UC") && s.len() > 2 {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_artists_from_json(json: &Json) -> (Vec<ArtistItem>, Option<String>) {
+    let mut out = Vec::new();
+    let mut continuation = None;
+
+    let mut push_artist = |row: &Json, item: Option<YTItem>| {
+        let nav_id = row
+            .get("navigationEndpoint")
+            .get("browseEndpoint")
+            .get("browseId")
+            .str()
+            .and_then(normalize_artist_channel_id);
+        let Some(YTItem::Artist(mut a)) = item else { return };
+        let Some(cid) = normalize_artist_channel_id(&a.id).or(nav_id) else { return };
+        let name = a.title.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        a.id = cid;
+        a.title = name;
+        out.push(a);
+    };
+
+    let tabs = json
+        .get("contents")
+        .get("singleColumnBrowseResultsRenderer")
+        .get("tabs");
+    let section_contents = tabs
+        .at(0)
+        .get("tabRenderer")
+        .get("content")
+        .get("sectionListRenderer")
+        .get("contents");
+
+    for sec in section_contents.array() {
+        let grid = sec.get("gridRenderer");
+        if grid.exists() {
+            let items = grid.get("items");
+            for r in items.children("musicTwoRowItemRenderer") {
+                push_artist(r, renderers::two_row_item(r));
+            }
+            if continuation.is_none() {
+                continuation = items.continuation().or_else(|| grid.continuation());
+            }
+        }
+        let shelf = sec.get("musicShelfRenderer");
+        if shelf.exists() {
+            let items = shelf.get("contents");
+            for r in items.children("musicResponsiveListItemRenderer") {
+                push_artist(r, renderers::list_item(r, None));
+            }
+            if continuation.is_none() {
+                continuation = items.continuation().or_else(|| shelf.continuation());
+            }
+        }
+        if continuation.is_none() {
+            continuation = sec.continuation();
+        }
+    }
+
+    let cont = json.get("continuationContents");
+    let grid_cont = cont.get("gridContinuation");
+    if grid_cont.exists() {
+        let items = grid_cont.get("items");
+        for r in items.children("musicTwoRowItemRenderer") {
+            push_artist(r, renderers::two_row_item(r));
+        }
+        continuation = items.continuation().or_else(|| grid_cont.continuation());
+    }
+    let shelf_cont = cont.get("musicShelfContinuation");
+    if shelf_cont.exists() {
+        let items = shelf_cont.get("contents");
+        for r in items.children("musicResponsiveListItemRenderer") {
+            push_artist(r, renderers::list_item(r, None));
+        }
+        if continuation.is_none() {
+            continuation = items.continuation().or_else(|| shelf_cont.continuation());
+        }
+    }
+    let appended = json
+        .get("onResponseReceivedActions")
+        .at(0)
+        .get("appendContinuationItemsAction")
+        .get("continuationItems");
+    if appended.exists() {
+        for r in appended.children("musicTwoRowItemRenderer") {
+            push_artist(r, renderers::two_row_item(r));
+        }
+        for r in appended.children("musicResponsiveListItemRenderer") {
+            push_artist(r, renderers::list_item(r, None));
+        }
+        if continuation.is_none() {
+            continuation = appended.continuation();
+        }
+    }
+
+    (out, continuation)
+}
+
+pub async fn fetch_subscribed_artists_session(
+    http: &reqwest::Client,
+    store: &YouTubeMusicStore,
+) -> Result<Vec<ArtistItem>, String> {
+    let bytes = ytm_post(
+        http,
+        store,
+        "browse",
+        json!({ "browseId": "FEmusic_library_corpus_artists" }),
+        &[],
+    )
+    .await?;
+    let parsed = Json::from_slice(&bytes)?;
+    let (mut artists, mut next) = parse_artists_from_json(&parsed);
+    let mut seen: HashSet<String> = artists.iter().map(|a| a.id.clone()).collect();
+    let mut pages = 0usize;
+    while let Some(token) = next.take() {
+        if pages >= MAX_PAGES {
+            break;
+        }
+        pages += 1;
+        let Ok(page_bytes) =
+            ytm_post(http, store, "browse", json!({}), &[("continuation", &token), ("ctoken", &token)]).await
+        else {
+            break;
+        };
+        let Ok(page_json) = Json::from_slice(&page_bytes) else { break };
+        let (batch, cont) = parse_artists_from_json(&page_json);
+        for item in batch {
+            if seen.insert(item.id.clone()) {
+                artists.push(item);
+            }
+        }
+        next = cont;
+    }
+    Ok(artists)
+}
+
 fn parse_songs_from_playlist_json(json: &Json) -> (Vec<SongItem>, Option<String>) {
     let two_col = json.get("contents").get("twoColumnBrowseResultsRenderer");
     let shelf = if two_col.exists() {
@@ -1084,6 +1235,73 @@ mod tests {
         assert_eq!(list[0].name, "Late Night");
         assert_eq!(list[0].tracks_total, 24);
         assert_eq!(list[0].cover_url.as_deref(), Some("https://example.com/large.jpg"));
+    }
+
+    #[test]
+    fn parses_subscribed_artists_and_normalizes_mpla_prefix() {
+        assert_eq!(normalize_artist_channel_id("MPLAUCxyz123").as_deref(), Some("UCxyz123"));
+        assert_eq!(normalize_artist_channel_id("UCdirect456").as_deref(), Some("UCdirect456"));
+        assert_eq!(normalize_artist_channel_id("PLnotartist"), None);
+        let payload = r#"{
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicShelfRenderer": {
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "thumbnail": {
+                                                        "musicThumbnailRenderer": {
+                                                            "thumbnail": {
+                                                                "thumbnails": [
+                                                                    { "url": "https://example.com/ar.jpg", "width": 120, "height": 120 }
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "flexColumns": [
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "Sơn Tùng M-TP" }] }
+                                                            }
+                                                        },
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "10M subscribers" }] }
+                                                            }
+                                                        }
+                                                    ],
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": {
+                                                            "browseId": "MPLAUCabc999",
+                                                            "browseEndpointContextSupportedConfigs": {
+                                                                "browseEndpointContextMusicConfig": {
+                                                                    "pageType": "MUSIC_PAGE_TYPE_LIBRARY_ARTIST"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        }"#;
+        let json = Json::from_slice(payload.as_bytes()).unwrap();
+        let (artists, cont) = parse_artists_from_json(&json);
+        assert!(cont.is_none());
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].id, "UCabc999");
+        assert_eq!(artists[0].title, "Sơn Tùng M-TP");
+        assert_eq!(artists[0].thumbnail.as_deref(), Some("https://example.com/ar.jpg"));
     }
 
     #[test]

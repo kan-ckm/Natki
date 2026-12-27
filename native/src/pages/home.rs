@@ -1002,6 +1002,7 @@ mod tests {
             song_edits: std::collections::HashMap::new(),
             ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
+            followed_artists: vec![],
             insights: Default::default(),
         };
         let feed = vec![FeedSection { title: "Quick picks".into(), label: None, thumbnail: None, more_browse_id: None, more_params: None, items: vec![YTItem::Song(song("y1"))] }];
@@ -1062,6 +1063,7 @@ mod tests {
             song_edits: std::collections::HashMap::new(),
             ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
+            followed_artists: vec![],
             insights: Default::default(),
         };
         home.set_library(snap);
@@ -1095,6 +1097,7 @@ mod tests {
             song_edits: std::collections::HashMap::new(),
             ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
+            followed_artists: vec![],
             insights: Default::default(),
         };
         home.set_library(snap);

@@ -127,6 +127,10 @@ pub(crate) fn classify_toast(msg: &str) -> (ToastTone, &'static str, f32) {
         "reset",
         "all set",
         "look good",
+        "new release",
+        "up to date",
+        "following ",
+        "unfollowed ",
         "already",
         "is on",
         "up next",
@@ -235,6 +239,18 @@ mod tests {
         let (t, ic, _) = classify_toast("Connected to Spotify.");
         assert_eq!((t, ic), (ToastTone::Success, "check"));
         assert_ne!(ic, "sparkles");
+
+        let (t, ic, _) = classify_toast("Following Sơn Tùng M-TP.");
+        assert_eq!((t, ic), (ToastTone::Success, "check"));
+
+        let (t, ic, _) = classify_toast("Unfollowed Sơn Tùng M-TP.");
+        assert_eq!((t, ic), (ToastTone::Success, "check"));
+
+        let (t, ic, _) = classify_toast("New release from Sơn Tùng M-TP.");
+        assert_eq!((t, ic), (ToastTone::Success, "check"));
+
+        let (t, ic, _) = classify_toast("All followed artists are up to date.");
+        assert_eq!((t, ic), (ToastTone::Success, "check"));
 
         let (t, ic, _) = classify_toast("Switched to IPv4. Retrying...");
         assert_eq!((t, ic), (ToastTone::Info, "link"));
