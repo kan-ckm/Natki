@@ -6,8 +6,8 @@ use rtrb::Consumer;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-// 15 ms S-curve fade applied AFTER the look-ahead peak limiter so pause, resume, start and seek never pop or buzz
-const FADE_SECS: f32 = 0.015;
+// 20 ms S-curve fade applied AFTER the look-ahead peak limiter so pause, resume, start and seek never pop or buzz
+const FADE_SECS: f32 = 0.020;
 // wait for at least 25 ms of decoded audio before starting playback after a flush/underrun to prevent startup chatter
 const PRIME_SECS: f32 = 0.025;
 // rapid fade-down tail applied if the ring runs dry unexpectedly mid-playback

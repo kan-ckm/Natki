@@ -44,9 +44,6 @@ pub struct LyricLine {
     // japanese and chinese readings word by word, and when there are any the reading isn't shown as a line underneath too
     #[serde(default)]
     pub ruby: Vec<Ruby>,
-    // optional translated subtitle shown beneath the original line
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub translated: Option<String>,
 }
 
 impl LyricLine {
@@ -74,7 +71,6 @@ impl LyricLine {
             is_opposite_voice,
             is_group_voice,
             ruby: Vec::new(),
-            translated: None,
         }
     }
 }

@@ -92,6 +92,19 @@ fn url_hash(url: &str) -> u64 {
     h ^ (h >> 32)
 }
 
+fn parse_cache_key(key: &str) -> Option<CacheKey> {
+    let (dims, url) = key.split_once(' ')?;
+    let (kind, dims) = match (dims.strip_prefix('s'), dims.strip_prefix('h'), dims.strip_prefix('f')) {
+        (Some(rest), _, _) => (Copy::Soft, rest),
+        (_, Some(rest), _) => (Copy::Haze, rest),
+        (_, _, Some(rest)) => (Copy::Fit, rest),
+        _ => (Copy::Sharp, dims),
+    };
+    let (w, h) = dims.split_once('x')?;
+    let (Ok(pw), Ok(ph)) = (w.parse::<u32>(), h.parse::<u32>()) else { return None };
+    Some(cache_key(pw, ph, kind, url))
+}
+
 fn cache_key(pw: u32, ph: u32, kind: Copy, url: &str) -> CacheKey {
     CacheKey { pw, ph, kind, url_hash: url_hash(url) }
 }
@@ -239,17 +252,22 @@ impl Images {
         self.slots.retain(|_, s| !matches!(s, Slot::Failed { .. }));
     }
 
+    // clears any in-flight Loading or Failed slots when returning from hidden/tray so covers re-fetch immediately
+    pub fn reset_inflight(&mut self) {
+        self.slots.retain(|_, s| matches!(s, Slot::Ready { .. }));
+    }
+
+    // removes a dropped/evicted reply's Loading slot so it doesn't stay blank for LOADING_TTL
+    pub fn cancel_loading(&mut self, key: &str) {
+        if let Some(cache) = parse_cache_key(key) {
+            if matches!(self.slots.get(&cache), Some(Slot::Loading { .. })) {
+                self.slots.remove(&cache);
+            }
+        }
+    }
+
     pub fn accept(&mut self, gpu: &Gpu, renderer: &mut Renderer, key: String, pixels: Option<Pixels>) {
-        let Some((dims, url)) = key.split_once(' ') else { return };
-        let (kind, dims) = match (dims.strip_prefix('s'), dims.strip_prefix('h'), dims.strip_prefix('f')) {
-            (Some(rest), _, _) => (Copy::Soft, rest),
-            (_, Some(rest), _) => (Copy::Haze, rest),
-            (_, _, Some(rest)) => (Copy::Fit, rest),
-            _ => (Copy::Sharp, dims),
-        };
-        let Some((w, h)) = dims.split_once('x') else { return };
-        let (Ok(pw), Ok(ph)) = (w.parse::<u32>(), h.parse::<u32>()) else { return };
-        let cache = cache_key(pw, ph, kind, url);
+        let Some(cache) = parse_cache_key(&key) else { return };
         let now = Instant::now();
         let slot = match pixels {
             Some(p) => {
@@ -572,5 +590,22 @@ mod tests {
         let g = compute_grid(8, 8, &rgba);
         assert_eq!(g.len(), 64);
         assert!((g[0] - 0.8).abs() < 1e-4 && g[1] == 0.0);
+    }
+
+    #[test]
+    fn cancel_loading_and_reset_inflight_prevent_orphaned_loading_slots() {
+        let mut imgs = Images::default();
+        let k1 = parse_cache_key("128x128 https://example.com/a.jpg").unwrap();
+        let k2 = parse_cache_key("s48x48 https://example.com/b.jpg").unwrap();
+        imgs.slots.insert(k1, Slot::Loading { at: Instant::now() });
+        imgs.slots.insert(k2, Slot::Loading { at: Instant::now() });
+        assert_eq!(imgs.loading(), 2);
+
+        imgs.cancel_loading("128x128 https://example.com/a.jpg");
+        assert_eq!(imgs.loading(), 1);
+        assert!(!imgs.slots.contains_key(&k1));
+
+        imgs.reset_inflight();
+        assert_eq!(imgs.loading(), 0);
     }
 }

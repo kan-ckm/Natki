@@ -235,7 +235,7 @@ impl VocalAnalyzer {
             let mid_p = mid_re * mid_re + mid_im * mid_im;
             let side_p = side_re * side_re + side_im * side_im;
             all_energy += mid_p;
-            let centered = (mid_p - side_p).max(0.0);
+            let centered = (mid_p - 0.60 * side_p).max(0.18 * mid_p);
 
             if bin >= band_lo && bin <= band_hi {
                 let hz = bin as f32 * hz_per_bin;
@@ -345,7 +345,7 @@ fn zscore(vals: &[f32]) -> Vec<f32> {
     let mean = vals.iter().sum::<f32>() / vals.len() as f32;
     let var = vals.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / vals.len() as f32;
     let dev = var.sqrt();
-    if dev <= 1e-6 {
+    if dev <= 1e-4 {
         return vec![0.0; vals.len()];
     }
     vals.iter().map(|&v| (v - mean) / dev).collect()
@@ -389,10 +389,18 @@ fn syllables(text: &str) -> usize {
     for ch in text.chars() {
         let lower = ch.to_ascii_lowercase();
         let is_cjk = matches!(ch as u32, 0x3040..=0x30FF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF);
+        let is_vowel = matches!(
+            lower,
+            'a' | 'e' | 'i' | 'o' | 'u' | 'y'
+                | 'à'..='å' | 'æ' | 'è'..='ë' | 'ì'..='ï' | 'ò'..='ö' | 'ø'..='ü' | 'ý' | 'ÿ'
+                | 'ă' | 'ơ' | 'ư' | 'ạ'..='ỹ'
+                | 'À'..='Å' | 'È'..='Ë' | 'Ì'..='Ï' | 'Ò'..='Ö' | 'Ù'..='Ü' | 'Ý'
+                | 'Ă' | 'Ơ' | 'Ư' | 'Ạ'..='Ỹ'
+        );
         if is_cjk {
             count += 1;
             in_v = false;
-        } else if "aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüýÿ".contains(lower) {
+        } else if is_vowel {
             if !in_v {
                 count += 1;
             }
@@ -404,6 +412,8 @@ fn syllables(text: &str) -> usize {
     count.max(1)
 }
 
+const LEGATO_GAP_MS: i64 = 120;
+
 fn expected_singing(lines: &[LyricLine]) -> Option<(Vec<f32>, Vec<f32>, Vec<(i64, i64)>, bool)> {
     let sung: Vec<&LyricLine> = lines.iter().filter(|l| !l.text.trim().is_empty()).collect();
     if sung.len() < 4 {
@@ -414,21 +424,36 @@ fn expected_singing(lines: &[LyricLine]) -> Option<(Vec<f32>, Vec<f32>, Vec<(i64
     let mut segs = Vec::new();
     let mut starts = Vec::new();
     for (i, line) in sung.iter().enumerate() {
-        if !line.words.is_empty() {
-            let first = (line.words.first()?.start * 1000.0) as i64;
-            let last = (line.words.last()?.end * 1000.0) as i64;
-            for w in &line.words {
-                let a = (w.start * 1000.0) as i64;
+        let timed_words: Vec<_> = line.words.iter().filter(|w| !w.text.trim().is_empty() && w.end > w.start).collect();
+        if !timed_words.is_empty() {
+            let first = (timed_words.first()?.start * 1000.0) as i64;
+            let last = (timed_words.last()?.end * 1000.0) as i64;
+            let mut prev_end = -1i64;
+            for w in timed_words {
+                let raw_a = (w.start * 1000.0) as i64;
                 let b = (w.end * 1000.0).max(w.start * 1000.0 + 50.0) as i64;
+                // a quick breath between adjacent words still reads as one continuous vocal phrase
+                let a = if prev_end >= 0 && raw_a > prev_end && raw_a - prev_end <= LEGATO_GAP_MS {
+                    prev_end
+                } else {
+                    raw_a
+                };
                 segs.push((a, b));
-                starts.push(a);
+                starts.push(raw_a);
+                prev_end = b;
             }
             spans.push((first, last.max(first + 300)));
         } else {
             let start = (line.time * 1000.0) as i64;
             let next = sung.get(i + 1).map(|l| (l.time * 1000.0) as i64).unwrap_or(start + 7000);
-            let guess = (syllables(&line.text) as i64 * 260).clamp(700, 7000);
-            let end = (next - 50).min(start + guess).max(start + 300);
+            let explicit_end = line.end.map(|e| (e * 1000.0) as i64).filter(|&e| e > start + 250);
+            let end = match explicit_end {
+                Some(e) => e.min(next.max(start + 300)),
+                None => {
+                    let guess = (syllables(&line.text) as i64 * 260).clamp(700, 7000);
+                    (next - 50).min(start + guess).max(start + 300)
+                }
+            };
             segs.push((start, end));
             starts.push(start);
             spans.push((start, end));
@@ -504,18 +529,41 @@ pub fn align_lyrics(lines: &[LyricLine], vocals: &VocalActivity, max_offset_ms: 
         c_scores.push(sc);
     }
     let best_sh = best_idx as isize - cmax;
-    if best_val <= 0.0 || best_sh.abs() >= cmax - 1 {
+    if best_val <= 0.02 || best_sh.abs() >= cmax {
+        crate::diag::log(&format!(
+            "[vocal-sync] rejected boundary frames={} best={:.3} shift={}ms",
+            vocals.presence.len(),
+            best_val,
+            best_sh * coarse as isize * FRAME_MS as isize
+        ));
         return None;
     }
-    let hill = if by_word { 10isize } else { 40 };
-    let runner_up = c_scores
+    // wider hill (800 ms word-timed / 1.6 s line-timed) avoids mistaking rhythmic beat harmonics for rivals
+    let hill = if by_word { 20isize } else { 40 };
+    let rivals: Vec<f32> = c_scores
         .iter()
         .enumerate()
         .filter(|(i, _)| (*i as isize - best_idx as isize).abs() > hill)
         .map(|(_, &v)| v)
-        .fold(0.0f32, f32::max);
+        .collect();
+    let runner_up = rivals.iter().copied().fold(0.0f32, f32::max);
     let sharpness = ((best_val - runner_up) / (best_val.abs() + 1e-3)).clamp(0.0, 1.0);
-    if sharpness < 0.22 {
+    let peak_z = if rivals.len() >= 4 {
+        let mean_c = rivals.iter().sum::<f32>() / rivals.len() as f32;
+        let var_c = rivals.iter().map(|&v| (v - mean_c) * (v - mean_c)).sum::<f32>() / rivals.len() as f32;
+        (best_val - mean_c) / var_c.sqrt().max(1e-4)
+    } else {
+        0.0
+    };
+    if sharpness < 0.10 && peak_z < 2.6 {
+        crate::diag::log(&format!(
+            "[vocal-sync] rejected low-prominence frames={} best={:.3} runner={:.3} sharp={:.2} z={:.2}",
+            vocals.presence.len(),
+            best_val,
+            runner_up,
+            sharpness,
+            peak_z
+        ));
         return None;
     }
 
@@ -572,15 +620,28 @@ pub fn align_lyrics(lines: &[LyricLine], vocals: &VocalActivity, max_offset_ms: 
         None
     };
 
-    let conf = (0.55 * (sharpness / 0.6).clamp(0.0, 1.0)
-        + 0.30 * (voice_agrees / 0.45).clamp(0.0, 1.0)
+    let sharp_score = (sharpness / 0.40).clamp(0.0, 1.0);
+    let z_score = ((peak_z - 1.8) / 3.2).clamp(0.0, 1.0);
+    let conf = (0.35 * sharp_score
+        + 0.25 * z_score
+        + 0.25 * (voice_agrees.max(0.0) / 0.35).clamp(0.0, 1.0)
         + 0.15 * (strong as f32 / spans.len().max(1) as f32))
         .clamp(0.0, 1.0);
     let rounded = (((global_off / 10.0).round() * 10.0) as i32).clamp(-max_offset_ms, max_offset_ms);
+    crate::diag::log(&format!(
+        "[vocal-sync] frames={} best={:.3} runner={:.3} sharp={:.2} z={:.2} off={}ms conf={:.2}",
+        vocals.presence.len(),
+        best_val,
+        runner_up,
+        sharpness,
+        peak_z,
+        rounded,
+        conf
+    ));
     Some(AutoSyncResult {
         offset_ms: rounded,
         confidence: conf,
-        sure: conf >= 0.55,
+        sure: conf >= 0.50,
         drift_ms,
         strong_lines: strong,
         total_lines: spans.len(),
@@ -622,9 +683,9 @@ pub fn auto_sync_buffer(
 
     let vocals = analyzer
         .finish()
-        .ok_or_else(|| "Song is too short to auto-sync lyrics.".to_string())?;
+        .ok_or_else(|| "This song is too short to auto-sync.".to_string())?;
     align_lyrics(lines, &vocals, MAX_OFFSET_MS)
-        .ok_or_else(|| "Couldn't confidently match lyrics to vocals.".to_string())
+        .ok_or_else(|| "Could not match lyrics to vocals.".to_string())
 }
 
 #[cfg(test)]
@@ -658,5 +719,45 @@ mod tests {
         let res = align_lyrics(&lines, &vocals, 5000).expect("should align");
         assert!((res.offset_ms - (-650)).abs() <= 80, "offset={}", res.offset_ms);
         assert!(res.confidence >= 0.4, "conf={}", res.confidence);
+    }
+
+    #[test]
+    fn align_lyrics_handles_rhythmic_chorus_rivals_and_vietnamese_syllables() {
+        let frames = 4000usize; // 40 seconds
+        let mut presence = vec![0.15f32; frames];
+        let mut onsets = vec![0.05f32; frames];
+        let lyric_starts_s = [2.0, 5.5, 9.0, 12.5, 16.0, 19.5, 23.0, 26.5];
+        let shift_frames = 40usize; // +400ms
+        for &st in &lyric_starts_s {
+            let a = (st * 100.0) as usize + shift_frames;
+            let b = (a + 160).min(frames);
+            for v in &mut presence[a..b] {
+                *v = 1.0;
+            }
+            if a < frames {
+                onsets[a] = 1.0;
+            }
+        }
+        // add a strong repeating beat rival every 3.5s so sharpness alone drops below old 0.22 wall
+        for t in (0..frames).step_by(350) {
+            if t + 30 < frames {
+                for v in &mut onsets[t..t + 8] {
+                    *v = v.max(0.75);
+                }
+            }
+        }
+        let lines: Vec<LyricLine> = lyric_starts_s
+            .iter()
+            .enumerate()
+            .map(|(i, &st)| LyricLine::new(i, st, "Mỗi nhịp rơi kéo màn đêm gần hơn".into(), vec![], None, None, None, None))
+            .collect();
+        let vocals = VocalActivity { presence, onsets, origin_ms: 0.0 };
+        let res = align_lyrics(&lines, &vocals, 5000).expect("should align despite rhythmic rival");
+        assert!((res.offset_ms - (-400)).abs() <= 100, "offset={}", res.offset_ms);
+        assert!(syllables("Đường đêm mưa rơi buồn") >= 5);
+
+        // flat noise must still fail cleanly
+        let flat = VocalActivity { presence: vec![0.2; 2000], onsets: vec![0.1; 2000], origin_ms: 0.0 };
+        assert!(align_lyrics(&lines, &flat, 5000).is_none());
     }
 }

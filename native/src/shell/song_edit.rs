@@ -52,6 +52,11 @@ impl SongEditDraft {
 }
 
 pub(super) fn clicks(shell: &mut Shell, ui: &Ui, song: &SongItem) {
+    if ui.clicked(id("sheet-back")) {
+        shell.song_edit_ui.clear();
+        shell.sheet.step_back();
+        return;
+    }
     if ui.clicked(id("se-browse")) {
         shell.backend.pick_cover_image(song.id.clone());
         return;
@@ -89,6 +94,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, song: &SongItem) -> (Vec
                 .radius(16.0)
                 .center()
                 .bg(surface_hover().with_alpha(hover(ui, id("sheet-back"))))
+                .scale(bounce(ui, id("sheet-back"), 1.0, 0.92))
                 .child(icon("arrowLeft", 16.0, text_color())),
         )
         .child(

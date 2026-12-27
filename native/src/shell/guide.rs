@@ -14,6 +14,8 @@ use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 pub(crate) enum GuideTopic {
     #[default]
     QuickStart,
+    AudioLab,
+    BackupRecap,
     Library,
     OfflineSmart,
     MusicSync,
@@ -24,6 +26,8 @@ pub(crate) enum GuideTopic {
 impl GuideTopic {
     pub(crate) const ALL: &'static [GuideTopic] = &[
         Self::QuickStart,
+        Self::AudioLab,
+        Self::BackupRecap,
         Self::Library,
         Self::OfflineSmart,
         Self::MusicSync,
@@ -34,6 +38,8 @@ impl GuideTopic {
     fn label(self) -> &'static str {
         match self {
             Self::QuickStart => "Quick start",
+            Self::AudioLab => "Audio Lab",
+            Self::BackupRecap => "Backup & Recap",
             Self::Library => "Library & queue",
             Self::OfflineSmart => "Offline & Smart",
             Self::MusicSync => "Music Sync",
@@ -44,7 +50,9 @@ impl GuideTopic {
 
     fn icon_name(self) -> &'static str {
         match self {
-            Self::QuickStart => "sparkles",
+            Self::QuickStart => "home",
+            Self::AudioLab => "graphicEq",
+            Self::BackupRecap => "chart",
             Self::Library => "library",
             Self::OfflineSmart => "download",
             Self::MusicSync => "update",
@@ -57,15 +65,8 @@ impl GuideTopic {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GuideAction {
     None,
-    OpenSearch,
-    OpenLibrary,
-    OpenDownloaded,
-    OpenLocal,
-    OpenSync,
-    OpenSmartDownloads,
-    OpenInsights,
-    OpenNetworkSettings,
-    OpenLyrics,
+    OpenTour,
+    Spotlight(&'static str),
     ReplayOnboarding,
 }
 
@@ -112,15 +113,15 @@ const CARDS: &[GuideCard] = &[
         title: "Play any song instantly",
         body: "Search is built in with YouTube Music — no account needed. Click any song to play, or paste a YouTube link directly into Search.",
         keywords: "search play youtube link quick start",
-        cta: Some(("Open Search", GuideAction::OpenSearch)),
+        cta: Some(("Guide me", GuideAction::Spotlight("search"))),
     },
     GuideCard {
         topic: GuideTopic::QuickStart,
-        glyph: "sparkles",
-        title: "Personal Music Desk & Zen mode",
-        body: "Use the Desk and Zen switch on Home to hide online shelves when focusing. Open Recap to view listening habits, streaks, peak hours, and export a shareable PNG card.",
-        keywords: "home desk zen bento recap insights png export",
-        cta: Some(("Open Insights", GuideAction::OpenInsights)),
+        glyph: "grid",
+        title: "Home & Recap",
+        body: "Quick-resume your playlists from Bento tiles on Home, explore the featured banner, and open Recap to view listening habits, streaks, peak hours, and export a shareable PNG card.",
+        keywords: "home banner bento recap insights png export",
+        cta: Some(("Guide me", GuideAction::Spotlight("recap"))),
     },
     GuideCard {
         topic: GuideTopic::QuickStart,
@@ -131,12 +132,44 @@ const CARDS: &[GuideCard] = &[
         cta: None,
     },
     GuideCard {
+        topic: GuideTopic::AudioLab,
+        glyph: "graphicEq",
+        title: "20-Band Parametric EQ & AutoEq",
+        body: "Dial in up to 20 filters, import EqualizerAPO profiles, or apply offline AutoEq headphone curves right inside Audio Lab.",
+        keywords: "audio lab eq parametric autoeq equalizerapo headphone filter preset",
+        cta: Some(("Guide me", GuideAction::Spotlight("audiolab"))),
+    },
+    GuideCard {
+        topic: GuideTopic::AudioLab,
+        glyph: "volume",
+        title: "Spatial, Volume Curve & Signal Path",
+        body: "Inspect every active DSP stage live, enable BS2B crossfeed or 8D/Reverb, shape a smooth logarithmic volume curve with max-volume protection, and save named FX mixes you can search and organize.",
+        keywords: "spatial crossfeed reverb 8d volume curve limiter signal path fx preset",
+        cta: Some(("Guide me", GuideAction::Spotlight("audiolab_fx"))),
+    },
+    GuideCard {
+        topic: GuideTopic::BackupRecap,
+        glyph: "download",
+        title: "Backup & Restore v2",
+        body: "Export or import playlists, liked songs, settings, and Audio Lab presets with a full preview first. Choose Merge or Replace safely with automatic snapshots.",
+        keywords: "backup restore export import preview merge replace snapshot json",
+        cta: Some(("Guide me", GuideAction::Spotlight("backup"))),
+    },
+    GuideCard {
+        topic: GuideTopic::BackupRecap,
+        glyph: "chart",
+        title: "Listening Recap & PNG Cards",
+        body: "Review your listening vibe, top tracks, streaks, and 24-hour rhythm, then export a crisp 4:5 PNG card to share.",
+        keywords: "recap insights story receipt palette theme png export share stats",
+        cta: Some(("Guide me", GuideAction::Spotlight("recap"))),
+    },
+    GuideCard {
         topic: GuideTopic::Library,
         glyph: "library",
         title: "Organize playlists & Liked songs",
         body: "Save external albums or playlists into Library, pin favorites, filter or sort by title/artist/duration, and hold-to-drag rows to reorder.",
         keywords: "playlist liked pin sort filter drag reorder library",
-        cta: Some(("Open Library", GuideAction::OpenLibrary)),
+        cta: Some(("Guide me", GuideAction::Spotlight("library"))),
     },
     GuideCard {
         topic: GuideTopic::Library,
@@ -144,7 +177,7 @@ const CARDS: &[GuideCard] = &[
         title: "Play local audio files",
         body: "Add music folders or individual files from your computer to play offline alongside your library with zero network requests.",
         keywords: "local files folder mp3 flac opus offline",
-        cta: Some(("Open Local", GuideAction::OpenLocal)),
+        cta: Some(("Guide me", GuideAction::Spotlight("local"))),
     },
     GuideCard {
         topic: GuideTopic::OfflineSmart,
@@ -152,15 +185,15 @@ const CARDS: &[GuideCard] = &[
         title: "Manual offline downloads",
         body: "Click the download icon next to the heart on the player bar, or use Download all inside playlists and Library to keep tracks permanently.",
         keywords: "offline download all save manual",
-        cta: Some(("Open Downloads", GuideAction::OpenDownloaded)),
+        cta: Some(("Guide me", GuideAction::Spotlight("offline"))),
     },
     GuideCard {
         topic: GuideTopic::OfflineSmart,
-        glyph: "sparkles",
+        glyph: "download",
         title: "Smart Downloads",
         body: "Turn on Smart Downloads in Settings -> Storage to quietly cache recent and liked tracks within your song or GB cap. Promote any song with Keep permanently.",
         keywords: "smart downloads cache lru auto storage limit",
-        cta: Some(("Open Storage", GuideAction::OpenSmartDownloads)),
+        cta: Some(("Guide me", GuideAction::Spotlight("offline"))),
     },
     GuideCard {
         topic: GuideTopic::MusicSync,
@@ -168,7 +201,7 @@ const CARDS: &[GuideCard] = &[
         title: "Sync Spotify, Apple Music & YouTube Music",
         body: "Open Music Sync from the sidebar to sign in, paste a public playlist link, or import CSV/JSON/XML. Playlist covers sync automatically without replacing custom art.",
         keywords: "sync spotify apple music youtube music csv import",
-        cta: Some(("Open Music Sync", GuideAction::OpenSync)),
+        cta: Some(("Guide me", GuideAction::Spotlight("sync"))),
     },
     GuideCard {
         topic: GuideTopic::MusicSync,
@@ -176,15 +209,15 @@ const CARDS: &[GuideCard] = &[
         title: "Review unmatched or low-confidence tracks",
         body: "Songs without a high-confidence match appear under Needs review with cover art, inline audio preview, and 1-click pinning so you pick the exact version.",
         keywords: "needs review unmatched low confidence preview pin",
-        cta: Some(("Open Music Sync", GuideAction::OpenSync)),
+        cta: Some(("Guide me", GuideAction::Spotlight("sync"))),
     },
     GuideCard {
         topic: GuideTopic::Lyrics,
         glyph: "lyrics",
-        title: "Synced lyrics, .lrc & pasted text",
-        body: "Open Lyrics from the bottom bar for word-by-word synced lines. Use the source menu to switch providers, import a local .lrc or .txt file, or paste lyrics straight from the clipboard.",
-        keywords: "lyrics lrc txt paste clipboard import synced romanize provider",
-        cta: Some(("Open Lyrics", GuideAction::OpenLyrics)),
+        title: "Synced lyrics, Auto-sync & .lrc",
+        body: "Open Lyrics from the bottom bar for word-by-word synced lines. Use the source menu to run Vocal Auto-sync, adjust ±0.1s offset, import a local .lrc/.txt file, or paste lyrics straight from the clipboard.",
+        keywords: "lyrics lrc txt paste clipboard import synced romanize provider autosync offset",
+        cta: Some(("Guide me", GuideAction::Spotlight("lyrics"))),
     },
     GuideCard {
         topic: GuideTopic::Troubleshooting,
@@ -192,7 +225,7 @@ const CARDS: &[GuideCard] = &[
         title: "Fix YouTube bot checks",
         body: "Sign in to YouTube Music for playback, pin IPv4 or IPv6 under Network & YouTube Session, add an HTTP or SOCKS5 proxy, or connect a local PoToken server for guest mode.",
         keywords: "bot check ipv4 ipv6 network proxy socks5 potoken vpn error 403 429",
-        cta: Some(("Open Network", GuideAction::OpenNetworkSettings)),
+        cta: Some(("Guide me", GuideAction::Spotlight("network"))),
     },
     GuideCard {
         topic: GuideTopic::Troubleshooting,
@@ -200,7 +233,7 @@ const CARDS: &[GuideCard] = &[
         title: "Reset session or play offline",
         body: "Use Reset session under Settings -> Advanced to clear cached visitor IDs and stream links. While YouTube cools down, switch to downloaded tracks, local files, or an enabled source module.",
         keywords: "cooldown wait offline local bot retry blocked reset session module fallback",
-        cta: Some(("Open Downloads", GuideAction::OpenDownloaded)),
+        cta: Some(("Guide me", GuideAction::Spotlight("network"))),
     },
 ];
 
@@ -250,6 +283,10 @@ pub(super) fn draw(
     if shell.guide.open && (ui.clicked(id("guide-scrim")) || ui.clicked(id("guide-close"))) {
         shell.guide.close();
     }
+    if shell.guide.open && ui.clicked(id("guide-whats-new")) {
+        shell.guide.close();
+        action = GuideAction::OpenTour;
+    }
     if shell.guide.open && ui.clicked(id("guide-replay")) {
         shell.guide.close();
         action = GuideAction::ReplayOnboarding;
@@ -263,6 +300,9 @@ pub(super) fn draw(
     let panel_h = (h - 72.0).clamp(360.0, 580.0);
     let narrow = panel_w < 660.0;
 
+    let tour_id = id("guide-whats-new");
+    let tour_h = hover(ui, tour_id);
+    let tour_p = bounce(ui, tour_id, 1.0, 0.95);
     let replay_id = id("guide-replay");
     let replay_h = hover(ui, replay_id);
     let replay_p = bounce(ui, replay_id, 1.0, 0.95);
@@ -291,6 +331,20 @@ pub(super) fn draw(
                 .no_shrink()
                 .child(
                     row()
+                        .id(tour_id)
+                        .h(32.0)
+                        .px(12.0)
+                        .gap(6.0)
+                        .radius(16.0)
+                        .align_center()
+                        .bg(surface().lerp(surface_hover(), tour_h))
+                        .stroke(1.0, border_subtle())
+                        .scale(tour_p)
+                        .child(icon("info", 13.0, text_color()))
+                        .child(text("What's new", bold(12.5, text_color()))),
+                )
+                .child(
+                    row()
                         .id(replay_id)
                         .h(32.0)
                         .px(12.0)
@@ -301,7 +355,7 @@ pub(super) fn draw(
                         .stroke(1.0, border_subtle())
                         .scale(replay_p)
                         .child(icon("update", 13.0, text_color()))
-                        .child(text("Replay tour", bold(12.5, text_color()))),
+                        .child(text("Onboarding", bold(12.5, text_color()))),
                 )
                 .child(
                     row()
@@ -499,6 +553,15 @@ mod tests {
 
         let lyrics = matching_cards(GuideTopic::QuickStart, "lrc");
         assert!(lyrics.iter().any(|c| c.topic == GuideTopic::Lyrics));
+
+        let autoeq = matching_cards(GuideTopic::QuickStart, "autoeq");
+        assert!(autoeq.iter().any(|c| c.topic == GuideTopic::AudioLab));
+
+        let backup = matching_cards(GuideTopic::QuickStart, "backup");
+        assert!(backup.iter().any(|c| c.topic == GuideTopic::BackupRecap));
+
+        let recap = matching_cards(GuideTopic::QuickStart, "recap");
+        assert!(recap.iter().any(|c| c.topic == GuideTopic::BackupRecap));
 
         assert!(matching_cards(GuideTopic::QuickStart, "zzzz-no-match").is_empty());
     }

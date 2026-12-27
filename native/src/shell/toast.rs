@@ -108,6 +108,15 @@ pub(crate) fn classify_toast(msg: &str) -> (ToastTone, &'static str, f32) {
         "connected",
         "paired",
         "imported",
+        "exported",
+        "merged",
+        "restored",
+        "synced",
+        "upgraded",
+        "pinned",
+        "undid",
+        "marked",
+        "applied",
         "saved",
         "updated",
         "added",
@@ -220,26 +229,26 @@ mod tests {
 
     #[test]
     fn classify_toast_assigns_expected_tones_and_icons() {
-        let (t, ic, _) = classify_toast("Link copied! :>");
+        let (t, ic, _) = classify_toast("Link copied.");
         assert_eq!((t, ic), (ToastTone::Success, "link"));
 
-        let (t, ic, _) = classify_toast("Connected to Spotify! :>");
+        let (t, ic, _) = classify_toast("Connected to Spotify.");
         assert_eq!((t, ic), (ToastTone::Success, "check"));
         assert_ne!(ic, "sparkles");
 
-        let (t, ic, _) = classify_toast("Switched to IPv4 — trying again! :>");
+        let (t, ic, _) = classify_toast("Switched to IPv4. Retrying...");
         assert_eq!((t, ic), (ToastTone::Info, "link"));
 
-        let (t, ic, _) = classify_toast("Starting a radio! :3");
+        let (t, ic, _) = classify_toast("Starting radio.");
         assert_eq!((t, ic), (ToastTone::Info, "radio"));
 
-        let (t, ic, _) = classify_toast("Oops, nothing here to play yet! :3");
+        let (t, ic, _) = classify_toast("Nothing here to play yet.");
         assert_eq!((t, ic), (ToastTone::Warn, "info"));
 
-        let (t, ic, _) = classify_toast("Sleep timer's up — sweet dreams! <3");
+        let (t, ic, _) = classify_toast("Sleep timer finished.");
         assert_eq!((t, ic), (ToastTone::Info, "clock"));
 
-        let (t, ic, _) = classify_toast("Couldn't copy the link — try again in a sec! :3");
+        let (t, ic, _) = classify_toast("Couldn't copy link. Try again.");
         assert_eq!((t, ic), (ToastTone::Error, "info"));
     }
 }

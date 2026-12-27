@@ -1083,9 +1083,9 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                             .no_shrink()
                             .radius(12.0)
                             .center()
-                            .bg(Color::WHITE.with_alpha(0.10))
-                            .stroke(1.0, Color::WHITE.with_alpha(0.12))
-                            .child(icon(svc.icon_name(), 20.0, Color::WHITE)),
+                            .bg(surface_hover())
+                            .stroke(1.0, border_subtle())
+                            .child(icon(svc.icon_name(), 20.0, text_color())),
                     )
                     .child(
                         col()

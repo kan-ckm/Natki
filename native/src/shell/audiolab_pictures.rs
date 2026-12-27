@@ -46,14 +46,36 @@ fn draw_line_seg(scene: &mut crate::gfx::Scene, x0: f32, y0: f32, x1: f32, y1: f
 }
 
 fn draw_ring(scene: &mut crate::gfx::Scene, cx: f32, cy: f32, radius: f32, thick: f32, c: Color, segs: usize, dashed: bool) {
-    for i in 0..segs {
-        if dashed && i % 2 == 1 {
-            continue;
-        }
-        let a = (i as f32 / segs as f32) * TAU;
+    if !dashed {
+        scene.stroke(
+            Rect::new(cx - radius, cy - radius, radius * 2.0, radius * 2.0),
+            radius,
+            (thick * 1.45).max(1.1),
+            c,
+        );
+        return;
+    }
+    let count = segs.max(4);
+    let step = TAU / count as f32;
+    let dash = step * 0.55;
+    for i in 0..count {
+        let a0 = i as f32 * step;
+        draw_arc(scene, cx, cy, radius, a0, a0 + dash, thick, 0.35, c, 8);
+    }
+}
+
+fn draw_arc(scene: &mut crate::gfx::Scene, cx: f32, cy: f32, radius: f32, start_ang: f32, end_ang: f32, thick: f32, blur: f32, c: Color, segs: usize) {
+    let arc_len = radius * (end_ang - start_ang).abs();
+    let step_px = (thick * 0.55).clamp(0.55, 0.9);
+    let steps = ((arc_len / step_px).ceil() as usize).clamp(segs.max(16), 240);
+    let feather = blur.clamp(0.25, 0.55);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let tip = (t * 6.0).min((1.0 - t) * 6.0).clamp(0.0, 1.0);
+        let a = start_ang + (end_ang - start_ang) * t;
         let x = cx + a.cos() * radius;
         let y = cy + a.sin() * radius;
-        scene.soft(Rect::new(x - thick, y - thick, thick * 2.0, thick * 2.0), thick, 0.35, c);
+        scene.soft(Rect::new(x - thick, y - thick, thick * 2.0, thick * 2.0), thick, feather, c.with_alpha(c.a * tip));
     }
 }
 
@@ -272,7 +294,7 @@ pub(crate) fn spatial_picture<'a>(ui: &mut Ui, id: Id, params: SpatialParams, ct
     })
 }
 
-// 4. Reverb acoustic room bounce stage (speaker -> waves -> movable wall)
+// 4. Reverb acoustic room stage (minimal circular driver -> smooth circular wavefront arcs -> reflective wall)
 pub(crate) fn reverb_picture<'a>(ui: &mut Ui, id: Id, params: ReverbParams, ctx: StageCtx) -> El<'a> {
     let on_t = ui.anim(id, if params.enabled { 1.0 } else { 0.0 }, if ctx.anim { 0.30 } else { 0.0 }, Curve::Ios);
     let room_t = ui.anim(crate::ui::sub(id, 1), params.room_size, if ctx.anim { 0.30 } else { 0.0 }, Curve::Ios);
@@ -282,51 +304,80 @@ pub(crate) fn reverb_picture<'a>(ui: &mut Ui, id: Id, params: ReverbParams, ctx:
     paint(move |p: &mut Painter<'_>, r: Rect| {
         let cy = r.y + r.h * 0.5;
         let spk_x = r.x + r.w * 0.14;
-        let back_x = r.x + r.w * 0.05;
-        let wall_x = r.x + r.w * (0.50 + 0.40 * room_t);
-        let span = (wall_x - back_x).max(12.0);
-        let speed = r.w * 0.42;
-        let base_t = if ctx.playing && params.enabled { ctx.time } else { 1.15 };
+        let wall_x = r.x + r.w * (0.54 + 0.36 * room_t);
+        let span = (wall_x - spk_x).max(16.0);
+        let speed = span * 0.72;
+        let base_t = if ctx.playing && params.enabled { ctx.time } else { 0.65 };
+
+        // subtle floor baseline marking room depth
+        p.scene.fill(Rect::new(spk_x, cy + r.h * 0.34, (wall_x - spk_x).max(1.0), 1.0), 0.5, border_subtle().with_alpha(0.55));
 
         let mut wall_flash = 0.0f32;
-        let refl = (0.35 + 0.55 * params.room_size) * (1.0 - 0.50 * params.damping);
+        let refl_gain = (0.38 + 0.52 * params.room_size) * (1.0 - 0.45 * params.damping);
+        let max_arc_r = (r.h * 0.58).max(18.0);
         for k in 0..4 {
-            let age = (base_t + k as f32 * 0.85) % 3.4;
-            let dist = age * speed;
-            let first = wall_x - spk_x;
-            let (wx, alpha, dir) = if dist <= first || on_t < 0.02 {
-                (spk_x + dist, (-dist / (r.w * 1.6)).exp(), 1.0f32)
-            } else {
-                let past = dist - first;
-                let bounces = 1 + (past / span) as i32;
-                let leg = past % span;
-                let right = bounces % 2 == 0;
-                let x = if right { back_x + leg } else { wall_x - leg };
-                let a = refl.powi(bounces) * (-dist / (r.w * 2.1)).exp() * on_t * (0.35 + 0.65 * params.mix);
-                if leg < span * 0.12 && !right {
-                    wall_flash = wall_flash.max(a);
+            let phase = ((base_t * 0.55) + k as f32 * 0.25) % 1.0;
+            let dist = phase * span * 1.9;
+            let fade = (-phase * 1.8).exp();
+            if dist <= span {
+                // outgoing smooth convex circular wavefront centered on the emitter
+                let rad = (dist).max(8.0).min(span + 4.0);
+                let half_ang = (0.62 - (rad / max_arc_r) * 0.12).clamp(0.32, 0.62);
+                let alpha = (0.82 * fade * (0.45 + 0.55 * on_t)).clamp(0.0, 0.90);
+                if alpha > 0.04 && spk_x + rad <= wall_x + 2.0 {
+                    draw_arc(
+                        p.scene,
+                        spk_x,
+                        cy,
+                        rad,
+                        -half_ang,
+                        half_ang,
+                        1.05,
+                        0.45 + params.damping * 0.65,
+                        text_color().with_alpha(alpha),
+                        16,
+                    );
                 }
-                (x, a, if right { 1.0 } else { -1.0 })
-            };
-            if wx < r.x || wx > r.right() || alpha < 0.04 {
-                continue;
+            } else if on_t > 0.05 {
+                // smooth concave reflection arc bouncing off the reflective wall back toward the listener
+                let back_dist = dist - span;
+                if back_dist < span * 0.14 {
+                    wall_flash = wall_flash.max((1.0 - back_dist / (span * 0.14)) * on_t);
+                }
+                let rad = back_dist.max(8.0);
+                let half_ang = (0.58 - (rad / max_arc_r) * 0.10).clamp(0.28, 0.58);
+                let alpha = (refl_gain * fade * on_t * (0.45 + 0.55 * params.mix)).clamp(0.0, 0.85);
+                if alpha > 0.04 && wall_x - rad >= r.x + 2.0 {
+                    draw_arc(
+                        p.scene,
+                        wall_x,
+                        cy,
+                        rad,
+                        PI - half_ang,
+                        PI + half_ang,
+                        1.05,
+                        0.6 + params.damping * 0.9,
+                        accent().with_alpha(alpha),
+                        16,
+                    );
+                }
             }
-            let reach = (r.h * 0.34).min(10.0 + dist * 0.16);
-            let arc_col = if on_t > 0.1 && dist > first { accent() } else { text_color() }.with_alpha(alpha.min(0.95));
-            let bend = reach * 0.35 * dir;
-            draw_line_seg(p.scene, wx - bend * 0.3, cy - reach, wx + bend * 0.7, cy, 1.15, 0.5 + params.damping * 0.8, arc_col);
-            draw_line_seg(p.scene, wx + bend * 0.7, cy, wx - bend * 0.3, cy + reach, 1.15, 0.5 + params.damping * 0.8, arc_col);
         }
+        let _ = speed;
 
-        // reflective wall
-        let wh = r.h * 0.66;
-        let wall_col = text_color().lerp(accent(), (wall_flash * 2.5).min(1.0)).with_alpha((0.24 + 0.52 * on_t + wall_flash * 0.6).min(1.0));
-        p.scene.fill(Rect::new(wall_x, cy - wh * 0.5, 4.0, wh), 2.0, wall_col);
+        // reflective acoustic wall
+        let wh = r.h * 0.68;
+        let wall_col = text_color()
+            .lerp(accent(), (wall_flash * 0.85).min(1.0))
+            .with_alpha((0.26 + 0.44 * on_t + wall_flash * 0.28).min(1.0));
+        p.scene.fill(Rect::new(wall_x - 1.5, cy - wh * 0.5, 3.0, wh), 1.5, wall_col);
 
-        // speaker icon block
-        let sc = 5.5 + ctx.bass * 1.1;
-        p.scene.fill(Rect::new(spk_x - sc * 1.3, cy - sc * 0.6, sc * 0.9, sc * 1.2), 1.5, text_color().with_alpha(0.9));
-        p.scene.fill(Rect::new(spk_x - sc * 0.4, cy - sc * 1.1, sc * 0.8, sc * 2.2), 2.0, text_color().with_alpha(0.9));
+        // minimal circular acoustic driver (enclosure ring + breathing diaphragm)
+        let outer_r = (r.h * 0.14).clamp(7.0, 10.5);
+        let core_r = (outer_r * (0.38 + 0.14 * ctx.bass * on_t)).max(2.6);
+        p.scene.fill(Rect::new(spk_x - outer_r, cy - outer_r, outer_r * 2.0, outer_r * 2.0), outer_r, panel());
+        draw_ring(p.scene, spk_x, cy, outer_r, 1.0, text_color().with_alpha(0.75 + 0.2 * on_t), 22, false);
+        p.scene.soft(Rect::new(spk_x - core_r, cy - core_r, core_r * 2.0, core_r * 2.0), core_r, 1.0, text_color().lerp(accent(), on_t * 0.65));
     })
 }
 

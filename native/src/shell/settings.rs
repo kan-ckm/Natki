@@ -40,6 +40,12 @@ const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
     ("System", &[Category::Profiles, Category::Advanced, Category::Experimental]),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PresetModalKind {
+    Fx,
+    Eq,
+}
+
 pub(crate) struct SettingsUi {
     pub open: bool,
     pub category: Category,
@@ -61,6 +67,16 @@ pub(crate) struct SettingsUi {
     pub autoeq_query: String,
     pub autoeq_loading: bool,
     pub autoeq_models: Option<Vec<AutoEqModel>>,
+    pub fx_save_open: bool,
+    pub fx_name_input: String,
+    pub eq_save_open: bool,
+    pub eq_name_input: String,
+    pub preset_modal: Option<PresetModalKind>,
+    pub preset_modal_last: PresetModalKind,
+    pub preset_search: String,
+    pub preset_renaming_id: Option<String>,
+    pub preset_rename_input: String,
+    pub preset_clear_armed: bool,
     // typing saves a moment after the last key, so each letter isn't a write to disk
     pub save_at: Option<f32>,
     // on a phone the list of categories shows first and a tap opens one, and once settings cover the screen the page under them rests
@@ -91,6 +107,16 @@ impl Default for SettingsUi {
             autoeq_query: String::new(),
             autoeq_loading: false,
             autoeq_models: None,
+            fx_save_open: false,
+            fx_name_input: String::new(),
+            eq_save_open: false,
+            eq_name_input: String::new(),
+            preset_modal: None,
+            preset_modal_last: PresetModalKind::Fx,
+            preset_search: String::new(),
+            preset_renaming_id: None,
+            preset_rename_input: String::new(),
+            preset_clear_armed: false,
             save_at: None,
             phone_page: false,
             phone_covers: false,
@@ -99,11 +125,22 @@ impl Default for SettingsUi {
 }
 
 impl SettingsUi {
+    pub(crate) fn close_preset_modal(&mut self) {
+        self.preset_modal = None;
+        self.preset_search.clear();
+        self.preset_renaming_id = None;
+        self.preset_rename_input.clear();
+        self.preset_clear_armed = false;
+    }
+
     pub(crate) fn open_at(&mut self, cat: Category, backend: &crate::backend::Backend) {
         self.open = true;
         self.category = cat;
         self.phone_page = true;
         self.audio_lab_sub = None;
+        self.fx_save_open = false;
+        self.eq_save_open = false;
+        self.close_preset_modal();
         self.proxy_synced = false;
         self.devices.reset_sub();
         self.integrations.reset();
@@ -116,6 +153,9 @@ impl SettingsUi {
             backend.link_close_pairing();
         }
         self.open = false;
+        self.fx_save_open = false;
+        self.eq_save_open = false;
+        self.close_preset_modal();
         self.devices.reset_sub();
         self.integrations.reset();
     }
@@ -123,7 +163,7 @@ impl SettingsUi {
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
     // handle scrim / close clicks from previous frame before computing open animation
-    if shell.settings_ui.open && (ui.clicked(id("sp-close")) || ui.clicked(id("sp-scrim"))) {
+    if shell.settings_ui.open && shell.settings_ui.preset_modal.is_none() && (ui.clicked(id("sp-close")) || ui.clicked(id("sp-scrim"))) {
         shell.settings_ui.close(&shell.backend);
         ui.blur();
     }
@@ -202,6 +242,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(close_btn);
 
     ui.render(scene, text_system, card, card_rect);
+    if super::settings_audiolab::draw_presets_modal(shell, ui, scene, text_system, w, h) {
+        apply_changes(shell, ui, true, false);
+    }
 }
 
 // a change still waiting to be saved goes to disk once its moment has passed or the settings close, before anything can return early
@@ -233,7 +276,7 @@ fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
             shell.settings_ui.integrations.reset();
             if cat == Category::Storage {
                 shell.backend.storage_stats();
-            } else if cat == Category::Devices {
+            } else if cat == Category::Devices && !super::settings_prefs::category_coming_soon(Category::Devices) {
                 shell.backend.link_state();
             }
         }
@@ -290,6 +333,9 @@ fn draw_phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
     apply_changes(shell, ui, dirty, reset);
     let page = col().id(id("sp-card")).w_full().h_full().bg(Color::BLACK).opacity(open).offset(0.0, 24.0 * (1.0 - open)).child(body);
     ui.render(scene, text_system, page, Rect::new(0.0, 0.0, w, h));
+    if super::settings_audiolab::draw_presets_modal(shell, ui, scene, text_system, w, h) {
+        apply_changes(shell, ui, true, false);
+    }
     shell.settings_ui.phone_covers = open >= 0.999;
 }
 
@@ -355,13 +401,14 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                 } else {
                     surface_hover().with_alpha(h * (1.0 - act_t))
                 };
+                let soon = super::settings_prefs::category_coming_soon(cat);
                 let badge = row()
                     .size(26.0, 26.0)
                     .radius(7.0)
                     .center()
                     .no_shrink()
                     .bg(surface().lerp(Color::TRANSPARENT, act_t))
-                    .child(icon(cat.icon(), 13.5, text_secondary().lerp(accent(), act_t)));
+                    .child(icon(cat.icon(), 13.5, text_secondary().lerp(text_color(), act_t)));
                 let item = row()
                     .id(me)
                     .w_full()
@@ -370,11 +417,22 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                     .py(4.0)
                     .gap(10.0)
                     .radius(10.0)
+                    .opacity(if soon && !active { 0.68 } else { 1.0 })
                     .bg(bg)
                     .stroke(1.0, if active && !cat_drop.active_drawn { border_subtle() } else { Color::TRANSPARENT })
                     .child(badge)
                     .child(text(cat.label(), bold(13.0, text_secondary().lerp(text_color(), act_t.max(h * 0.5))).lines(1)).grow(1.0).min_w(0.0))
-                    .child_if(shell.phone, || icon("chevron", 12.0, text_tertiary()));
+                    .child_if(soon, || {
+                        row()
+                            .px(7.0)
+                            .py(2.0)
+                            .radius(999.0)
+                            .bg(surface_hover())
+                            .stroke(1.0, border_subtle())
+                            .no_shrink()
+                            .child(text("Coming soon", bold(10.0, text_tertiary()).lines(1)))
+                    })
+                    .child_if(shell.phone && !soon, || icon("chevron", 12.0, text_tertiary()));
                 list = list.child(item);
             }
         }
@@ -406,8 +464,18 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
         Category::Behavior => render_behavior(shell, ui, dirty),
         Category::Appearance => render_appearance(shell, ui, dirty),
         Category::Storage => render_storage(shell, ui),
+        Category::Devices if super::settings_prefs::category_coming_soon(Category::Devices) => coming_soon_category_page(
+            "swap",
+            "Device integration",
+            "Phone pairing, LAN sync, and remote playback control are under development and will be available soon.",
+        ),
         Category::Devices => devices::render(shell, ui, dirty),
         Category::Integrations => settings_integrations::render(shell, ui, dirty),
+        Category::Modules if super::settings_prefs::category_coming_soon(Category::Modules) => coming_soon_category_page(
+            "flask",
+            "Modules",
+            "Custom audio sources, lyrics providers, and extension modules are under development and will be available soon.",
+        ),
         Category::Modules => super::settings_modules::render(shell, ui),
         Category::Profiles => super::profiles::settings_page(shell, ui),
         Category::Local => render_local(shell, ui, dirty),
@@ -442,15 +510,52 @@ pub(super) fn row_divider<'a>() -> El<'a> {
     div().w_full().h(1.0).px(14.0).child(div().w_full().h(1.0).bg(border_subtle()))
 }
 
+fn coming_soon_category_page<'a>(glyph: &'static str, title: &'static str, body: &'static str) -> El<'a> {
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(page_title(title))
+        .child(
+            col()
+                .w_full()
+                .pad(24.0, 22.0, 24.0, 22.0)
+                .gap(12.0)
+                .radius(18.0)
+                .bg(surface())
+                .stroke(1.0, border_subtle())
+                .align_center()
+                .child(
+                    row()
+                        .size(44.0, 44.0)
+                        .radius(13.0)
+                        .center()
+                        .bg(surface_hover())
+                        .stroke(1.0, border_subtle())
+                        .child(icon(glyph, 20.0, text_color())),
+                )
+                .child(text("Under development", bold(16.0, text_color())))
+                .child(text(body, font(13.0, text_secondary()).line_height(1.45).align(crate::gfx::Align::Center)))
+                .child(
+                    row()
+                        .px(10.0)
+                        .py(4.0)
+                        .radius(999.0)
+                        .bg(pill_active())
+                        .stroke(1.0, border_subtle())
+                        .child(text("Coming soon", bold(11.0, text_tertiary()))),
+                ),
+        )
+}
+
 pub(super) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
     row()
         .size(34.0, 34.0)
         .radius(17.0)
         .center()
         .no_shrink()
-        .bg(pill_active().lerp(accent(), 0.14))
+        .bg(surface_hover())
         .stroke(1.0, border_subtle())
-        .child(icon(icon_name, 16.0, accent()))
+        .child(icon(icon_name, 16.0, text_color()))
 }
 
 pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a> {
@@ -466,6 +571,29 @@ pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a
         .margin(0.0, 0.0, 14.0, 0.0)
         .child(icon("arrowLeft", 14.0, text_color()))
         .child(text(label, bold(13.0, text_color())))
+}
+
+pub(super) fn coming_soon_row<'a>(icon_name: &'static str, title: &'static str) -> El<'a> {
+    row()
+        .w_full()
+        .min_h(52.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(13.0)
+        .align_center()
+        .opacity(0.68)
+        .child(light_badge(icon_name))
+        .child(text(title, bold(14.0, text_secondary())).grow(1.0).min_w(0.0))
+        .child(
+            row()
+                .px(9.0)
+                .py(3.0)
+                .radius(999.0)
+                .bg(pill_active())
+                .stroke(1.0, border_subtle())
+                .no_shrink()
+                .child(text("Coming soon", bold(11.0, text_tertiary()))),
+        )
 }
 
 pub(super) fn toggle_row<'a>(
@@ -725,7 +853,6 @@ pub(super) fn bento_toggle_card<'a>(
 // playback
 
 fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let pause_mute = pref_bool(&shell.settings, &["playback", "pauseOnMute"], false);
     let remember = pref_bool(&shell.settings, &["playback", "rememberState"], true);
     let keep_shuffle = pref_bool(&shell.settings, &["playback", "persistentShuffle"], false);
     let skip_silence = pref_bool(&shell.settings, &["playback", "skipSilence"], false);
@@ -733,7 +860,7 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     let timeout = pref_f32(&shell.settings, &["playback", "skipTimeoutSecs"], 12.0);
 
     let (r_norm, f_norm) = toggle_row(ui, id("pb-norm"), Some("volume"), "Even out songs", shell.settings.normalize_volume);
-    let (r_mute, f_mute) = toggle_row(ui, id("pb-mute"), Some("mute"), "Pause when muted", pause_mute);
+    let r_mute = coming_soon_row("mute", "Pause when muted");
     let (r_rem, f_rem) = toggle_row(ui, id("pb-rem"), Some("clock"), "Save last state", remember);
     let (r_shuf, f_shuf) = toggle_row(ui, id("pb-shuf"), Some("shuffle"), "Keep shuffle on", keep_shuffle);
     let (r_sil, f_sil) = toggle_row(ui, id("pb-sil"), Some("next"), "Skip silence", skip_silence);
@@ -750,10 +877,6 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
 
     if f_norm {
         shell.settings.normalize_volume = !shell.settings.normalize_volume;
-        *dirty = true;
-    }
-    if f_mute {
-        set_pref(&mut shell.settings, &["playback", "pauseOnMute"], json!(!pause_mute));
         *dirty = true;
     }
     if f_rem {
@@ -980,7 +1103,7 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
     let (r_bloom, f_bloom) = bento_toggle_card(
         ui,
         id("np-ly-bloom"),
-        "sparkles",
+        "lyrics",
         "High quality bloom",
         if high_bloom { "Active lyric glow" } else { "Minimal text" },
         high_bloom,
@@ -1002,61 +1125,16 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
     let yt_vid = pref_bool(&shell.settings, &["nowPlaying", "ytVideoBackground"], false);
     let (r_yt, f_yt) = toggle_row(ui, id("np-yt-vid"), Some("play"), "YouTube video background", yt_vid);
     let canvas_bg = canvas_background_enabled(&shell.settings);
-    let (r_cbg, f_cbg) = toggle_row(ui, id("np-canvas-bg"), Some("sparkles"), "Show it behind the player too", canvas_bg);
+    let (r_cbg, f_cbg) = toggle_row(ui, id("np-canvas-bg"), Some("expand"), "Show it behind the player too", canvas_bg);
     let vis_on = super::settings_prefs::player_visualizer_enabled(&shell.settings);
     let (r_vis, f_vis) = toggle_row(ui, id("np-vis"), Some("graphicEq"), "Audio-reactive visualizer", vis_on);
     let sync_mv = super::settings_prefs::sync_lyrics_to_video(&shell.settings);
     let (r_mv_sync, f_mv_sync) = toggle_row(ui, id("np-mv-sync"), Some("lyrics"), "Auto-sync MV lyrics", sync_mv);
 
-    let tr_langs = [("", "Auto"), ("en", "EN"), ("vi", "VI"), ("ko", "KO"), ("ja", "JA"), ("zh", "ZH"), ("es", "ES"), ("fr", "FR")];
-    let cur_tr_lang = pref_str(&shell.settings, &["nowPlaying", "translateLang"], "").to_string();
-    let tr_active_id = tr_langs.iter().position(|(val, _)| cur_tr_lang == *val).map(|idx| id_at("np-tr-lang", idx));
-    let tr_drop = droplet(ui, id("np-tr-lang-drop"), tr_active_id, None, DropletStyle::pill(999.0));
-    let mut tr_chips = row().gap(6.0).wrap().child(tr_drop.layer);
-    let mut tr_changed = false;
-    for (idx, (val, label)) in tr_langs.iter().enumerate() {
-        let cid = id_at("np-tr-lang", idx);
-        if ui.clicked(cid) && cur_tr_lang != *val {
-            set_pref(&mut shell.settings, &["nowPlaying", "translateLang"], json!(*val));
-            *dirty = true;
-            tr_changed = true;
-        }
-        let active = cur_tr_lang == *val;
-        let act_t = ui.active_t(cid, active);
-        let h = hover(ui, cid);
-        let bg = if active && !tr_drop.active_drawn {
-            pill_active()
-        } else if active {
-            Color::TRANSPARENT
-        } else {
-            surface_hover().with_alpha(0.55 * h * (1.0 - act_t))
-        };
-        tr_chips = tr_chips.child(
-            row()
-                .id(cid)
-                .px(11.0)
-                .py(5.0)
-                .radius(999.0)
-                .bg(bg)
-                .stroke(1.0, border_subtle().with_alpha(0.5 + 0.5 * act_t))
-                .child(text(*label, bold(11.5, text_secondary().lerp(text_color(), act_t.max(h * 0.5))))),
-        );
-    }
-    let r_tr_lang = col()
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(10.0)
-        .child(text("Lyrics translation language", bold(13.5, text_color())))
-        .child(tr_chips);
-
     let style = player_style_section(shell, ui, dirty);
     if f_mv_sync {
         set_pref(&mut shell.settings, &["nowPlaying", "syncLyricsToVideo"], json!(!sync_mv));
         *dirty = true;
-    }
-    if tr_changed && shell.lyrics_translate_on {
-        shell.apply_lyrics_translations_active(true);
     }
     if f_cbg {
         set_pref(&mut shell.settings, &["nowPlaying", "canvasBackground"], json!(!canvas_bg));
@@ -1159,9 +1237,7 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
                 .child(row_divider())
                 .child(r_vis)
                 .child(row_divider())
-                .child(r_mv_sync)
-                .child(row_divider())
-                .child(r_tr_lang),
+                .child(r_mv_sync),
         )
 }
 
@@ -1292,7 +1368,7 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     let (r_data, f_data) = toggle_row(ui, id("bh-saver"), Some("download"), "Data saver", data_saver);
     let (r_bg, f_bg) = toggle_row(ui, id("bh-bg-restrict"), Some("clock"), "Background restriction", bg_restrict);
     let (r_exp, f_exp) = toggle_row(ui, id("bh-exp"), Some("close"), "Hide explicit songs on Home", shell.settings.hide_explicit);
-    let (r_ai, f_ai) = toggle_row(ui, id("bh-ai"), Some("sparkles"), "Filter AI-generated music", ai_filter);
+    let (r_ai, f_ai) = toggle_row(ui, id("bh-ai"), Some("close"), "Filter AI-generated music", ai_filter);
 
     if f_data {
         set_pref(&mut shell.settings, &["behavior", "dataSaver"], json!(!data_saver));
@@ -1414,7 +1490,6 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
 // customisation
 
 fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let cover_r = pref_f32(&shell.settings, &["appearance", "coverRadius"], 14.0).clamp(0.0, 24.0);
     let panel_r = super::settings_prefs::panel_radius(&shell.settings);
     let mode = super::settings_prefs::theme_mode(&shell.settings).to_string();
     let cover_accent = super::settings_prefs::cover_accent_enabled(&shell.settings);
@@ -1536,7 +1611,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let (c_ca, f_ca) = bento_toggle_card(
         ui,
         id("ap-cover-accent"),
-        "sparkles",
+        "album",
         "Living cover accent",
         if cover_accent { "Matches current song" } else { "Fixed theme accent" },
         cover_accent,
@@ -1586,7 +1661,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let (c_amb, f_amb) = bento_toggle_card(
         ui,
         id("ap-amb"),
-        "sparkles",
+        "expand",
         "Ambient backdrop",
         if amb { "Animated wash" } else { "Static backdrop" },
         amb,
@@ -1595,12 +1670,10 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     );
 
     let (r_prad, prad_changed) = slider_row(ui, id("ap-prad"), "Panel rounding", format!("{} px", panel_r.round() as i32), panel_r, 0.0, 22.0, 2.0);
-    let (r_rad, rad_changed) = slider_row(ui, id("ap-rad"), "Cover rounding", format!("{} px", cover_r.round() as i32), cover_r, 0.0, 24.0, 2.0);
+    let r_rad = coming_soon_row("album", "Cover rounding");
     let r_bq = blur_quality_row(shell, ui, dirty);
     let (r_eb, f_eb) = toggle_row(ui, id("ap-eb"), Some("lyrics"), "Soft blur on lyrics & sections", el_blur);
     let (r_hero, f_hero) = toggle_row(ui, id("ap-hero"), Some("home"), "Auto-advance Home hero", shell.settings.hero_auto_turn);
-    let zen_home = super::settings_prefs::home_zen_mode(&shell.settings);
-    let (r_zen, f_zen) = toggle_row(ui, id("ap-zen"), Some("sparkles"), "Zen Home mode", zen_home);
     let bento_home = super::settings_prefs::home_bento_enabled(&shell.settings);
     let (r_bento, f_bento) = toggle_row(ui, id("ap-bento"), Some("grid"), "Quick Resume Bento", bento_home);
 
@@ -1622,16 +1695,8 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         set_pref(&mut shell.settings, &["appearance", "panelRadius"], json!(v));
         *dirty = true;
     }
-    if let Some(v) = rad_changed {
-        set_pref(&mut shell.settings, &["appearance", "coverRadius"], json!(v));
-        *dirty = true;
-    }
     if f_hero {
         shell.settings.hero_auto_turn = !shell.settings.hero_auto_turn;
-        *dirty = true;
-    }
-    if f_zen {
-        set_pref(&mut shell.settings, &["appearance", "homeZenMode"], json!(!zen_home));
         *dirty = true;
     }
     if f_bento {
@@ -1680,8 +1745,6 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .child(r_eb)
                 .child(row_divider())
                 .child(r_bento)
-                .child(row_divider())
-                .child(r_zen)
                 .child(row_divider())
                 .child(r_hero),
         )
@@ -1775,7 +1838,7 @@ fn blur_quality_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         BlurQuality::High => "Smoothest, uses more of the GPU",
     };
     let copy = col().grow(1.0).min_w(0.0).gap(3.0).child(text("Blur quality", bold(14.0, text_color()))).child(text(note, font(12.5, text_secondary())));
-    row().w_full().min_h(52.0).px(14.0).py(10.0).gap(13.0).child(light_badge("sparkles")).child(copy).child(pills)
+    row().w_full().min_h(52.0).px(14.0).py(10.0).gap(13.0).child(light_badge("expand")).child(copy).child(pills)
 }
 
 // storage

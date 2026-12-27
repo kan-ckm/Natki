@@ -129,6 +129,7 @@ impl TransportFxControl {
 enum Mode {
     Idle,
     FadeOut,
+    HoldSilence,
     FadeIn,
 }
 
@@ -278,6 +279,12 @@ impl TransportFxProcessor {
                     self.pos_frames = 0.0;
                     self.tape_pos = self.hist_idx as f32;
                     self.rewind_pos = self.hist_idx as f32;
+                    for w in self.wash_l.iter_mut().chain(self.wash_r.iter_mut()) {
+                        w.fill(0.0);
+                    }
+                    self.wash_idx = [0; 4];
+                    self.echo_lp_l = 0.0;
+                    self.echo_lp_r = 0.0;
                     self.svf_l.reset();
                     self.svf_r.reset();
                 }
@@ -305,6 +312,11 @@ impl TransportFxProcessor {
         if self.mode == Mode::Idle {
             return;
         }
+        // stay silent after FadeOut finishes until main thread pauses/skips and cancels, preventing audio bursts
+        if self.mode == Mode::HoldSilence {
+            samples.fill(0.0);
+            return;
+        }
 
         for f in 0..frames {
             let base = f * ch;
@@ -314,6 +326,7 @@ impl TransportFxProcessor {
 
             let (out_l, out_r) = match self.mode {
                 Mode::Idle => (in_l, in_r),
+                Mode::HoldSilence => (0.0, 0.0),
                 Mode::FadeIn => {
                     let env = Self::smoothstep(p);
                     let (mut l, mut r) = (in_l, in_r);
@@ -404,12 +417,12 @@ impl TransportFxProcessor {
             self.pos_frames += 1.0;
             if self.pos_frames >= self.total_frames {
                 if self.mode == Mode::FadeOut {
-                    // hold silence cleanly after FadeOut completes so there is no pop before pause/skip
+                    // hold silence cleanly after FadeOut completes across subsequent callbacks until pause/skip cancels
                     for rest in &mut samples[base + ch..] {
                         *rest = 0.0;
                     }
                     ctrl.done_seq.store(self.active_seq, Ordering::Release);
-                    self.mode = Mode::Idle;
+                    self.mode = Mode::HoldSilence;
                     break;
                 } else {
                     self.mode = Mode::Idle;
@@ -463,5 +476,30 @@ mod tests {
             assert!(buf.iter().all(|s| s.is_finite()), "effect {eff:?} emitted NaN/Inf");
             assert!(buf.last().copied().unwrap().abs() < 0.01, "effect {eff:?} should end near silence");
         }
+    }
+
+    #[test]
+    fn fade_out_holds_silence_across_subsequent_callbacks_until_cancelled() {
+        let mut fx = TransportFxProcessor::new(48_000, 2);
+        let ctrl = TransportFxControl::default();
+        let seq = ctrl.trigger_fade_out(TransportEffect::Off, 120.0);
+        let mut buf: Vec<f32> = vec![0.5f32; 20_000];
+        fx.process(&ctrl, &mut buf);
+        assert_eq!(ctrl.done_seq(), seq);
+        assert_eq!(buf.last().copied().unwrap(), 0.0);
+
+        // subsequent callbacks before tick_playback polls done_seq must stay exact silence (zero burst)
+        for _ in 0..4 {
+            let mut next = vec![0.7f32; 1024];
+            fx.process(&ctrl, &mut next);
+            assert!(next.iter().all(|&s| s == 0.0), "expected HoldSilence across callbacks");
+        }
+
+        // cancel returns cleanly to passthrough
+        ctrl.cancel();
+        let orig = vec![0.3f32; 256];
+        let mut after = orig.clone();
+        fx.process(&ctrl, &mut after);
+        assert_eq!(after, orig);
     }
 }

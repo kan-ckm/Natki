@@ -249,9 +249,6 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         if let Some(r) = roman_text(line) {
             cell = cell.child(text_raw(r, font(r_size, Color::WHITE.with_alpha(0.56)).line_height(1.28).tracking(-0.01).align(side)).margin(4.0, 0.0, 0.0, 0.0));
         }
-        if let Some(tr) = line.translated.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            cell = cell.child(text_raw(tr, font(r_size, Color::WHITE.with_alpha(0.76)).line_height(1.28).tracking(-0.01).align(side)).margin(4.0, 0.0, 0.0, 0.0));
-        }
         cell
     };
     let list = col().scroll_y(look.view).no_scrollbar().grow(1.0).min_h(0.0).gap(look.gap).pad(t, r, b, l);
@@ -396,13 +393,8 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
                 text_raw(r, font(r_size, Color::WHITE.with_alpha(0.6)).line_height(1.28).tracking(-0.01).align(side)).margin(5.0, 0.0, 0.0, 0.0)
             }
         });
-        let sub_translation = line.translated.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|tr| {
-            let t_size = if look.compact { (size * 0.42).max(10.0) } else { r_size };
-            text_raw(tr, font(t_size, Color::WHITE.with_alpha(if d == 0 { 0.84 } else { 0.62 })).line_height(1.26).tracking(-0.01).align(side))
-                .margin(4.0, 0.0, 0.0, 0.0)
-        });
         // every line fills the column, so a long line wraps at its edge and a side alignment has room to work
-        let content = col().w_full().child(main_body).child_opt(sub_reading).child_opt(sub_translation).child_opt(backing_el);
+        let content = col().w_full().child(main_body).child_opt(sub_reading).child_opt(backing_el);
         let edge = effective_edge_alpha(edge, wave_amp, hold_sharp);
         let mut row = div().id(me).w_full().scale(scale).pivot(pivot_x, 0.5).offset(0.0, y_shift).opacity(alpha * edge).child(content);
         if blur > 0.05 {

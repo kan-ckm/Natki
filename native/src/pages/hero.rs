@@ -788,7 +788,7 @@ impl Hero {
         let opens_page = !is_gacha && card.song.is_none();
         let rolling = is_gacha && self.gacha.rolling();
         let (lead_icon, btn_word, trail_icon) = if is_gacha {
-            (Some("sparkles"), if rolling { "Rolling..." } else { "Roll" }, None)
+            (Some("shuffle"), if rolling { "Rolling..." } else { "Roll" }, None)
         } else if opens_page {
             (None, "View", Some("arrowRight"))
         } else if card_playing {
@@ -839,7 +839,7 @@ impl Hero {
                     .bg(Color::rgba(24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0, 0.78 + 0.18 * qh))
                     .stroke(1.0, Color::WHITE.with_alpha(0.12))
                     .scale(qp)
-                    .child(icon("sparkles", 13.5, text_secondary().lerp(text_color(), qh)))
+                    .child(icon("shuffle", 13.5, text_secondary().lerp(text_color(), qh)))
                     .child(text("Quick mix", bold(13.0, text_color()).lines(1))),
             );
         }

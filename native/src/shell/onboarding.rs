@@ -6,21 +6,13 @@ use super::settings_prefs::{
 };
 use super::Shell;
 use crate::gfx::{Color, Gpu, ImageId, Rect, Renderer, Scene, TextSystem};
-use crate::theme::{bold, font, text_color, text_secondary};
+use crate::theme::{accent, accent_ink, bg, bold, border_glass, border_subtle, font, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, damped_step, div, icon, id, id_at, image, paint, row, text, Curve, El, Painter, Ui};
 use crate::widgets::{bounce, hover, text_field, toggle_switch, TextFieldOpts};
 use resvg::{tiny_skia, usvg};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-
-const CARD_BG: Color = Color::hex(0x242426);
-const CARD_HOVER: Color = Color::hex(0x2e2e32);
-const MODAL_BG: Color = Color::hex(0x141416);
-const BADGE_BG: Color = Color::hex(0x7c7c80);
-const CLOSE_BG: Color = Color::hex(0x4e4e52);
-const PILL_BG: Color = Color::hex(0x2a2a2e);
-const FIELD_PILL_BG: Color = Color::hex(0x4a4a4e);
 
 // how long the splash stays before auto-advancing to the first-time question
 const SPLASH_SECS: f32 = 2.6;
@@ -381,8 +373,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     if exit_e > 0.001 {
         scene.push_transform(1.0 + 0.03 * exit_e, (w * 0.5, h * 0.5), (0.0, 0.0));
     }
-    // pure black obsidian backdrop
-    scene.fill(full, 0.0, Color::BLACK);
+    // theme-synced backdrop
+    scene.fill(full, 0.0, bg());
 
     let top_inset = if shell.mac { 54.0 } else { 30.0 };
     match shell.onboarding.step {
@@ -407,6 +399,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 fn finish_onboarding(shell: &mut Shell) {
     let name = shell.onboarding.username.trim().to_string();
     set_pref(&mut shell.settings, &["onboarding", "completed"], json!(true));
+    super::settings_prefs::mark_tour_seen(&mut shell.settings);
     ensure_profile_card_meta(&mut shell.settings);
     if !name.is_empty() {
         shell.settings.profile_name = name.clone();
@@ -448,7 +441,7 @@ fn draw_dot_grid(scene: &mut Scene, r: Rect, spacing: f32, dot_size: f32, alpha:
             } else {
                 0.85
             };
-            scene.fill(Rect::new(x - dot_size * 0.5, y - dot_size * 0.5, dot_size, dot_size), dot_size * 0.5, Color::WHITE.with_alpha(alpha * shimmer));
+            scene.fill(Rect::new(x - dot_size * 0.5, y - dot_size * 0.5, dot_size, dot_size), dot_size * 0.5, text_color().with_alpha(alpha * shimmer));
             x += spacing;
         }
         y += spacing;
@@ -466,7 +459,7 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
 
     let load_frac = if shell.onboarding.pinned { 0.68 } else { Curve::Ios.at((age / SPLASH_SECS).clamp(0.0, 1.0)) };
     let dots_n = ((time * 2.4) as usize) % 4;
-    let sub_label = format!("loading natki-desktop{}", ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
+    let sub_label = crate::i18n::tr(format!("loading natki-desktop{}", ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n })).into()).into_owned();
 
     let center_block = col()
         .align_center()
@@ -476,7 +469,7 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
                 .opacity(logo_a)
                 .offset(0.0, logo_y)
                 .margin(0.0, 0.0, 14.0, 0.0)
-                .child(icon("natki", 72.0, Color::WHITE)),
+                .child(icon("natki", 72.0, text_color())),
         )
         .child(
             text("Hello, Stranger!", bold(42.0, text_color()).tracking(-0.03))
@@ -494,9 +487,9 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
                 .h(3.0)
                 .radius(1.5)
                 .margin(12.0, 0.0, 0.0, 0.0)
-                .bg(Color::WHITE.with_alpha(0.14))
+                .bg(text_color().with_alpha(0.14))
                 .opacity(sub_a)
-                .child(div().w(188.0 * load_frac).h(3.0).radius(1.5).bg(Color::WHITE.with_alpha(0.88))),
+                .child(div().w(188.0 * load_frac).h(3.0).radius(1.5).bg(accent().with_alpha(0.92))),
         );
 
     let root = row()
@@ -540,7 +533,7 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let (c3_a, c3_y) = stagger(age, 0.40, 0.62, 26.0, anim);
 
     let left_x = (full.w * 0.08).clamp(56.0, 112.0);
-    let no_card = choice_card(ui, id("ob-no"), "sparkles", "Start fresh", "YouTube Music built in, no login").opacity(c1_a).offset(0.0, c1_y);
+    let no_card = choice_card(ui, id("ob-no"), "music", "Start fresh", "YouTube Music built in, no login").opacity(c1_a).offset(0.0, c1_y);
     let sp_card = choice_card(ui, id("ob-spotify"), "update", "Sync Spotify", "Import liked songs & playlists").opacity(c2_a).offset(0.0, c2_y);
     let yes_card = choice_card(ui, id("ob-yes"), "phone", "Sync Android phone", "Pair with Natki on your phone").opacity(c3_a).offset(0.0, c3_y);
 
@@ -554,7 +547,8 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .gap(10.0)
         .radius(27.0)
         .center()
-        .bg(Color::rgba(PILL_BG.r + 0.06 * sh, PILL_BG.g + 0.06 * sh, PILL_BG.b + 0.06 * sh, 1.0))
+        .bg(surface().lerp(surface_hover(), sh))
+        .stroke(1.0, border_subtle())
         .scale(ss)
         .child(text("SKIP", bold(16.0, text_color()).tracking(0.03)))
         .child(icon("chevron", 16.0, text_color()))
@@ -565,10 +559,10 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .h_full()
         .justify_center()
         .pad(40.0, left_x, 48.0, left_x)
-        .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("natki", 76.0, Color::WHITE)))
+        .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("natki", 76.0, text_color())))
         .child(text("Looks like it's the first time you are here!", bold(38.0, text_color()).tracking(-0.03)).opacity(h1_a).offset(0.0, h1_y))
         .child(
-            text("How would you like to get started?", font(21.0, Color::WHITE.with_alpha(0.76)))
+            text("How would you like to get started?", font(21.0, text_secondary()))
                 .margin(12.0, 0.0, 44.0, 0.0)
                 .opacity(h2_a)
                 .offset(0.0, h2_y),
@@ -590,7 +584,8 @@ fn choice_card<'a>(ui: &mut Ui, me: crate::ui::Id, ic: &'static str, title: &'st
         .gap(18.0)
         .radius(28.0)
         .align_center()
-        .bg(lerp_color(CARD_BG, CARD_HOVER, h))
+        .bg(surface().lerp(surface_hover(), h))
+        .stroke(1.0, border_subtle())
         .scale(s)
         .child(
             row()
@@ -598,8 +593,8 @@ fn choice_card<'a>(ui: &mut Ui, me: crate::ui::Id, ic: &'static str, title: &'st
                 .radius(31.0)
                 .center()
                 .no_shrink()
-                .bg(BADGE_BG)
-                .child(icon(ic, 26.0, Color::WHITE)),
+                .bg(pill_active())
+                .child(icon(ic, 26.0, text_color())),
         )
         .child(
             col()
@@ -607,7 +602,7 @@ fn choice_card<'a>(ui: &mut Ui, me: crate::ui::Id, ic: &'static str, title: &'st
                 .min_w(0.0)
                 .gap(3.0)
                 .child(text(title, bold(20.0, text_color()).lines(1)))
-                .child(text(subtitle, font(13.0, Color::WHITE.with_alpha(0.74)).lines(1))),
+                .child(text(subtitle, font(13.0, text_secondary()).lines(1))),
         )
 }
 
@@ -641,9 +636,10 @@ fn draw_phone_modal(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syst
         .size(44.0, 44.0)
         .radius(22.0)
         .center()
-        .bg(Color::rgba(CLOSE_BG.r + 0.08 * ch, CLOSE_BG.g + 0.08 * ch, CLOSE_BG.b + 0.08 * ch, 0.96))
+        .bg(surface().lerp(surface_hover(), ch))
+        .stroke(1.0, border_subtle())
         .scale(cs)
-        .child(icon("close", 16.0, Color::WHITE))
+        .child(icon("close", 16.0, text_color()))
         .absolute(Some(28.0), Some(28.0), None, None);
 
     let content = match shell.onboarding.phone_modal {
@@ -657,8 +653,8 @@ fn draw_phone_modal(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syst
         .w_full()
         .h_full()
         .radius(38.0)
-        .bg(MODAL_BG)
-        .stroke(1.0, Color::WHITE.with_alpha(0.07))
+        .bg(panel())
+        .stroke(1.0, border_glass())
         .shadow(24.0, 80.0, Color::BLACK.with_alpha(0.60 * pop))
         .opacity(pop)
         .scale(0.95 + 0.05 * pop)
@@ -688,9 +684,9 @@ fn modal_action_pill<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str) ->
         .radius(19.0)
         .center()
         .no_shrink()
-        .bg(Color::WHITE.with_alpha(0.88 + 0.12 * h))
+        .bg(accent().with_alpha(0.90 + 0.10 * h))
         .scale(s)
-        .child(text(label, bold(13.0, Color::hex(0x111113))))
+        .child(text(label, bold(13.0, accent_ink())))
 }
 
 fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool) -> El<'a> {
@@ -773,14 +769,14 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
             .gap(10.0)
             .radius(18.0)
             .align_center()
-            .bg(PILL_BG)
-            .stroke(1.0, Color::WHITE.with_alpha(0.08))
+            .bg(surface())
+            .stroke(1.0, border_subtle())
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(1.0)
-                    .child(text(format!("Found {}", peer.name), bold(13.5, text_color()).lines(1)))
+                    .child(text(crate::i18n::tr(format!("Found {}", peer.name).into()), bold(13.5, text_color()).lines(1)))
                     .child(text(format!("{}:{}", peer.host, peer.port), font(11.0, text_secondary()))),
             )
             .child(div().w(104.0).no_shrink().child(code_el))
@@ -794,9 +790,9 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
             .gap(10.0)
             .radius(18.0)
             .align_center()
-            .bg(PILL_BG)
-            .stroke(1.0, Color::WHITE.with_alpha(0.08))
-            .child(text(format!("Already paired: {}", dev.name), bold(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0))
+            .bg(surface())
+            .stroke(1.0, border_subtle())
+            .child(text(crate::i18n::tr(format!("Already paired: {}", dev.name).into()), bold(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0))
             .child(modal_action_pill(ui, id("ob-sync-existing"), "Sync now"))
     });
 
@@ -807,7 +803,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
         .py(4.0)
         .child(text(
             if shell.onboarding.manual_open { "Hide manual IP" } else { "Enter phone IP instead" },
-            bold(12.5, Color::WHITE.with_alpha(0.56 + 0.36 * manual_link_h)),
+            bold(12.5, text_secondary().lerp(text_color(), manual_link_h)),
         ));
 
     let manual_form = if shell.onboarding.manual_open {
@@ -862,7 +858,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
     };
 
     let note_el = shell.onboarding.pair_note.as_ref().map(|(msg, err)| {
-        text(msg.clone(), font(12.0, if *err { Color::hex(0xff6b6b) } else { text_secondary() }))
+        text(crate::i18n::tr(msg.clone().into()), font(12.0, if *err { Color::hex(0xff6b6b) } else { text_secondary() }))
     });
 
     let options_pill = row()
@@ -872,9 +868,9 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
         .gap(14.0)
         .radius(16.0)
         .align_center()
-        .bg(Color::rgba(PILL_BG.r + 0.03 * th, PILL_BG.g + 0.03 * th, PILL_BG.b + 0.03 * th, 1.0))
-        .stroke(1.0, Color::WHITE.with_alpha(0.08))
-        .child(text("Sync local & downloaded too", bold(14.0, Color::WHITE.with_alpha(0.84))))
+        .bg(surface().lerp(surface_hover(), th))
+        .stroke(1.0, border_subtle())
+        .child(text("Sync local & downloaded too", bold(14.0, text_color())))
         .child(toggle_switch(ui, tog_id, shell.settings.share_local_files));
 
     let left = col()
@@ -907,9 +903,9 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
         .align_start()
         .gap(10.0)
         .pad(0.0, 12.0, 6.0, 20.0)
-        .child(text("Code", bold(34.0, Color::WHITE.with_alpha(0.76)).tracking(-0.02)))
+        .child(text("Code", bold(34.0, text_secondary()).tracking(-0.02)))
         .child(text(code_str, font(44.0, text_color()).tracking(0.08)))
-        .child_opt(addr_hint.map(|h| text(h, font(12.0, Color::WHITE.with_alpha(0.55)))));
+        .child_opt(addr_hint.map(|h| text(h, font(12.0, text_tertiary()))));
 
     row().w_full().h_full().pad(44.0, 48.0, 40.0, 48.0).gap(24.0).child(left).child(right)
 }
@@ -927,12 +923,12 @@ fn build_phone_syncing<'a>(shell: &Shell, time: f32, anim: bool) -> El<'a> {
         }
     };
     let bar = paint(move |p: &mut Painter<'_>, r: Rect| {
-        p.scene.fill(r, r.h * 0.5, Color::WHITE.with_alpha(0.16));
+        p.scene.fill(r, r.h * 0.5, text_color().with_alpha(0.14));
         let w = (r.w * frac).max(r.h);
-        p.scene.fill(Rect::new(r.x, r.y, w, r.h), r.h * 0.5, Color::WHITE);
+        p.scene.fill(Rect::new(r.x, r.y, w, r.h), r.h * 0.5, accent());
         if anim && frac < 0.99 {
             let glow_x = r.x + w - 28.0;
-            p.scene.soft(Rect::new(glow_x.max(r.x), r.y - 2.0, 32.0, r.h + 4.0), 6.0, 8.0, Color::WHITE.with_alpha(0.35));
+            p.scene.soft(Rect::new(glow_x.max(r.x), r.y - 2.0, 32.0, r.h + 4.0), 6.0, 8.0, accent().with_alpha(0.35));
         }
     })
     .w_full()
@@ -955,7 +951,7 @@ fn build_phone_syncing<'a>(shell: &Shell, time: f32, anim: bool) -> El<'a> {
 fn build_phone_allset<'a>(shell: &Shell, age: f32, anim: bool) -> El<'a> {
     let pop = if anim { Curve::Ios.at((age / 0.55).clamp(0.0, 1.0)) } else { 1.0 };
     let display_name = if shell.onboarding.username.trim().is_empty() {
-        "friend".to_string()
+        crate::i18n::tr_str("friend").to_string()
     } else {
         shell.onboarding.username.trim().to_string()
     };
@@ -1055,7 +1051,8 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         .gap(10.0)
         .radius(27.0)
         .center()
-        .bg(Color::rgba(PILL_BG.r + 0.06 * sh, PILL_BG.g + 0.06 * sh, PILL_BG.b + 0.06 * sh, 1.0))
+        .bg(surface().lerp(surface_hover(), sh))
+        .stroke(1.0, border_subtle())
         .scale(ss)
         .child(text("SKIP", bold(16.0, text_color()).tracking(0.03)))
         .child(icon("chevron", 16.0, text_color()))
@@ -1094,18 +1091,19 @@ fn importer_card<'a>(ui: &mut Ui, spec: (crate::ui::Id, &'static str, &'static s
         .gap(18.0)
         .radius(26.0)
         .align_center()
-        .bg(lerp_color(CARD_BG, CARD_HOVER, h))
+        .bg(surface().lerp(surface_hover(), h))
+        .stroke(1.0, border_subtle())
         .opacity(a)
         .offset(0.0, y)
         .scale(s)
-        .child(row().size(56.0, 56.0).radius(28.0).center().no_shrink().bg(BADGE_BG).child(icon(ic, 24.0, Color::WHITE)))
+        .child(row().size(56.0, 56.0).radius(28.0).center().no_shrink().bg(pill_active()).child(icon(ic, 24.0, text_color())))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
                 .child(text(title, bold(18.0, text_color()).lines(1)))
-                .child(text(sub_txt, font(12.5, Color::WHITE.with_alpha(0.68)).lines(1))),
+                .child(text(sub_txt, font(12.5, text_secondary()).lines(1))),
         )
 }
 
@@ -1141,7 +1139,7 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
             height: 50.0,
             radius: 25.0,
             font_size: 16.0,
-            bg: Some(FIELD_PILL_BG),
+            bg: Some(surface_hover()),
             ..TextFieldOpts::default()
         },
     );
@@ -1176,7 +1174,7 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
             .radius(72.0)
             .clip()
             .scale(av_s)
-            .stroke(2.0, Color::WHITE.with_alpha(0.18 + 0.35 * ah))
+            .stroke(2.0, border_glass().lerp(accent(), ah * 0.7))
             .child(image(tex).w_full().h_full().radius(72.0))
     } else {
         row()
@@ -1184,9 +1182,10 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
             .size(144.0, 144.0)
             .radius(72.0)
             .center()
-            .bg(Color::rgba(0.42 + 0.07 * ah, 0.42 + 0.07 * ah, 0.44 + 0.07 * ah, 1.0))
+            .bg(pill_active().lerp(surface_hover(), ah))
+            .stroke(1.0, border_subtle())
             .scale(av_s)
-            .child(icon("plus", 44.0, Color::WHITE))
+            .child(icon("plus", 44.0, text_color()))
     };
 
     let card = col()
@@ -1194,8 +1193,8 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
         .pad(44.0, 42.0, 44.0, 42.0)
         .gap(32.0)
         .radius(34.0)
-        .bg(MODAL_BG)
-        .stroke(1.0, Color::WHITE.with_alpha(0.06))
+        .bg(panel())
+        .stroke(1.0, border_glass())
         .opacity(card_a)
         .offset(0.0, card_y)
         .child(avatar_btn)
@@ -1203,7 +1202,7 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
             col()
                 .w_full()
                 .gap(12.0)
-                .child(text("Username", bold(20.0, Color::WHITE.with_alpha(0.70))))
+                .child(text("Username", bold(20.0, text_secondary())))
                 .child(name_field),
         );
 
@@ -1215,9 +1214,9 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
         .size(56.0, 56.0)
         .radius(28.0)
         .center()
-        .bg(Color::rgba(PILL_BG.r + 0.08 * nh, PILL_BG.g + 0.08 * nh, PILL_BG.b + 0.08 * nh, 1.0))
+        .bg(accent().with_alpha(0.90 + 0.10 * nh))
         .scale(ns)
-        .child(icon("chevron", 20.0, Color::WHITE))
+        .child(icon("chevron", 20.0, accent_ink()))
         .absolute(None, Some(52.0), Some(48.0), None);
 
     let root = col()
@@ -1236,6 +1235,12 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
 // screen 4, the welcome swipe to continue
 
 fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, top_inset: f32, age: f32, time: f32, anim: bool) {
+    if ui.clicked(id("ob-welcome-tour")) {
+        finish_onboarding(shell);
+        shell.tour.open_tour(time);
+        return;
+    }
+
     let panel_w = (full.w * 0.40).clamp(320.0, 540.0);
     let panel_base_x = full.w - panel_w;
 
@@ -1286,7 +1291,7 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
     // draw the rounded-left dot-matrix swipe panel on the right
     scene.push_opacity(panel_a);
     scene.push_clip(panel_rect, 72.0);
-    scene.fill_corners(panel_rect, [72.0, 0.0, 0.0, 72.0], Color::hex(0x0f0f11));
+    scene.fill_corners(panel_rect, [72.0, 0.0, 0.0, 72.0], panel().lerp(bg(), 0.45));
     draw_dot_grid(scene, panel_rect, 22.0, 2.2, 0.15, time, anim);
     if let Some((chev_tex, word_tex)) = shell.onboarding.swipe_art {
         let wave = if anim { (time * 2.2).sin() * 7.0 } else { 0.0 };
@@ -1304,7 +1309,7 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
     scene.pop_opacity();
 
     let display_name = if shell.onboarding.username.trim().is_empty() {
-        "Stranger".to_string()
+        crate::i18n::tr_str("Stranger").to_string()
     } else {
         shell.onboarding.username.trim().to_string()
     };
@@ -1337,11 +1342,15 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
         .opacity(card_a)
         .offset(-swipe * 26.0, card_y);
 
+    let tour_btn_id = id("ob-welcome-tour");
+    let tour_h = hover(ui, tour_btn_id);
+    let tour_p = bounce(ui, tour_btn_id, 1.02, 0.96);
+
     let top_bar = row()
         .gap(12.0)
         .align_center()
-        .child(icon("natki", 22.0, Color::WHITE.with_alpha(0.55)))
-        .child(text("welcome to natki", font(13.0, Color::WHITE.with_alpha(0.55))));
+        .child(icon("natki", 22.0, text_tertiary()))
+        .child(text("welcome to natki", font(13.0, text_tertiary())));
 
     let left_col = col()
         .w(panel_base_x)
@@ -1352,13 +1361,30 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
             col()
                 .grow(1.0)
                 .justify_center()
-                .gap(28.0)
+                .gap(24.0)
                 .child(text(crate::i18n::tr(format!("Welcome {display_name}").into()), bold(38.0, text_color()).tracking(-0.03)).opacity(w_a).offset(-swipe * 18.0, w_y))
                 .child(profile_card)
                 .child(
-                    text("swipe to continue", bold(16.0, Color::WHITE.with_alpha(pulse_hint)))
+                    row()
+                        .gap(14.0)
+                        .align_center()
                         .opacity(hint_a)
-                        .offset(-swipe * 12.0, hint_y),
+                        .offset(-swipe * 12.0, hint_y)
+                        .child(text("swipe to continue", bold(16.0, text_color().with_alpha(pulse_hint))))
+                        .child(
+                            row()
+                                .id(tour_btn_id)
+                                .h(34.0)
+                                .px(14.0)
+                                .gap(6.0)
+                                .radius(17.0)
+                                .align_center()
+                                .bg(surface().lerp(surface_hover(), tour_h))
+                                .stroke(1.0, border_subtle())
+                                .scale(tour_p)
+                                .child(text("Explore what's new", bold(12.5, text_color())))
+                                .child(icon("arrowRight", 12.0, text_secondary())),
+                        ),
                 ),
         );
 
@@ -1366,24 +1392,19 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
 }
 
 fn breadcrumb<'a>(ui: &mut Ui, items: &[(&'static str, Option<crate::ui::Id>)]) -> El<'a> {
-    let mut r = row().gap(10.0).align_center().child(icon("natki", 22.0, Color::WHITE.with_alpha(0.55)));
+    let mut r = row().gap(10.0).align_center().child(icon("natki", 22.0, text_tertiary()));
     for (idx, (label, click_id)) in items.iter().enumerate() {
         if idx > 0 {
-            r = r.child(text(">", font(13.0, Color::WHITE.with_alpha(0.36))));
+            r = r.child(text(">", font(13.0, text_tertiary().with_alpha(0.6))));
         }
         if let Some(cid) = click_id {
             let h = hover(ui, *cid);
-            r = r.child(div().id(*cid).child(text(*label, font(13.0, Color::WHITE.with_alpha(0.56 + 0.34 * h)))));
+            r = r.child(div().id(*cid).child(text(*label, font(13.0, text_secondary().lerp(text_color(), h)))));
         } else {
-            r = r.child(text(*label, font(13.0, Color::WHITE.with_alpha(0.76))));
+            r = r.child(text(*label, font(13.0, text_color())));
         }
     }
     r
-}
-
-fn lerp_color(a: Color, b: Color, t: f32) -> Color {
-    let t = t.clamp(0.0, 1.0);
-    Color::rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t)
 }
 
 // draws the outlined chevrons and the big outlined LET for the welcome swipe panel

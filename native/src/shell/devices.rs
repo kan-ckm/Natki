@@ -508,7 +508,7 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
     }
 
     let (r_rc, f_rc) = toggle_row(ui, id("devd-rc"), Some("play"), "Remote control", dev.remote_control);
-    let (r_ac, f_ac) = toggle_row(ui, id("devd-ac"), Some("sparkles"), "Auto-control when nearby", dev.auto_control);
+    let (r_ac, f_ac) = toggle_row(ui, id("devd-ac"), Some("swap"), "Auto-control when nearby", dev.auto_control);
     let (r_ml, f_ml) = toggle_row(ui, id("devd-ml"), Some("library"), "Mirror library & playlists", dev.mirror_library);
     let (r_sl, f_sl) = toggle_row(ui, id("devd-sl"), Some("music"), "Stream local audio files", dev.stream_local);
 

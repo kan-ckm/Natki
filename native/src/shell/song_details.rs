@@ -158,7 +158,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui, page: Page, song: &SongItem) {
                     shell.audio_analysis = Some((song.id.clone(), AnalysisState::Running));
                     shell.backend.analyze_audio(song.id.clone(), src, codec, sr);
                 } else {
-                    shell.toast("Play a song here first to analyze its audio.".into());
+                    shell.toast("Play a song first to analyze its audio.".into());
                 }
             }
         }

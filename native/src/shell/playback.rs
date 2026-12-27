@@ -1009,12 +1009,15 @@ impl Shell {
                     TransportAction::Pause(anchor) => {
                         self.player.set_paused(true);
                         self.player.seek(anchor);
+                        self.player.cancel_transport_fx();
                         self.push_player_mirror(true);
                     }
                     TransportAction::Next => {
+                        self.player.cancel_transport_fx();
                         self.next_immediate();
                     }
                     TransportAction::Prev => {
+                        self.player.cancel_transport_fx();
                         self.previous_immediate();
                     }
                 }
@@ -1031,7 +1034,7 @@ impl Shell {
                 self.player.set_paused(true);
                 self.push_player_mirror(true);
             }
-            self.toast("Sleep timer's up — sweet dreams! <3".into());
+            self.toast("Sleep timer finished.".into());
         }
         // the steered phone plays and scrobbles for itself, and nothing here is playing meanwhile
         if self.steer.is_some() {
@@ -1071,7 +1074,7 @@ impl Shell {
             if self.sleep_timer.take_end_of_song() {
                 self.player.set_paused(true);
                 self.push_player_mirror(true);
-                self.toast("Sleep timer paused playback — good night! <3".into());
+                self.toast("Sleep timer paused playback.".into());
             } else if self.repeat == RepeatMode::One {
                 // instant in-ram restart with zero network traffic
                 self.seek_here(0.0);
@@ -1199,8 +1202,8 @@ impl Shell {
             self.alert = Some(Alert::styled(
                 AlertTone::Info,
                 "next",
-                format!("Skipped \u{201c}{title}\u{201d} :>"),
-                format!("{message} Playing the next song for you! :3"),
+                format!("Skipped \u{201c}{title}\u{201d}"),
+                format!("{message} Playing the next song."),
                 vec![AlertAction::Retry, AlertAction::Dismiss],
             ));
             self.alert_song = Some(failed);
@@ -1217,7 +1220,7 @@ impl Shell {
             } else {
                 message
             };
-            self.alert = Some(Alert::styled(tone, ic, format!("Couldn't play \u{201c}{title}\u{201d} :3"), message, actions));
+            self.alert = Some(Alert::styled(tone, ic, format!("Couldn't play \u{201c}{title}\u{201d}"), message, actions));
         }
     }
 
@@ -1255,7 +1258,7 @@ impl Shell {
                 self.settings_ui.proxy_synced = false;
                 self.backend.update_settings(self.settings.clone());
                 self.play.bot_cooldown_until = None;
-                self.toast(if next == "v4" { "Switched to IPv4 — trying again! :>".into() } else { "Switched to IPv6 — trying again! :>".into() });
+                self.toast(if next == "v4" { "Switched to IPv4. Retrying...".into() } else { "Switched to IPv6. Retrying...".into() });
                 if let Some(i) = song.filter(|i| *i < self.queue.len()) {
                     self.start_index(i, true);
                 }

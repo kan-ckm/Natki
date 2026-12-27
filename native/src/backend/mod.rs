@@ -217,8 +217,7 @@ pub enum Reply {
     AutoEqIndex(Result<Vec<natki_core::autoeq::AutoEqModel>, String>),
     AutoEqPreset(Result<natki_core::autoeq::ParametricEq, String>),
     AudioAnalyzed { song_id: String, result: Result<crate::audio::analyzer::AudioAnalysisReport, String> },
-    LyricsAutoSynced { song_id: String, result: Result<crate::audio::vocal_sync::AutoSyncResult, String> },
-    LyricsTranslated { song_id: String, target_lang: String, result: Result<Vec<Option<String>>, String> },
+    LyricsAutoSynced { song_id: String, manual: bool, result: Result<crate::audio::vocal_sync::AutoSyncResult, String> },
     PickedCoverImage { song_id: String, path: PathBuf },
     Canvas { song_id: String, clip: Option<PathBuf> },
     CollectionCanvas { key: String, clip: Option<PathBuf> },
@@ -453,8 +452,7 @@ enum Request {
     MarkAiArtists { entries: Vec<(String, String)> },
     UnmarkAiArtist { key: String },
     AnalyzeAudio { song_id: String, source: Arc<crate::audio::stream::StreamBuffer>, codec: String, sample_rate: Option<u32> },
-    AutoSyncLyrics { song_id: String, source: Arc<crate::audio::stream::StreamBuffer>, lines: Vec<natki_core::lyrics::models::LyricLine> },
-    TranslateLyrics { song_id: String, lines: Vec<String>, target_lang: String },
+    AutoSyncLyrics { song_id: String, source: Arc<crate::audio::stream::StreamBuffer>, lines: Vec<natki_core::lyrics::models::LyricLine>, manual: bool },
     PickCoverImage { song_id: String },
     ImportEqFile,
     AutoEqIndex { refresh: bool },
@@ -1295,29 +1293,25 @@ impl Backend {
                                     .unwrap_or_else(|_| Err("Audio analysis stopped unexpectedly.".into()));
                                     Some(Reply::AudioAnalyzed { song_id, result: res })
                                 }
-                                Request::AutoSyncLyrics { song_id, source, lines } => {
-                                    let res = tokio::task::spawn_blocking(move || {
-                                        let cancel = std::sync::atomic::AtomicBool::new(false);
-                                        crate::audio::vocal_sync::auto_sync_buffer(source, &lines, &cancel)
-                                    })
-                                    .await
-                                    .unwrap_or_else(|_| Err("Lyrics auto-sync stopped unexpectedly.".into()));
-                                    Some(Reply::LyricsAutoSynced { song_id, result: res })
-                                }
-                                Request::TranslateLyrics { song_id, lines, target_lang } => {
-                                    let data_dir = library.data_dir();
-                                    let cached = natki_core::offline::load_lyrics_translation(&data_dir, &song_id, &target_lang)
-                                        .filter(|v| v.len() == lines.len());
-                                    let res = if let Some(hit) = cached {
-                                        Ok(hit)
-                                    } else {
-                                        let out = natki_core::lyrics::translate::translate_lines(&innertube.http, &lines, &target_lang).await;
-                                        if let Ok(ref translated) = out {
-                                            natki_core::offline::save_lyrics_translation(&data_dir, &song_id, &target_lang, translated);
+                                Request::AutoSyncLyrics { song_id, source, lines, manual } => {
+                                    // wait up to 6s for the stream buffer to fill so auto-sync doesn't analyze an empty 0:00 buffer
+                                    for _ in 0..30 {
+                                        if source.has_enough(768 * 1024) || source.failed() || source.dropped() {
+                                            break;
                                         }
-                                        out
-                                    };
-                                    Some(Reply::LyricsTranslated { song_id, target_lang, result: res })
+                                        tokio::time::sleep(Duration::from_millis(200)).await;
+                                    }
+                                    if source.dropped() {
+                                        None
+                                    } else {
+                                        let res = tokio::task::spawn_blocking(move || {
+                                            let cancel = std::sync::atomic::AtomicBool::new(false);
+                                            crate::audio::vocal_sync::auto_sync_buffer(source, &lines, &cancel)
+                                        })
+                                        .await
+                                        .unwrap_or_else(|_| Err("Lyrics auto-sync stopped unexpectedly.".into()));
+                                        Some(Reply::LyricsAutoSynced { song_id, manual, result: res })
+                                    }
                                 }
                                 Request::PickCoverImage { song_id } => {
                                     let picked = crate::system::pick_file("Choose cover image", "Images", &["png", "jpg", "jpeg", "webp"]).await;
@@ -1411,13 +1405,13 @@ impl Backend {
                                                 } else {
                                                     offline.mark_broken(&song_id);
                                                     let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
-                                                    let _ = outgoing.send(Reply::Toast("Local file is damaged — streaming online instead.".into()));
+                                                    let _ = outgoing.send(Reply::Toast("Local file is unreadable. Streaming online instead.".into()));
                                                     wake();
                                                 }
                                             }
                                             LookupResult::Broken { .. } => {
                                                 let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
-                                                let _ = outgoing.send(Reply::Toast("Local file is damaged — streaming online instead.".into()));
+                                                let _ = outgoing.send(Reply::Toast("Local file is unreadable. Streaming online instead.".into()));
                                                 wake();
                                             }
                                             LookupResult::Missing => {
@@ -2714,7 +2708,7 @@ impl Backend {
                                     }
                                     let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
                                     let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
-                                    Some(Reply::Toast("Pinned chosen version.".into()))
+                                    Some(Reply::Toast("Pinned selected version.".into()))
                                 }
                                 Request::AppleMusicSaveConfig(cfg) => {
                                     apple.save_config(cfg);
@@ -3005,7 +2999,7 @@ impl Backend {
                                     }
                                     let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
                                     let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
-                                    Some(Reply::Toast("Pinned chosen version.".into()))
+                                    Some(Reply::Toast("Pinned selected version.".into()))
                                 }
                                 Request::YtMusicSaveConfig(cfg) => {
                                     ytmusic.save_config(cfg);
@@ -3356,12 +3350,8 @@ impl Backend {
         let _ = self.requests.send(Request::AnalyzeAudio { song_id, source, codec, sample_rate });
     }
 
-    pub fn auto_sync_lyrics(&self, song_id: String, source: Arc<crate::audio::stream::StreamBuffer>, lines: Vec<natki_core::lyrics::models::LyricLine>) {
-        let _ = self.requests.send(Request::AutoSyncLyrics { song_id, source, lines });
-    }
-
-    pub fn translate_lyrics(&self, song_id: String, lines: Vec<String>, target_lang: String) {
-        let _ = self.requests.send(Request::TranslateLyrics { song_id, lines, target_lang });
+    pub fn auto_sync_lyrics(&self, song_id: String, source: Arc<crate::audio::stream::StreamBuffer>, lines: Vec<natki_core::lyrics::models::LyricLine>, manual: bool) {
+        let _ = self.requests.send(Request::AutoSyncLyrics { song_id, source, lines, manual });
     }
 
     pub fn pick_cover_image(&self, song_id: String) {
@@ -4339,7 +4329,7 @@ async fn run_backup_export(
         Ok(json) => {
             let tmp = file.with_extension("json.tmp");
             match std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, &file)) {
-                Ok(()) => Ok("Exported your backup.".into()),
+                Ok(()) => Ok("Backup exported.".into()),
                 Err(_) => {
                     let _ = std::fs::remove_file(&tmp);
                     Err("Couldn't write the backup file.".into())
@@ -4415,8 +4405,8 @@ async fn run_backup_import(
             let _ = out.send(Reply::Settings(library.get_settings().await));
             let _ = out.send(Reply::AutoBackups(natki_core::backup::list_auto_backups(&library.data_dir())));
             let msg = match mode {
-                natki_core::backup::BackupMode::Merge => "Merged backup safely (snapshot saved).",
-                natki_core::backup::BackupMode::Replace => "Restored backup (snapshot saved).",
+                natki_core::backup::BackupMode::Merge => "Backup merged. Safety snapshot saved.",
+                natki_core::backup::BackupMode::Replace => "Backup restored. Safety snapshot saved.",
             };
             Ok(msg.into())
         }
@@ -5374,11 +5364,11 @@ mod tests {
     fn stream_error_messages_distinguish_network_from_youtube() {
         assert_eq!(
             classify_stream_error_kind("VISIONOS: Network error: error sending request").user_message(),
-            "Couldn't reach YouTube right now — check your connection and try again! :3"
+            "Unable to reach YouTube. Check your connection and try again."
         );
         assert_eq!(
             classify_stream_error_kind("VISIONOS: LOGIN_REQUIRED").user_message(),
-            "YouTube wants you signed in for this one, so we hopped past it! :3"
+            "Sign in required on YouTube for this track. Skipped."
         );
         assert_eq!(
             classify_stream_error_kind("VISIONOS: only serves the start of the song"),
@@ -5386,7 +5376,7 @@ mod tests {
         );
         assert_eq!(
             classify_stream_error_kind("VISIONOS: This video is not available | IOS: only serves the start of the song").user_message(),
-            "YouTube kept this video tucked away and we couldn't find an audio match :3"
+            "This YouTube video is unavailable and no audio match was found."
         );
         assert_eq!(
             classify_stream_error_kind("YouTube is checking this isn't a bot. Wait 24s."),
@@ -5394,7 +5384,7 @@ mod tests {
         );
         assert_eq!(
             classify_stream_error_kind("YouTube only served the start of this song recently. Wait 55s.").user_message(),
-            "YouTube only sent the start of this song! Wait 55s and try again :3"
+            "YouTube only returned the start of this song. Wait 55s and try again."
         );
     }
 

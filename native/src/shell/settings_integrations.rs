@@ -6,7 +6,7 @@ use super::settings_prefs::{pref_bool, pref_f32, pref_str, set_pref};
 use super::Shell;
 use crate::backend::Backend;
 use crate::gfx::{Color, Rect};
-use crate::theme::{accent, accent_ink, bold, font, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{accent, accent_ink, bold, border_subtle, font, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, droplet, icon, id, id_at, image, paint, row, text, DropletStyle, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use natki_core::integrations::discord::DiscordStatus;
@@ -16,7 +16,6 @@ use serde_json::json;
 use std::collections::HashMap;
 
 const GREEN: Color = Color::hex(0x4ade80);
-const HUB_BG: Color = Color::hex(0x1f1f1f);
 // discord's own dark popout colours, so the preview reads like the real thing
 const DC_CARD: Color = Color::hex(0x111214);
 const DC_TEXT: Color = Color::hex(0xdbdee1);
@@ -176,15 +175,19 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         shell.settings_ui.integrations.sub = None;
     }
     for (me, sub) in [
-        ("int-open-discord", "discord"),
         ("int-open-sync", "sync"),
-        ("int-open-lastfm", "lastfm"),
         ("int-open-lb", "listenbrainz"),
         ("int-open-mcp", "mcp"),
     ] {
         if ui.clicked(id(me)) {
             shell.settings_ui.integrations.sub = Some(sub);
         }
+    }
+    if discord_available(shell) && ui.clicked(id("int-open-discord")) {
+        shell.settings_ui.integrations.sub = Some("discord");
+    }
+    if lastfm_available(shell) && ui.clicked(id("int-open-lastfm")) {
+        shell.settings_ui.integrations.sub = Some("lastfm");
     }
     match shell.settings_ui.integrations.sub {
         Some("discord") => discord_page(shell, ui, dirty),
@@ -289,18 +292,63 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         crate::i18n::tr_str("Spotify, Apple Music, YouTube Music").to_string()
     };
 
+    let discord_ok = discord_available(shell);
+    let lastfm_ok = lastfm_available(shell);
     col()
         .w_full()
         .gap(12.0)
         .child(page_title("Integrations"))
         .child(hub_card(ui, "int-open-sync", "update", "Music Sync", sync_line, sync_live))
-        .child(hub_card(ui, "int-open-discord", "share", "Discord", discord_line, discord_live))
-        .child(hub_card(ui, "int-open-lastfm", "chart", "Last.fm", signed(&lfm_user), !lfm_user.is_empty()))
+        .child(if discord_ok {
+            hub_card(ui, "int-open-discord", "share", "Discord", discord_line, discord_live)
+        } else {
+            coming_soon_hub_card("share", "Discord")
+        })
+        .child(if lastfm_ok {
+            hub_card(ui, "int-open-lastfm", "chart", "Last.fm", signed(&lfm_user), !lfm_user.is_empty())
+        } else {
+            coming_soon_hub_card("chart", "Last.fm")
+        })
         .child(hub_card(ui, "int-open-lb", "music", "ListenBrainz", signed(&lb_user), !lb_user.is_empty()))
         .child_if(!cfg!(target_os = "android"), || hub_card(ui, "int-open-mcp", "link", "Local MCP server", mcp_line, mcp_live))
         .child(section_title("Scrobbling"))
         .child(card_group().child(r_scrob).child(row_divider()).child(r_at))
         .child_opt(note)
+}
+
+fn coming_soon_hub_card<'a>(glyph: &'static str, title: &'static str) -> El<'a> {
+    row()
+        .w_full()
+        .pad(16.0, 18.0, 16.0, 18.0)
+        .gap(14.0)
+        .radius(26.0)
+        .align_center()
+        .opacity(0.68)
+        .bg(surface())
+        .stroke(1.0, border_subtle())
+        .child(light_badge(glyph))
+        .child(text(title, bold(15.5, text_secondary())).grow(1.0).min_w(0.0))
+        .child(
+            row()
+                .px(9.0)
+                .py(3.0)
+                .radius(999.0)
+                .bg(pill_active())
+                .stroke(1.0, border_subtle())
+                .no_shrink()
+                .child(text("Coming soon", bold(11.0, text_tertiary()))),
+        )
+}
+
+fn discord_available(shell: &Shell) -> bool {
+    option_env!("DISCORD_CLIENT_ID").is_some()
+        || !pref_str(&shell.settings, &["integrations", "discord", "clientId"], "").trim().is_empty()
+}
+
+fn lastfm_available(shell: &Shell) -> bool {
+    natki_core::integrations::scrobble::LASTFM_KEY.is_some()
+        || !pref_str(&shell.settings, &["integrations", "lastfm", "key"], "").trim().is_empty()
+        || !pref_str(&shell.settings, &["integrations", "lastfm", "user"], "").trim().is_empty()
 }
 
 fn hub_card<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, title: &'static str, line: String, live: bool) -> El<'a> {
@@ -312,7 +360,8 @@ fn hub_card<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, title: &'sta
         .pad(16.0, 18.0, 16.0, 18.0)
         .gap(14.0)
         .radius(26.0)
-        .bg(HUB_BG.lerp(Color::hex(0x2a2a2a), h))
+        .bg(surface().lerp(surface_hover(), h))
+        .stroke(1.0, border_subtle())
         .child(light_badge(glyph))
         .child(
             col()

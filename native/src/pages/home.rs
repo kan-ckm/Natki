@@ -8,8 +8,8 @@ use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::{CollectionId, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene};
-use crate::theme::{bold, font, accent, accent_ink, bg, border_glass, border_subtle, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, droplet, icon, id, id_at, image, row, text, text_raw, DropletStyle, El, Ui};
+use crate::theme::{bold, font, accent, accent_ink, bg, border_glass, border_subtle, panel, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollectionKind};
 use natki_core::local::LocalTrack;
@@ -20,7 +20,6 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Copy, Debug)]
 pub struct HomeViewOpts {
     pub show_guide: bool,
-    pub zen: bool,
     pub show_bento: bool,
 }
 
@@ -59,7 +58,6 @@ pub struct Home {
     rows: Vec<Row>,
     rows_built: bool,
     offline_rows: Vec<Row>,
-    zen_rows: Vec<Row>,
     ai_filter: bool,
     ai_artists: HashMap<String, String>,
 }
@@ -89,7 +87,6 @@ impl Home {
             rows: Vec::new(),
             rows_built: false,
             offline_rows: Vec::new(),
-            zen_rows: Vec::new(),
             ai_filter: false,
             ai_artists: HashMap::new(),
         }
@@ -265,14 +262,12 @@ impl Home {
             }
         }
         self.offline_rows = rows;
-        self.rebuild_zen_rows();
     }
 
     fn rebuild_rows(&mut self) {
         let Feed::Ready(page) = &self.feed else {
             self.rows.clear();
             self.rows_built = false;
-            self.rebuild_zen_rows();
             return;
         };
         let mut rows = arrange_rows(&page.sections, self.library.as_ref(), &self.recommended);
@@ -287,46 +282,6 @@ impl Home {
         }
         self.rows = rows;
         self.rows_built = true;
-        self.rebuild_zen_rows();
-    }
-
-    fn rebuild_zen_rows(&mut self) {
-        let mut out: Vec<Row> = self
-            .rows
-            .iter()
-            .filter(|r| matches!(r.kind, Kind::RecentlyPlayed | Kind::Pinned | Kind::YourPlaylists))
-            .cloned()
-            .collect();
-        if out.is_empty() {
-            if let Some(snap) = &self.library {
-                let your_playlists: Vec<YTItem> = snap
-                    .playlists
-                    .iter()
-                    .chain(&snap.device_playlists)
-                    .map(|p| YTItem::Playlist(playlist_card(p)))
-                    .collect();
-                if !your_playlists.is_empty() {
-                    out.push(Row {
-                        kind: Kind::YourPlaylists,
-                        look: Look::Covers,
-                        section: FeedSection {
-                            title: "Your playlists".into(),
-                            label: None,
-                            thumbnail: None,
-                            more_browse_id: None,
-                            more_params: None,
-                            items: your_playlists,
-                        },
-                    });
-                }
-            }
-        }
-        for row in &self.offline_rows {
-            if matches!(row.section.title.as_str(), "Downloaded" | "Local music") {
-                out.push(row.clone());
-            }
-        }
-        self.zen_rows = out;
     }
 
     // the first cover on the page, which colours the wash until something's picked
@@ -457,7 +412,7 @@ impl Home {
         let scroll_y = ui.scroll_offset(id("home"));
         let page = col().scroll_y(id("home")).w_full().h_full().pad(0.0, 0.0, frame.bottom, 0.0);
         let greeting_text = self.hero_greeting();
-        let desk_bar = personal_desk_bar(ui, frame, &greeting_text, self.library.as_ref(), opts.zen);
+        let desk_bar = personal_desk_bar(ui, frame, &greeting_text, self.library.as_ref());
         let tiles = if opts.show_bento { self.bento_tiles() } else { Vec::new() };
         let bento = (!tiles.is_empty()).then(|| bento_grid(ui, covers, frame, &tiles));
         let insights_strip = self
@@ -465,23 +420,6 @@ impl Home {
             .as_ref()
             .filter(|lib| lib.insights.month.plays > 0 || lib.insights.all_time.plays > 0)
             .map(|lib| mini_insights_strip(ui, frame, &lib.insights));
-
-        if opts.zen {
-            let mut body = page.child(desk_bar).child_opt(bento).child_opt(insights_strip);
-            for (i, row) in self.zen_rows.iter().enumerate() {
-                body = body.child(shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref()));
-            }
-            if self.zen_rows.is_empty() && tiles.is_empty() {
-                body = body.child(
-                    col()
-                        .pad(18.0, frame.gutter, 0.0, frame.content_x)
-                        .gap(6.0)
-                        .child(text("Zen mode is quiet for now", bold(16.0, text_color())))
-                        .child(text("Like songs, create playlists, or add local music to fill your personal desk.", font(13.0, text_secondary()))),
-                );
-            }
-            return body;
-        }
 
         match &self.feed {
             Feed::Loading => {
@@ -561,7 +499,7 @@ impl Home {
     }
 }
 
-fn personal_desk_bar<'a>(ui: &mut Ui, frame: &Frame, greeting_text: &str, library: Option<&LibrarySnapshot>, zen: bool) -> El<'a> {
+fn personal_desk_bar<'a>(ui: &mut Ui, frame: &Frame, greeting_text: &str, library: Option<&LibrarySnapshot>) -> El<'a> {
     let subline = match library.map(|l| &l.insights) {
         Some(ins) if ins.today_minutes > 0 && ins.streak_days > 0 => crate::i18n::tr(
             format!("{} min today · {}d streak", ins.today_minutes, ins.streak_days).into(),
@@ -574,32 +512,6 @@ fn personal_desk_bar<'a>(ui: &mut Ui, frame: &Frame, greeting_text: &str, librar
             crate::i18n::tr(format!("{}d streak", ins.streak_days).into()).into_owned()
         }
         _ => crate::i18n::tr_str("Your personal music desk").to_string(),
-    };
-
-    let desk_id = id("home-mode-desk");
-    let zen_id = id("home-mode-zen");
-    let active_mode = if zen { zen_id } else { desk_id };
-    let mode_drop = droplet(ui, id("home-mode-drop"), Some(active_mode), None, DropletStyle::subtle(999.0));
-    let mode_btn = |ui: &mut Ui, me: crate::ui::Id, label: &'static str, on: bool| {
-        let on_t = ui.active_t(me, on);
-        let h = hover(ui, me);
-        let press = bounce(ui, me, 1.0, 0.95);
-        let bg_btn = if on && !mode_drop.active_drawn {
-            pill_active()
-        } else if on {
-            Color::TRANSPARENT
-        } else {
-            surface_hover().with_alpha(h * (1.0 - on_t))
-        };
-        row()
-            .id(me)
-            .h(26.0)
-            .px(11.0)
-            .radius(999.0)
-            .center()
-            .bg(bg_btn)
-            .scale(press)
-            .child(text(label, bold(11.5, text_secondary().lerp(text_color(), on_t)).lines(1)))
     };
 
     let recap_id = id("home-open-insights");
@@ -626,34 +538,18 @@ fn personal_desk_bar<'a>(ui: &mut Ui, frame: &Frame, greeting_text: &str, librar
         )
         .child(
             row()
-                .gap(8.0)
+                .id(recap_id)
+                .h(32.0)
+                .px(12.0)
+                .gap(6.0)
+                .radius(999.0)
                 .align_center()
                 .no_shrink()
-                .child(
-                    row()
-                        .p(3.0)
-                        .gap(2.0)
-                        .radius(999.0)
-                        .bg(surface())
-                        .stroke(1.0, border_subtle())
-                        .child(mode_drop.layer)
-                        .child(mode_btn(ui, desk_id, "Desk", !zen))
-                        .child(mode_btn(ui, zen_id, "Zen", zen)),
-                )
-                .child(
-                    row()
-                        .id(recap_id)
-                        .h(32.0)
-                        .px(12.0)
-                        .gap(6.0)
-                        .radius(999.0)
-                        .align_center()
-                        .bg(surface().lerp(surface_hover(), recap_lit))
-                        .stroke(1.0, border_subtle())
-                        .scale(recap_press)
-                        .child(icon("chart", 13.0, accent()))
-                        .child(text_raw(recap_label, bold(12.0, text_color()).tabular().lines(1))),
-                ),
+                .bg(surface().lerp(surface_hover(), recap_lit))
+                .stroke(1.0, border_subtle())
+                .scale(recap_press)
+                .child(icon("chart", 13.0, accent()))
+                .child(text_raw(recap_label, bold(12.0, text_color()).tabular().lines(1))),
         )
 }
 
@@ -1212,9 +1108,5 @@ mod tests {
         assert!(tiles[0].is_liked);
         assert_eq!(tiles[1].title, "Focus");
         assert!(tiles.len() <= 6);
-
-        let zen = &home.zen_rows;
-        assert!(zen.iter().all(|r| !matches!(r.kind, Kind::Feed(_))));
-        assert!(zen.iter().any(|r| r.kind == Kind::Pinned));
     }
 }

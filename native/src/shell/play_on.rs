@@ -157,7 +157,7 @@ fn speaker_list<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
     let unplugged = picked.as_ref().is_some_and(|p| !shell.play_on.outputs.iter().any(|c| c.id == *p));
     let auto_detail = if unplugged { "Your speaker is unplugged, so this plays until it's back" } else { "Whatever this computer uses" };
     let mut list = col().w_full().radius(16.0).bg(surface()).clip();
-    list = list.child(place_row(ui, id("po-out-auto"), "sparkles", "Automatic".into(), auto_detail.into(), picked.is_none(), true));
+    list = list.child(place_row(ui, id("po-out-auto"), "volume", "Automatic".into(), auto_detail.into(), picked.is_none(), true));
     for (i, choice) in shell.play_on.outputs.iter().enumerate() {
         let detail = if in_use.as_deref() == Some(choice.id.as_str()) { "Playing" } else { "Tap to play here" };
         list = list.child(place_row(ui, id_at("po-out", i), "volume", choice.name.clone(), detail.into(), picked.as_deref() == Some(choice.id.as_str()), true));

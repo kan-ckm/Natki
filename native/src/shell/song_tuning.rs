@@ -13,6 +13,10 @@ const SPEED_PRESETS: [f32; 5] = [0.75, 0.85, 1.0, 1.25, 1.5];
 const PITCH_PRESETS: [f32; 5] = [-2.0, -1.0, 0.0, 1.0, 2.0];
 
 pub(super) fn clicks(shell: &mut Shell, ui: &Ui, song: &SongItem) {
+    if ui.clicked(id("sheet-back")) {
+        shell.sheet.step_back();
+        return;
+    }
     let mut tuning = shell.song_tunings.get(&song.id).cloned().unwrap_or_default();
     let mut changed = false;
 
@@ -71,6 +75,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, song: &SongItem) -> (Vec
                 .radius(16.0)
                 .center()
                 .bg(surface_hover().with_alpha(hover(ui, id("sheet-back"))))
+                .scale(bounce(ui, id("sheet-back"), 1.0, 0.92))
                 .child(icon("arrowLeft", 16.0, text_color())),
         )
         .child(

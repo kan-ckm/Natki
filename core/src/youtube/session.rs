@@ -322,36 +322,36 @@ impl StreamErrorKind {
     pub fn user_message(&self) -> String {
         match self {
             Self::BotCheck { cooldown_secs: Some(secs), both_ip_blocked: true } => format!(
-                "Both IPv4 and IPv6 are blocked by YouTube right now! Wait {secs}s, enable YouTube account playback in Settings, or play Offline/Local music :3"
+                "Both IPv4 and IPv6 are blocked by YouTube. Wait {secs}s, enable account playback in Settings, or play offline music."
             ),
             Self::BotCheck { cooldown_secs: None, both_ip_blocked: true } => {
-                "Both IPv4 and IPv6 are blocked by YouTube right now! Enable YouTube account playback in Settings or play Offline/Local music :3".into()
+                "Both IPv4 and IPv6 are blocked by YouTube. Enable account playback in Settings or play offline music.".into()
             }
             Self::BotCheck { cooldown_secs: Some(secs), both_ip_blocked: false } => format!(
-                "YouTube is checking this isn't a bot! Wait {secs}s, switch IPv4/IPv6, or chill with Offline/Local music :3"
+                "YouTube requires bot verification. Wait {secs}s, switch IPv4/IPv6, or play offline music."
             ),
             Self::BotCheck { cooldown_secs: None, both_ip_blocked: false } => {
-                "YouTube is checking this isn't a bot! Switch IPv4/IPv6 or chill with Offline/Local music :3".into()
+                "YouTube requires bot verification. Switch IPv4/IPv6 or play offline music.".into()
             }
             Self::RateLimited { retry_after_secs: Some(secs) } => {
-                format!("Whoa, YouTube asked us to slow down a bit! Wait {secs}s and try again :3")
+                format!("YouTube rate-limited requests. Wait {secs}s and try again.")
             }
             Self::RateLimited { retry_after_secs: None } => {
-                "Whoa, YouTube asked us to slow down a bit! Wait a moment or switch IPv4/IPv6 :3".into()
+                "YouTube rate-limited requests. Wait a moment or switch IPv4/IPv6.".into()
             }
-            Self::AuthExpired => "Your YouTube Music session drifted off — sign in again to keep vibing! :3".into(),
-            Self::PremiumOrAgeRestricted => "YouTube wants you signed in for this one, so we hopped past it! :3".into(),
+            Self::AuthExpired => "Your YouTube Music session expired. Sign in again.".into(),
+            Self::PremiumOrAgeRestricted => "Sign in required on YouTube for this track. Skipped.".into(),
             Self::GeoOrUnavailable => {
-                "YouTube kept this video tucked away and we couldn't find an audio match :3".into()
+                "This YouTube video is unavailable and no audio match was found.".into()
             }
             Self::CdnForbidden { cooldown_secs: Some(secs) } => {
-                format!("YouTube only sent the start of this song! Wait {secs}s and try again :3")
+                format!("YouTube only returned the start of this song. Wait {secs}s and try again.")
             }
             Self::CdnForbidden { cooldown_secs: None } => {
-                "YouTube blocked the audio stream for this track — reset session or try again! :3".into()
+                "YouTube blocked the audio stream for this track. Reset session or try again.".into()
             }
-            Self::Network => "Couldn't reach YouTube right now — check your connection and try again! :3".into(),
-            Self::Other => "YouTube wouldn't hand over this song right now — try again in a sec! :3".into(),
+            Self::Network => "Unable to reach YouTube. Check your connection and try again.".into(),
+            Self::Other => "Unable to load this track from YouTube. Try again shortly.".into(),
         }
     }
 }

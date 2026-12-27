@@ -404,7 +404,7 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
         .align_center()
         .bg(badge_bg)
         .stroke(1.0, border_col.with_alpha(border_col.a * 0.85))
-        .child(icon(if props.locked { "lock" } else { "sparkles" }, 11.0, if props.locked { glow } else { muted }))
+        .child(icon(if props.locked { "lock" } else { "profile" }, 11.0, if props.locked { glow } else { muted }))
         .child(text(if props.locked { "Passcode on" } else { "Spatial ID" }, bold(10.5, primary.with_alpha(0.9)).lines(1)));
 
     let top_row = row()

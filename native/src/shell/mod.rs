@@ -48,6 +48,7 @@ mod song_details;
 mod song_edit;
 mod song_tuning;
 mod steer;
+pub(crate) mod tour;
 mod rail;
 mod toast;
 mod transition_picture;
@@ -205,9 +206,6 @@ pub struct Shell {
     pub(crate) ai_artists: HashMap<String, String>,
     pub(crate) audio_analysis: Option<(String, song_details::AnalysisState)>,
     pub(crate) lyrics_auto_sync: Option<(String, lyrics_menu::AutoSyncState)>,
-    pub(crate) lyrics_translate_on: bool,
-    pub(crate) lyrics_translating: bool,
-    pub(crate) lyrics_translations: Option<(String, String, Vec<Option<String>>)>,
     pub(crate) song_edit_ui: song_edit::SongEditDraft,
     pub(crate) pending_transport: Option<playback::PendingTransport>,
     // replies that need the gpu, kept until the window draws again
@@ -304,6 +302,7 @@ pub struct Shell {
     pub(crate) settings_ui: settings::SettingsUi,
     pub(crate) guide: guide::GuideUi,
     pub(crate) onboarding: onboarding::OnboardingUi,
+    pub(crate) tour: tour::TourUi,
     pub(crate) launch_splash: launch_splash::LaunchSplash,
     settings_loaded: bool,
     library_empty: Option<bool>,
@@ -474,9 +473,6 @@ impl Shell {
             ai_artists: HashMap::new(),
             audio_analysis: None,
             lyrics_auto_sync: None,
-            lyrics_translate_on: false,
-            lyrics_translating: false,
-            lyrics_translations: None,
             song_edit_ui: song_edit::SongEditDraft::default(),
             pending_transport: None,
             deferred: Vec::new(),
@@ -546,6 +542,7 @@ impl Shell {
             settings_ui: settings::SettingsUi::default(),
             guide: guide::GuideUi::default(),
             onboarding: onboarding::OnboardingUi::default(),
+            tour: tour::TourUi::default(),
             launch_splash: launch_splash::LaunchSplash::new(),
             settings_loaded: false,
             library_empty: None,
@@ -637,6 +634,26 @@ impl Shell {
         let s = step.and_then(onboarding::Step::from_str).unwrap_or(onboarding::Step::Splash);
         let m = modal.and_then(onboarding::PhoneModal::from_str).unwrap_or(onboarding::PhoneModal::Closed);
         self.onboarding.launch_at(s, m, &self.settings);
+    }
+
+    pub fn open_tour(&mut self) {
+        self.tour.open_tour(self.clock_at);
+    }
+
+    pub fn open_spotlight_named(&mut self, name: &str) {
+        tour::start_deck_by_id(self, name);
+    }
+
+    fn maybe_auto_launch_tour(&mut self) {
+        if self.tour.auto_checked || self.tour.is_open() || self.onboarding.open || !self.settings_loaded {
+            return;
+        }
+        let Some(empty) = self.library_empty else { return };
+        self.tour.auto_checked = true;
+        let eligible = settings_prefs::onboarding_completed(&self.settings) || !empty;
+        if eligible && settings_prefs::tour_seen_version(&self.settings) < settings_prefs::CURRENT_TOUR_VERSION {
+            self.tour.open_tour(self.clock_at);
+        }
     }
 
     fn maybe_auto_launch_onboarding(&mut self) {
@@ -1113,10 +1130,15 @@ impl Shell {
                 self.home.set_feed(Feed::Failed);
             }
             Reply::Image { key, pixels } => {
-                // drop decoded bitmaps that land while hidden so pending images never pile up in ram
-                if !self.hidden {
-                    while self.pending_images.len() >= 64 {
-                        self.pending_images.pop_front();
+                // drop decoded bitmaps that land while hidden and clear their Loading slot so covers re-fetch cleanly
+                if self.hidden {
+                    self.images.cancel_loading(&key);
+                } else {
+                    const MAX_PENDING_IMAGES: usize = 256;
+                    while self.pending_images.len() >= MAX_PENDING_IMAGES {
+                        if let Some((evicted_key, _)) = self.pending_images.pop_front() {
+                            self.images.cancel_loading(&evicted_key);
+                        }
                     }
                     self.pending_images.push_back((key, pixels));
                 }
@@ -1124,26 +1146,7 @@ impl Shell {
             Reply::Lyrics { song_id, lyrics, picked } => {
                 self.lyrics_url_busy = false;
                 if self.current.as_ref().is_some_and(|s| s.id == song_id) {
-                    let mut next_lyrics = lyrics;
-                    // re-attach cached translations or fetch them automatically when translate mode is active
-                    if self.lyrics_translate_on {
-                        let lang = settings_prefs::lyrics_translate_lang(&self.settings);
-                        let matched = self
-                            .lyrics_translations
-                            .as_ref()
-                            .filter(|(tid, tlang, _)| tid == &song_id && tlang == &lang)
-                            .map(|(_, _, trs)| trs.clone());
-                        if let Some(ref mut l) = next_lyrics {
-                            if let Some(trs) = matched {
-                                Self::apply_translations_to_lyrics(l, &trs);
-                            } else {
-                                let lines: Vec<String> = l.lines.iter().map(|line| line.text.clone()).collect();
-                                self.lyrics_translating = true;
-                                self.backend.translate_lyrics(song_id.clone(), lines, lang);
-                            }
-                        }
-                    }
-                    self.lyrics = next_lyrics.map_or(LyricsState::Missing, LyricsState::Found);
+                    self.lyrics = lyrics.map_or(LyricsState::Missing, LyricsState::Found);
                     self.lyrics_source = picked;
                     // auto-sync lyrics offset once per Music Video when offset is still 0
                     if settings_prefs::sync_lyrics_to_video(&self.settings) && self.song_lyrics_offset_ms() == 0 {
@@ -1157,7 +1160,7 @@ impl Shell {
                                 if l.is_synced && self.mv_synced_songs.insert(song_id.clone()) {
                                     if let Some(src) = self.player.current_source() {
                                         self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Running));
-                                        self.backend.auto_sync_lyrics(song_id, src, l.lines.clone());
+                                        self.backend.auto_sync_lyrics(song_id, src, l.lines.clone(), false);
                                     }
                                 }
                             }
@@ -1201,43 +1204,36 @@ impl Shell {
                 };
                 self.audio_analysis = Some((song_id, state));
             }
-            Reply::LyricsAutoSynced { song_id, result } => match result {
+            Reply::LyricsAutoSynced { song_id, manual, result } => match result {
                 Ok(res) => {
-                    let off = res.offset_ms;
-                    let prev = self.lyrics_offsets.get(&song_id).copied().unwrap_or(0);
-                    self.prev_lyrics_offset = Some((song_id.clone(), prev));
-                    self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Done(res.clone())));
-                    self.lyrics_offsets.insert(song_id.clone(), off);
-                    self.backend.set_lyrics_offset(song_id, off);
-                    let drift_note = match res.drift_ms {
-                        Some(d) => format!(" · drift {:+.0}ms", d),
-                        None => String::new(),
-                    };
-                    let tag = if res.sure { "Auto-synced" } else { "Best guess" };
-                    self.toast(format!("{tag}: {:+.2}s ({}% confidence{drift_note})", off as f32 / 1000.0, (res.confidence * 100.0).round() as i32));
+                    if !manual && (!res.sure || res.offset_ms.abs() < 120) {
+                        if self.lyrics_auto_sync.as_ref().is_some_and(|(sid, _)| sid == &song_id) {
+                            self.lyrics_auto_sync = None;
+                        }
+                    } else {
+                        let off = res.offset_ms;
+                        let prev = self.lyrics_offsets.get(&song_id).copied().unwrap_or(0);
+                        self.prev_lyrics_offset = Some((song_id.clone(), prev));
+                        self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Done(res.clone())));
+                        self.lyrics_offsets.insert(song_id.clone(), off);
+                        self.backend.set_lyrics_offset(song_id, off);
+                        let drift_note = match res.drift_ms {
+                            Some(d) => format!(" · drift {:+.0}ms", d),
+                            None => String::new(),
+                        };
+                        let tag = if res.sure { "Auto-synced:" } else { "Estimated offset:" };
+                        self.toast(format!("{tag} {:+.2}s ({}% confidence{drift_note})", off as f32 / 1000.0, (res.confidence * 100.0).round() as i32));
+                    }
                 }
                 Err(msg) => {
-                    self.lyrics_auto_sync = Some((song_id, lyrics_menu::AutoSyncState::Error));
-                    self.toast(msg);
+                    if manual {
+                        self.lyrics_auto_sync = Some((song_id, lyrics_menu::AutoSyncState::Error));
+                        self.toast(msg);
+                    } else if self.lyrics_auto_sync.as_ref().is_some_and(|(sid, _)| sid == &song_id) {
+                        self.lyrics_auto_sync = None;
+                    }
                 }
             },
-            Reply::LyricsTranslated { song_id, target_lang, result } => {
-                self.lyrics_translating = false;
-                match result {
-                    Ok(trs) => {
-                        self.lyrics_translations = Some((song_id.clone(), target_lang, trs.clone()));
-                        if self.current.as_ref().is_some_and(|s| s.id == song_id) && self.lyrics_translate_on {
-                            if let LyricsState::Found(ref mut l) = self.lyrics {
-                                Self::apply_translations_to_lyrics(l, &trs);
-                            }
-                        }
-                    }
-                    Err(msg) => {
-                        self.lyrics_translate_on = false;
-                        self.toast(msg);
-                    }
-                }
-            }
             Reply::PickedCoverImage { song_id, path } => {
                 if self.song_edit_ui.song_id.as_deref() == Some(song_id.as_str()) {
                     self.song_edit_ui.cover = path.to_string_lossy().into_owned();
@@ -1261,9 +1257,9 @@ impl Shell {
                     self.player.hot_swap(playable.buffer, gain, lag_ms as f64 / 1000.0, duration);
                     self.stream_meta = Some(playable.meta);
                     let msg = if lag_ms != 0 {
-                        format!("Upgraded to {codec} ({lag_ms:+}ms aligned)")
+                        format!("Upgraded to {codec} ({lag_ms:+}ms aligned).")
                     } else {
-                        format!("Upgraded to {codec}")
+                        format!("Upgraded to {codec}.")
                     };
                     self.toast(msg);
                 } else {
@@ -1298,6 +1294,7 @@ impl Shell {
                 self.refresh_greeting();
                 self.settings_loaded = true;
                 self.maybe_auto_launch_onboarding();
+                self.maybe_auto_launch_tour();
                 // if a controlling phone toggled video or cover quality remotely, start or refresh the stream right away
                 let now_yt = settings_prefs::yt_video_enabled(&self.settings);
                 let now_canvas = settings_prefs::animated_covers_enabled(&self.settings);
@@ -1537,40 +1534,6 @@ impl Shell {
         }
     }
 
-    pub(crate) fn apply_lyrics_translations_active(&mut self, on: bool) {
-        self.lyrics_translate_on = on;
-        if !on {
-            self.lyrics_translating = false;
-            if let LyricsState::Found(ref mut l) = self.lyrics {
-                for line in &mut l.lines {
-                    line.translated = None;
-                }
-            }
-            return;
-        }
-        let Some(song) = self.current.clone() else { return };
-        let lang = settings_prefs::lyrics_translate_lang(&self.settings);
-        if let Some((ref sid, ref slang, ref trs)) = self.lyrics_translations {
-            if sid == &song.id && slang == &lang {
-                if let LyricsState::Found(ref mut l) = self.lyrics {
-                    Self::apply_translations_to_lyrics(l, trs);
-                }
-                return;
-            }
-        }
-        if let LyricsState::Found(ref l) = self.lyrics {
-            let lines: Vec<String> = l.lines.iter().map(|line| line.text.clone()).collect();
-            self.lyrics_translating = true;
-            self.backend.translate_lyrics(song.id, lines, lang);
-        }
-    }
-
-fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics, trs: &[Option<String>]) {
-    for (line, tr) in lyrics.lines.iter_mut().zip(trs.iter()) {
-        line.translated = tr.clone();
-    }
-}
-
     fn take_side_replies(&mut self) {
         let library: Vec<LibraryReply> = self.backend.library_replies().collect();
         for reply in library {
@@ -1603,6 +1566,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
                     self.library_empty = Some(snapshot.liked_songs.is_empty() && snapshot.playlists.is_empty() && snapshot.recent_songs.is_empty() && snapshot.saved_collections.is_empty());
                     self.library.accept(snapshot);
                     self.maybe_auto_launch_onboarding();
+                    self.maybe_auto_launch_tour();
                 }
                 LibraryReply::CoverError(message) => self.toast(message),
             }
@@ -1681,6 +1645,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
         if hidden {
             self.pause_decoders();
         } else {
+            self.images.reset_inflight();
             self.resume_foreground_media();
         }
     }
@@ -1851,11 +1816,14 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
 
     // whether hidden window ticks are needed at all, only while there's a song or timer to look after
     pub fn needs_background(&self) -> bool {
-        self.current.is_some() || self.play.want_now.is_some() || self.sleep_timer.is_running()
+        self.current.is_some() || self.play.want_now.is_some() || self.pending_transport.is_some() || self.sleep_timer.is_running()
     }
 
     // how long the event loop can sleep before the next frame, zero for live animations, a timer for slow ticks, none when idle
     pub fn next_wakeup_mini(&self, time: f32) -> Option<Duration> {
+        if self.pending_transport.is_some() {
+            return Some(Duration::from_millis(8));
+        }
         if !self.pending_images.is_empty() || self.buffering() {
             return Some(Duration::ZERO);
         }
@@ -1895,6 +1863,9 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
     }
 
     pub fn next_wakeup(&self, ui: &Ui, viewport_h: f32, time: f32) -> Option<Duration> {
+        if self.pending_transport.is_some() {
+            return Some(Duration::from_millis(8));
+        }
         if self.restricted {
             // while unfocused with background restriction on, skip decorative animations and tick slowly only when playing
             if self.playing() || self.sleep_timer.is_running() || self.toast.is_some() || self.download_bar.done_at.is_some() {
@@ -1903,7 +1874,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
             return None;
         }
         let closing_page = self.route_progress.is_none() && (self.closing_route.is_some() || (self.closing_artist.is_some() && self.route.is_none()));
-        if self.onboarding.active() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
+        if self.onboarding.active() || self.tour.is_animating() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
             return Some(Duration::ZERO);
         }
         if self.buffering() {
@@ -1938,7 +1909,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
                 push(Duration::from_secs_f32(left));
             }
         }
-        if !self.full_open && self.tab == Tab::Home && self.route.is_none() && !settings_prefs::home_zen_mode(&self.settings) {
+        if !self.full_open && self.tab == Tab::Home && self.route.is_none() {
             if matches!(self.home.feed, Feed::Loading) {
                 return Some(Duration::ZERO);
             }
@@ -2351,6 +2322,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
         backup_sheet::draw(self, ui, scene, text, m.width, m.height);
         update::draw_sheet(self, ui, scene, text, m.width, m.height);
+        tour::draw(self, ui, scene, text, m.width, m.height, time);
         alert::draw(self, ui, scene, text, m.width, m.height);
         // on a phone the toast floats over the mini player, on desktop just above the bottom player bar
         let toast_at = match (m.phone, self.full_open, bar_top) {
@@ -2473,6 +2445,9 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
             self.backup_ui.close();
             return true;
         }
+        if tour::step_back(self) {
+            return true;
+        }
         if self.onboarding.open {
             if self.onboarding.phone_modal != onboarding::PhoneModal::Closed {
                 if self.onboarding.phone_modal == onboarding::PhoneModal::Connect {
@@ -2494,6 +2469,8 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
         } else if self.update.step_back() {
         } else if self.guide.open {
             self.guide.close();
+        } else if self.settings_ui.open && self.settings_ui.preset_modal.is_some() {
+            self.settings_ui.close_preset_modal();
         } else if self.settings_ui.open && self.phone && self.settings_ui.phone_page {
             self.settings_ui.phone_page = false;
         } else if self.settings_ui.open {
@@ -2657,7 +2634,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
         if ui.clicked(id("pill-download")) && self.steer.is_none() {
             if let Some(song) = self.current.clone() {
                 match song.source.as_deref() {
-                    Some("local") => self.toast("Already right here on your computer! :>".into()),
+                    Some("local") => self.toast("Already stored on this computer.".into()),
                     Some(s) if s.starts_with("link:") => {
                         self.backend.save_from_device(song);
                         self.toast("Copying from the phone...".into());
@@ -2666,7 +2643,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
                         self.backend.cancel_download(song.id);
                     }
                     _ if self.offline_ids.contains(&song.id) && !self.offline_broken.contains(&song.id) => {
-                        self.toast("Already saved for offline listening! :>".into());
+                        self.toast("Already saved for offline listening.".into());
                     }
                     _ => {
                         let hq = settings_prefs::high_quality_stream(&self.settings);
@@ -2759,14 +2736,6 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
         if ui.clicked(id("home-guide-spotify")) {
             self.open_settings(Some("integrations"), Some("spotify"));
         }
-        if ui.clicked(id("home-mode-desk")) {
-            settings_prefs::set_pref(&mut self.settings, &["appearance", "homeZenMode"], serde_json::json!(false));
-            self.backend.update_settings(self.settings.clone());
-        }
-        if ui.clicked(id("home-mode-zen")) {
-            settings_prefs::set_pref(&mut self.settings, &["appearance", "homeZenMode"], serde_json::json!(true));
-            self.backend.update_settings(self.settings.clone());
-        }
         if ui.clicked(id("home-open-insights")) || ui.clicked(id("home-insights-strip")) {
             self.insights_ui.open = true;
         }
@@ -2799,50 +2768,12 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
         use guide::GuideAction;
         match action {
             GuideAction::None => {}
-            GuideAction::OpenSearch => {
+            GuideAction::OpenTour => {
                 self.settings_ui.close(&self.backend);
-                self.tab = Tab::Search;
-                self.focus_search = true;
-                self.close_route();
-                self.close_artist();
+                self.tour.open_tour(self.clock_at);
             }
-            GuideAction::OpenLibrary => {
-                self.settings_ui.close(&self.backend);
-                self.tab = Tab::Library;
-                self.close_route();
-                self.close_artist();
-            }
-            GuideAction::OpenDownloaded => {
-                self.settings_ui.close(&self.backend);
-                self.tab = Tab::Library;
-                self.close_route();
-                self.close_artist();
-                let _ = self.library.handle(LibraryAction::Filter(3), &self.backend);
-            }
-            GuideAction::OpenLocal => {
-                self.settings_ui.close(&self.backend);
-                self.tab = Tab::Local;
-                self.close_route();
-                self.close_artist();
-            }
-            GuideAction::OpenSync => self.open_settings(Some("integrations"), Some("sync")),
-            GuideAction::OpenSmartDownloads => self.open_settings(Some("storage"), None),
-            GuideAction::OpenInsights => {
-                self.settings_ui.close(&self.backend);
-                self.insights_ui.open = true;
-            }
-            GuideAction::OpenNetworkSettings => self.open_settings(Some("advanced"), None),
-            GuideAction::OpenLyrics => {
-                self.settings_ui.close(&self.backend);
-                if self.current.is_some() {
-                    self.pane = Some(PaneTab::Lyrics);
-                } else {
-                    self.tab = Tab::Search;
-                    self.focus_search = true;
-                    self.close_route();
-                    self.close_artist();
-                    self.toast("Play any song first, then click Lyrics on the bottom bar.".into());
-                }
+            GuideAction::Spotlight(deck_id) => {
+                tour::start_deck_by_id(self, deck_id);
             }
             GuideAction::ReplayOnboarding => {
                 self.settings_ui.close(&self.backend);
@@ -3013,7 +2944,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
             }
             ArtistAction::Play(list, shuffle) => {
                 if list.is_empty() {
-                    self.toast("Oops, nothing here to play yet! :3".into());
+                    self.toast("Nothing here to play yet.".into());
                 } else if shuffle {
                     self.play_list_shuffled(list);
                 } else {
@@ -3024,7 +2955,7 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
             ArtistAction::ToggleShuffle => self.set_shuffle(!self.shuffle),
             ArtistAction::Radio => match songs.first().cloned() {
                 Some(first) => self.pick(first),
-                None => self.toast("No songs here to start a radio yet! :3".into()),
+                None => self.toast("No songs available to start radio.".into()),
             },
             ArtistAction::Open(item) => {
                 if let Some(opened) = crate::pages::opens(&item) {
@@ -3054,23 +2985,20 @@ fn apply_translations_to_lyrics(lyrics: &mut natki_core::lyrics::models::Lyrics,
         let clicked_rect = ui.clicked_rect().or_else(|| ui.input.pointer.map(|(x, y)| Rect::new(x - 84.0, y - 84.0, 168.0, 168.0)));
         match self.tab {
             Tab::Home => {
-                let zen = settings_prefs::home_zen_mode(&self.settings);
                 let show_bento = settings_prefs::home_bento_enabled(&self.settings);
                 let playing = self.playing();
-                if !zen {
-                    match self.home.update_hero(ui, main.h, self.current.as_ref(), playing, time) {
-                        HeroAction::Play(song) => self.pick(song),
-                        HeroAction::TogglePlay => self.toggle_play(),
-                        HeroAction::Open(opened) => self.open(opened, clicked_rect),
-                        HeroAction::None => {}
-                    }
+                match self.home.update_hero(ui, main.h, self.current.as_ref(), playing, time) {
+                    HeroAction::Play(song) => self.pick(song),
+                    HeroAction::TogglePlay => self.toggle_play(),
+                    HeroAction::Open(opened) => self.open(opened, clicked_rect),
+                    HeroAction::None => {}
                 }
                 let cover = self.current.as_ref().map(|s| s.thumbnail.as_str()).or_else(|| self.home.first_cover());
                 self.home.backdrop(scene, main, cover.and_then(|url| self.images.theme(url)));
                 let playing = self.playing();
                 let show_guide = self.show_quick_guide();
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let opts = crate::pages::home::HomeViewOpts { show_guide, zen, show_bento };
+                let opts = crate::pages::home::HomeViewOpts { show_guide, show_bento };
                 let view = self.home.view(ui, &mut covers, &frame, main.h, self.current.as_ref(), playing, time, opts);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();

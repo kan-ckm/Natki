@@ -21,37 +21,26 @@ pub enum InsightsTab {
     #[default]
     Overview,
     Story,
-    Receipt,
 }
 
 impl InsightsTab {
-    pub const ALL: [Self; 3] = [Self::Overview, Self::Story, Self::Receipt];
+    pub const ALL: [Self; 2] = [Self::Overview, Self::Story];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
             Self::Story => "Story",
-            Self::Receipt => "Receipt",
         }
     }
 }
 
-pub fn export_filename_for(period: InsightsPeriod, tab: InsightsTab) -> String {
+pub fn export_filename(period: InsightsPeriod) -> String {
     let p = match period {
         InsightsPeriod::Week => "7d",
         InsightsPeriod::Month => "30d",
         InsightsPeriod::AllTime => "all",
     };
-    if tab == InsightsTab::Receipt {
-        format!("natki-receipt-{p}.png")
-    } else {
-        format!("natki-recap-{p}-4x5.png")
-    }
-}
-
-#[cfg(test)]
-pub fn export_filename(period: InsightsPeriod) -> String {
-    export_filename_for(period, InsightsTab::Overview)
+    format!("natki-recap-{p}-4x5.png")
 }
 
 pub fn listener_vibe(stats: &PeriodStats, streak_days: usize) -> (&'static str, &'static str) {
@@ -98,60 +87,10 @@ impl InsightsPeriod {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RecapTheme {
-    #[default]
-    Accent,
-    Midnight,
-    Sunset,
-    Emerald,
-    Monochrome,
-}
-
-impl RecapTheme {
-    pub const ALL: [Self; 5] = [Self::Accent, Self::Midnight, Self::Sunset, Self::Emerald, Self::Monochrome];
-
-    pub fn swatch(self) -> Color {
-        match self {
-            Self::Accent => accent(),
-            Self::Midnight => Color::hex(0x6366f1),
-            Self::Sunset => Color::hex(0xf97316),
-            Self::Emerald => Color::hex(0x10b981),
-            Self::Monochrome => Color::hex(0xe4e4e7),
-        }
-    }
-
-    pub fn grad_start(self) -> Color {
-        self.swatch().with_alpha(0.24)
-    }
-
-    pub fn grad_end(self) -> Color {
-        match self {
-            Self::Midnight => Color::hex(0x0c0e1e).with_alpha(0.88),
-            Self::Sunset => Color::hex(0x1d1112).with_alpha(0.88),
-            Self::Emerald => Color::hex(0x0c1916).with_alpha(0.88),
-            Self::Monochrome => Color::hex(0x111113).with_alpha(0.88),
-            Self::Accent => bg().with_alpha(0.86),
-        }
-    }
-
-    pub fn receipt_paper(self) -> Color {
-        match self {
-            Self::Midnight => Color::hex(0xeef0fa),
-            Self::Sunset => Color::hex(0xfaf0e8),
-            Self::Emerald => Color::hex(0xeaf5ef),
-            Self::Monochrome => Color::hex(0xf4f4f5),
-            Self::Accent => Color::hex(0xf2f0ea),
-        }
-    }
-}
-
 pub struct InsightsUi {
     pub open: bool,
     pub period: InsightsPeriod,
     pub tab: InsightsTab,
-    pub theme: RecapTheme,
-    pub story_slide: usize,
     spring_rx: Spring,
     spring_ry: Spring,
 }
@@ -162,8 +101,6 @@ impl Default for InsightsUi {
             open: false,
             period: InsightsPeriod::Month,
             tab: InsightsTab::Overview,
-            theme: RecapTheme::Accent,
-            story_slide: 0,
             spring_rx: Spring::at(0.0),
             spring_ry: Spring::at(0.0),
         }
@@ -216,35 +153,6 @@ pub fn clicks(shell: &mut Shell, ui: &Ui) {
     for (i, tab) in InsightsTab::ALL.into_iter().enumerate() {
         if ui.clicked(id_at("ins-tab", i)) {
             shell.insights_ui.tab = tab;
-            if tab == InsightsTab::Story {
-                shell.insights_ui.story_slide = 0;
-            }
-            return;
-        }
-    }
-    for (i, th) in RecapTheme::ALL.into_iter().enumerate() {
-        if ui.clicked(id_at("ins-theme", i)) {
-            shell.insights_ui.theme = th;
-            return;
-        }
-    }
-    if shell.insights_ui.tab == InsightsTab::Story {
-        let key_prev = ui.input.text_ops.iter().any(|op| matches!(op, crate::ui::TextOp::MoveLeft { .. }));
-        let key_next = ui.input.text_ops.iter().any(|op| matches!(op, crate::ui::TextOp::MoveRight { .. }));
-        if ui.clicked(id("ins-story-prev")) || key_prev {
-            shell.insights_ui.story_slide = shell.insights_ui.story_slide.saturating_sub(1);
-            return;
-        }
-        if ui.clicked(id("ins-story-next")) || key_next {
-            shell.insights_ui.story_slide = (shell.insights_ui.story_slide + 1).min(4);
-            return;
-        }
-        if ui.clicked(id("ins-story-preview")) {
-            if let Some(snap) = shell.library.snapshot() {
-                if let Some(top) = shell.insights_ui.period.stats(&snap.insights).top_songs.first().map(|e| e.song.clone()) {
-                    shell.preview_song(top);
-                }
-            }
             return;
         }
     }
@@ -311,10 +219,10 @@ fn rhythm_chart<'a>(hourly: [u32; 24], max_hour: u32, peak_hour: Option<u8>, hei
     .h(height)
 }
 
-fn spatial_card_bg(card_soft: Option<ImageId>, theme: RecapTheme, tilt_x: f32, tilt_y: f32, cr: f32) -> El<'static> {
-    let tint = theme.swatch();
-    let g_start = theme.grad_start();
-    let g_end = theme.grad_end();
+fn spatial_card_bg(card_soft: Option<ImageId>, tilt_x: f32, tilt_y: f32, cr: f32) -> El<'static> {
+    let tint = accent();
+    let g_start = accent().with_alpha(0.18);
+    let g_end = bg().with_alpha(0.86);
     paint(move |p: &mut Painter<'_>, r: Rect| {
         p.scene.push_clip(r, cr);
         p.scene.fill(r, cr, panel());
@@ -572,24 +480,6 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         );
     }
 
-    let mut theme_bar = row().gap(6.0).align_center();
-    let cur_theme = shell.insights_ui.theme;
-    for (i, th) in RecapTheme::ALL.into_iter().enumerate() {
-        let me = id_at("ins-theme", i);
-        let on_t = ui.active_t(me, th == cur_theme);
-        let press = bounce(ui, me, 1.08, 0.92);
-        theme_bar = theme_bar.child(
-            row()
-                .id(me)
-                .size(22.0, 22.0)
-                .radius(11.0)
-                .center()
-                .stroke(1.8, text_color().with_alpha(0.18 + 0.72 * on_t))
-                .scale(press)
-                .child(div().size(13.0, 13.0).radius(6.5).bg(th.swatch())),
-        );
-    }
-
     let sub_toolbar = row()
         .w_full()
         .h(50.0)
@@ -597,9 +487,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         .px(20.0)
         .gap(12.0)
         .align_center()
-        .justify_between()
-        .child(tab_bar)
-        .child(theme_bar);
+        .child(tab_bar);
 
     // Pre-warm covers at display and export sizes
     let top_cover_url = stats
@@ -616,20 +504,49 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
     let streak_label = format!("{}d", insights.streak_days);
 
     let body = if tab == InsightsTab::Story {
-        let slide = shell.insights_ui.story_slide.min(4);
-        let card_soft = if top_cover_url.is_empty() { None } else { shell.images.soft(&shell.backend, top_cover_url) };
-        let card_thumb = if top_cover_url.is_empty() { None } else { shell.images.get(&shell.backend, top_cover_url, 180.0, 180.0, scale) };
-        build_story_view(shell, ui, &insights, &stats, period, vibe_title, cur_theme, slide, card_soft, card_thumb, scale)
-    } else if tab == InsightsTab::Receipt {
         col()
-            .scroll_y(id("ins-receipt-scroll"))
             .grow(1.0)
             .h(0.0)
             .min_h(0.0)
             .w_full()
-            .pad(16.0, 20.0, 28.0, 20.0)
-            .align_center()
-            .child(build_receipt_paper(&insights, &stats, period, cur_theme))
+            .center()
+            .p(24.0)
+            .child(
+                col()
+                    .w_full()
+                    .max_w(440.0)
+                    .p(28.0)
+                    .gap(12.0)
+                    .radius(20.0)
+                    .bg(surface())
+                    .stroke(1.0, border_glass())
+                    .align_center()
+                    .child(
+                        row()
+                            .size(48.0, 48.0)
+                            .radius(24.0)
+                            .center()
+                            .bg(surface_hover())
+                            .stroke(1.0, border_subtle())
+                            .child(icon("clock", 22.0, text_secondary())),
+                    )
+                    .child(
+                        row()
+                            .px(10.0)
+                            .py(4.0)
+                            .radius(999.0)
+                            .bg(pill_active())
+                            .stroke(1.0, border_subtle())
+                            .child(text("Coming soon", bold(11.5, text_secondary()))),
+                    )
+                    .child(text("Story Recap", bold(20.0, text_color()).align(Align::Center)))
+                    .child(
+                        text(
+                            "Animated listening stories are on the way. Use Overview and Export PNG to share your stats today.",
+                            font(13.0, text_secondary()).line_height(1.45).align(Align::Center),
+                        ),
+                    ),
+            )
     } else {
         // Overview dashboard
         let card_soft = if top_cover_url.is_empty() { None } else { shell.images.soft(&shell.backend, top_cover_url) };
@@ -654,7 +571,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
             .radius(18.0)
             .offset(tilt_x * 4.0, tilt_y * 3.0)
             .clip()
-            .child(spatial_card_bg(card_soft, cur_theme, tilt_x, tilt_y, 18.0).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+            .child(spatial_card_bg(card_soft, tilt_x, tilt_y, 18.0).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
             .child(
                 row()
                     .w_full()
@@ -869,367 +786,6 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
     ui.render(scene, text_system, card, panel_rect);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_story_view<'a>(
-    shell: &mut Shell,
-    ui: &mut Ui,
-    insights: &ListeningInsights,
-    stats: &PeriodStats,
-    period: InsightsPeriod,
-    vibe_title: &'static str,
-    theme: RecapTheme,
-    slide: usize,
-    card_soft: Option<ImageId>,
-    card_thumb: Option<ImageId>,
-    scale: f32,
-) -> El<'a> {
-    let mut progress_bar = row().w_full().gap(6.0).h(4.0);
-    for i in 0..5 {
-        let filled = i <= slide;
-        progress_bar = progress_bar.child(
-            div()
-                .grow(1.0)
-                .h(4.0)
-                .radius(2.0)
-                .bg(if filled { accent() } else { border_subtle() }),
-        );
-    }
-
-    let (_, vibe_desc) = listener_vibe(stats, insights.streak_days);
-    let peak_label = stats.peak_hour.map_or_else(|| "—".into(), |h| format!("{h:02}:00"));
-
-    let slide_content: El<'a> = match slide {
-        0 => col()
-            .grow(1.0)
-            .w_full()
-            .center()
-            .gap(14.0)
-            .child(
-                row()
-                    .px(14.0)
-                    .py(6.0)
-                    .radius(999.0)
-                    .bg(pill_active())
-                    .child(text(period.label(), bold(12.0, text_color()))),
-            )
-            .child(text(vibe_title, bold(34.0, text_color()).align(Align::Center)))
-            .child(text(vibe_desc, font(14.5, text_secondary()).align(Align::Center)))
-            .child(
-                row()
-                    .gap(18.0)
-                    .margin(14.0, 0.0, 0.0, 0.0)
-                    .child(text_raw(format!("{} min", stats.minutes), bold(24.0, accent()).tabular()))
-                    .child(text_raw(format!("{} plays", stats.plays), bold(24.0, text_color()).tabular()))
-                    .child(text_raw(format!("{}d streak", insights.streak_days), bold(24.0, text_secondary()).tabular())),
-            ),
-        1 => {
-            if let Some(top) = stats.top_songs.first() {
-                let prev_id = id("ins-story-preview");
-                let prev_lit = hover(ui, prev_id);
-                let prev_press = bounce(ui, prev_id, 1.03, 0.95);
-                col()
-                    .grow(1.0)
-                    .w_full()
-                    .center()
-                    .gap(14.0)
-                    .child(text("#1 Top song", bold(13.0, accent()).tracking(0.08)))
-                    .child(
-                        div()
-                            .size(164.0, 164.0)
-                            .radius(18.0)
-                            .clip()
-                            .bg(surface())
-                            .stroke(1.0, border_glass())
-                            .child(match card_thumb {
-                                Some(img) => image(img).size(164.0, 164.0).radius(18.0),
-                                None => row().size(164.0, 164.0).center().child(icon("music", 40.0, text_tertiary())),
-                            }),
-                    )
-                    .child(text_raw(top.song.title.clone(), bold(24.0, text_color()).align(Align::Center).lines(2)))
-                    .child(text_raw(format!("{} · {} plays", top.song.artist_names(), top.plays), font(14.0, text_secondary()).align(Align::Center)))
-                    .child(
-                        row()
-                            .id(prev_id)
-                            .h(36.0)
-                            .px(18.0)
-                            .gap(8.0)
-                            .radius(999.0)
-                            .align_center()
-                            .bg(accent().with_alpha(0.90 + 0.10 * prev_lit))
-                            .scale(prev_press)
-                            .child(icon("play", 13.0, accent_ink()))
-                            .child(text("Play preview", bold(12.5, accent_ink()))),
-                    )
-            } else {
-                col().grow(1.0).w_full().center().child(text("No plays recorded yet in this period.", font(14.0, text_secondary())))
-            }
-        }
-        2 => {
-            let mut rows_el = col().w_full().max_w(420.0).gap(10.0);
-            for (i, a) in stats.top_artists.iter().take(5).enumerate() {
-                let art = a.cover.as_deref().and_then(|u| shell.images.get(&shell.backend, u, 40.0, 40.0, scale));
-                rows_el = rows_el.child(
-                    row()
-                        .w_full()
-                        .h(52.0)
-                        .px(14.0)
-                        .gap(12.0)
-                        .radius(14.0)
-                        .align_center()
-                        .bg(bg().with_alpha(0.50))
-                        .stroke(1.0, border_subtle())
-                        .child(text_raw(format!("#{}", i + 1), bold(13.0, accent()).tabular()).w(26.0))
-                        .child(match art {
-                            Some(img) => image(img).size(36.0, 36.0).radius(18.0),
-                            None => row().size(36.0, 36.0).radius(18.0).center().bg(panel()).child(icon("artist", 15.0, text_tertiary())),
-                        })
-                        .child(text_raw(a.name.clone(), bold(14.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
-                        .child(text_raw(format!("{} plays", a.plays), font(12.5, text_secondary()).tabular())),
-                );
-            }
-            col()
-                .grow(1.0)
-                .w_full()
-                .center()
-                .gap(14.0)
-                .child(text("Top artists", bold(24.0, text_color())))
-                .child(rows_el)
-        }
-        3 => {
-            let mut genre_bars = col().w_full().max_w(440.0).gap(8.0);
-            for g in stats.top_genres.iter().take(5) {
-                let pct = (g.fraction * 100.0).round().max(1.0) as i32;
-                genre_bars = genre_bars.child(
-                    col()
-                        .w_full()
-                        .gap(4.0)
-                        .child(
-                            row()
-                                .w_full()
-                                .justify_between()
-                                .child(text_raw(g.name.clone(), bold(12.5, text_color())))
-                                .child(text_raw(format!("{pct}%"), bold(12.0, text_secondary()).tabular())),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(8.0)
-                                .radius(4.0)
-                                .bg(bg().with_alpha(0.50))
-                                .child(div().h(8.0).radius(4.0).w_pct(g.fraction.clamp(0.04, 1.0)).bg(accent())),
-                        ),
-                );
-            }
-            col()
-                .grow(1.0)
-                .w_full()
-                .center()
-                .gap(16.0)
-                .child(text("Listening rhythm & genres", bold(22.0, text_color())))
-                .child(text_raw(format!("Peak hour: {peak_label}"), font(13.0, text_secondary())))
-                .child(genre_bars)
-        }
-        _ => {
-            let delta = stats.prev_period_minutes.map(|prev| {
-                let diff = stats.minutes as i64 - prev as i64;
-                if diff >= 0 { format!("+{diff} min vs previous period") } else { format!("{diff} min vs previous period") }
-            });
-            col()
-                .grow(1.0)
-                .w_full()
-                .center()
-                .gap(12.0)
-                .child(icon("natki", 44.0, accent()))
-                .child(text("That's your recap", bold(28.0, text_color())))
-                .child(text_raw(format!("{} songs · {} artists · {} plays", stats.unique_songs, stats.unique_artists, stats.plays), font(14.0, text_secondary())))
-                .child_opt(delta.map(|d| text_raw(d, bold(13.0, accent()))))
-                .child(text("Switch to Receipt for a printable summary.", font(12.5, text_tertiary())))
-        }
-    };
-
-    let prev_id = id("ins-story-prev");
-    let next_id = id("ins-story-next");
-    let nav = row()
-        .w_full()
-        .justify_between()
-        .align_center()
-        .child(
-            row()
-                .id(prev_id)
-                .h(34.0)
-                .px(14.0)
-                .gap(6.0)
-                .radius(999.0)
-                .align_center()
-                .bg(surface_hover().with_alpha(0.65 + 0.35 * hover(ui, prev_id)))
-                .opacity(if slide == 0 { 0.35 } else { 1.0 })
-                .child(icon("arrowLeft", 13.0, text_color()))
-                .child(text("Back", bold(12.0, text_color()))),
-        )
-        .child(text_raw(format!("{} / 5", slide + 1), font(12.0, text_tertiary()).tabular()))
-        .child(
-            row()
-                .id(next_id)
-                .h(34.0)
-                .px(14.0)
-                .gap(6.0)
-                .radius(999.0)
-                .align_center()
-                .bg(surface_hover().with_alpha(0.65 + 0.35 * hover(ui, next_id)))
-                .opacity(if slide == 4 { 0.35 } else { 1.0 })
-                .child(text("Next", bold(12.0, text_color())))
-                .child(icon("chevron", 13.0, text_color())),
-        );
-
-    col()
-        .grow(1.0)
-        .h(0.0)
-        .min_h(0.0)
-        .w_full()
-        .pad(16.0, 20.0, 20.0, 20.0)
-        .child(
-            div()
-                .grow(1.0)
-                .min_h(320.0)
-                .w_full()
-                .radius(20.0)
-                .clip()
-                .child(spatial_card_bg(card_soft, theme, 0.0, 0.0, 20.0).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-                .child(
-                    col()
-                        .w_full()
-                        .h_full()
-                        .p(24.0)
-                        .gap(16.0)
-                        .justify_between()
-                        .child(progress_bar)
-                        .child(slide_content)
-                        .child(nav),
-                ),
-        )
-}
-
-fn build_receipt_paper<'a>(_insights: &ListeningInsights, stats: &PeriodStats, period: InsightsPeriod, theme: RecapTheme) -> El<'a> {
-    let paper = theme.receipt_paper();
-    let ink = Color::hex(0x191919);
-    let muted_ink = Color::hex(0x525252);
-    let (_, _, _, date_label) = natki_core::library::local_clock_now();
-    let dashes = "--------------------------------------------";
-    let seed_val = format!("{}-{}-{}", period.label(), stats.plays, stats.minutes);
-
-    let zigzag = |flip: bool| -> El<'static> {
-        paint(move |p: &mut Painter<'_>, r: Rect| {
-            let teeth = 18usize;
-            let step = r.w / teeth as f32;
-            p.scene.fill(r, 0.0, paper);
-            for i in 0..teeth {
-                let x = r.x + i as f32 * step;
-                let cut_h = r.h * 0.65;
-                let y = if flip { r.bottom() - cut_h } else { r.y };
-                p.scene.fill(Rect::new(x + step * 0.28, y, step * 0.44, cut_h), step * 0.15, panel().with_alpha(0.95));
-            }
-        })
-        .w_full()
-        .h(12.0)
-    };
-
-    let mut content = col()
-        .w_full()
-        .px(24.0)
-        .py(18.0)
-        .gap(5.0)
-        .bg(paper)
-        .child(text_raw("NATKI RECAP", bold(20.0, ink).tracking(0.12).align(Align::Center)).w_full())
-        .child(text_raw(format!("{} · {date_label}", period.label().to_uppercase()), font(10.5, muted_ink).align(Align::Center)).w_full())
-        .child(text_raw(dashes, font(10.0, muted_ink).align(Align::Center).lines(1)).w_full().py(3.0));
-
-    if !stats.top_artists.is_empty() {
-        content = content.child(text("TOP ARTISTS", bold(11.5, ink).tracking(0.08)).pad(4.0, 0.0, 2.0, 0.0));
-        for (i, a) in stats.top_artists.iter().take(6).enumerate() {
-            content = content.child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .gap(8.0)
-                    .child(text_raw(format!("{}. {}", i + 1, a.name), font(11.5, ink).lines(1)).grow(1.0).min_w(0.0))
-                    .child(text_raw(format!("{}x", a.plays), bold(11.5, muted_ink).tabular()).no_shrink()),
-            );
-        }
-    }
-
-    if !stats.top_songs.is_empty() {
-        content = content.child(text("TOP SONGS", bold(11.5, ink).tracking(0.08)).pad(8.0, 0.0, 2.0, 0.0));
-        for (i, s) in stats.top_songs.iter().take(6).enumerate() {
-            content = content.child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .gap(8.0)
-                    .child(text_raw(format!("{}. {}", i + 1, s.song.title), font(11.5, ink).lines(1)).grow(1.0).min_w(0.0))
-                    .child(text_raw(format!("{}x", s.plays), bold(11.5, muted_ink).tabular()).no_shrink()),
-            );
-        }
-    }
-
-    if !stats.top_genres.is_empty() {
-        content = content.child(text("TOP GENRES", bold(11.5, ink).tracking(0.08)).pad(8.0, 0.0, 2.0, 0.0));
-        for g in stats.top_genres.iter().take(4) {
-            content = content.child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(text_raw(g.name.clone(), font(11.5, ink)))
-                    .child(text_raw(format!("{}%", (g.fraction * 100.0).round().max(1.0) as i32), bold(11.5, muted_ink).tabular())),
-            );
-        }
-    }
-
-    let barcode_seed: u32 = seed_val.bytes().fold(0x5a3c_91u32, |acc, b| acc.wrapping_mul(16777619) ^ b as u32);
-    let barcode = paint(move |p: &mut Painter<'_>, r: Rect| {
-        let mut state = barcode_seed;
-        let bars = 46usize;
-        let unit = r.w / (bars as f32 * 1.48);
-        let mut x = r.x;
-        for _ in 0..bars {
-            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            let w = unit * match (state >> 16) & 3 {
-                0 => 0.55,
-                1 => 1.0,
-                2 => 1.45,
-                _ => 0.85,
-            };
-            if x + w <= r.right() {
-                p.scene.fill(Rect::new(x, r.y, w, r.h), 0.0, ink.with_alpha(0.88));
-            }
-            x += w + unit * if (state >> 8) & 1 == 0 { 0.55 } else { 0.95 };
-        }
-    })
-    .w_full()
-    .h(34.0)
-    .margin(8.0, 0.0, 4.0, 0.0);
-
-    content = content
-        .child(text_raw(dashes, font(10.0, muted_ink).align(Align::Center).lines(1)).w_full().py(4.0))
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .child(text("TOTAL LISTENING", bold(11.5, ink)))
-                .child(text_raw(format!("{} min", stats.minutes), bold(12.5, ink).tabular())),
-        )
-        .child(text_raw(format!("{} plays · {} songs · {} artists", stats.plays, stats.unique_songs, stats.unique_artists), font(10.5, muted_ink)))
-        .child(barcode)
-        .child(text("THANK YOU FOR LISTENING", bold(10.0, muted_ink).tracking(0.10).align(Align::Center)).w_full());
-
-    col()
-        .w(360.0)
-        .max_w(380.0)
-        .shadow(10.0, 28.0, Color::BLACK.with_alpha(0.45))
-        .child(zigzag(false))
-        .child(content)
-        .child(zigzag(true))
-}
-
 // renders a crisp 4:5 recap poster (1080×1350) into an offscreen scene using a throwaway Ui
 pub fn render_export_card(shell: &mut Shell, scene: &mut Scene, text_system: &mut TextSystem) {
     let (ew, eh) = (EXPORT_WIDTH, EXPORT_HEIGHT);
@@ -1238,19 +794,7 @@ pub fn render_export_card(shell: &mut Shell, scene: &mut Scene, text_system: &mu
 
     let insights = shell.library.snapshot().map(|s| s.insights.clone()).unwrap_or_default();
     let period = shell.insights_ui.period;
-    let cur_theme = shell.insights_ui.theme;
     let stats = period.stats(&insights).clone();
-    if shell.insights_ui.tab == InsightsTab::Receipt {
-        let poster = div()
-            .w_full()
-            .h_full()
-            .bg(panel())
-            .center()
-            .child(build_receipt_paper(&insights, &stats, period, cur_theme));
-        let mut export_ui = Ui::new();
-        export_ui.render(scene, text_system, poster, Rect::new(0.0, 0.0, ew, eh));
-        return;
-    }
     let (vibe_title, _) = listener_vibe(&stats, insights.streak_days);
 
     let top_cover_url = stats
@@ -1270,9 +814,9 @@ pub fn render_export_card(shell: &mut Shell, scene: &mut Scene, text_system: &mu
     let peak_label = stats.peak_hour.map_or_else(|| "—".into(), |hr| format!("{hr:02}:00"));
     let (_, _, _, date_label) = natki_core::library::local_clock_now();
 
-    let t_start = cur_theme.grad_start();
-    let t_end = cur_theme.grad_end();
-    let t_glow = cur_theme.swatch().with_alpha(0.18);
+    let t_start = accent().with_alpha(0.20);
+    let t_end = bg().with_alpha(0.86);
+    let t_glow = accent().with_alpha(0.18);
     let backdrop = paint(move |p: &mut Painter<'_>, r: Rect| {
         p.scene.fill(r, 0.0, panel());
         if let Some(soft) = card_soft {

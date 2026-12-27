@@ -166,4 +166,27 @@ mod tests {
         assert_eq!(active(), system_lang());
         CHOICE.store(prev, Ordering::Relaxed);
     }
+
+    #[test]
+    fn cute_toast_patterns_translate_to_vietnamese() {
+        let tr_vi = |s: &str| -> String {
+            if let Some(t) = vi(s) {
+                return t.to_string();
+            }
+            for (en, pat) in PATTERNS_VI {
+                if let Some(out) = fill_with(en, pat, s, vi) {
+                    return out;
+                }
+            }
+            s.to_string()
+        };
+        assert_eq!(tr_vi("Auto-synced: +0.50s (85% confidence)"), "Đã căn lời: +0.50s (tin cậy 85%)");
+        assert_eq!(tr_vi("Estimated offset: -0.25s (62% confidence · drift -280ms)"), "Ước lượng độ trễ: -0.25s (tin cậy 62% · lệch -280ms)");
+        assert_eq!(tr_vi("Upgraded to FLAC (+45ms aligned)."), "Đã nâng lên FLAC (khớp +45ms).");
+        assert_eq!(tr_vi("Upgraded to FLAC."), "Đã nâng lên FLAC.");
+        assert_eq!(tr_vi("Applied EQ: Sony WH-1000XM5"), "Đã áp dụng EQ: Sony WH-1000XM5");
+        assert_eq!(tr_vi("Could not match lyrics to vocals."), "Không thể khớp lời với giọng hát.");
+        assert_eq!(tr_vi("Backup exported."), "Đã xuất bản sao lưu.");
+        assert_eq!(tr_vi("Found 12 local songs."), "Tìm thấy 12 bài nhạc trên máy.");
+    }
 }

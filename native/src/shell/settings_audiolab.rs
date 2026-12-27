@@ -6,22 +6,25 @@ use super::audiolab_pictures::{
 };
 use super::settings::{
     action_pill, back_button, bento_badge, bento_card_frame, bento_row, bento_toggle_card, card_group, page_title, row_divider, section_title, slider_row,
-    toggle_row, transition_section, BentoMotif, GREEN, MOTIF_AMBER, MOTIF_PLUM, MOTIF_SAGE, MOTIF_SLATE,
+    toggle_row, transition_section, BentoMotif, PresetModalKind, MOTIF_AMBER, MOTIF_PLUM, MOTIF_SAGE, MOTIF_SLATE,
 };
 use super::settings_prefs::{
-    animations_enabled, apply_fx_preset, build_eq_settings, delete_eq_preset, delete_fx_preset, eight_d_params, eq_bands, eq_profile_name, loudness_params,
-    module_lossless_mode, pref_bool, pref_f32, pref_str, reverb_params, reverb_preset_id, save_eq_preset, save_fx_preset, saved_eq_presets,
-    saved_fx_presets, set_eq_bands, set_pref, set_reverb_preset, spatial_params, transport_effect, transport_fade_enabled, transport_fade_ms,
-    volume_curve_params, SavedEqPreset, EQ_FREQS, EQ_PRESETS, EQ_TYPES,
+    animations_enabled, apply_fx_preset, build_eq_settings, clear_eq_presets, clear_fx_presets, delete_eq_preset, delete_fx_preset, eight_d_params, eq_bands,
+    eq_profile_name, loudness_params, module_lossless_mode, next_custom_eq_id, pref_bool, pref_f32, pref_str, rename_eq_preset, rename_fx_preset,
+    reverb_params, reverb_preset_id, save_eq_preset, save_fx_preset, saved_eq_presets, saved_fx_presets, set_eq_bands, set_pref, set_reverb_preset,
+    spatial_params, transport_effect, transport_fade_enabled, transport_fade_ms, volume_curve_params, FxPreset, SavedEqPreset, EQ_FREQS, EQ_PRESETS,
+    EQ_TYPES,
 };
 use super::transition_picture;
 use super::Shell;
 use crate::audio::eq::{Band, BandKind, MAX_BANDS};
 use crate::audio::reverb::{EightDParams, REVERB_PRESETS};
 use crate::audio::transport_fx::TransportEffect;
-use crate::gfx::Color;
-use crate::theme::{accent, accent_ink, bold, border_subtle, font, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, droplet, icon, id, id_at, row, text, DropletStyle, El, Ui};
+use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::theme::{accent, accent_ink, bold, border_glass, border_subtle, font, panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, droplet, icon, id, id_at, row, sub, text, text_raw, DropletStyle, El, Id, Ui};
+
+const MAX_INLINE_PRESETS: usize = 3;
 use crate::widgets::{bounce, hover, slider, text_field, TextFieldOpts};
 use natki_core::autoeq::{search_models, EqFilterKind, ParametricEq};
 use serde_json::json;
@@ -103,7 +106,7 @@ pub(super) fn apply_parametric_eq(shell: &mut Shell, eq: ParametricEq) {
     shell.settings_ui.autoeq_open = false;
     shell.apply_settings();
     shell.settings_ui.save_at = Some(shell.clock_at + 0.3);
-    shell.toast(crate::i18n::tr(format!("Applied EQ: {}", eq.name).into()).into_owned());
+    shell.toast(format!("Applied EQ: {}", eq.name));
 }
 
 pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
@@ -140,7 +143,12 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     }
 }
 
-fn render_signal_path<'a>(shell: &Shell) -> El<'a> {
+fn status_dot<'a>(ui: &mut Ui, dot_id: crate::ui::Id, active: bool) -> El<'a> {
+    let t = ui.active_t(dot_id, active);
+    div().size(6.0, 6.0).radius(3.0).bg(text_tertiary().lerp(accent(), t))
+}
+
+fn render_signal_path<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
     let eq = build_eq_settings(&shell.settings);
     let sp = spatial_params(&shell.settings);
     let rv = reverb_params(&shell.settings);
@@ -203,6 +211,7 @@ fn render_signal_path<'a>(shell: &Shell) -> El<'a> {
     }
 
     col()
+        .id(id("alab-signal-path"))
         .w_full()
         .p(14.0)
         .gap(10.0)
@@ -219,30 +228,127 @@ fn render_signal_path<'a>(shell: &Shell) -> El<'a> {
                     row()
                         .gap(6.0)
                         .align_center()
-                        .child(div().size(6.0, 6.0).radius(3.0).bg(if dsp_active { accent() } else { GREEN }))
-                        .child(text(if dsp_active { "DSP active" } else { "Clean path" }, bold(11.0, text_secondary()))),
+                        .child(status_dot(ui, id("alab-sig-dot"), dsp_active))
+                        .child(text(if dsp_active { "DSP active" } else { "Clean path" }, bold(11.0, if dsp_active { text_color() } else { text_secondary() }))),
                 ),
         )
         .child(strip)
 }
 
+fn inline_save_bar<'a>(
+    ui: &mut Ui,
+    input_id: Id,
+    save_btn_id: Id,
+    cancel_btn_id: Id,
+    buf: &mut String,
+    placeholder: &'static str,
+) -> (El<'a>, bool, bool) {
+    let (field, _, submitted) = text_field(
+        ui,
+        input_id,
+        buf,
+        TextFieldOpts {
+            placeholder,
+            max_len: 48,
+            height: 32.0,
+            radius: 10.0,
+            font_size: 12.5,
+            border: true,
+            bg: Some(surface_hover()),
+            ..TextFieldOpts::default()
+        },
+    );
+    let do_save = submitted || ui.clicked(save_btn_id);
+    let do_cancel = ui.clicked(cancel_btn_id);
+    let sh = hover(ui, save_btn_id);
+    let ch = hover(ui, cancel_btn_id);
+    let bar = row()
+        .w_full()
+        .p(8.0)
+        .gap(8.0)
+        .radius(14.0)
+        .align_center()
+        .bg(surface())
+        .stroke(1.0, border_subtle())
+        .child(div().grow(1.0).min_w(0.0).child(field))
+        .child(
+            row()
+                .id(cancel_btn_id)
+                .h(32.0)
+                .px(12.0)
+                .radius(10.0)
+                .center()
+                .no_shrink()
+                .bg(surface_hover().with_alpha(0.6 + 0.4 * ch))
+                .scale(bounce(ui, cancel_btn_id, 1.02, 0.95))
+                .child(text("Cancel", bold(12.0, text_secondary().lerp(text_color(), ch)))),
+        )
+        .child(
+            row()
+                .id(save_btn_id)
+                .h(32.0)
+                .px(14.0)
+                .radius(10.0)
+                .center()
+                .no_shrink()
+                .bg(accent().with_alpha(0.90 + 0.10 * sh))
+                .scale(bounce(ui, save_btn_id, 1.02, 0.95))
+                .child(text("Save", bold(12.0, accent_ink()))),
+        );
+    (bar, do_save, do_cancel)
+}
+
+fn fx_preset_summary(p: &FxPreset) -> String {
+    let mut parts = Vec::new();
+    if p.eq_enabled {
+        parts.push("EQ");
+    }
+    if p.spatial.crossfeed_enabled {
+        parts.push("Crossfeed");
+    } else if !p.spatial.is_neutral() {
+        parts.push("Stereo");
+    }
+    if p.reverb.enabled {
+        parts.push("Reverb");
+    }
+    if p.eight_d.enabled {
+        parts.push("8D");
+    }
+    if p.loudness.enabled {
+        parts.push("Comp");
+    }
+    if parts.is_empty() {
+        crate::i18n::tr_str("Clean").to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
 fn render_fx_presets_strip<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let presets = saved_fx_presets(&shell.settings);
     let save_id = id("alab-fx-save");
+    let manage_id = id("alab-fx-manage");
     if ui.clicked(save_id) {
-        let name = format!("FX Mix {}", presets.len() + 1);
-        save_fx_preset(&mut shell.settings, name.clone());
-        *dirty = true;
-        shell.toast(crate::i18n::tr(format!("Saved FX preset: {name}").into()).into_owned());
+        shell.settings_ui.fx_save_open = !shell.settings_ui.fx_save_open;
+        if shell.settings_ui.fx_save_open {
+            shell.settings_ui.fx_name_input.clear();
+        }
     }
+    if !presets.is_empty() && ui.clicked(manage_id) {
+        shell.settings_ui.preset_modal = Some(PresetModalKind::Fx);
+        shell.settings_ui.preset_search.clear();
+        shell.settings_ui.preset_renaming_id = None;
+        shell.settings_ui.preset_clear_armed = false;
+    }
+
     let mut strip = row()
         .w_full()
         .wrap()
         .gap(7.0)
         .align_center()
-        .child(action_pill(ui, save_id, "Save FX preset", false, false));
+        .child(action_pill(ui, save_id, "Save FX preset", false, shell.settings_ui.fx_save_open));
 
-    for (idx, preset) in presets.iter().enumerate() {
+    for (idx, preset) in presets.iter().take(MAX_INLINE_PRESETS).enumerate() {
         let me = id_at("alab-fx-p", idx);
         let del = id_at("alab-fx-del", idx);
         if ui.clicked(del) {
@@ -277,7 +383,74 @@ fn render_fx_presets_strip<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool)
                 ),
         );
     }
-    strip
+
+    if !presets.is_empty() {
+        let hidden = presets.len().saturating_sub(MAX_INLINE_PRESETS);
+        let label = if hidden > 0 {
+            crate::i18n::tr(format!("+{hidden} more · Manage ({})", presets.len()).into()).into_owned()
+        } else {
+            crate::i18n::tr(format!("Manage ({})", presets.len()).into()).into_owned()
+        };
+        let mh = hover(ui, manage_id);
+        strip = strip.child(
+            row()
+                .id(manage_id)
+                .px(11.0)
+                .py(6.0)
+                .gap(5.0)
+                .radius(999.0)
+                .align_center()
+                .bg(if hidden > 0 {
+                    accent().with_alpha(0.14 + 0.08 * mh)
+                } else {
+                    surface().lerp(surface_hover(), mh)
+                })
+                .stroke(1.0, if hidden > 0 { accent().with_alpha(0.32) } else { border_subtle() })
+                .scale(bounce(ui, manage_id, 1.02, 0.95))
+                .child(icon("list", 11.0, text_secondary().lerp(text_color(), mh)))
+                .child(text(label, bold(11.5, if hidden > 0 { accent() } else { text_secondary() }).lines(1))),
+        );
+    }
+
+    let anim = animations_enabled(&shell.settings);
+    let save_open = shell.settings_ui.fx_save_open;
+    let save_t = ui.flag(id("alab-fx-save-anim"), save_open, if !anim { 0.0 } else if save_open { 0.28 } else { 0.20 });
+    let save_bar = (save_t > 0.001).then(|| {
+        let (bar, do_save, do_cancel) = inline_save_bar(
+            ui,
+            id("alab-fx-name"),
+            id("alab-fx-save-go"),
+            id("alab-fx-save-cancel"),
+            &mut shell.settings_ui.fx_name_input,
+            "Name your FX mix...",
+        );
+        if save_open {
+            if do_cancel {
+                shell.settings_ui.fx_save_open = false;
+                shell.settings_ui.fx_name_input.clear();
+            } else if do_save {
+                let typed = shell.settings_ui.fx_name_input.trim().to_string();
+                let name = if typed.is_empty() {
+                    format!("FX Mix {}", presets.len() + 1)
+                } else {
+                    typed
+                };
+                save_fx_preset(&mut shell.settings, name.clone());
+                shell.settings_ui.fx_save_open = false;
+                shell.settings_ui.fx_name_input.clear();
+                *dirty = true;
+                shell.toast(crate::i18n::tr(format!("Saved FX preset: {name}").into()).into_owned());
+            }
+        }
+        div()
+            .w_full()
+            .h(50.0 * save_t)
+            .clip()
+            .opacity(save_t)
+            .child(bar.offset(0.0, -8.0 * (1.0 - save_t)))
+    });
+
+    col().w_full().gap(8.0).child(strip).child_opt(save_bar)
 }
 
 fn hub_card<'a>(
@@ -293,6 +466,7 @@ fn hub_card<'a>(
     stage: El<'a>,
 ) -> El<'a> {
     let h = hover(ui, card_id);
+    let act_t = ui.active_t(sub(card_id, 1), active);
     bento_card_frame(
         card_id,
         h,
@@ -315,8 +489,8 @@ fn hub_card<'a>(
                         row()
                             .gap(6.0)
                             .align_center()
-                            .child(div().size(6.0, 6.0).radius(3.0).bg(if active { GREEN } else { text_tertiary() }))
-                            .child(text(status_label, bold(11.0, if active { text_color() } else { text_secondary() })))
+                            .child(status_dot(ui, sub(card_id, 1), active))
+                            .child(text(status_label, bold(11.0, text_secondary().lerp(text_color(), act_t))))
                             .child(icon("chevron", 13.0, text_secondary())),
                     ),
             )
@@ -325,7 +499,7 @@ fn hub_card<'a>(
                 col()
                     .gap(2.0)
                     .child(text(title, bold(14.5, text_color()).lines(1)))
-                    .child(text(subtitle, font(11.5, text_secondary()).lines(1))),
+                    .child(text(crate::i18n::tr(subtitle.into()), font(11.5, text_secondary()).lines(1))),
             ),
     )
 }
@@ -392,7 +566,7 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let vc_sub = if vc.enabled {
         format!("x^{:.1} · {}%", vc.exponent, (vc.limit * 100.0).round() as i32)
     } else {
-        "Linear".into()
+        crate::i18n::tr_str("Linear").to_string()
     };
 
     let eq_stage = stage_frame(60.0, eq_on, eq_stage_picture(ui, eq, ctx, false));
@@ -410,7 +584,7 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
 
     let eq_card = hub_card(ui, id("alab-open-eq"), eq_on, BentoMotif::Bars, MOTIF_SLATE, "volume", if eq_on { "Active" } else { "Off" }, "Equalizer", eq_sub, eq_stage);
     let sp_card = hub_card(ui, id("alab-open-spatial"), sp_on, BentoMotif::Arcs, MOTIF_TEAL, "radio", if sp_on { "Active" } else { "Off" }, "Spatial & Utility", sp_sub, sp_stage);
-    let rv_card = hub_card(ui, id("alab-open-reverb"), rv_on, BentoMotif::Pills, MOTIF_PLUM, "sparkles", if rv_on { "Active" } else { "Off" }, "Reverb & 8D", rv_sub, rv_stage);
+    let rv_card = hub_card(ui, id("alab-open-reverb"), rv_on, BentoMotif::Pills, MOTIF_PLUM, "music", if rv_on { "Active" } else { "Off" }, "Reverb & 8D", rv_sub, rv_stage);
     let tr_card = hub_card(ui, id("alab-open-transition"), t_cross || tfx_on, BentoMotif::Arcs, MOTIF_SAGE, "shuffle", if t_cross || tfx_on { "Active" } else { "Gapless" }, "Transition", t_sub, tr_stage);
 
     let (norm_card, flip_norm) = bento_toggle_card(
@@ -447,7 +621,7 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                     .w_full()
                     .justify_between()
                     .align_center()
-                    .child(bento_badge("sparkles"))
+                    .child(bento_badge("graphicEq"))
                     .child(
                         row()
                             .gap(8.0)
@@ -468,24 +642,34 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                 col()
                     .gap(2.0)
                     .child(text("Audio Quality", bold(14.5, text_color()).lines(1)))
-                    .child(text(quality_sub, font(11.5, text_secondary()).lines(1))),
+                    .child(text(crate::i18n::tr(quality_sub.into()), font(11.5, text_secondary()).lines(1))),
             ),
     );
 
     let loud_banner = col()
+        .id(id("alab-loud-card"))
         .w_full()
         .p(14.0)
         .gap(10.0)
         .radius(18.0)
         .bg(surface())
-        .stroke(1.0, border_subtle())
+        .stroke(1.0, if loud.enabled { accent().with_alpha(0.45) } else { border_subtle() })
         .child(
             row()
                 .w_full()
                 .justify_between()
                 .align_center()
                 .child(text("Headroom & Limiter", bold(13.5, text_color())))
-                .child(text(if loud.enabled { "Compressor active" } else { "-0.1 dBFS safety limiter" }, font(11.5, text_secondary()))),
+                .child(
+                    row()
+                        .gap(6.0)
+                        .align_center()
+                        .child(status_dot(ui, id("alab-loud-dot"), loud.enabled))
+                        .child(text(
+                            if loud.enabled { "Compressor active" } else { "-0.1 dBFS safety limiter" },
+                            bold(11.0, if loud.enabled { text_color() } else { text_secondary() }),
+                        )),
+                ),
         )
         .child(stage_frame(66.0, loud.enabled, loudness_picture(ui, id("alab-loud-mini"), loud, ctx)));
 
@@ -512,7 +696,8 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                         row()
                             .gap(6.0)
                             .align_center()
-                            .child(text(vc_sub, font(11.5, text_secondary()).lines(1)))
+                            .child(status_dot(ui, id("alab-vc-dot"), vc.enabled))
+                            .child(text(vc_sub, bold(11.0, if vc.enabled { text_color() } else { text_secondary() }).lines(1)))
                             .child(icon("chevron", 13.0, text_secondary())),
                     ),
             )
@@ -523,7 +708,7 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .w_full()
         .gap(12.0)
         .child(page_title("Audio Lab"))
-        .child(render_signal_path(shell))
+        .child(render_signal_path(shell, ui))
         .child(render_fx_presets_strip(shell, ui, dirty))
         .child(bento_row(shell.phone, eq_card, sp_card))
         .child(bento_row(shell.phone, rv_card, tr_card))
@@ -732,7 +917,7 @@ fn render_reverb_and_8d<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
     let rv_preset = reverb_preset_id(&shell.settings).to_string();
     let ed = eight_d_params(&shell.settings);
 
-    let (r_rv_on, flip_rv) = toggle_row(ui, id("rv-on"), Some("sparkles"), "Enable reverb", rv.enabled);
+    let (r_rv_on, flip_rv) = toggle_row(ui, id("rv-on"), Some("music"), "Enable reverb", rv.enabled);
     if flip_rv {
         set_pref(&mut shell.settings, &["audioLab", "reverb", "enabled"], json!(!rv.enabled));
         *dirty = true;
@@ -924,9 +1109,15 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         .iter()
         .map(|p| (p.id.to_string(), p.name.to_string(), false))
         .collect();
+    let mut shown_custom = 0usize;
     for s in &saved {
-        chip_entries.push((s.id.clone(), s.name.clone(), true));
+        let is_active = s.id == preset_id;
+        if shown_custom < MAX_INLINE_PRESETS || is_active {
+            chip_entries.push((s.id.clone(), s.name.clone(), true));
+            shown_custom += 1;
+        }
     }
+    let hidden_custom = saved.len().saturating_sub(shown_custom);
     let active_chip = chip_entries.iter().position(|(pid, _, _)| *pid == preset_id).map(|idx| id_at("eq-preset", idx));
     let preset_drop = droplet(ui, id("eq-preset-drop"), active_chip, None, DropletStyle::accent(999.0));
     let mut presets_row = row().w_full().wrap().gap(7.0).margin(10.0, 0.0, 12.0, 0.0).child(preset_drop.layer);
@@ -997,6 +1188,40 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         presets_row = presets_row.child(chip);
     }
 
+    if !saved.is_empty() {
+        let manage_id = id("eq-manage-presets");
+        if ui.clicked(manage_id) {
+            shell.settings_ui.preset_modal = Some(PresetModalKind::Eq);
+            shell.settings_ui.preset_search.clear();
+            shell.settings_ui.preset_renaming_id = None;
+            shell.settings_ui.preset_clear_armed = false;
+        }
+        let label = if hidden_custom > 0 {
+            crate::i18n::tr(format!("+{hidden_custom} more · Manage ({})", saved.len()).into()).into_owned()
+        } else {
+            crate::i18n::tr(format!("Manage ({})", saved.len()).into()).into_owned()
+        };
+        let mh = hover(ui, manage_id);
+        presets_row = presets_row.child(
+            row()
+                .id(manage_id)
+                .px(11.0)
+                .py(7.0)
+                .gap(5.0)
+                .radius(999.0)
+                .align_center()
+                .bg(if hidden_custom > 0 {
+                    accent().with_alpha(0.14 + 0.08 * mh)
+                } else {
+                    surface().lerp(surface_hover(), mh)
+                })
+                .stroke(1.0, if hidden_custom > 0 { accent().with_alpha(0.32) } else { border_subtle() })
+                .scale(bounce(ui, manage_id, 1.02, 0.95))
+                .child(icon("list", 11.0, text_secondary().lerp(text_color(), mh)))
+                .child(text(label, bold(11.5, if hidden_custom > 0 { accent() } else { text_secondary() }).lines(1))),
+        );
+    }
+
     if ui.clicked(id("eq-import-txt")) {
         shell.backend.import_eq_file();
     }
@@ -1015,19 +1240,10 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         *dirty = true;
     }
     if ui.clicked(id("eq-save-preset")) {
-        let label = if !profile_name.is_empty() {
-            profile_name.clone()
-        } else {
-            format!("Custom {} ({} bands)", saved.len() + 1, bands.len())
-        };
-        let pid = format!("custom-user-{}", saved.len() + 1);
-        save_eq_preset(
-            &mut shell.settings,
-            SavedEqPreset { id: pid.clone(), name: label.clone(), preamp_db: preamp, bands: bands.clone() },
-        );
-        set_eq_bands(&mut shell.settings, &bands, &pid, Some(&label));
-        *dirty = true;
-        shell.toast(crate::i18n::tr(format!("Saved preset: {label}").into()).into_owned());
+        shell.settings_ui.eq_save_open = !shell.settings_ui.eq_save_open;
+        if shell.settings_ui.eq_save_open {
+            shell.settings_ui.eq_name_input = profile_name.clone();
+        }
     }
     if ui.clicked(id("eq-reset")) {
         bands = (0..6)
@@ -1056,10 +1272,67 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         tools = tools.child(action_pill(ui, id("eq-add-band"), "+ Add band", false, false));
     }
     tools = tools
-        .child(action_pill(ui, id("eq-save-preset"), "Save preset", false, false))
+        .child(action_pill(ui, id("eq-save-preset"), "Save preset", false, shell.settings_ui.eq_save_open))
         .child(action_pill(ui, id("eq-reset"), "Reset to Flat", false, false));
 
-    let autoeq_drawer = shell.settings_ui.autoeq_open.then(|| render_autoeq_drawer(shell, ui));
+    let anim = animations_enabled(&shell.settings);
+    let eq_save_open = shell.settings_ui.eq_save_open;
+    let eq_save_t = ui.flag(id("eq-save-anim"), eq_save_open, if !anim { 0.0 } else if eq_save_open { 0.28 } else { 0.20 });
+    let eq_save_bar = (eq_save_t > 0.001).then(|| {
+        let (bar, do_save, do_cancel) = inline_save_bar(
+            ui,
+            id("eq-save-name"),
+            id("eq-save-go"),
+            id("eq-save-cancel"),
+            &mut shell.settings_ui.eq_name_input,
+            "Name your EQ preset...",
+        );
+        if eq_save_open {
+            if do_cancel {
+                shell.settings_ui.eq_save_open = false;
+                shell.settings_ui.eq_name_input.clear();
+            } else if do_save {
+                let typed = shell.settings_ui.eq_name_input.trim().to_string();
+                let label = if typed.is_empty() {
+                    format!("Custom {} ({} bands)", saved.len() + 1, bands.len())
+                } else {
+                    typed
+                };
+                let pid = next_custom_eq_id(&saved);
+                save_eq_preset(
+                    &mut shell.settings,
+                    SavedEqPreset { id: pid.clone(), name: label.clone(), preamp_db: preamp, bands: bands.clone() },
+                );
+                set_eq_bands(&mut shell.settings, &bands, &pid, Some(&label));
+                shell.settings_ui.eq_save_open = false;
+                shell.settings_ui.eq_name_input.clear();
+                *dirty = true;
+                shell.toast(crate::i18n::tr(format!("Saved preset: {label}").into()).into_owned());
+            }
+        }
+        div()
+            .w_full()
+            .h(50.0 * eq_save_t)
+            .clip()
+            .opacity(eq_save_t)
+            .child(bar.offset(0.0, -8.0 * (1.0 - eq_save_t)))
+    });
+    let aeq_open = shell.settings_ui.autoeq_open;
+    let aeq_t = ui.flag(id("eq-autoeq-anim"), aeq_open, if !anim { 0.0 } else if aeq_open { 0.30 } else { 0.22 });
+    let autoeq_drawer = (aeq_t > 0.001).then(|| {
+        let drawer = render_autoeq_drawer(shell, ui);
+        if aeq_t >= 0.999 {
+            drawer
+        } else {
+            let est_h = ui.rect(id("aeq-drawer-box")).map(|r| r.h).unwrap_or(220.0).max(120.0);
+            div()
+                .w_full()
+                .h(est_h * aeq_t)
+                .clip()
+                .opacity(aeq_t)
+                .child(drawer.offset(0.0, -8.0 * (1.0 - aeq_t)))
+        }
+    });
     let eq_preview = build_eq_settings(&shell.settings);
     let graph = stage_frame(148.0, enabled, eq_stage_picture(ui, eq_preview, ctx, true)).margin(0.0, 0.0, 12.0, 0.0);
 
@@ -1150,8 +1423,8 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                     .radius(8.0)
                     .align_center()
                     .no_shrink()
-                    .bg(if selected { accent().with_alpha(0.18) } else { surface_hover().with_alpha(0.45 * sel_h) })
-                    .child(text(format_freq(b.freq), bold(11.5, if selected { accent() } else { text_secondary() }).lines(1))),
+                    .bg(surface_hover().with_alpha(0.45 * sel_h).lerp(accent().with_alpha(0.18), ui.active_t(freq_btn_id, selected)))
+                    .child(text(format_freq(b.freq), bold(11.5, text_secondary().lerp(accent(), ui.active_t(freq_btn_id, selected))).lines(1))),
             )
             .child(div().grow(1.0).min_w(0.0).opacity(if is_pass { 0.3 } else { 1.0 }).child(sl))
             .child(text(readout, bold(11.5, text_color())).w(56.0).no_shrink())
@@ -1166,28 +1439,41 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
             });
 
         bands_card = bands_card.child(main_row);
-        if selected {
+        let exp_t = ui.flag(id_at("eq-band-exp", i), selected, if !anim { 0.0 } else if selected { 0.26 } else { 0.18 });
+        if exp_t > 0.001 {
             let (f_row, f_changed) = slider_row(ui, id_at("eq-band-freq", i), "Frequency", format_freq(b.freq), eq_freq_u(b.freq), 0.0, 1.0, 0.005);
-            if let Some(u) = f_changed {
-                b.freq = u_to_eq_freq(u);
-                bands[i] = b;
-                bands_dirty = true;
+            if selected {
+                if let Some(u) = f_changed {
+                    b.freq = u_to_eq_freq(u);
+                    bands[i] = b;
+                    bands_dirty = true;
+                }
             }
             let (q_row, q_changed) = slider_row(ui, id_at("eq-band-q", i), "Q factor", format!("{:.2}", b.q), b.q, 0.2, 12.0, 0.05);
-            if let Some(q) = q_changed {
-                b.q = q;
-                bands[i] = b;
-                bands_dirty = true;
+            if selected {
+                if let Some(q) = q_changed {
+                    b.q = q;
+                    bands[i] = b;
+                    bands_dirty = true;
+                }
             }
             bands_card = bands_card.child(
-                col()
+                div()
                     .w_full()
-                    .px(10.0)
-                    .py(6.0)
-                    .radius(12.0)
-                    .bg(surface_hover().with_alpha(0.35))
-                    .child(f_row)
-                    .child(q_row),
+                    .h(102.0 * exp_t)
+                    .clip()
+                    .opacity(exp_t)
+                    .child(
+                        col()
+                            .w_full()
+                            .px(10.0)
+                            .py(6.0)
+                            .radius(12.0)
+                            .bg(surface_hover().with_alpha(0.35))
+                            .offset(0.0, -6.0 * (1.0 - exp_t))
+                            .child(f_row)
+                            .child(q_row),
+                    ),
             );
         }
     }
@@ -1262,6 +1548,7 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         .child(card_group().child(master_row))
         .child(presets_row)
         .child(tools)
+        .child_opt(eq_save_bar)
         .child_opt(autoeq_drawer)
         .child(graph)
         .child(section_title("Bands"))
@@ -1350,6 +1637,7 @@ fn render_autoeq_drawer<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     }
 
     col()
+        .id(id("aeq-drawer-box"))
         .w_full()
         .radius(16.0)
         .bg(surface())
@@ -1618,7 +1906,7 @@ fn render_audio_quality<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
             row()
                 .gap(8.0)
                 .align_center()
-                .child(icon("sparkles", 15.0, text_secondary()))
+                .child(icon("download", 15.0, text_secondary()))
                 .child(text("Module lossless", bold(14.0, text_color()))),
         )
         .child(mod_chips)
@@ -1631,4 +1919,472 @@ fn render_audio_quality<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
         .child(page_title("Audio Quality"))
         .child(group)
         .child(card_group().child(mod_card))
+}
+
+// Unified glass popover manager for Custom FX Mixes and Custom EQ Presets (search, quick-save, rename, delete, 2-step delete all)
+pub(super) fn draw_presets_modal(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    scene: &mut Scene,
+    text_system: &mut TextSystem,
+    w: f32,
+    h: f32,
+) -> bool {
+    let anim = animations_enabled(&shell.settings);
+    let dur = if !anim {
+        0.0
+    } else if shell.settings_ui.preset_modal.is_some() {
+        0.30
+    } else {
+        0.20
+    };
+    let open = ui.flag(id("alab-preset-modal"), shell.settings_ui.preset_modal.is_some(), dur);
+    if open < 0.001 {
+        return false;
+    }
+    let interactive = shell.settings_ui.preset_modal.is_some();
+    if let Some(k) = shell.settings_ui.preset_modal {
+        shell.settings_ui.preset_modal_last = k;
+    }
+    let kind = shell.settings_ui.preset_modal.unwrap_or(shell.settings_ui.preset_modal_last);
+
+    if interactive && (ui.clicked(id("pm-scrim")) || ui.clicked(id("pm-close"))) {
+        shell.settings_ui.close_preset_modal();
+        return false;
+    }
+
+    let mut dirty = false;
+    let full = Rect::new(0.0, 0.0, w, h);
+    scene.fill(full, 0.0, Color::BLACK.with_alpha(0.56 * open));
+    ui.render(scene, text_system, div().id(id("pm-scrim")).w_full().h_full(), full);
+
+    let (title, glyph, new_placeholder) = match kind {
+        PresetModalKind::Fx => ("Custom FX Mixes", "list", "Save current mix as..."),
+        PresetModalKind::Eq => ("Custom EQ Presets", "graphicEq", "Save current EQ as..."),
+    };
+
+    let fx_list = if kind == PresetModalKind::Fx { saved_fx_presets(&shell.settings) } else { Vec::new() };
+    let eq_list = if kind == PresetModalKind::Eq { saved_eq_presets(&shell.settings) } else { Vec::new() };
+    let total_count = if kind == PresetModalKind::Fx { fx_list.len() } else { eq_list.len() };
+    let q = shell.settings_ui.preset_search.trim().to_lowercase();
+
+    struct RowItem {
+        id: String,
+        name: String,
+        summary: String,
+        active: bool,
+    }
+    let active_eq_id = pref_str(&shell.settings, &["audioLab", "eq", "presetId"], "flat").to_string();
+    let items: Vec<RowItem> = match kind {
+        PresetModalKind::Fx => fx_list
+            .iter()
+            .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
+            .map(|p| RowItem { id: p.id.clone(), name: p.name.clone(), summary: fx_preset_summary(p), active: false })
+            .collect(),
+        PresetModalKind::Eq => eq_list
+            .iter()
+            .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
+            .map(|p| RowItem {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                summary: format!("{} bands · {:+.1} dB", p.bands.len(), p.preamp_db),
+                active: p.id == active_eq_id,
+            })
+            .collect(),
+    };
+
+    let (search_el, _, _) = text_field(
+        ui,
+        id("pm-search"),
+        &mut shell.settings_ui.preset_search,
+        TextFieldOpts {
+            placeholder: "Search saved presets...",
+            icon: Some("search"),
+            clearable: true,
+            height: 36.0,
+            radius: 12.0,
+            font_size: 13.0,
+            border: true,
+            bg: Some(surface()),
+            ..TextFieldOpts::default()
+        },
+    );
+
+    let name_buf = match kind {
+        PresetModalKind::Fx => &mut shell.settings_ui.fx_name_input,
+        PresetModalKind::Eq => &mut shell.settings_ui.eq_name_input,
+    };
+    let (new_el, _, new_sub) = text_field(
+        ui,
+        id("pm-new-name"),
+        name_buf,
+        TextFieldOpts {
+            placeholder: new_placeholder,
+            max_len: 48,
+            height: 34.0,
+            radius: 10.0,
+            font_size: 12.5,
+            border: true,
+            bg: Some(surface()),
+            ..TextFieldOpts::default()
+        },
+    );
+    if interactive && (new_sub || ui.clicked(id("pm-new-save"))) {
+        match kind {
+            PresetModalKind::Fx => {
+                let typed = shell.settings_ui.fx_name_input.trim().to_string();
+                let name = if typed.is_empty() { format!("FX Mix {}", fx_list.len() + 1) } else { typed };
+                save_fx_preset(&mut shell.settings, name.clone());
+                shell.settings_ui.fx_name_input.clear();
+                dirty = true;
+                shell.toast(crate::i18n::tr(format!("Saved FX preset: {name}").into()).into_owned());
+            }
+            PresetModalKind::Eq => {
+                let bands = eq_bands(&shell.settings);
+                let preamp = pref_f32(&shell.settings, &["audioLab", "eq", "preamp"], 0.0);
+                let typed = shell.settings_ui.eq_name_input.trim().to_string();
+                let label = if typed.is_empty() {
+                    format!("Custom {} ({} bands)", eq_list.len() + 1, bands.len())
+                } else {
+                    typed
+                };
+                let pid = next_custom_eq_id(&eq_list);
+                save_eq_preset(
+                    &mut shell.settings,
+                    SavedEqPreset { id: pid.clone(), name: label.clone(), preamp_db: preamp, bands: bands.clone() },
+                );
+                set_eq_bands(&mut shell.settings, &bands, &pid, Some(&label));
+                shell.settings_ui.eq_name_input.clear();
+                dirty = true;
+                shell.toast(crate::i18n::tr(format!("Saved preset: {label}").into()).into_owned());
+            }
+        }
+    }
+
+    let mut list_col = col().w_full().gap(6.0).pad(10.0, 16.0, 12.0, 16.0);
+    if items.is_empty() {
+        list_col = list_col.child(
+            col()
+                .w_full()
+                .p(28.0)
+                .gap(6.0)
+                .radius(14.0)
+                .bg(surface())
+                .stroke(1.0, border_subtle())
+                .align_center()
+                .child(icon(glyph, 20.0, text_tertiary()))
+                .child(text(
+                    if total_count == 0 { "No custom presets saved yet." } else { "No presets match your search." },
+                    font(13.0, text_secondary()),
+                )),
+        );
+    } else {
+        for (idx, item) in items.iter().enumerate() {
+            let renaming = shell.settings_ui.preset_renaming_id.as_deref() == Some(item.id.as_str());
+            if renaming {
+                let (ren_field, _, ren_sub) = text_field(
+                    ui,
+                    id("pm-rename-field"),
+                    &mut shell.settings_ui.preset_rename_input,
+                    TextFieldOpts {
+                        placeholder: "Preset name...",
+                        max_len: 48,
+                        height: 30.0,
+                        radius: 8.0,
+                        font_size: 12.5,
+                        border: true,
+                        bg: Some(surface_hover()),
+                        ..TextFieldOpts::default()
+                    },
+                );
+                if ui.clicked(id("pm-rename-no")) {
+                    shell.settings_ui.preset_renaming_id = None;
+                    shell.settings_ui.preset_rename_input.clear();
+                } else if ren_sub || ui.clicked(id("pm-rename-ok")) {
+                    let next_name = shell.settings_ui.preset_rename_input.clone();
+                    let ok = match kind {
+                        PresetModalKind::Fx => rename_fx_preset(&mut shell.settings, &item.id, next_name),
+                        PresetModalKind::Eq => rename_eq_preset(&mut shell.settings, &item.id, next_name),
+                    };
+                    if ok {
+                        dirty = true;
+                        shell.toast("Renamed preset.".into());
+                    }
+                    shell.settings_ui.preset_renaming_id = None;
+                    shell.settings_ui.preset_rename_input.clear();
+                }
+                let ok_h = hover(ui, id("pm-rename-ok"));
+                let no_h = hover(ui, id("pm-rename-no"));
+                list_col = list_col.child(
+                    row()
+                        .w_full()
+                        .no_shrink()
+                        .p(8.0)
+                        .gap(6.0)
+                        .radius(12.0)
+                        .align_center()
+                        .bg(surface())
+                        .stroke(1.0, accent().with_alpha(0.35))
+                        .child(div().grow(1.0).min_w(0.0).child(ren_field))
+                        .child(
+                            row()
+                                .id(id("pm-rename-no"))
+                                .size(28.0, 28.0)
+                                .radius(8.0)
+                                .center()
+                                .no_shrink()
+                                .bg(surface_hover().with_alpha(0.6 + 0.4 * no_h))
+                                .child(icon("close", 12.0, text_secondary())),
+                        )
+                        .child(
+                            row()
+                                .id(id("pm-rename-ok"))
+                                .size(28.0, 28.0)
+                                .radius(8.0)
+                                .center()
+                                .no_shrink()
+                                .bg(accent().with_alpha(0.90 + 0.10 * ok_h))
+                                .child(icon("check", 12.0, accent_ink())),
+                        ),
+                );
+                continue;
+            }
+
+            let apply_id = id_at("pm-apply", idx);
+            let edit_id = id_at("pm-edit", idx);
+            let del_id = id_at("pm-del", idx);
+            if ui.clicked(del_id) {
+                match kind {
+                    PresetModalKind::Fx => delete_fx_preset(&mut shell.settings, &item.id),
+                    PresetModalKind::Eq => {
+                        delete_eq_preset(&mut shell.settings, &item.id);
+                        if active_eq_id == item.id {
+                            set_pref(&mut shell.settings, &["audioLab", "eq", "presetId"], json!("custom"));
+                        }
+                    }
+                }
+                dirty = true;
+                continue;
+            }
+            if ui.clicked(edit_id) {
+                shell.settings_ui.preset_renaming_id = Some(item.id.clone());
+                shell.settings_ui.preset_rename_input = item.name.clone();
+                shell.settings_ui.preset_clear_armed = false;
+                continue;
+            }
+            if ui.clicked(apply_id) {
+                match kind {
+                    PresetModalKind::Fx => {
+                        if let Some(p) = fx_list.iter().find(|p| p.id == item.id) {
+                            apply_fx_preset(&mut shell.settings, p);
+                            dirty = true;
+                            shell.toast(crate::i18n::tr(format!("Applied FX: {}", p.name).into()).into_owned());
+                            shell.settings_ui.close_preset_modal();
+                        }
+                    }
+                    PresetModalKind::Eq => {
+                        if let Some(p) = eq_list.iter().find(|p| p.id == item.id) {
+                            set_eq_bands(&mut shell.settings, &p.bands, &p.id, Some(&p.name));
+                            set_pref(&mut shell.settings, &["audioLab", "eq", "preamp"], json!(p.preamp_db));
+                            set_pref(&mut shell.settings, &["audioLab", "eq", "enabled"], json!(true));
+                            shell.settings_ui.eq_selected_band = None;
+                            dirty = true;
+                            shell.toast(crate::i18n::tr(format!("Applied EQ: {}", p.name).into()).into_owned());
+                            shell.settings_ui.close_preset_modal();
+                        }
+                    }
+                }
+            }
+
+            let ah = hover(ui, apply_id);
+            let eh = hover(ui, edit_id);
+            let dh = hover(ui, del_id);
+            list_col = list_col.child(
+                row()
+                    .id(apply_id)
+                    .w_full()
+                    .no_shrink()
+                    .px(12.0)
+                    .py(10.0)
+                    .gap(10.0)
+                    .radius(12.0)
+                    .align_center()
+                    .bg(surface().lerp(surface_hover(), ah))
+                    .stroke(1.0, if item.active { accent().with_alpha(0.45) } else { border_subtle() })
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text(item.name.clone(), bold(13.0, if item.active { accent() } else { text_color() }).lines(1)))
+                            .child(text(crate::i18n::tr(item.summary.clone().into()), font(11.0, text_secondary()).lines(1))),
+                    )
+                    .child(
+                        row()
+                            .id(edit_id)
+                            .size(28.0, 28.0)
+                            .radius(8.0)
+                            .center()
+                            .no_shrink()
+                            .bg(surface_hover().with_alpha(0.25 + 0.65 * eh))
+                            .child(icon("edit", 12.0, text_secondary().lerp(text_color(), eh))),
+                    )
+                    .child(
+                        row()
+                            .id(del_id)
+                            .size(28.0, 28.0)
+                            .radius(8.0)
+                            .center()
+                            .no_shrink()
+                            .bg(surface_hover().with_alpha(0.25 + 0.65 * dh))
+                            .child(icon("close", 12.0, text_secondary().lerp(Color::hex(0xff6b6b), dh))),
+                    ),
+            );
+        }
+    }
+
+    let clear_id = id("pm-clear-all");
+    let armed = shell.settings_ui.preset_clear_armed;
+    if interactive && total_count > 0 && ui.clicked(clear_id) {
+        if armed {
+            match kind {
+                PresetModalKind::Fx => clear_fx_presets(&mut shell.settings),
+                PresetModalKind::Eq => {
+                    clear_eq_presets(&mut shell.settings);
+                    if eq_list.iter().any(|p| p.id == active_eq_id) {
+                        set_pref(&mut shell.settings, &["audioLab", "eq", "presetId"], json!("custom"));
+                    }
+                }
+            }
+            shell.settings_ui.preset_clear_armed = false;
+            dirty = true;
+            shell.toast("Cleared all custom presets.".into());
+        } else {
+            shell.settings_ui.preset_clear_armed = true;
+        }
+    }
+
+    let close_h = hover(ui, id("pm-close"));
+    let save_h = hover(ui, id("pm-new-save"));
+    let clear_h = hover(ui, clear_id);
+    let danger = Color::hex(0xff6b6b);
+
+    let panel_w = (w - 48.0).clamp(340.0, 560.0);
+    let panel_h = (h - 80.0).clamp(380.0, 520.0);
+    let modal = col()
+        .id(id("pm-card"))
+        .w(panel_w)
+        .h(panel_h)
+        .radius(panel_radius())
+        .bg(panel())
+        .stroke(1.0, border_glass())
+        .shadow(24.0, 64.0, Color::BLACK.with_alpha(0.55 * open))
+        .opacity(open)
+        .scale(0.95 + 0.05 * open)
+        .offset(0.0, 12.0 * (1.0 - open))
+        .clip()
+        .child(
+            row()
+                .w_full()
+                .h(58.0)
+                .no_shrink()
+                .px(18.0)
+                .gap(10.0)
+                .align_center()
+                .justify_between()
+                .child(
+                    row()
+                        .gap(10.0)
+                        .align_center()
+                        .child(
+                            row()
+                                .size(30.0, 30.0)
+                                .radius(10.0)
+                                .center()
+                                .bg(surface_hover())
+                                .stroke(1.0, border_subtle())
+                                .child(icon(glyph, 14.0, text_color())),
+                        )
+                        .child(text(title, bold(16.0, text_color())))
+                        .child(
+                            row()
+                                .px(8.0)
+                                .py(2.0)
+                                .radius(999.0)
+                                .bg(pill_active())
+                                .child(text_raw(format!("{total_count}"), bold(11.0, text_secondary()).tabular())),
+                        ),
+                )
+                .child(
+                    row()
+                        .id(id("pm-close"))
+                        .size(30.0, 30.0)
+                        .radius(15.0)
+                        .center()
+                        .bg(surface().lerp(surface_hover(), close_h))
+                        .stroke(1.0, border_subtle())
+                        .scale(bounce(ui, id("pm-close"), 1.0, 0.92))
+                        .child(icon("close", 13.0, text_color())),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .no_shrink()
+                .px(16.0)
+                .pad(0.0, 16.0, 12.0, 16.0)
+                .gap(8.0)
+                .child(search_el)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .align_center()
+                        .child(div().grow(1.0).min_w(0.0).child(new_el))
+                        .child(
+                            row()
+                                .id(id("pm-new-save"))
+                                .h(34.0)
+                                .px(14.0)
+                                .radius(10.0)
+                                .center()
+                                .no_shrink()
+                                .bg(accent().with_alpha(0.90 + 0.10 * save_h))
+                                .scale(bounce(ui, id("pm-new-save"), 1.02, 0.95))
+                                .child(text("Save", bold(12.0, accent_ink()))),
+                        ),
+                ),
+        )
+        .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()))
+        .child(div().grow(1.0).h(0.0).min_h(0.0).w_full().scroll_y(id("pm-scroll")).child(list_col))
+        .child(div().w_full().h(1.0).no_shrink().bg(border_subtle()))
+        .child(
+            row()
+                .w_full()
+                .h(52.0)
+                .no_shrink()
+                .px(16.0)
+                .align_center()
+                .justify_between()
+                .child(text(crate::i18n::tr(format!("{total_count} saved").into()), font(12.0, text_secondary())))
+                .child_if(total_count > 0, || {
+                    let arm_t = ui.active_t(sub(clear_id, 1), armed);
+                    row()
+                        .id(clear_id)
+                        .h(30.0)
+                        .px(12.0)
+                        .radius(15.0)
+                        .center()
+                        .bg(surface().lerp(surface_hover(), clear_h).lerp(danger.with_alpha(0.22 + 0.08 * clear_h), arm_t))
+                        .stroke(1.0, border_subtle().lerp(danger.with_alpha(0.55), arm_t))
+                        .scale(bounce(ui, clear_id, 1.02, 0.95))
+                        .child(text(
+                            if armed { "Confirm delete all" } else { "Delete all" },
+                            bold(11.5, text_secondary().lerp(danger, arm_t.max(clear_h))),
+                        ))
+                }),
+        );
+
+    ui.render(scene, text_system, row().w_full().h_full().center().child(modal), full);
+    dirty
 }

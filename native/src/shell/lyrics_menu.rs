@@ -91,18 +91,13 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         if let (Some(src), LyricsState::Found(l)) = (shell.player.current_source(), &shell.lyrics) {
             if l.is_synced {
                 shell.lyrics_auto_sync = Some((song.id.clone(), AutoSyncState::Running));
-                shell.backend.auto_sync_lyrics(song.id.clone(), src, l.lines.clone());
+                shell.backend.auto_sync_lyrics(song.id.clone(), src, l.lines.clone(), true);
             } else {
-                shell.toast("Auto-sync works with timed lyrics only.".into());
+                shell.toast("Auto-sync requires timed lyrics.".into());
             }
         } else {
             shell.toast("Play a song with timed lyrics to auto-sync.".into());
         }
-        return;
-    }
-    if ui.clicked(id("lm-translate")) {
-        let next_on = !shell.lyrics_translate_on;
-        shell.apply_lyrics_translations_active(next_on);
         return;
     }
     if ui.clicked(id("lm-auto")) {
@@ -227,7 +222,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let total_offset = shell.lyrics_offset_ms();
 
     let imported = matches!(&shell.lyrics, LyricsState::Found(l) if l.is_imported());
-    let extra_rows = 5.0 + if imported { 1.0 } else { 0.0 };
+    let extra_rows = 4.0 + if imported { 1.0 } else { 0.0 };
     let url_extra = if shell.lyrics_url_open { URL_BOX_H } else { 0.0 };
     let list_h = ((lyric_mods.len() + order.len()) as f32 * ROW_H).min((h * 0.40).max(140.0));
     let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 8.0 + extra_rows * ROW_H + url_extra;
@@ -272,10 +267,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .map(|(_, st)| st);
     let sync_busy = matches!(sync_state, Some(AutoSyncState::Running));
     let sync_label = match sync_state {
-        Some(AutoSyncState::Running) => "Listening...".to_string(),
+        Some(AutoSyncState::Running) => crate::i18n::tr_str("Listening...").to_string(),
         Some(AutoSyncState::Done(r)) => format!("{}%", (r.confidence * 100.0).round() as i32),
-        Some(AutoSyncState::Error) => "Retry sync".to_string(),
-        None => "Auto-sync".to_string(),
+        Some(AutoSyncState::Error) => crate::i18n::tr_str("Retry sync").to_string(),
+        None => crate::i18n::tr_str("Auto-sync").to_string(),
     };
     let sync_btn_id = id("lm-autosync");
     let sync_lit = hover(ui, sync_btn_id);
@@ -356,7 +351,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .align_center()
         .bg(surface().lerp(surface_hover(), auto_lit).lerp(accent(), auto_t))
         .scale(auto_press)
-        .child(icon("sparkles", 17.0, auto_fg))
+        .child(icon("lyrics", 17.0, auto_fg))
         .child(text("Automatic", bold(14.0, auto_fg)).grow(1.0))
         .child_if(auto_on, || icon("check", 15.0, auto_fg));
 
@@ -474,39 +469,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let remove_lit = hover(ui, remove_me);
     let order_me = id("lm-order");
     let order_lit = hover(ui, order_me);
-    let tr_me = id("lm-translate");
-    let tr_lit = hover(ui, tr_me);
-    let tr_on = shell.lyrics_translate_on;
-    let tr_t = ui.active_t(tr_me, tr_on);
-    let tr_lang = super::settings_prefs::lyrics_translate_lang(&shell.settings).to_uppercase();
-    let tr_label = if shell.lyrics_translating {
-        "Translating..."
-    } else {
-        "Translate lyrics"
-    };
     let footer = col()
         .radius(16.0)
         .bg(surface())
         .clip()
-        .child(
-            row()
-                .id(tr_me)
-                .h(ROW_H)
-                .px(14.0)
-                .gap(12.0)
-                .align_center()
-                .bg(surface_hover().with_alpha(tr_lit).lerp(accent().with_alpha(0.18), tr_t))
-                .child(icon("lyrics", 15.0, text_color().lerp(accent(), tr_t)))
-                .child(text(tr_label, font(13.5, text_color())).grow(1.0))
-                .child(
-                    row()
-                        .px(7.0)
-                        .py(2.0)
-                        .radius(999.0)
-                        .bg(Color::WHITE.with_alpha(0.08).lerp(accent(), tr_t))
-                        .child(text(tr_lang, bold(10.0, text_secondary().lerp(accent_ink(), tr_t)))),
-                ),
-        )
         .child(
             row()
                 .id(import_me)

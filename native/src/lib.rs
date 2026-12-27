@@ -225,12 +225,46 @@ pub fn run() {
         }
     };
     diag::init();
+    let startup_demo = StartupDemo::from_args(&args);
     run_window(
         EventLoop::with_user_event().build(),
         gpu_prefs,
+        startup_demo,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         instance,
     );
+}
+
+#[derive(Clone, Debug, Default)]
+struct StartupDemo {
+    tour: bool,
+    spotlight: Option<String>,
+    onboarding: bool,
+    onboarding_step: Option<String>,
+    onboarding_modal: Option<String>,
+}
+
+impl StartupDemo {
+    fn from_args(args: &[String]) -> Self {
+        let value = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+        Self {
+            tour: args.iter().any(|a| a == "--tour"),
+            spotlight: value("--spotlight"),
+            onboarding: args.iter().any(|a| a == "--onboarding"),
+            onboarding_step: value("--onboarding-step"),
+            onboarding_modal: value("--onboarding-modal"),
+        }
+    }
+
+    fn apply(&self, shell: &mut shell::Shell) {
+        if self.onboarding {
+            shell.open_onboarding(self.onboarding_step.as_deref(), self.onboarding_modal.as_deref());
+        } else if let Some(deck) = self.spotlight.as_deref() {
+            shell.open_spotlight_named(deck);
+        } else if self.tour {
+            shell.open_tour();
+        }
+    }
 }
 
 // android hands over its activity, which the event loop has to be built around, and a private folder for the library and caches
@@ -244,12 +278,13 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         let _ = std::fs::create_dir_all(dir.join("cache"));
     }
     diag::init();
-    run_window(EventLoop::with_user_event().with_android_app(app).build(), gfx::GpuPrefs::default());
+    run_window(EventLoop::with_user_event().with_android_app(app).build(), gfx::GpuPrefs::default(), StartupDemo::default());
 }
 
 fn run_window(
     event_loop: Result<EventLoop<()>, winit::error::EventLoopError>,
     gpu_prefs: gfx::GpuPrefs,
+    startup_demo: StartupDemo,
     #[cfg(not(any(target_os = "android", target_os = "ios")))] mut instance: Option<instance::Guard>,
 ) {
     let event_loop = match event_loop {
@@ -279,6 +314,7 @@ fn run_window(
         running: None,
         proxy,
         gpu_prefs,
+        startup_demo,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         pending_raise,
     };
@@ -293,6 +329,7 @@ struct App {
     // how the backend's thread nudges the window when an answer lands
     proxy: Arc<Mutex<EventLoopProxy<()>>>,
     gpu_prefs: gfx::GpuPrefs,
+    startup_demo: StartupDemo,
     // set by the single-instance listener when a second launch asks to bring this window forward
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pending_raise: Arc<Mutex<Option<Option<String>>>>,
@@ -473,7 +510,7 @@ impl ApplicationHandler for App {
                 let _ = p.send_event(());
             }
         });
-        match Running::open(event_loop, wake, &self.gpu_prefs) {
+        match Running::open(event_loop, wake, &self.gpu_prefs, &self.startup_demo) {
             Ok(r) => self.running = Some(r),
             Err(e) => {
                 diag::fatal(&e);
@@ -1037,7 +1074,7 @@ impl ApplicationHandler for App {
 }
 
 impl Running {
-    fn open(event_loop: &ActiveEventLoop, wake: backend::Wake, gpu_prefs: &gfx::GpuPrefs) -> Result<Self, String> {
+    fn open(event_loop: &ActiveEventLoop, wake: backend::Wake, gpu_prefs: &gfx::GpuPrefs, startup_demo: &StartupDemo) -> Result<Self, String> {
         let attrs = window_attributes();
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("Couldn't open the window ({e})."))?);
         #[cfg(target_os = "macos")]
@@ -1069,6 +1106,7 @@ impl Running {
         let text = gfx::TextSystem::new_fast(wake.clone());
         let mut renderer = gfx::Renderer::new(&gpu, &text);
         let mut shell = shell::Shell::new(&gpu, &mut renderer, wake)?;
+        startup_demo.apply(&mut shell);
         shell.main_transparent = main_transparent;
         #[cfg(target_os = "linux")]
         {
@@ -1503,7 +1541,7 @@ impl Running {
             let ph = (pages::insights::EXPORT_HEIGHT * pages::insights::EXPORT_SCALE) as u32;
             self.renderer.render(&self.gpu, &mut export_scene, &mut self.text, pw, ph, None);
             if let Some((ew, eh, pixels)) = self.renderer.read_pixels(&self.gpu) {
-                self.shell.backend.save_recap_png(ew, eh, pixels, pages::insights::export_filename_for(period, self.shell.insights_ui.tab));
+                self.shell.backend.save_recap_png(ew, eh, pixels, pages::insights::export_filename(period));
             } else {
                 self.shell.toast("Couldn't render recap card PNG.".into());
             }
@@ -2719,6 +2757,12 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     }
     if flag("--onboarding") {
         shell.open_onboarding(value("--onboarding-step").map(String::as_str), value("--onboarding-modal").map(String::as_str));
+    }
+    if flag("--tour") {
+        shell.open_tour();
+    }
+    if let Some(deck) = value("--spotlight") {
+        shell.open_spotlight_named(deck);
     }
     draw(&mut ui, &mut shell, time - 2.0);
     let deadline = Instant::now() + Duration::from_secs(20);

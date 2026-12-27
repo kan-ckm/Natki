@@ -63,7 +63,7 @@ impl Category {
             Self::Playback => "play",
             Self::NowPlaying => "lyrics",
             Self::Behavior => "pointer",
-            Self::Appearance => "sparkles",
+            Self::Appearance => "grid",
             Self::Storage => "download",
             Self::Devices => "swap",
             Self::Integrations => "share",
@@ -146,7 +146,6 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "YouTube video background", keywords: "youtube video music video cover mv", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Audio-reactive visualizer", keywords: "visualizer spectrum fft eq bars glow audio reactive", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Auto-sync MV lyrics", keywords: "music video mv lyrics sync offset auto", cat: Category::NowPlaying, sub: None },
-    SearchEntry { title: "Lyrics translation language", keywords: "translate translation language vi ko ja zh es fr en", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Distance blur", keywords: "lyrics blur", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality bloom", keywords: "glow bloom lyrics", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
@@ -167,7 +166,6 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Player bar position", keywords: "bottom left right top dock position", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Panel rounding", keywords: "corner radius panel bento", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Auto-advance Home hero", keywords: "hero carousel", cat: Category::Appearance, sub: None },
-    SearchEntry { title: "Zen Home mode", keywords: "zen focus home hide recommendations minimal desk", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Quick Resume Bento", keywords: "bento quick resume pinned home desk", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Animated ambient backdrop", keywords: "background colors", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Blur", keywords: "glass frosted", cat: Category::Appearance, sub: None },
@@ -374,12 +372,45 @@ pub(crate) fn save_eq_preset(settings: &mut AppSettings, preset: SavedEqPreset) 
 
 pub(crate) fn delete_eq_preset(settings: &mut AppSettings, id: &str) {
     let list: Vec<SavedEqPreset> = saved_eq_presets(settings).into_iter().filter(|p| p.id != id).collect();
+    write_eq_presets(settings, &list);
+}
+
+pub(crate) fn next_custom_eq_id(saved: &[SavedEqPreset]) -> String {
+    let mut n = saved.len() + 1;
+    while saved.iter().any(|p| p.id == format!("custom-user-{n}")) {
+        n += 1;
+    }
+    format!("custom-user-{n}")
+}
+
+pub(crate) fn rename_eq_preset(settings: &mut AppSettings, id: &str, new_name: String) -> bool {
+    let trimmed = new_name.trim().to_string();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut list = saved_eq_presets(settings);
+    let Some(item) = list.iter_mut().find(|p| p.id == id) else {
+        return false;
+    };
+    item.name = trimmed.clone();
+    write_eq_presets(settings, &list);
+    if pref_str(settings, &["audioLab", "eq", "presetId"], "") == id {
+        set_pref(settings, &["audioLab", "eq", "profileName"], json!(trimmed));
+    }
+    true
+}
+
+pub(crate) fn clear_eq_presets(settings: &mut AppSettings) {
+    write_eq_presets(settings, &[]);
+}
+
+fn write_eq_presets(settings: &mut AppSettings, list: &[SavedEqPreset]) {
     let val: Vec<Value> = list
-        .into_iter()
+        .iter()
         .map(|p| {
             let bands: Vec<Value> = p
                 .bands
-                .into_iter()
+                .iter()
                 .map(|b| {
                     json!({
                         "type": b.kind.as_str(),
@@ -541,6 +572,16 @@ pub(crate) fn onboarding_completed(s: &AppSettings) -> bool {
 
 pub(crate) fn quick_guide_dismissed(s: &AppSettings) -> bool {
     pref_bool(s, &["guide", "dismissed"], false)
+}
+
+pub(crate) const CURRENT_TOUR_VERSION: u32 = 1;
+
+pub(crate) fn tour_seen_version(s: &AppSettings) -> u32 {
+    s.prefs.pointer("/guide/tourSeenVersion").and_then(|v| v.as_u64()).unwrap_or(0) as u32
+}
+
+pub(crate) fn mark_tour_seen(s: &mut AppSettings) {
+    set_pref(s, &["guide", "tourSeenVersion"], json!(CURRENT_TOUR_VERSION));
 }
 
 pub(crate) fn profile_name(s: &AppSettings) -> String {
@@ -729,8 +770,8 @@ pub(crate) fn floating_island_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["appearance", "floatingIsland"], true)
 }
 
-pub(crate) fn home_zen_mode(s: &AppSettings) -> bool {
-    pref_bool(s, &["appearance", "homeZenMode"], false)
+pub(crate) fn category_coming_soon(cat: Category) -> bool {
+    matches!(cat, Category::Devices | Category::Modules)
 }
 
 pub(crate) fn home_bento_enabled(s: &AppSettings) -> bool {
@@ -916,17 +957,6 @@ pub(crate) fn prefer_module_lossless(s: &AppSettings) -> bool {
     module_lossless_mode(s) == "before"
 }
 
-pub(crate) fn lyrics_translate_lang(s: &AppSettings) -> String {
-    let explicit = pref_str(s, &["nowPlaying", "translateLang"], "");
-    if !explicit.is_empty() {
-        return explicit.to_string();
-    }
-    match language(s) {
-        "vi" => "vi".into(),
-        _ => "en".into(),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FxPreset {
     pub id: String,
@@ -1000,7 +1030,11 @@ pub(crate) fn saved_fx_presets(s: &AppSettings) -> Vec<FxPreset> {
 
 pub(crate) fn save_fx_preset(s: &mut AppSettings, name: String) -> String {
     let mut list = saved_fx_presets(s);
-    let pid = format!("fx-{}", list.len() + 1);
+    let mut n = list.len() + 1;
+    while list.iter().any(|p| p.id == format!("fx-{n}")) {
+        n += 1;
+    }
+    let pid = format!("fx-{n}");
     let preset = FxPreset {
         id: pid.clone(),
         name,
@@ -1019,6 +1053,24 @@ pub(crate) fn save_fx_preset(s: &mut AppSettings, name: String) -> String {
 pub(crate) fn delete_fx_preset(s: &mut AppSettings, id: &str) {
     let list: Vec<FxPreset> = saved_fx_presets(s).into_iter().filter(|p| p.id != id).collect();
     write_fx_presets(s, &list);
+}
+
+pub(crate) fn rename_fx_preset(s: &mut AppSettings, id: &str, new_name: String) -> bool {
+    let trimmed = new_name.trim().to_string();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut list = saved_fx_presets(s);
+    let Some(item) = list.iter_mut().find(|p| p.id == id) else {
+        return false;
+    };
+    item.name = trimmed;
+    write_fx_presets(s, &list);
+    true
+}
+
+pub(crate) fn clear_fx_presets(s: &mut AppSettings) {
+    write_fx_presets(s, &[]);
 }
 
 pub(crate) fn apply_fx_preset(s: &mut AppSettings, p: &FxPreset) {
@@ -1167,6 +1219,43 @@ mod tests {
     }
 
     #[test]
+    fn tour_seen_version_defaults_zero_and_persists() {
+        let mut s = AppSettings::default();
+        assert_eq!(tour_seen_version(&s), 0);
+        mark_tour_seen(&mut s);
+        assert_eq!(tour_seen_version(&s), CURRENT_TOUR_VERSION);
+    }
+
+    #[test]
+    fn fx_and_eq_presets_support_unique_ids_rename_delete_and_clear() {
+        let mut s = AppSettings::default();
+        let f1 = save_fx_preset(&mut s, "Night".into());
+        let f2 = save_fx_preset(&mut s, "Studio".into());
+        delete_fx_preset(&mut s, &f1);
+        let f3 = save_fx_preset(&mut s, "Bass".into());
+        assert_ne!(f2, f3);
+        assert!(rename_fx_preset(&mut s, &f2, "  Late Night  ".into()));
+        assert!(!rename_fx_preset(&mut s, &f2, "   ".into()));
+        assert_eq!(saved_fx_presets(&s).iter().find(|p| p.id == f2).unwrap().name, "Late Night");
+        clear_fx_presets(&mut s);
+        assert!(saved_fx_presets(&s).is_empty());
+
+        let sample_band = Band { kind: BandKind::Peak, freq: 1000.0, gain_db: 2.0, q: 1.4, enabled: true };
+        let e1 = next_custom_eq_id(&saved_eq_presets(&s));
+        save_eq_preset(&mut s, SavedEqPreset { id: e1.clone(), name: "V-Shape".into(), preamp_db: -1.0, bands: vec![sample_band] });
+        let e2 = next_custom_eq_id(&saved_eq_presets(&s));
+        save_eq_preset(&mut s, SavedEqPreset { id: e2.clone(), name: "Vocal".into(), preamp_db: 0.0, bands: vec![sample_band] });
+        delete_eq_preset(&mut s, &e1);
+        let e3 = next_custom_eq_id(&saved_eq_presets(&s));
+        assert_ne!(e2, e3);
+        set_pref(&mut s, &["audioLab", "eq", "presetId"], json!(e2));
+        assert!(rename_eq_preset(&mut s, &e2, "Warm Vocal".into()));
+        assert_eq!(eq_profile_name(&s), "Warm Vocal");
+        clear_eq_presets(&mut s);
+        assert!(saved_eq_presets(&s).is_empty());
+    }
+
+    #[test]
     fn mini_player_prefs_default_clamp_and_persist() {
         let mut s = AppSettings::default();
         assert_eq!(mini_player_size(&s), MINI_DEFAULT_BAR);
@@ -1216,13 +1305,10 @@ mod tests {
         assert_eq!(player_bar_position(&s), "bottom");
         set_pref(&mut s, &["appearance", "playerBarPosition"], json!("top"));
         assert_eq!(player_bar_position(&s), "top");
-        assert!(!home_zen_mode(&s));
         assert!(home_bento_enabled(&s));
         assert!(player_visualizer_enabled(&s));
-        set_pref(&mut s, &["appearance", "homeZenMode"], json!(true));
         set_pref(&mut s, &["appearance", "homeBento"], json!(false));
         set_pref(&mut s, &["nowPlaying", "visualizer"], json!(false));
-        assert!(home_zen_mode(&s));
         assert!(!home_bento_enabled(&s));
         assert!(!player_visualizer_enabled(&s));
     }
