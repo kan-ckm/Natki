@@ -383,9 +383,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .align_center()
                 .bg(surface_hover().with_alpha(lit))
                 .child(text(mname.clone(), font(13.5, if sync.is_some() || scanning { text_color() } else { text_tertiary() }).lines(1)).grow(1.0).min_w(0.0))
-                .child(row().px(6.0).py(2.0).radius(999.0).bg(Color::WHITE.with_alpha(0.06)).child(text("Module", font(10.0, text_tertiary()))))
-                .child(row().px(8.0).py(3.0).radius(999.0).bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { text_color() } else { text_secondary() }))))
-                .child(div().size(16.0, 16.0).center().child_if(on, || icon("check", 14.0, text_color()))),
+                .child(row().px(6.0).py(2.0).radius(999.0).no_shrink().bg(Color::WHITE.with_alpha(0.06)).child(text("Module", font(10.0, text_tertiary()).lines(1))))
+                .child(row().px(8.0).py(3.0).radius(999.0).no_shrink().bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { text_color() } else { text_secondary() }).lines(1))))
+                .child(div().size(16.0, 16.0).no_shrink().center().child_if(on, || icon("check", 14.0, text_color()))),
         );
     }
     for (i, p) in order.iter().enumerate() {
@@ -409,8 +409,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .align_center()
                 .bg(surface_hover().with_alpha(lit))
                 .child(text(p.display_name(), font(13.5, if sync.is_some() || scanning { text_color() } else { text_tertiary() }).lines(1)).grow(1.0).min_w(0.0))
-                .child(row().px(8.0).py(3.0).radius(999.0).bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { text_color() } else { text_secondary() }))))
-                .child(div().size(16.0, 16.0).center().child_if(on, || icon("check", 14.0, text_color()))),
+                .child(row().px(8.0).py(3.0).radius(999.0).no_shrink().bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { text_color() } else { text_secondary() }).lines(1))))
+                .child(div().size(16.0, 16.0).no_shrink().center().child_if(on, || icon("check", 14.0, text_color()))),
         );
     }
 
