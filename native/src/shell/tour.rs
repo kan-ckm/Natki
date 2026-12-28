@@ -1,15 +1,12 @@
 // reusable data-driven Feature Tour (A) and Contextual Spotlight coachmarks (D)
 // future releases or features only add declarative specs to TOUR_SLIDES / SPOTLIGHT_DECKS or call start_custom_spotlight
 
-use super::audiolab_pictures::{eight_d_picture, eq_stage_picture, spatial_picture, stage_frame, transport_fade_picture, volume_curve_picture, StageCtx};
+use super::audiolab_pictures::{eq_stage_picture, stage_frame, volume_curve_picture, StageCtx};
 use super::lyrics_menu;
 use super::settings_prefs::{animations_enabled, mark_tour_seen};
 use super::{PaneTab, Shell, Tab};
 use crate::audio::eq::{Band, BandKind, EqSettings};
-use crate::audio::reverb::EightDParams;
-use crate::audio::spatial::SpatialParams;
 use crate::audio::spectrum::BANDS;
-use crate::audio::transport_fx::TransportEffect;
 use crate::audio::VolumeCurveParams;
 use crate::backend::Backend;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
@@ -41,11 +38,11 @@ pub(crate) enum TourRoute {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TourStage {
+    MediaServers,
+    HeroZoom,
+    ReleaseRadar,
     AudioLabEq,
-    AudioLabFx,
-    VocalSync,
     BackupVault,
-    RecapCard,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,44 +75,44 @@ pub(crate) struct TourSlideSpec {
 
 pub(crate) const TOUR_SLIDES: &[TourSlideSpec] = &[
     TourSlideSpec {
+        id: "media_servers",
+        badge: "Media servers",
+        title: "Self-Hosted Music Servers",
+        body: "Stream directly from your own OpenSubsonic (Navidrome, Gonic, LMS, Ampache), Jellyfin, or Emby server with synced lyrics, direct play, and isolated credentials.",
+        stage: TourStage::MediaServers,
+        spotlight_deck: "media_servers",
+    },
+    TourSlideSpec {
+        id: "hero_zoom",
+        badge: "Home & Zoom",
+        title: "Smart Hero Banner & UI Zoom",
+        body: "Home adapts with Continue listening, New release, Rediscover, and Time-of-day cards, Quick Mix filters, rubber-band swipes, and crisp Ctrl++ / Ctrl+- / Ctrl+0 UI zoom.",
+        stage: TourStage::HeroZoom,
+        spotlight_deck: "hero_zoom",
+    },
+    TourSlideSpec {
+        id: "artists",
+        badge: "Release Radar",
+        title: "Follow Artists & New Releases",
+        body: "Follow and pin favorite artists in Library, check quietly for new albums and singles in the background, and jump to any artist from Ctrl+K.",
+        stage: TourStage::ReleaseRadar,
+        spotlight_deck: "artists",
+    },
+    TourSlideSpec {
         id: "audiolab",
         badge: "Audio Lab",
-        title: "EQ 20-Band, Limiter & Volume Curve",
-        body: "Tune up to 20 filters or apply AutoEq headphone profiles, protect peaks with a look-ahead limiter, and shape a smooth log volume curve.",
+        title: "20-Band EQ, Spatial, 8D & FX Mixes",
+        body: "Shape sound with 20-band EQ & AutoEq profiles, BS2B crossfeed, Reverb & 8D audio, Transport FX, peak limiter, and searchable FX mixes.",
         stage: TourStage::AudioLabEq,
         spotlight_deck: "audiolab",
     },
     TourSlideSpec {
-        id: "audiolab_fx",
-        badge: "Audio FX",
-        title: "Spatial, Reverb 8D, Transitions & FX Mixes",
-        body: "Add BS2B headphone crossfeed, Room Reverb or 8D orbiting audio, smooth pause/skip Transport FX, and save named mixes you can search and organize.",
-        stage: TourStage::AudioLabFx,
-        spotlight_deck: "audiolab_fx",
-    },
-    TourSlideSpec {
-        id: "lyrics",
-        badge: "Lyrics",
-        title: "Vocal Auto-Sync & Timing",
-        body: "Align timed lyrics to the singing automatically when a music video drifts, or nudge timing in ±0.1s steps with one-tap Undo and .lrc import.",
-        stage: TourStage::VocalSync,
-        spotlight_deck: "lyrics",
-    },
-    TourSlideSpec {
         id: "backup",
         badge: "Backup v2",
-        title: "Backup & Restore v2",
-        body: "Export and import your playlists, likes, settings, and Audio Lab presets with a full preview first. Choose Merge or Replace safely anytime.",
+        title: "Backup v2, Lyrics Sync & Recap",
+        body: "Preview selective Merge/Replace backups with auto-snapshots, align lyrics with Vocal Auto-Sync, and export 4:5 Listening Recap cards.",
         stage: TourStage::BackupVault,
         spotlight_deck: "backup",
-    },
-    TourSlideSpec {
-        id: "recap",
-        badge: "Recap",
-        title: "Listening Recap & PNG Export",
-        body: "Review your top songs, artists, streaks, and 24-hour listening rhythm, then export a crisp 4:5 PNG card to share.",
-        stage: TourStage::RecapCard,
-        spotlight_deck: "recap",
     },
 ];
 
@@ -382,7 +379,51 @@ const DECK_NETWORK: &[SpotlightStep] = &[
     },
 ];
 
+const DECK_MEDIA_SERVERS: &[SpotlightStep] = &[SpotlightStep {
+    target: SpotlightTarget::Named("ms-add-btn"),
+    fallback: Some(SpotlightTarget::Named("sp-card")),
+    scroll_in_settings: true,
+    open_lyrics_menu: false,
+    glyph: "link",
+    title: "Add a Self-Hosted Server",
+    body: "Connect OpenSubsonic (Navidrome, Gonic, LMS, Ampache), Jellyfin, or Emby. Credentials stay isolated in RemoteSecrets.json.",
+}];
+
+const DECK_HERO_ZOOM: &[SpotlightStep] = &[
+    SpotlightStep {
+        target: SpotlightTarget::Named("home-hero"),
+        fallback: Some(SpotlightTarget::Named("home-open-insights")),
+        scroll_in_settings: false,
+        open_lyrics_menu: false,
+        glyph: "home",
+        title: "Smart Contextual Hero",
+        body: "Swipe or press ← / → to browse contextual cards, filter Quick Mix, add songs to the queue, and zoom anytime with Ctrl++ / Ctrl+- / Ctrl+0.",
+    },
+    SpotlightStep {
+        target: SpotlightTarget::Named("home-open-insights"),
+        fallback: Some(SpotlightTarget::Named("home-hero")),
+        scroll_in_settings: false,
+        open_lyrics_menu: false,
+        glyph: "chart",
+        title: "Recap & Listening Insights",
+        body: "Open your 2.5D listening overview, streak, and 24-hour rhythm — or export a 4:5 PNG card.",
+    },
+];
+
+const DECK_ARTISTS: &[SpotlightStep] = &[SpotlightStep {
+    target: SpotlightTarget::Named("lib-new-header"),
+    fallback: Some(SpotlightTarget::Named("lib-new")),
+    scroll_in_settings: false,
+    open_lyrics_menu: false,
+    glyph: "artist",
+    title: "Library → Artists & Releases",
+    body: "Switch to the Artists tab to browse followed artists, pin favorites, and run Check releases for new albums and singles.",
+}];
+
 pub(crate) const SPOTLIGHT_DECKS: &[SpotlightDeck] = &[
+    SpotlightDeck { id: "media_servers", route: TourRoute::Settings { cat: "media_servers", sub: None }, steps: DECK_MEDIA_SERVERS },
+    SpotlightDeck { id: "hero_zoom", route: TourRoute::Tab(Tab::Home), steps: DECK_HERO_ZOOM },
+    SpotlightDeck { id: "artists", route: TourRoute::Tab(Tab::Library), steps: DECK_ARTISTS },
     SpotlightDeck { id: "audiolab", route: TourRoute::Settings { cat: "audio", sub: None }, steps: DECK_AUDIOLAB },
     SpotlightDeck { id: "audiolab_fx", route: TourRoute::Settings { cat: "audio", sub: None }, steps: DECK_AUDIOLAB_FX },
     SpotlightDeck { id: "backup", route: TourRoute::Settings { cat: "storage", sub: None }, steps: DECK_BACKUP },
@@ -918,177 +959,386 @@ fn draw_stage<'a>(ui: &mut Ui, stage: TourStage, time: f32, anim: bool) -> El<'a
                         ),
                 )
         }
-        TourStage::AudioLabFx => {
+        TourStage::MediaServers => {
             let t = if anim { time } else { 1.1 };
-            let ctx = StageCtx {
-                anim,
-                playing: anim,
-                level: 0.52,
-                bass: 0.42,
-                spectrum: [0.35; BANDS],
-                time: t,
-            };
-            let demo_sp = SpatialParams { crossfeed_enabled: true, width: 1.25, ..SpatialParams::default() };
-            let demo_8d = EightDParams { enabled: true, speed_hz: 0.20, depth: 0.85, reverb_level: 0.3 };
-            let mini_card = |glyph: &'static str, title: &'static str, stage_el: El<'a>| {
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h_full()
-                    .p(10.0)
-                    .gap(6.0)
-                    .radius(12.0)
-                    .bg(surface())
-                    .stroke(1.0, border_subtle())
-                    .child(
-                        row()
-                            .no_shrink()
-                            .gap(6.0)
-                            .align_center()
-                            .child(icon(glyph, 12.0, accent()))
-                            .child(text(title, bold(11.5, text_color()).lines(1))),
-                    )
-                    .child(div().grow(1.0).w_full().min_h(0.0).child(stage_el.w_full().h_full()))
-            };
-            col()
-                .w_full()
-                .h_full()
-                .p(12.0)
-                .gap(9.0)
-                .child(
-                    row()
-                        .grow(1.0)
-                        .w_full()
-                        .min_h(0.0)
-                        .gap(10.0)
-                        .child(mini_card("radio", "Spatial", spatial_picture(ui, id("tour-sp-demo"), demo_sp, ctx)))
-                        .child(mini_card("music", "Reverb & 8D", eight_d_picture(ui, id("tour-8d-demo"), demo_8d, ctx)))
-                        .child(mini_card("shuffle", "Transition", transport_fade_picture(ui, id("tour-tfx-demo"), true, 650.0, TransportEffect::Echo, ctx))),
-                )
-                .child(
+            let servers = [("Navidrome", "OpenSubsonic"), ("Jellyfin", "Direct play"), ("Emby", "Media server")];
+            let active_idx = if anim { ((t * 0.55) as usize) % servers.len() } else { 0 };
+            let mut left = col().grow(1.15).min_w(0.0).h_full().justify_center().gap(8.0);
+            for (i, (name, sub_lbl)) in servers.iter().enumerate() {
+                let on = i == active_idx;
+                let pulse = if on && anim { 0.72 + 0.28 * (t * 2.8).sin() } else { 1.0 };
+                left = left.child(
                     row()
                         .w_full()
-                        .h(30.0)
-                        .no_shrink()
-                        .px(10.0)
-                        .gap(7.0)
-                        .radius(10.0)
+                        .h(44.0)
+                        .px(11.0)
+                        .gap(9.0)
+                        .radius(11.0)
                         .align_center()
-                        .justify_between()
                         .bg(surface())
-                        .stroke(1.0, border_subtle())
+                        .stroke(1.0, if on { accent().with_alpha(0.55 * pulse) } else { border_subtle() })
                         .child(
-                            row()
-                                .gap(6.0)
-                                .align_center()
-                                .child(row().px(8.0).py(2.0).radius(999.0).bg(pill_active()).child(text("Late Night", bold(10.5, text_color()))))
-                                .child(row().px(8.0).py(2.0).radius(999.0).bg(pill_active()).child(text("Studio", bold(10.5, text_secondary())))),
+                            div()
+                                .size(8.0, 8.0)
+                                .radius(4.0)
+                                .no_shrink()
+                                .bg(if on { accent() } else { text_tertiary().with_alpha(0.45) }),
                         )
                         .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(1.0)
+                                .child(text_raw((*name).to_string(), bold(12.0, if on { text_color() } else { text_secondary() }).lines(1)))
+                                .child(text(*sub_lbl, font(10.5, text_tertiary()).lines(1))),
+                        )
+                        .child_if(on, || {
                             row()
-                                .gap(4.0)
-                                .align_center()
-                                .child(icon("list", 10.5, text_secondary()))
-                                .child(text("Named FX Mixes", bold(10.5, text_secondary()))),
-                        ),
-                )
-        }
-        TourStage::VocalSync => {
-            let t = if anim { time } else { 2.4 };
-            let cycle = (t * 0.42) % 1.0;
-            let lock = Curve::Ios.at(((cycle - 0.15) / 0.55).clamp(0.0, 1.0));
-            let synced = lock > 0.72;
-            let drift_x = (1.0 - lock) * 32.0 * (if (t * 0.42) as i32 % 2 == 0 { 1.0 } else { -1.0 });
+                                .px(6.0)
+                                .py(2.0)
+                                .radius(999.0)
+                                .bg(pill_active())
+                                .child(text("Direct play", bold(9.5, accent())))
+                        }),
+                );
+            }
 
-            let wave = paint(move |p: &mut Painter<'_>, r: Rect| {
-                let bars = 44;
-                let step = r.w / bars as f32;
+            let rail = paint(move |p: &mut Painter<'_>, r: Rect| {
                 let cy = r.y + r.h * 0.5;
-                for i in 0..bars {
-                    let u = i as f32 / bars as f32;
-                    let env = ((u * 12.0 - t * 1.5).sin() * 0.5 + 0.5) * (0.45 + 0.55 * (u * 5.0 + 0.7).sin().abs());
-                    let bh = (6.0 + (r.h - 10.0) * env).max(4.0);
-                    let x = r.x + i as f32 * step;
-                    let near = if (u - 0.5).abs() < 0.22 { 1.0 } else { 0.0 };
-                    let col = text_tertiary().lerp(accent(), near * 0.85 + 0.15).with_alpha(0.35 + 0.55 * env);
-                    p.scene.fill(Rect::new(x, cy - bh * 0.5, (step * 0.55).max(2.0), bh), 2.0, col);
+                p.scene.fill(Rect::new(r.x + 2.0, cy - 1.0, (r.w - 4.0).max(2.0), 2.0), 1.0, border_subtle());
+                for k in 0..3 {
+                    let u = if anim { (t * 0.78 + k as f32 * 0.33) % 1.0 } else { 0.25 + k as f32 * 0.25 };
+                    let x = r.x + 4.0 + (r.w - 8.0).max(2.0) * u;
+                    let a = (1.0 - (u - 0.5).abs() * 1.9).clamp(0.18, 1.0);
+                    p.scene.soft(Rect::new(x - 4.0, cy - 4.0, 8.0, 8.0), 4.0, 2.5, accent().with_alpha(0.90 * a));
                 }
-                let mid = r.x + r.w * 0.5;
-                p.scene.fill(Rect::new(mid - 1.0, r.y + 2.0, 2.0, r.h - 4.0), 1.0, accent().with_alpha(0.35 + 0.45 * lock));
             })
             .w_full()
             .h_full();
 
-            div().w_full().h_full().p(12.0).child(
-                col()
-                    .w_full()
-                    .h_full()
-                    .p(12.0)
-                    .gap(8.0)
-                    .radius(12.0)
-                    .bg(surface())
-                    .stroke(1.0, border_subtle())
-                    .child(
-                        row()
-                            .w_full()
-                            .no_shrink()
-                            .align_center()
-                            .justify_between()
-                            .child(
-                                row()
-                                    .gap(6.0)
-                                    .align_center()
-                                    .child(icon("lyrics", 13.0, accent()))
-                                    .child(text("Vocal Auto-Sync", bold(12.0, text_color()))),
-                            )
-                            .child(
-                                row()
-                                    .px(8.0)
-                                    .py(3.0)
-                                    .gap(4.0)
-                                    .radius(999.0)
-                                    .align_center()
-                                    .bg(pill_active().lerp(accent().with_alpha(0.16), lock))
-                                    .stroke(1.0, border_subtle().lerp(accent().with_alpha(0.36), lock))
-                                    .child_if(synced, || icon("check", 10.0, accent()))
-                                    .child(text(
-                                        if synced { "Synced · 0.0s" } else { "Aligning..." },
-                                        bold(10.5, text_secondary().lerp(accent(), lock)),
-                                    )),
-                            ),
-                    )
-                    .child(div().w_full().h(48.0).no_shrink().child(wave))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .w_full()
-                            .min_h(0.0)
-                            .justify_center()
-                            .align_center()
-                            .gap(5.0)
-                            .child(text("Previous line fading softly", font(11.5, text_tertiary()).lines(1)))
-                            .child(
-                                row()
-                                    .px(10.0)
-                                    .py(3.0)
-                                    .radius(999.0)
-                                    .bg(accent().with_alpha(0.10 + 0.08 * lock))
-                                    .offset(drift_x, 0.0)
-                                    .child(text("Lyrics line matching the beat", bold(13.5, text_color().lerp(accent(), lock * 0.45)).lines(1))),
-                            )
-                            .child(text("Next line waiting below", font(11.5, text_tertiary()).lines(1))),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .no_shrink()
-                            .justify_end()
-                            .gap(6.0)
-                            .child(row().px(8.0).py(2.0).radius(999.0).bg(pill_active()).child(text_raw("-0.1s", bold(10.0, text_secondary()))))
-                            .child(row().px(8.0).py(2.0).radius(999.0).bg(pill_active()).child(text_raw("+0.1s", bold(10.0, text_secondary()))))
-                            .child(row().px(8.0).py(2.0).radius(999.0).bg(pill_active()).child(text("Undo", bold(10.0, text_secondary())))),
-                    ),
-            )
+            let bars = paint(move |p: &mut Painter<'_>, r: Rect| {
+                let count = 14usize;
+                let gap = 3.5;
+                let bw = ((r.w - gap * (count - 1) as f32) / count as f32).max(2.0);
+                for i in 0..count {
+                    let u = i as f32 / count as f32;
+                    let wave = ((t * 3.1 + u * 6.0).sin() * 0.5 + 0.5) * 0.72 + 0.2;
+                    let bh = (r.h - 4.0) * wave;
+                    let x = r.x + i as f32 * (bw + gap);
+                    p.scene.fill(
+                        Rect::new(x, r.y + r.h - bh, bw, bh),
+                        bw * 0.4,
+                        accent().with_alpha(0.35 + 0.55 * wave),
+                    );
+                }
+            })
+            .w_full()
+            .h_full();
+
+            let right = col()
+                .grow(1.1)
+                .min_w(0.0)
+                .h_full()
+                .p(14.0)
+                .gap(10.0)
+                .radius(14.0)
+                .bg(surface())
+                .stroke(1.0, accent().with_alpha(0.32))
+                .justify_between()
+                .child(
+                    row()
+                        .w_full()
+                        .align_center()
+                        .justify_between()
+                        .child(
+                            row()
+                                .gap(7.0)
+                                .align_center()
+                                .child(icon("natki", 15.0, accent()))
+                                .child(text_raw("FLAC", bold(11.5, text_color()))),
+                        )
+                        .child(
+                            row()
+                                .px(7.0)
+                                .py(2.0)
+                                .gap(4.0)
+                                .radius(999.0)
+                                .align_center()
+                                .bg(pill_active())
+                                .stroke(1.0, border_subtle())
+                                .child(icon("lock", 9.5, text_secondary()))
+                                .child(text_raw("0600", bold(9.5, text_secondary()).tabular())),
+                        ),
+                )
+                .child(div().grow(1.0).w_full().min_h(0.0).child(bars))
+                .child(
+                    row()
+                        .w_full()
+                        .align_center()
+                        .justify_between()
+                        .child(text("Synced lyrics", font(11.0, text_secondary())))
+                        .child(icon("check", 12.0, accent())),
+                );
+
+            row()
+                .w_full()
+                .h_full()
+                .p(12.0)
+                .gap(10.0)
+                .align_center()
+                .child(left)
+                .child(div().w(44.0).h_full().no_shrink().child(rail))
+                .child(right)
+        }
+        TourStage::HeroZoom => {
+            let t = if anim { time } else { 0.8 };
+            let hero_cards = [
+                ("Continue listening", "Midnight Drive", "Add to queue"),
+                ("New release", "Morning Echoes", "Open album"),
+                ("Rediscover", "Silver Horizon", "Play"),
+            ];
+            let cycle_pos = if anim { (t * 0.42) % hero_cards.len() as f32 } else { 0.35 };
+            let idx = cycle_pos as usize % hero_cards.len();
+            let frac = cycle_pos.fract();
+            let (tag, title, cta) = hero_cards[idx];
+
+            let mut dots = row().gap(4.0).align_center();
+            for i in 0..hero_cards.len() {
+                if i == idx {
+                    dots = dots.child(
+                        div()
+                            .w(24.0)
+                            .h(5.0)
+                            .radius(2.5)
+                            .bg(text_color().with_alpha(0.24))
+                            .clip()
+                            .child(div().w(24.0 * frac).h(5.0).radius(2.5).bg(accent())),
+                    );
+                } else {
+                    dots = dots.child(div().size(5.0, 5.0).radius(2.5).bg(text_tertiary().with_alpha(0.45)));
+                }
+            }
+
+            let hero_demo = col()
+                .grow(1.25)
+                .min_w(0.0)
+                .h_full()
+                .p(14.0)
+                .gap(8.0)
+                .radius(14.0)
+                .bg(surface().lerp(accent(), 0.08))
+                .stroke(1.0, border_subtle())
+                .justify_between()
+                .child(
+                    row()
+                        .w_full()
+                        .align_center()
+                        .justify_between()
+                        .child(text(tag, bold(10.5, accent())))
+                        .child(text("All · Liked", font(10.0, text_tertiary()))),
+                )
+                .child(
+                    col()
+                        .gap(4.0)
+                        .child(text_raw(title.to_string(), bold(17.0, text_color()).lines(1)))
+                        .child(text("Adaptive contrast scrim", font(11.0, text_secondary()))),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .align_center()
+                        .justify_between()
+                        .child(
+                            row()
+                                .px(10.0)
+                                .py(4.0)
+                                .radius(999.0)
+                                .bg(accent())
+                                .child(text(cta, bold(10.5, accent_ink()))),
+                        )
+                        .child(dots),
+                );
+
+            let zoom_levels = [0.90f32, 1.00, 1.20];
+            let z_idx = if anim { ((t * 0.5) as usize) % zoom_levels.len() } else { 1 };
+            let zoom_val = zoom_levels[z_idx];
+            let zoom_lbl = format!("{:.0}%", zoom_val * 100.0);
+            let scale_preview = 0.88 + (zoom_val - 0.90) * 0.45;
+
+            let zoom_demo = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .p(12.0)
+                .gap(8.0)
+                .radius(14.0)
+                .bg(surface())
+                .stroke(1.0, border_subtle())
+                .justify_between()
+                .child(
+                    row()
+                        .w_full()
+                        .align_center()
+                        .justify_between()
+                        .child(text("UI Zoom", bold(11.5, text_color())))
+                        .child(text_raw(zoom_lbl, bold(11.5, accent()).tabular())),
+                )
+                .child(
+                    div()
+                        .grow(1.0)
+                        .w_full()
+                        .center()
+                        .child(
+                            col()
+                                .w(132.0)
+                                .h(68.0)
+                                .p(9.0)
+                                .gap(6.0)
+                                .radius(10.0)
+                                .bg(panel())
+                                .stroke(1.0, accent().with_alpha(0.32))
+                                .scale(scale_preview)
+                                .child(div().w(62.0).h(7.0).radius(3.5).bg(text_color().with_alpha(0.72)))
+                                .child(div().w(96.0).h(5.0).radius(2.5).bg(text_tertiary().with_alpha(0.45)))
+                                .child(
+                                    row()
+                                        .gap(5.0)
+                                        .child(div().w(34.0).h(14.0).radius(7.0).bg(accent()))
+                                        .child(div().w(44.0).h(14.0).radius(7.0).bg(pill_active())),
+                                ),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_center()
+                        .gap(6.0)
+                        .child(row().px(8.0).py(3.0).radius(6.0).bg(pill_active()).child(text_raw("Ctrl +", bold(10.0, text_color()))))
+                        .child(row().px(8.0).py(3.0).radius(6.0).bg(pill_active()).child(text_raw("Ctrl -", bold(10.0, text_color()))))
+                        .child(row().px(8.0).py(3.0).radius(6.0).bg(pill_active()).child(text_raw("Ctrl 0", bold(10.0, text_secondary())))),
+                );
+
+            row().w_full().h_full().p(12.0).gap(12.0).child(hero_demo).child(zoom_demo)
+        }
+        TourStage::ReleaseRadar => {
+            let t = if anim { time } else { 0.9 };
+            let radar = paint(move |p: &mut Painter<'_>, r: Rect| {
+                let cx = r.x + r.w * 0.5;
+                let cy = r.y + r.h * 0.5;
+                let max_rad = (r.w.min(r.h) * 0.44).max(16.0);
+                for frac in [0.38f32, 0.68, 0.98] {
+                    let rad = max_rad * frac;
+                    let ring = Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0);
+                    p.scene.stroke(ring, rad, 1.0, border_subtle().lerp(accent().with_alpha(0.24), frac));
+                }
+                let pulse_r = max_rad * (0.18 + 0.80 * ((t * 0.65) % 1.0));
+                let pulse_a = (1.0 - ((t * 0.65) % 1.0)).clamp(0.0, 1.0);
+                p.scene.stroke(
+                    Rect::new(cx - pulse_r, cy - pulse_r, pulse_r * 2.0, pulse_r * 2.0),
+                    pulse_r,
+                    1.5,
+                    accent().with_alpha(0.55 * pulse_a),
+                );
+                let angle = t * 1.15;
+                let scan_x = cx + angle.cos() * max_rad * 0.68;
+                let scan_y = cy + angle.sin() * max_rad * 0.68;
+                p.scene.soft(Rect::new(scan_x - 5.0, scan_y - 5.0, 10.0, 10.0), 5.0, 4.0, accent().with_alpha(0.85));
+
+                for (ox, oy, rad, is_new) in [(-0.46f32, -0.28f32, 11.0, true), (0.42, -0.34, 9.0, false), (0.28, 0.42, 10.0, true)] {
+                    let nx = cx + ox * max_rad;
+                    let ny = cy + oy * max_rad;
+                    p.scene.fill(Rect::new(nx - rad, ny - rad, rad * 2.0, rad * 2.0), rad, surface_hover());
+                    p.scene.stroke(Rect::new(nx - rad, ny - rad, rad * 2.0, rad * 2.0), rad, 1.0, border_glass());
+                    if is_new {
+                        let dot_a = if anim { 0.65 + 0.35 * (t * 3.0).sin() } else { 1.0 };
+                        p.scene.fill(Rect::new(nx + rad * 0.45, ny - rad * 0.85, 7.0, 7.0), 3.5, accent().with_alpha(dot_a));
+                    }
+                }
+                p.scene.fill(Rect::new(cx - 5.0, cy - 5.0, 10.0, 10.0), 5.0, accent());
+            })
+            .w_full()
+            .h_full();
+
+            let right = col()
+                .grow(1.1)
+                .min_w(0.0)
+                .h_full()
+                .p(14.0)
+                .gap(10.0)
+                .radius(14.0)
+                .bg(surface())
+                .stroke(1.0, accent().with_alpha(0.32))
+                .justify_between()
+                .child(
+                    row()
+                        .w_full()
+                        .align_center()
+                        .justify_between()
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .align_center()
+                                .child(icon("artist", 13.0, accent()))
+                                .child(text("New releases", bold(12.0, text_color()))),
+                        )
+                        .child(
+                            row()
+                                .px(7.0)
+                                .py(2.0)
+                                .radius(999.0)
+                                .bg(accent())
+                                .child(text("Following", bold(9.5, accent_ink()))),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(10.0)
+                        .align_center()
+                        .child(
+                            row()
+                                .size(48.0, 48.0)
+                                .radius(10.0)
+                                .center()
+                                .no_shrink()
+                                .bg(pill_active())
+                                .stroke(1.0, border_subtle())
+                                .child(icon("album", 20.0, accent())),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(3.0)
+                                .child(text_raw("Midnight Echoes", bold(13.5, text_color()).lines(1)))
+                                .child(text("Single · Check releases", font(11.0, text_secondary()).lines(1))),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .align_center()
+                        .justify_between()
+                        .child(text("Background check", font(11.0, text_tertiary())))
+                        .child(row().px(8.0).py(2.0).radius(999.0).bg(pill_active()).child(text_raw("Ctrl+K", bold(10.0, text_secondary())))),
+                );
+
+            row()
+                .w_full()
+                .h_full()
+                .p(12.0)
+                .gap(12.0)
+                .align_center()
+                .child(
+                    div()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h_full()
+                        .radius(14.0)
+                        .bg(surface())
+                        .stroke(1.0, border_subtle())
+                        .child(radar),
+                )
+                .child(right)
         }
         TourStage::BackupVault => {
             let t = if anim { time } else { 1.4 };
@@ -1196,92 +1446,6 @@ fn draw_stage<'a>(ui: &mut Ui, stage: TourStage, time: f32, anim: bool) -> El<'a
                 .child(left)
                 .child(div().w(38.0).h_full().no_shrink().child(dots_flow))
                 .child(right)
-        }
-        TourStage::RecapCard => {
-            let t = if anim { time } else { 1.0 };
-            let bars = paint(move |p: &mut Painter<'_>, r: Rect| {
-                let count = 16usize;
-                let gap = 4.0;
-                let bw = ((r.w - gap * (count - 1) as f32) / count as f32).max(2.0);
-                for i in 0..count {
-                    let u = i as f32 / count as f32;
-                    let base = 0.25 + 0.65 * ((u * 4.2 + 0.6).sin().abs());
-                    let pulse = 0.08 * (t * 1.9 + i as f32 * 0.4).sin();
-                    let frac = (base + pulse).clamp(0.18, 0.96);
-                    let bh = (r.h - 4.0) * frac;
-                    let x = r.x + i as f32 * (bw + gap);
-                    let is_peak = i == 11;
-                    let col = if is_peak { accent() } else { accent().with_alpha(0.32 + 0.35 * frac) };
-                    p.scene.fill(Rect::new(x, r.y + r.h - bh, bw, bh), bw * 0.4, col);
-                }
-            })
-            .w_full()
-            .h_full();
-
-            let recap_card = col()
-                .grow(1.15)
-                .min_w(0.0)
-                .h_full()
-                .p(14.0)
-                .gap(10.0)
-                .radius(14.0)
-                .bg(surface().lerp(accent(), 0.10))
-                .stroke(1.0, accent().with_alpha(0.35))
-                .justify_between()
-                .child(
-                    row()
-                        .w_full()
-                        .align_center()
-                        .justify_between()
-                        .child(
-                            row()
-                                .gap(7.0)
-                                .align_center()
-                                .child(icon("natki", 15.0, accent()))
-                                .child(text("Monthly Recap", bold(12.5, text_color()))),
-                        )
-                        .child(
-                            row()
-                                .px(7.0)
-                                .py(2.0)
-                                .radius(999.0)
-                                .bg(accent())
-                                .child(text("PNG", bold(10.0, accent_ink()))),
-                        ),
-                )
-                .child(
-                    col()
-                        .gap(6.0)
-                        .child(text("Top track", font(11.0, text_secondary())))
-                        .child(
-                            row()
-                                .gap(8.0)
-                                .child(row().px(10.0).py(5.0).radius(10.0).bg(surface()).child(text_raw("420 min", bold(12.5, text_color()).tabular())))
-                                .child(row().px(10.0).py(5.0).radius(10.0).bg(surface()).child(text_raw("14d streak", bold(12.5, accent()).tabular()))),
-                        ),
-                )
-                .child(text("Overview", font(11.0, text_tertiary())));
-
-            let rhythm_card = col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .p(12.0)
-                .gap(8.0)
-                .radius(14.0)
-                .bg(surface())
-                .stroke(1.0, border_subtle())
-                .child(
-                    row()
-                        .no_shrink()
-                        .gap(6.0)
-                        .align_center()
-                        .child(icon("chart", 13.0, accent()))
-                        .child(text("24h Rhythm", bold(12.0, text_color()))),
-                )
-                .child(div().grow(1.0).w_full().min_h(0.0).child(bars));
-
-            row().w_full().h_full().p(12.0).gap(12.0).child(recap_card).child(rhythm_card)
         }
     };
     stage_frame(236.0, true, inner)

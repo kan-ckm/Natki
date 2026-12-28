@@ -15,6 +15,7 @@ pub(crate) enum Category {
     Storage,
     Devices,
     Integrations,
+    MediaServers,
     Modules,
     Profiles,
     Local,
@@ -23,13 +24,14 @@ pub(crate) enum Category {
 }
 
 impl Category {
-    pub(crate) const ALL: [Category; 13] = [
+    pub(crate) const ALL: [Category; 14] = [
         Category::AudioLab,
         Category::Playback,
         Category::NowPlaying,
         Category::Behavior,
         Category::Appearance,
         Category::Integrations,
+        Category::MediaServers,
         Category::Modules,
         Category::Storage,
         Category::Devices,
@@ -49,6 +51,7 @@ impl Category {
             Self::Storage => "Storage",
             Self::Devices => "Device integration",
             Self::Integrations => "Integrations",
+            Self::MediaServers => "Media servers",
             Self::Modules => "Modules",
             Self::Profiles => "Profiles",
             Self::Local => "Local music",
@@ -67,6 +70,7 @@ impl Category {
             Self::Storage => "download",
             Self::Devices => "swap",
             Self::Integrations => "share",
+            Self::MediaServers => "link",
             Self::Modules => "flask",
             Self::Profiles => "artist",
             Self::Local => "music",
@@ -85,6 +89,7 @@ impl Category {
             "storage" => Some(Self::Storage),
             "devices" | "link" => Some(Self::Devices),
             "integrations" | "discord" | "scrobble" | "lastfm" | "sync" | "spotify" | "apple" | "apple_music" | "applemusic" | "youtube" | "ytmusic" | "youtube_music" | "ytm" => Some(Self::Integrations),
+            "servers" | "media_servers" | "mediaservers" | "subsonic" | "opensubsonic" | "navidrome" | "jellyfin" | "emby" => Some(Self::MediaServers),
             "modules" | "module" => Some(Self::Modules),
             "profiles" | "profile" => Some(Self::Profiles),
             "local" => Some(Self::Local),
@@ -133,6 +138,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Spotify", keywords: "sync import playlist liked spotify đồng bộ", cat: Category::Integrations, sub: Some("spotify") },
     SearchEntry { title: "Apple Music", keywords: "sync import playlist library xml csv apple music đồng bộ", cat: Category::Integrations, sub: Some("apple_music") },
     SearchEntry { title: "YouTube Music", keywords: "sync import playlist liked youtube music ytmusic đồng bộ", cat: Category::Integrations, sub: Some("youtube_music") },
+    SearchEntry { title: "Media servers", keywords: "opensubsonic subsonic navidrome gonic lms ampache funkwhale jellyfin emby self hosted server", cat: Category::MediaServers, sub: None },
     SearchEntry { title: "Last.fm", keywords: "scrobble lastfm audioscrobbler", cat: Category::Integrations, sub: Some("lastfm") },
     SearchEntry { title: "ListenBrainz", keywords: "scrobble listenbrainz", cat: Category::Integrations, sub: Some("listenbrainz") },
     SearchEntry { title: "Modules", keywords: "addon plugin extension source lyrics", cat: Category::Modules, sub: None },
@@ -165,6 +171,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Floating player island", keywords: "dock bottom bar glass island", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Player bar position", keywords: "bottom left right top dock position", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Panel rounding", keywords: "corner radius panel bento", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Interface zoom", keywords: "zoom scale dpi size font bigger smaller ctrl plus minus 0", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Auto-advance Home hero", keywords: "hero carousel", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Quick Resume Bento", keywords: "bento quick resume pinned home desk", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Animated ambient backdrop", keywords: "background colors", cat: Category::Appearance, sub: None },
@@ -574,7 +581,7 @@ pub(crate) fn quick_guide_dismissed(s: &AppSettings) -> bool {
     pref_bool(s, &["guide", "dismissed"], false)
 }
 
-pub(crate) const CURRENT_TOUR_VERSION: u32 = 1;
+pub(crate) const CURRENT_TOUR_VERSION: u32 = 2;
 
 pub(crate) fn tour_seen_version(s: &AppSettings) -> u32 {
     s.prefs.pointer("/guide/tourSeenVersion").and_then(|v| v.as_u64()).unwrap_or(0) as u32
@@ -780,6 +787,29 @@ pub(crate) fn home_bento_enabled(s: &AppSettings) -> bool {
 
 pub(crate) fn player_visualizer_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "visualizer"], true)
+}
+
+pub(crate) const UI_ZOOM_MIN: f32 = 0.75;
+pub(crate) const UI_ZOOM_MAX: f32 = 1.50;
+pub(crate) const UI_ZOOM_STEP: f32 = 0.10;
+pub(crate) const UI_ZOOM_DEFAULT: f32 = 1.0;
+
+pub(crate) fn ui_zoom(s: &AppSettings) -> f32 {
+    let raw = pref_f32(s, &["appearance", "uiZoom"], UI_ZOOM_DEFAULT);
+    if !raw.is_finite() {
+        return UI_ZOOM_DEFAULT;
+    }
+    ((raw.clamp(UI_ZOOM_MIN, UI_ZOOM_MAX)) * 100.0).round() / 100.0
+}
+
+pub(crate) fn set_ui_zoom(s: &mut AppSettings, zoom: f32) -> f32 {
+    let clamped = if zoom.is_finite() {
+        ((zoom.clamp(UI_ZOOM_MIN, UI_ZOOM_MAX)) * 100.0).round() / 100.0
+    } else {
+        UI_ZOOM_DEFAULT
+    };
+    set_pref(s, &["appearance", "uiZoom"], json!(clamped));
+    clamped
 }
 
 pub(crate) fn panel_radius(s: &AppSettings) -> f32 {
@@ -1311,5 +1341,11 @@ mod tests {
         set_pref(&mut s, &["nowPlaying", "visualizer"], json!(false));
         assert!(!home_bento_enabled(&s));
         assert!(!player_visualizer_enabled(&s));
+        assert_eq!(ui_zoom(&s), 1.0);
+        assert_eq!(set_ui_zoom(&mut s, 2.5), UI_ZOOM_MAX);
+        assert_eq!(ui_zoom(&s), UI_ZOOM_MAX);
+        assert_eq!(set_ui_zoom(&mut s, 0.2), UI_ZOOM_MIN);
+        assert_eq!(ui_zoom(&s), UI_ZOOM_MIN);
+        assert_eq!(set_ui_zoom(&mut s, 1.15), 1.15);
     }
 }

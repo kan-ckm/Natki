@@ -40,6 +40,7 @@ mod settings_audiolab;
 mod smtc_bridge;
 mod settings_integrations;
 mod settings_modules;
+mod settings_sources;
 pub(crate) mod settings_prefs;
 mod playlist_form;
 mod sheet;
@@ -1340,6 +1341,37 @@ impl Shell {
                 self.home.set_local_tracks(&tracks);
                 self.local.accept(tracks, scanning);
             }
+            Reply::Remote(rem) => match rem {
+                crate::backend::RemoteReply::List(list) => {
+                    self.settings_ui.media_servers.loaded = true;
+                    self.settings_ui.media_servers.accounts = list.clone();
+                    self.library.set_remote_accounts(list);
+                }
+                crate::backend::RemoteReply::Saved(res) => {
+                    self.settings_ui.media_servers.saving = false;
+                    match res {
+                        Ok(_) => {
+                            self.settings_ui.media_servers.close_form();
+                            self.toast("Server saved.".into());
+                        }
+                        Err(err) => self.toast(err),
+                    }
+                }
+                crate::backend::RemoteReply::Removed(res) => match res {
+                    Ok(_) => {
+                        self.settings_ui.media_servers.close_form();
+                        self.toast("Server removed.".into());
+                    }
+                    Err(err) => self.toast(err),
+                },
+                crate::backend::RemoteReply::Tested(res) => {
+                    self.settings_ui.media_servers.testing = false;
+                    self.settings_ui.media_servers.test_result = Some(res);
+                }
+                crate::backend::RemoteReply::Browsed { account_id, query, result } => {
+                    self.library.accept_remote_browse(account_id, query, result);
+                }
+            },
             Reply::Offline(news) => match news {
                 crate::backend::OfflineNews::Snapshot(snap) => {
                     use natki_core::offline::{DownloadOrigin, OfflineStatus};
@@ -2378,6 +2410,45 @@ impl Shell {
         phone::draw(self, ui, scene, text, m);
     }
 
+    fn home_hero_accepts_arrows(&self) -> bool {
+        self.tab == Tab::Home
+            && !self.full_open
+            && self.route.is_none()
+            && self.artist.is_none()
+            && !self.settings_ui.open
+            && !self.palette_ui.open
+            && !self.guide.open
+            && !self.insights_ui.open
+            && !self.backup_ui.is_open()
+            && !self.onboarding.open
+            && !self.sheet.is_open()
+    }
+
+    pub fn ui_zoom(&self) -> f32 {
+        settings_prefs::ui_zoom(&self.settings)
+    }
+
+    pub fn step_ui_zoom(&mut self, delta: f32) -> bool {
+        let cur = self.ui_zoom();
+        let target = ((cur + delta) * 10.0).round() / 10.0;
+        let next = settings_prefs::set_ui_zoom(&mut self.settings, target);
+        if (next - cur).abs() > 0.001 {
+            self.backend.update_settings(self.settings.clone());
+        }
+        self.toast(format!("Zoom: {}%", (next * 100.0).round() as i32));
+        true
+    }
+
+    pub fn reset_ui_zoom(&mut self) -> bool {
+        let cur = self.ui_zoom();
+        let next = settings_prefs::set_ui_zoom(&mut self.settings, settings_prefs::UI_ZOOM_DEFAULT);
+        if (next - cur).abs() > 0.001 {
+            self.backend.update_settings(self.settings.clone());
+        }
+        self.toast("Zoom reset to 100%.".into());
+        true
+    }
+
     // keyboard shortcuts, true when one was used
     pub fn shortcut(&mut self, key: &str, cmd: bool, alt: bool) -> bool {
         // nothing behind the who's listening screen answers the keyboard until someone's picked
@@ -2406,6 +2477,8 @@ impl Shell {
             (" ", false, false) => self.toggle_play(),
             ("right", true, false) => self.next(),
             ("left", true, false) => self.previous(),
+            ("right", false, false) if self.home_hero_accepts_arrows() => self.home.hero.step(1, self.clock_at),
+            ("left", false, false) if self.home_hero_accepts_arrows() => self.home.hero.step(-1, self.clock_at),
             ("p", true, false) => self.full_open = !self.full_open && self.current.is_some(),
             ("k", true, false) => {
                 if !self.phone {
@@ -3032,9 +3105,14 @@ impl Shell {
         match self.tab {
             Tab::Home => {
                 let show_bento = settings_prefs::home_bento_enabled(&self.settings);
+                let animations = settings_prefs::animations_enabled(&self.settings);
                 let playing = self.playing();
-                match self.home.update_hero(ui, main.h, self.current.as_ref(), playing, time) {
+                match self.home.update_hero(ui, main.h, self.current.as_ref(), playing, self.settings.hero_auto_turn, animations, time) {
                     HeroAction::Play(song) => self.pick(song),
+                    HeroAction::AddToQueue(song) => {
+                        self.add_to_queue(song);
+                        self.toast("Added to the end of the queue.".into());
+                    }
                     HeroAction::TogglePlay => self.toggle_play(),
                     HeroAction::Open(opened) => self.open(opened, clicked_rect),
                     HeroAction::None => {}
@@ -3105,6 +3183,10 @@ impl Shell {
                         self.backend.download_batch(songs, settings_prefs::high_quality_stream(&self.settings));
                     }
                     LibraryAction::CancelDownloads => self.backend.cancel_all_downloads(),
+                    LibraryAction::OpenMediaServers => self.open_settings(Some("media_servers"), None),
+                    LibraryAction::BrowseRemote { account_id, query } => {
+                        self.library.browse_remote_server(&account_id, query, &self.backend);
+                    }
                     other => {
                         if let Some(opened) = self.library.handle(other, &self.backend) {
                             self.open(opened, clicked_rect);
@@ -3228,6 +3310,8 @@ impl Shell {
             self.backend.playlist(PlaylistEdit::Move { playlist_id: pid.clone(), song_id, onto });
         }
         let save_state = match &page.opened.id {
+            CollectionId::Album(bid) if natki_core::sources::is_remote_collection_id(bid) => None,
+            CollectionId::Playlist(pid) if natki_core::sources::is_remote_collection_id(pid) => None,
             CollectionId::Album(bid) => Some(self.library.snapshot().is_some_and(|s| s.is_collection_saved(SavedCollectionKind::Album, bid))),
             CollectionId::Playlist(pid) if sheet::is_local_or_device(self, pid) => None,
             CollectionId::Playlist(pid) => Some(self.library.snapshot().is_some_and(|s| s.is_collection_saved(SavedCollectionKind::Playlist, pid))),

@@ -149,6 +149,22 @@ fn logical_or_physical_shortcut(logical_key: &Key, physical_key: &PhysicalKey) -
     }
 }
 
+// returns +1 to zoom in, -1 to zoom out, or 0 to reset ui zoom
+fn zoom_shortcut(logical_key: &Key, physical_key: &PhysicalKey) -> Option<i8> {
+    match logical_key {
+        Key::Character(c) if matches!(c.as_str(), "+" | "=") => return Some(1),
+        Key::Character(c) if matches!(c.as_str(), "-" | "_") => return Some(-1),
+        Key::Character(c) if c == "0" => return Some(0),
+        _ => {}
+    }
+    match physical_key {
+        PhysicalKey::Code(KeyCode::Equal | KeyCode::NumpadAdd) => Some(1),
+        PhysicalKey::Code(KeyCode::Minus | KeyCode::NumpadSubtract) => Some(-1),
+        PhysicalKey::Code(KeyCode::Digit0 | KeyCode::Numpad0) => Some(0),
+        _ => None,
+    }
+}
+
 // the keyboard's play, pause, stop and skip keys, as the shell's shortcut names
 fn media_shortcut(key: &Key) -> Option<&'static str> {
     // windows hands the media keys to the system media controls, so handling them here too would fire twice
@@ -533,7 +549,7 @@ impl ApplicationHandler for App {
         }
         // events still queued for a window the tray destroyed are dropped
         let Some(window) = r.window.clone().filter(|w| w.id() == id) else { return };
-        let scale = window.scale_factor();
+        let scale = r.main_scale_f64(&window);
         match event {
             WindowEvent::CloseRequested => {
                 if !r.close_to_tray() {
@@ -721,6 +737,21 @@ impl ApplicationHandler for App {
                 // the mac's command key, ctrl everywhere else
                 let (ctrl, alt, super_key) = (r.modifiers.control_key(), r.modifiers.alt_key(), r.modifiers.super_key());
                 let cmd = if cfg!(target_os = "macos") { super_key } else { ctrl };
+                if cmd && !alt && !system::MOBILE {
+                    if let Some(dir) = zoom_shortcut(&event.logical_key, &event.physical_key) {
+                        if dir == 0 {
+                            if !event.repeat {
+                                r.shell.reset_ui_zoom();
+                                r.dirty = true;
+                            }
+                        } else {
+                            let step = if dir > 0 { shell::settings_prefs::UI_ZOOM_STEP } else { -shell::settings_prefs::UI_ZOOM_STEP };
+                            r.shell.step_ui_zoom(step);
+                            r.dirty = true;
+                        }
+                        return;
+                    }
+                }
                 if r.ui.has_focus() {
                     let composing = r.ui.input.has_preedit();
                     if composing {
@@ -1371,6 +1402,14 @@ impl Running {
     }
 
     // keeps the operating system's input method enabled and anchored to the focused text field
+    fn main_scale_f64(&self, window: &Window) -> f64 {
+        window.scale_factor() * self.shell.ui_zoom() as f64
+    }
+
+    fn main_scale(&self, window: &Window) -> f32 {
+        self.main_scale_f64(window) as f32
+    }
+
     fn sync_ime(&mut self, window: &Window) {
         let wanted = self.ui.has_focus();
         if wanted != self.keyboard_up {
@@ -1383,7 +1422,7 @@ impl Running {
         }
         if wanted {
             if let Some(rect) = self.ui.focused_rect() {
-                let scale = window.scale_factor();
+                let scale = self.main_scale_f64(window);
                 let area = (
                     (rect.x as f64 * scale).round() as i32,
                     (rect.y as f64 * scale).round() as i32,
@@ -1409,7 +1448,7 @@ impl Running {
             return;
         }
         let size = window.inner_size();
-        let scale = window.scale_factor() as f32;
+        let scale = self.main_scale(&window);
         let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
         let (left, right, top, bottom) = (x < RESIZE_EDGE, x > w - RESIZE_EDGE, y < RESIZE_EDGE, y > h - RESIZE_EDGE);
         let edge = match (left, right, top, bottom) {
@@ -1507,7 +1546,7 @@ impl Running {
             self.dirty = true;
         }
         self.shell.pump(&self.gpu, &mut self.renderer);
-        let scale = window.scale_factor() as f32;
+        let scale = self.main_scale(&window);
         let (lw, lh) = (size.width as f32 / scale, size.height as f32 / scale);
         self.shell.insets = safe_insets(&window);
         self.glide(dt);
@@ -3050,5 +3089,18 @@ mod ime_tests {
             logical_or_physical_shortcut(&Key::Character("а".into()), &PhysicalKey::Code(KeyCode::KeyF)),
             Some("f".into())
         );
+    }
+
+    #[test]
+    fn zoom_shortcut_recognizes_plus_minus_zero_and_numpad() {
+        assert_eq!(zoom_shortcut(&Key::Character("=".into()), &PhysicalKey::Code(KeyCode::Equal)), Some(1));
+        assert_eq!(zoom_shortcut(&Key::Character("+".into()), &PhysicalKey::Code(KeyCode::Equal)), Some(1));
+        assert_eq!(zoom_shortcut(&Key::Character("+".into()), &PhysicalKey::Code(KeyCode::NumpadAdd)), Some(1));
+        assert_eq!(zoom_shortcut(&Key::Character("-".into()), &PhysicalKey::Code(KeyCode::Minus)), Some(-1));
+        assert_eq!(zoom_shortcut(&Key::Character("_".into()), &PhysicalKey::Code(KeyCode::Minus)), Some(-1));
+        assert_eq!(zoom_shortcut(&Key::Character("-".into()), &PhysicalKey::Code(KeyCode::NumpadSubtract)), Some(-1));
+        assert_eq!(zoom_shortcut(&Key::Character("0".into()), &PhysicalKey::Code(KeyCode::Digit0)), Some(0));
+        assert_eq!(zoom_shortcut(&Key::Character("0".into()), &PhysicalKey::Code(KeyCode::Numpad0)), Some(0));
+        assert_eq!(zoom_shortcut(&Key::Character("k".into()), &PhysicalKey::Code(KeyCode::KeyK)), None);
     }
 }

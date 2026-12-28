@@ -4776,7 +4776,7 @@ fn is_youtube_video_id(id: &str) -> bool {
 }
 
 fn fallback_self_video_id(song: &SongItem) -> Option<String> {
-    let is_local = song.source.as_deref() == Some("local")
+    let is_local = song.is_remote_or_local()
         || song.id.starts_with("local:")
         || song.id.starts_with("local_")
         || song.id.starts_with("link:");

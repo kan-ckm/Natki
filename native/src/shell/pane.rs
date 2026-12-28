@@ -159,33 +159,35 @@ fn pane_lyrics(shell: &Shell) -> lyrics::LyricsLook {
 }
 
 fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
+    let has_current = shell.current.is_some();
+    let after = if has_current { shell.index + 1 } else { 0 };
     // the cross and a finished drag change the queue before the rows are built from it
-    if let Some(i) = (shell.index + 1..shell.queue.len()).find(|i| ui.clicked(id_at("queue-remove", *i))) {
+    if let Some(i) = (after..shell.queue.len()).find(|i| ui.clicked(id_at("queue-remove", *i))) {
         shell.remove_from_queue(i);
     }
-    let after = shell.index + 1;
     let drag = ui.reorder(id("pane-queue"), shell.queue.len().saturating_sub(after).min(60), QUEUE_PITCH, |k| id_at("queue-grip", after + k));
     if let Some((from, to, _)) = drag.dropped {
         shell.move_in_queue(after + from, after + to);
     }
-    let list = col().scroll_y(id("pane-queue")).grow(1.0).min_h(0.0).pad(8.0, 14.0, 28.0, 14.0);
-    let Some(song) = shell.current.clone() else {
+    let mut list = col().scroll_y(id("pane-queue")).grow(1.0).min_h(0.0).pad(8.0, 14.0, 28.0, 14.0);
+    if let Some(song) = shell.current.clone() {
+        let anim = animations_enabled(&shell.settings);
+        let cover = cover_fade::cover(ui, id("pane-cover"), &song.thumbnail, anim, |u| shell.images.get(&shell.backend, u, 46.0, 46.0, scale));
+        let art = cover.stack(46.0, 46.0, 10.0, div().radius(10.0).bg(surface()));
+        let now = row()
+            .gap(11.0)
+            .p(12.0)
+            .radius(14.0)
+            .bg(Color::WHITE.with_alpha(0.05))
+            .stroke(0.75, Color::WHITE.with_alpha(0.04))
+            .margin(0.0, 0.0, 10.0, 0.0)
+            .child(art)
+            .child(col().gap(2.0).min_w(0.0).grow(1.0).child(text(song.title.clone(), font(14.0, text_color()).lines(1))).child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))));
+        list = list.child(now);
+    } else if shell.queue.is_empty() {
         return list.child(text("Nothing playing yet. Pick a song from your home.", font(14.0, text_secondary()).line_height(1.4)).margin(6.0, 2.0, 0.0, 2.0));
-    };
-    let anim = animations_enabled(&shell.settings);
-    let cover = cover_fade::cover(ui, id("pane-cover"), &song.thumbnail, anim, |u| shell.images.get(&shell.backend, u, 46.0, 46.0, scale));
-    let art = cover.stack(46.0, 46.0, 10.0, div().radius(10.0).bg(surface()));
-    let now = row()
-        .gap(11.0)
-        .p(12.0)
-        .radius(14.0)
-        .bg(Color::WHITE.with_alpha(0.05))
-        .stroke(0.75, Color::WHITE.with_alpha(0.04))
-        .margin(0.0, 0.0, 10.0, 0.0)
-        .child(art)
-        .child(col().gap(2.0).min_w(0.0).grow(1.0).child(text(song.title.clone(), font(14.0, text_color()).lines(1))).child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))));
-    let mut list = list.child(now);
-    let upcoming: Vec<(usize, natki_core::youtube::models::SongItem)> = shell.queue.iter().cloned().enumerate().skip(shell.index + 1).take(60).collect();
+    }
+    let upcoming: Vec<(usize, natki_core::youtube::models::SongItem)> = shell.queue.iter().cloned().enumerate().skip(after).take(60).collect();
     if upcoming.is_empty() {
         // youtube's radio for the song fills this in a moment after it starts
         return list.child(text("Finding what plays next...", font(13.0, text_secondary())).margin(6.0, 2.0, 0.0, 2.0));
@@ -193,6 +195,10 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     list = list.child(text("Up next", bold(13.0, text_secondary())).margin(4.0, 2.0, 6.0, 2.0));
     for (k, (i, next)) in upcoming.into_iter().enumerate() {
         let me = id_at("queue-row", i);
+        if !has_current && ui.clicked(me) {
+            shell.play_queued(i);
+            return list;
+        }
         if ui.context_clicked(me) {
             super::sheet::open_queued(shell, next.clone(), i, me, ui.input.pointer);
         }

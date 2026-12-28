@@ -302,19 +302,39 @@ impl Home {
     }
 
     // updates the hero carousel cards, transitions, gacha spin, and swipe/click input
-    pub fn update_hero(&mut self, ui: &Ui, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32) -> HeroAction {
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_hero(
+        &mut self,
+        ui: &Ui,
+        viewport_h: f32,
+        current: Option<&SongItem>,
+        playing: bool,
+        auto_turn: bool,
+        animations: bool,
+        time: f32,
+    ) -> HeroAction {
         let page = match &self.feed {
             Feed::Ready(p) => Some(p),
             _ => None,
         };
         let personal = match &self.library {
-            Some(lib) => Personal { recent: lib.recent_songs.first().or(lib.on_repeat.as_ref()), gacha: &lib.gacha_pool, picks: &self.recommended.picks },
+            Some(lib) => Personal {
+                recent: lib.recent_songs.first().or(lib.on_repeat.as_ref()),
+                gacha: &lib.gacha_pool,
+                liked: &lib.liked_songs,
+                forgotten: &lib.forgotten_favorites,
+                followed: &lib.followed_artists,
+                saved_collections: &lib.saved_collections,
+                playlists: &lib.playlists,
+                hourly: &lib.insights.week.hourly,
+                picks: &self.recommended.picks,
+            },
             None => Personal { picks: &self.recommended.picks, ..Personal::default() },
         };
         self.hero.sync(page, current, personal, time);
         let scroll_y = ui.scroll_offset(id("home"));
         let scroll_p = (scroll_y / Hero::height(viewport_h).max(1.0)).clamp(0.0, 1.0);
-        self.hero.update(ui, current, playing, scroll_p, time)
+        self.hero.update(ui, current, playing, scroll_p, auto_turn, animations, time)
     }
 
     // the frameless hero banner owns the full-bleed ambient backdrop and dissolve into PANEL

@@ -476,4 +476,21 @@ mod tests {
         assert_eq!(remote.events_mark, Some(5000));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn remote_server_songs_are_excluded_from_device_snapshot() {
+        let remote_song = SongItem {
+            id: "sub1".into(),
+            title: "Remote Song".into(),
+            artists: vec![],
+            album: None,
+            duration: Some(120),
+            thumbnail: "remote-art:sub:acc1:cov1".into(),
+            explicit: false,
+            music_video_type: None,
+            source: Some("sub:acc1".into()),
+        };
+        let body = changes_body(&[], &[(remote_song.clone(), Some(1000))], &[(remote_song, 1000)], &[], false);
+        assert!(body["rows"]["song"].as_array().unwrap().is_empty());
+    }
 }

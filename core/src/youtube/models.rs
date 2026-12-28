@@ -50,6 +50,16 @@ impl SongItem {
             None => false,
         }
     }
+
+    pub fn is_remote_or_local(&self) -> bool {
+        self.source.is_some()
+    }
+
+    pub fn is_remote_server(&self) -> bool {
+        self.source
+            .as_deref()
+            .is_some_and(|s| crate::sources::parse_source_tag(s).is_some())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

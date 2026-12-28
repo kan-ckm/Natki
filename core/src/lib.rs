@@ -16,5 +16,6 @@ pub mod profiles;
 pub mod recommend;
 pub mod replaygain;
 pub mod song_about;
+pub mod sources;
 pub mod updater;
 pub mod youtube;

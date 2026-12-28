@@ -73,6 +73,7 @@ enum PaletteAction {
     SetTheme(&'static str),
     ToggleCoverAccent,
     ToggleFloatingIsland,
+    Zoom(i8),
     OpenPlaylist(Opened),
     OpenArtist { id: String, name: String },
     SearchYouTube(String),
@@ -105,6 +106,7 @@ fn static_entries() -> Vec<PaletteEntry> {
     push("Settings", "Navigation", "settings", "cai dat preferences settings", PaletteAction::OpenSettings(None, None));
     push("Audio Lab & Equalizer", "Navigation", "graphicEq", "eq equalizer audio lab bass", PaletteAction::OpenSettings(Some("audiolab"), Some("eq")));
     push("Music Sync", "Navigation", "update", "sync spotify apple youtube music dong bo", PaletteAction::OpenSettings(Some("integrations"), Some("sync")));
+    push("Media servers", "Navigation", "link", "opensubsonic navidrome jellyfin emby server self hosted", PaletteAction::OpenSettings(Some("media_servers"), None));
     push("Help Guide", "Navigation", "info", "guide help huong dan", PaletteAction::ToggleGuide);
 
     push("Play / Pause", "Playback", "play", "play pause phat tam dung", PaletteAction::TogglePlay);
@@ -122,6 +124,9 @@ fn static_entries() -> Vec<PaletteEntry> {
     push("Theme: Monochrome", "Appearance", "grid", "theme monochrome classic black", PaletteAction::SetTheme("monochrome"));
     push("Toggle Living Cover Accent", "Appearance", "album", "accent cover color dynamic", PaletteAction::ToggleCoverAccent);
     push("Toggle Floating Player Island", "Appearance", "expand", "island dock floating bottom bar", PaletteAction::ToggleFloatingIsland);
+    push("Zoom in", "Appearance", "plus", "zoom in bigger scale dpi ctrl plus phong to", PaletteAction::Zoom(1));
+    push("Zoom out", "Appearance", "expand", "zoom out smaller scale dpi ctrl minus thu nho", PaletteAction::Zoom(-1));
+    push("Reset zoom", "Appearance", "expand", "zoom reset 100 default ctrl 0", PaletteAction::Zoom(0));
     push("Listening Insights / Recap", "Library", "chart", "recap insights stats thong ke top", PaletteAction::ToggleInsights);
     push("Focus / Study Player", "Playback", "clock", "focus study pomodoro timer clock", PaletteAction::ToggleFocusPlayer);
     push("Toggle Visualizer", "Playback", "graphicEq", "visualizer spectrum eq bars glow", PaletteAction::ToggleVisualizer);
@@ -416,6 +421,14 @@ fn apply_action(shell: &mut Shell, action: PaletteAction) {
             let next = !floating_island_enabled(&shell.settings);
             set_pref(&mut shell.settings, &["appearance", "floatingIsland"], json!(next));
             shell.backend.update_settings(shell.settings.clone());
+        }
+        PaletteAction::Zoom(dir) => {
+            if dir == 0 {
+                shell.reset_ui_zoom();
+            } else {
+                let step = if dir > 0 { super::settings_prefs::UI_ZOOM_STEP } else { -super::settings_prefs::UI_ZOOM_STEP };
+                shell.step_ui_zoom(step);
+            }
         }
         PaletteAction::OpenPlaylist(opened) => shell.open(opened, None),
         PaletteAction::OpenArtist { id, name } => shell.open_artist(id, name, None),

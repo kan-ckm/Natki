@@ -127,8 +127,8 @@ const CARDS: &[GuideCard] = &[
         topic: GuideTopic::QuickStart,
         glyph: "play",
         title: "Full Player, Focus mode & shortcuts",
-        body: "Click the cover to open Full Player with the audio-reactive visualizer or switch to Focus mode for a clock and Pomodoro timer. Shortcuts: Space, Ctrl+K, Ctrl+F, Ctrl+L, Ctrl+P, Esc.",
-        keywords: "shortcut keyboard space full player focus pomodoro visualizer seek bar",
+        body: "Click the cover to open Full Player with the audio-reactive visualizer or switch to Focus mode for a clock and Pomodoro timer. Shortcuts: Space, Ctrl+K, Ctrl+F, Ctrl+L, Ctrl+P, Ctrl++/Ctrl+-/Ctrl+0, Esc.",
+        keywords: "shortcut keyboard space full player focus pomodoro visualizer seek bar zoom",
         cta: None,
     },
     GuideCard {
@@ -178,6 +178,14 @@ const CARDS: &[GuideCard] = &[
         body: "Add music folders or individual files from your computer to play offline alongside your library with zero network requests.",
         keywords: "local files folder mp3 flac opus offline",
         cta: Some(("Guide me", GuideAction::Spotlight("local"))),
+    },
+    GuideCard {
+        topic: GuideTopic::Library,
+        glyph: "link",
+        title: "Self-hosted Media Servers",
+        body: "Connect OpenSubsonic (Navidrome, Gonic, LMS, Ampache), Jellyfin, or Emby in Settings to browse and stream your personal server library with direct play and synced lyrics.",
+        keywords: "media server opensubsonic subsonic navidrome gonic lms ampache jellyfin emby self hosted",
+        cta: Some(("Guide me", GuideAction::Spotlight("media_servers"))),
     },
     GuideCard {
         topic: GuideTopic::OfflineSmart,

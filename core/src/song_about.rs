@@ -245,7 +245,7 @@ pub async fn load(innertube: &InnerTube, song: &SongItem, on_update: impl Fn(Son
     };
 
     let yt_fut = async {
-        let desc = if song.source.as_deref() == Some("local") || song.id.starts_with("LOCAL_") {
+        let desc = if song.is_remote_or_local() || song.id.starts_with("LOCAL_") {
             None
         } else {
             innertube.media_description(&song.id).await
@@ -434,7 +434,7 @@ fn build_links(song: &SongItem, spotify_id: Option<&str>, apple_music_id: Option
             _ => format!("https://open.spotify.com/search/{q}"),
         },
     }];
-    if song.source.as_deref() != Some("local") && !song.id.starts_with("LOCAL_") {
+    if !song.is_remote_or_local() && !song.id.starts_with("LOCAL_") {
         out.push(StoreLink {
             kind: StoreKind::YouTubeMusic,
             url: format!("https://music.youtube.com/watch?v={}", song.id),

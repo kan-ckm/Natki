@@ -2,10 +2,12 @@
 
 use super::shelves::Frame;
 use super::Covers;
+use crate::backend::CollectionId;
 use crate::gfx::{Color, Fill, ImageId, Rect};
-use crate::theme::{bold, font, accent, accent_ink, bg, panel, surface, surface_hover, text_color, text_secondary};
-use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, Curve, El, Painter, Ui};
+use crate::theme::{bold, font, accent, accent_ink, bg, border_glass, border_subtle, panel, pill_active, surface, surface_hover, text_color, text_secondary};
+use crate::ui::{col, div, droplet, icon, id, id_at, image, paint, row, text, Curve, DropletStyle, El, Painter, Ui};
 use crate::widgets::{bounce, hover};
+use natki_core::library::{local_clock_now, FollowedArtist, PlaylistSummary, SavedCollection, SavedCollectionKind};
 use natki_core::youtube::models::{FeedSection, HomePage, SongItem, YTItem};
 use std::collections::HashSet;
 
@@ -33,8 +35,29 @@ const DEFAULT_DEEP: [f32; 3] = [0.16, 0.08, 0.14];
 pub enum HeroAction {
     None,
     Play(SongItem),
+    AddToQueue(SongItem),
     TogglePlay,
     Open(super::Opened),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GachaFilter {
+    #[default]
+    All,
+    Liked,
+    Unplayed,
+}
+
+impl GachaFilter {
+    const ALL: [Self; 3] = [Self::All, Self::Liked, Self::Unplayed];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Liked => "Liked",
+            Self::Unplayed => "Unplayed",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -116,6 +139,13 @@ impl Gacha {
         if !self.candidates.is_empty() && (self.candidates.len() >= 10 || pool.len() <= self.candidates.len()) {
             return;
         }
+        self.rebuild_candidates(pool);
+    }
+
+    fn rebuild_candidates(&mut self, pool: &[SongItem]) {
+        if matches!(self.phase, GachaPhase::Rolling { .. }) {
+            return;
+        }
         let mut copy = pool.to_vec();
         for i in (1..copy.len()).rev() {
             let j = (self.next_f32() * (i + 1) as f32) as usize % (i + 1);
@@ -123,6 +153,8 @@ impl Gacha {
         }
         copy.truncate(10);
         self.candidates = copy;
+        self.reel = 0.0;
+        self.result = None;
     }
 
     fn start_roll(&mut self, pool: &[SongItem], now: f32) -> Option<SongItem> {
@@ -213,6 +245,11 @@ pub struct Hero {
     greeting: String,
     cards: Vec<HeroCard>,
     pool: Vec<SongItem>,
+    liked_pool: Vec<SongItem>,
+    unplayed_pool: Vec<SongItem>,
+    gacha_filter: GachaFilter,
+    gacha_filter_applied: GachaFilter,
+    dismissed_ids: HashSet<String>,
     index: usize,
     shown_id: Option<String>,
     slide: Option<Slide>,
@@ -222,6 +259,10 @@ pub struct Hero {
     last_swipe_fire: f32,
     swipe_spent: bool,
     swipe_dir: f32,
+    auto_turn_enabled: bool,
+    animations_enabled: bool,
+    over_hero: bool,
+    scroll_p: f32,
     gacha: Gacha,
     // tracks what the cards were last built from so we only rebuild when the feed or current song changes
     built_signature: u64,
@@ -233,6 +274,11 @@ impl Hero {
             greeting,
             cards: Vec::new(),
             pool: Vec::new(),
+            liked_pool: Vec::new(),
+            unplayed_pool: Vec::new(),
+            gacha_filter: GachaFilter::All,
+            gacha_filter_applied: GachaFilter::All,
+            dismissed_ids: HashSet::new(),
             index: 0,
             shown_id: None,
             slide: None,
@@ -242,8 +288,21 @@ impl Hero {
             last_swipe_fire: -10.0,
             swipe_spent: false,
             swipe_dir: 0.0,
+            auto_turn_enabled: true,
+            animations_enabled: true,
+            over_hero: false,
+            scroll_p: 0.0,
             gacha: Gacha::default(),
             built_signature: 0,
+        }
+    }
+
+    fn active_gacha_pool(&self) -> &[SongItem] {
+        match self.gacha_filter {
+            GachaFilter::All => &self.pool,
+            GachaFilter::Liked if self.liked_pool.len() >= 2 => &self.liked_pool,
+            GachaFilter::Unplayed if self.unplayed_pool.len() >= 2 => &self.unplayed_pool,
+            _ => &self.pool,
         }
     }
 
@@ -260,15 +319,26 @@ impl Hero {
 
     // rebuilds the carousel cards whenever the home feed, your listening or the currently playing song changes
     pub fn sync(&mut self, page: Option<&HomePage>, current: Option<&SongItem>, personal: Personal<'_>, now: f32) {
-        let sig = signature(page, current, personal);
+        let sig = signature(page, current, personal, self.dismissed_ids.len());
         if sig == self.built_signature && !self.cards.is_empty() {
             return;
         }
         self.built_signature = sig;
         // the gacha spins your own recent and liked songs once there are enough, youtube's home only before that
-        self.pool = if personal.gacha.len() >= 4 { personal.gacha.to_vec() } else { extract_pool(page) };
-        self.gacha.ensure_candidates(&self.pool);
-        self.cards = build_cards(&self.greeting, page, current, personal, &self.pool);
+        let feed_pool = extract_pool(page);
+        let played_ids: HashSet<&str> = personal.gacha.iter().map(|s| s.id.as_str()).collect();
+        self.pool = if personal.gacha.len() >= 4 { personal.gacha.to_vec() } else { feed_pool.clone() };
+        self.liked_pool = personal.liked.iter().filter(|s| !s.thumbnail.is_empty()).cloned().collect();
+        self.unplayed_pool = feed_pool.into_iter().filter(|s| !played_ids.contains(s.id.as_str())).collect();
+        if self.gacha_filter != self.gacha_filter_applied {
+            self.gacha_filter_applied = self.gacha_filter;
+            let active = self.active_gacha_pool().to_vec();
+            self.gacha.rebuild_candidates(&active);
+        } else {
+            let active = self.active_gacha_pool().to_vec();
+            self.gacha.ensure_candidates(&active);
+        }
+        self.cards = build_cards(&self.greeting, page, current, personal, &self.pool, &self.dismissed_ids);
         if let Some(id) = &self.shown_id {
             if let Some(pos) = self.cards.iter().position(|c| &c.id == id) {
                 self.index = pos;
@@ -284,14 +354,18 @@ impl Hero {
     }
 
     // advances animations, handles dot clicks, cta clicks, trackpad swipes, and auto-turn
-    pub fn update(&mut self, ui: &Ui, current: Option<&SongItem>, playing: bool, scroll_p: f32, now: f32) -> HeroAction {
+    pub fn update(&mut self, ui: &Ui, current: Option<&SongItem>, playing: bool, scroll_p: f32, auto_turn: bool, animations: bool, now: f32) -> HeroAction {
+        self.auto_turn_enabled = auto_turn;
+        self.animations_enabled = animations;
+        self.scroll_p = scroll_p;
+
         let mut action = HeroAction::None;
         if let Some(won) = self.gacha.tick(now) {
             action = HeroAction::Play(won);
         }
 
         if let Some(s) = &self.slide {
-            if now - s.started >= SLIDE_SECS {
+            if !animations || now - s.started >= SLIDE_SECS {
                 self.slide = None;
                 self.last_turn = now;
             }
@@ -310,6 +384,48 @@ impl Hero {
             }
         }
 
+        // gacha source filter clicks
+        for (i, &filter) in GachaFilter::ALL.iter().enumerate() {
+            if ui.clicked(id_at("hero-gacha-filter", i)) && self.gacha_filter != filter {
+                self.gacha_filter = filter;
+                self.gacha_filter_applied = filter;
+                let active = self.active_gacha_pool().to_vec();
+                self.gacha.rebuild_candidates(&active);
+                self.last_turn = now;
+            }
+        }
+
+        // secondary glass actions
+        let current_card = self.cards.get(self.index).cloned();
+        if ui.clicked(id("hero-queue")) {
+            if let Some(song) = current_card.as_ref().and_then(|c| c.song.clone()) {
+                action = HeroAction::AddToQueue(song);
+            }
+        }
+        if ui.clicked(id("hero-open-album")) {
+            if let Some(song) = current_card.as_ref().and_then(|c| c.song.as_ref()) {
+                if let Some(album) = song.album.as_ref().filter(|a| !a.id.is_empty()) {
+                    action = HeroAction::Open(super::Opened {
+                        id: CollectionId::Album(album.id.clone()),
+                        title: album.name.clone(),
+                        cover: (!song.thumbnail.is_empty()).then(|| song.thumbnail.clone()),
+                    });
+                }
+            }
+        }
+        if ui.clicked(id("hero-dismiss")) {
+            if let Some(card) = current_card.as_ref().filter(|c| c.kind == CardKind::Regular) {
+                self.dismissed_ids.insert(card.id.clone());
+                self.cards.retain(|c| c.id != card.id);
+                if self.index >= self.cards.len() {
+                    self.index = 0;
+                }
+                self.shown_id = self.cards.get(self.index).map(|c| c.id.clone());
+                self.built_signature = 0;
+                self.last_turn = now;
+            }
+        }
+
         // cta pill, gacha reel, headline, or right artwork click
         let current_card = self.cards.get(self.index).cloned();
         let body_clicked = current_card.as_ref().is_some_and(|c| c.kind != CardKind::Gacha)
@@ -321,7 +437,8 @@ impl Hero {
             if let Some(card) = current_card {
                 match card.kind {
                     CardKind::Gacha => {
-                        if let Some(fallback) = self.gacha.start_roll(&self.pool, now) {
+                        let pool = self.active_gacha_pool().to_vec();
+                        if let Some(fallback) = self.gacha.start_roll(&pool, now) {
                             action = HeroAction::Play(fallback);
                         }
                         self.last_turn = now;
@@ -345,7 +462,8 @@ impl Hero {
         if ui.clicked(id("hero-quick-gacha")) {
             if let Some(gacha_idx) = self.cards.iter().position(|c| c.kind == CardKind::Gacha) {
                 self.go_to(gacha_idx, now);
-                if let Some(fallback) = self.gacha.start_roll(&self.pool, now) {
+                let pool = self.active_gacha_pool().to_vec();
+                if let Some(fallback) = self.gacha.start_roll(&pool, now) {
                     action = HeroAction::Play(fallback);
                 }
                 self.last_turn = now;
@@ -354,16 +472,17 @@ impl Hero {
 
         // one card per swipe gesture so trackpad momentum never double turns the hero
         let over_hero = ui.pointer_in(id("home-hero"));
+        self.over_hero = over_hero;
         self.handle_swipe(over_hero, ui.input.raw_scroll_x(), ui.input.raw_scroll_y(), now);
 
-        // auto-advance when idle, unhovered, and near the top of the page
+        // auto-advance when enabled, idle, unhovered, and near the top of the page
         let gacha_busy = self.cards.get(self.index).is_some_and(|c| c.kind == CardKind::Gacha && !matches!(self.gacha.phase, GachaPhase::Idle));
-        if self.cards.len() > 1 && self.slide.is_none() && !over_hero && scroll_p <= 0.08 && !gacha_busy {
+        if auto_turn && self.cards.len() > 1 && self.slide.is_none() && !over_hero && scroll_p <= 0.08 && !gacha_busy {
             let delay = if self.cards.get(self.index).is_some_and(|c| c.kind == CardKind::Gacha) { GACHA_AUTO_TURN_SECS } else { AUTO_TURN_SECS };
             if now - self.last_turn >= delay {
                 self.step(1, now);
             }
-        } else if over_hero {
+        } else {
             self.last_turn = now;
         }
 
@@ -453,10 +572,10 @@ impl Hero {
         self.cards.get(self.index).is_some_and(|c| c.kind == CardKind::Gacha) && (self.gacha.rolling() || self.gacha.burst > 0.0)
     }
 
-    // seconds until the hero wants to auto-advance to the next card, when idle near the top
+    // seconds until the hero wants to redraw for auto-turn or its thin active-dot progress bar
     pub fn next_auto_turn(&self, scroll_y: f32, viewport_h: f32, now: f32) -> Option<f32> {
         let p = (scroll_y / Self::height(viewport_h).max(1.0)).clamp(0.0, 1.0);
-        if self.cards.len() <= 1 || self.slide.is_some() || p > 0.08 {
+        if !self.auto_turn_enabled || self.cards.len() <= 1 || self.slide.is_some() || self.over_hero || p > 0.08 {
             return None;
         }
         let is_gacha = self.cards.get(self.index).is_some_and(|c| c.kind == CardKind::Gacha);
@@ -464,7 +583,28 @@ impl Hero {
             return None;
         }
         let delay = if is_gacha { GACHA_AUTO_TURN_SECS } else { AUTO_TURN_SECS };
-        Some((self.last_turn + delay - now).max(0.0))
+        let remaining = (self.last_turn + delay - now).max(0.0);
+        if self.animations_enabled {
+            Some(remaining.min(0.12))
+        } else {
+            Some(remaining)
+        }
+    }
+
+    fn auto_turn_progress(&self, now: f32) -> Option<f32> {
+        let is_gacha = self.cards.get(self.index).is_some_and(|c| c.kind == CardKind::Gacha);
+        if !self.auto_turn_enabled
+            || !self.animations_enabled
+            || self.cards.len() <= 1
+            || self.slide.is_some()
+            || self.over_hero
+            || self.scroll_p > 0.08
+            || (is_gacha && !matches!(self.gacha.phase, GachaPhase::Idle))
+        {
+            return None;
+        }
+        let delay = if is_gacha { GACHA_AUTO_TURN_SECS } else { AUTO_TURN_SECS };
+        Some(((now - self.last_turn) / delay).clamp(0.0, 1.0))
     }
 
     // frameless full-bleed ambient banner: blurred cover + brightness-clamped color bleed + feathered right artwork
@@ -540,6 +680,8 @@ impl Hero {
         };
         let soft_bg = cover_url.and_then(|u| covers.images.soft(covers.backend, u));
         let glare = cover_url.map_or(0.0, |u| covers.images.glare(u));
+        let left_lum = cover_url.map_or(0.08, |u| cover_left_luminance(u, covers));
+        let (scrim_left_a, scrim_mid_a) = adaptive_scrim_alphas(left_lum, glare);
         let right_cover = if card.kind != CardKind::Gacha {
             cover_url.and_then(|u| covers.get(u, cover_side, cover_side))
         } else {
@@ -625,15 +767,15 @@ impl Hero {
                 );
             }
 
-            // 4. left-to-right readability scrim behind Hello / metadata / CTA pills
+            // 4. adaptive luminance-aware readability scrim behind Hello / metadata / CTA pills (WCAG AA >= 4.5:1)
             painter.scene.fill(
                 rect,
                 0.0,
                 Fill::Linear {
                     from: (rect.x, rect.y),
                     to: (rect.x + rect.w * 0.72, rect.y),
-                    start: Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, (0.72 + 0.06 * glare).min(0.80)),
-                    end: Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, (0.10 + 0.06 * glare).min(0.18)),
+                    start: base_bg.with_alpha(scrim_left_a),
+                    end: base_bg.with_alpha(scrim_mid_a),
                 },
             );
 
@@ -692,7 +834,17 @@ impl Hero {
             div().w(0.0).h(0.0).no_shrink()
         };
 
-        let left_col = self.left_column(ui, covers, card, usable, current, playing);
+        let raw_rubber = if self.swipe_travel.abs() > 0.5 {
+            -self.swipe_travel.signum() * (1.0 - (-self.swipe_travel.abs() / 42.0).exp()) * 26.0
+        } else {
+            0.0
+        };
+        let rubber_dx = if self.animations_enabled {
+            ui.anim(id("hero-rubber"), raw_rubber, 0.14, Curve::Ios)
+        } else {
+            0.0
+        };
+        let left_col = self.left_column(ui, covers, card, usable, current, playing, time);
         let body = row()
             .w_full()
             .h_full()
@@ -700,7 +852,7 @@ impl Hero {
             .gap(16.0)
             .pad(top_pad, frame.gutter, 28.0, frame.content_x)
             .opacity(slide_op)
-            .offset(slide_dx, 0.0)
+            .offset(slide_dx + rubber_dx, 0.0)
             .child(left_col)
             .child(right_slot);
 
@@ -722,6 +874,7 @@ impl Hero {
         usable: f32,
         current: Option<&SongItem>,
         playing: bool,
+        time: f32,
     ) -> El<'a> {
         let title_size = (usable * 0.030).clamp(26.0, 36.0);
         let is_gacha = card.kind == CardKind::Gacha;
@@ -770,12 +923,52 @@ impl Hero {
             line
         };
 
+        let gacha_filter_row = is_gacha.then(|| {
+            let active_idx = GachaFilter::ALL.iter().position(|&f| f == self.gacha_filter);
+            let gf_drop = droplet(
+                ui,
+                id("hero-gacha-filter-drop"),
+                active_idx.map(|i| id_at("hero-gacha-filter", i)),
+                None,
+                DropletStyle::subtle(999.0),
+            );
+            let mut pills = row().gap(4.0).align_center().child(gf_drop.layer);
+            for (i, &filter) in GachaFilter::ALL.iter().enumerate() {
+                let fid = id_at("hero-gacha-filter", i);
+                let active = self.gacha_filter == filter;
+                let act_t = ui.active_t(fid, active);
+                let fh = hover(ui, fid);
+                let fp = bounce(ui, fid, 1.0, 0.94);
+                let bg = if active && !gf_drop.active_drawn {
+                    pill_active()
+                } else if active {
+                    Color::TRANSPARENT
+                } else {
+                    surface().with_alpha(0.45 + 0.25 * fh)
+                };
+                pills = pills.child(
+                    row()
+                        .id(fid)
+                        .h(24.0)
+                        .px(10.0)
+                        .radius(999.0)
+                        .center()
+                        .no_shrink()
+                        .bg(bg)
+                        .stroke(1.0, border_subtle().with_alpha(border_subtle().a * (1.0 - act_t)))
+                        .scale(fp)
+                        .child(text(filter.label(), bold(11.5, text_secondary().lerp(text_color(), act_t.max(fh * 0.6))).lines(1))),
+                );
+            }
+            pills
+        });
+
         let title_str = if is_greeting { crate::i18n::tr(title.into()).into_owned() } else { title };
         let title_el = text(title_str, bold(title_size, text_color()).line_height(1.12).lines(2));
         let top_raw = if is_greeting {
             col().min_w(0.0).gap(6.0).child(title_el).child(eyebrow)
         } else {
-            col().min_w(0.0).gap(6.0).child(eyebrow).child(title_el)
+            col().min_w(0.0).gap(6.0).child(eyebrow).child(title_el).child_opt(gacha_filter_row)
         };
         let top_clickable = !is_gacha && (card.open.is_some() || card.song.is_some());
         let top_block = if top_clickable {
@@ -822,8 +1015,52 @@ impl Hero {
             actions = actions.child(pill);
         }
 
+        let glass_pill_bg = |h: f32| surface().with_alpha(0.76 + 0.18 * h);
+
+        if !is_gacha && card.song.is_some() && usable >= 540.0 {
+            let qid = id("hero-queue");
+            let qh = hover(ui, qid);
+            let qp = bounce(ui, qid, 1.0, 0.94);
+            actions = actions.child(
+                row()
+                    .id(qid)
+                    .h(38.0)
+                    .px(14.0)
+                    .gap(6.0)
+                    .radius(19.0)
+                    .align_center()
+                    .no_shrink()
+                    .bg(glass_pill_bg(qh))
+                    .stroke(1.0, border_glass())
+                    .scale(qp)
+                    .child(icon("queueMusic", 13.5, text_secondary().lerp(text_color(), qh)))
+                    .child(text("Add to queue", bold(12.5, text_color()).lines(1))),
+            );
+        }
+
+        if !is_gacha && card.song.as_ref().is_some_and(|s| s.album.as_ref().is_some_and(|a| !a.id.is_empty())) && usable >= 680.0 {
+            let aid = id("hero-open-album");
+            let ah = hover(ui, aid);
+            let ap = bounce(ui, aid, 1.0, 0.94);
+            actions = actions.child(
+                row()
+                    .id(aid)
+                    .h(38.0)
+                    .px(14.0)
+                    .gap(6.0)
+                    .radius(19.0)
+                    .align_center()
+                    .no_shrink()
+                    .bg(glass_pill_bg(ah))
+                    .stroke(1.0, border_glass())
+                    .scale(ap)
+                    .child(icon("album", 13.5, text_secondary().lerp(text_color(), ah)))
+                    .child(text("Open album", bold(12.5, text_color()).lines(1))),
+            );
+        }
+
         let has_gacha = self.cards.iter().any(|c| c.kind == CardKind::Gacha);
-        if !is_gacha && has_gacha && usable >= 520.0 {
+        if !is_gacha && has_gacha && usable >= 520.0 && card.song.is_none() {
             let qid = id("hero-quick-gacha");
             let qh = hover(ui, qid);
             let qp = bounce(ui, qid, 1.0, 0.95);
@@ -836,11 +1073,29 @@ impl Hero {
                     .radius(19.0)
                     .align_center()
                     .no_shrink()
-                    .bg(Color::rgba(24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0, 0.78 + 0.18 * qh))
-                    .stroke(1.0, Color::WHITE.with_alpha(0.12))
+                    .bg(glass_pill_bg(qh))
+                    .stroke(1.0, border_glass())
                     .scale(qp)
                     .child(icon("shuffle", 13.5, text_secondary().lerp(text_color(), qh)))
                     .child(text("Quick mix", bold(13.0, text_color()).lines(1))),
+            );
+        }
+
+        if card.kind == CardKind::Regular && self.cards.len() > 2 {
+            let did = id("hero-dismiss");
+            let dh = hover(ui, did);
+            let dp = bounce(ui, did, 1.0, 0.90);
+            actions = actions.child(
+                row()
+                    .id(did)
+                    .size(28.0, 28.0)
+                    .radius(14.0)
+                    .center()
+                    .no_shrink()
+                    .bg(surface().with_alpha(0.62 + 0.24 * dh))
+                    .stroke(1.0, border_subtle().lerp(border_glass(), dh))
+                    .scale(dp)
+                    .child(icon("close", 11.5, text_secondary().lerp(text_color(), dh))),
             );
         }
 
@@ -851,23 +1106,35 @@ impl Hero {
             let next_id = id("hero-next");
             let next_h = hover(ui, next_id);
             let next_p = bounce(ui, next_id, 1.0, 0.90);
+            let progress = self.auto_turn_progress(time);
 
             let mut dots = row().gap(2.0).align_center().no_shrink();
             for i in 0..self.cards.len() {
                 let dot_id = id_at("hero-dot", i);
                 let active = i == self.index;
-                let w = ui.anim(id_at("hero-dot-w", i), if active { 18.0 } else { 6.0 }, 0.30, Curve::Ios);
+                let target_w = if active { if progress.is_some() { 24.0 } else { 18.0 } } else { 6.0 };
+                let w = if self.animations_enabled {
+                    ui.anim(id_at("hero-dot-w", i), target_w, 0.30, Curve::Ios)
+                } else {
+                    target_w
+                };
                 let h = hover(ui, dot_id);
-                let alpha = if active { 0.94 } else { 0.34 + 0.36 * h };
+                let pill_el = if active {
+                    if let Some(p) = progress {
+                        div()
+                            .size(w, 6.0)
+                            .radius(3.0)
+                            .bg(text_color().with_alpha(0.26))
+                            .clip()
+                            .child(div().w(w * p).h(6.0).radius(3.0).bg(accent()))
+                    } else {
+                        div().size(w, 6.0).radius(3.0).bg(text_color().with_alpha(0.92))
+                    }
+                } else {
+                    div().size(w, 6.0).radius(3.0).bg(text_color().with_alpha(0.32 + 0.36 * h))
+                };
                 // taller hit box around the sleek visual pill so clicking dots is effortless
-                dots = dots.child(
-                    div()
-                        .id(dot_id)
-                        .h(26.0)
-                        .px(3.0)
-                        .center()
-                        .child(div().size(w, 6.0).radius(3.0).bg(Color::WHITE.with_alpha(alpha))),
-                );
+                dots = dots.child(div().id(dot_id).h(26.0).px(3.0).center().child(pill_el));
             }
             let nav_btn = |bid, glyph, h: f32, p: f32| {
                 row()
@@ -876,8 +1143,8 @@ impl Hero {
                     .radius(14.0)
                     .center()
                     .no_shrink()
-                    .bg(Color::rgba(24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0, 0.62 + 0.24 * h))
-                    .stroke(1.0, Color::WHITE.with_alpha(0.10 + 0.10 * h))
+                    .bg(surface().with_alpha(0.62 + 0.24 * h))
+                    .stroke(1.0, border_subtle().lerp(border_glass(), h))
                     .scale(p)
                     .child(icon(glyph, 12.0, text_secondary().lerp(text_color(), h)))
             };
@@ -949,6 +1216,43 @@ fn paint_gacha_reel_compact(p: &mut Painter<'_>, rect: Rect, covers: &[Option<Im
     let px = center_x - focus * 0.5 - 30.0 * unit - kick * 4.0;
     let py = center_y - ptr_size * 0.5;
     p.icons.draw(p.scene, p.text, "pointer", Rect::new(px, py, ptr_size, ptr_size), POINTER_CORAL);
+}
+
+fn relative_luminance(rgb: [f32; 3]) -> f32 {
+    let ch = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2])
+}
+
+fn cover_left_luminance(url: &str, covers: &Covers<'_>) -> f32 {
+    let Some(grid) = covers.images.grid(url) else {
+        return covers.images.glare(url) * 0.6;
+    };
+    let mut sum = 0.0f32;
+    let mut weight = 0.0f32;
+    for (idx, c) in grid.chunks_exact(4).enumerate() {
+        let col = idx % 4;
+        let row = idx / 4;
+        let w = match (col, row) {
+            (0..=1, 0..=2) => 2.0,
+            (0..=1, _) => 1.5,
+            (2, _) => 0.75,
+            _ => 0.25,
+        };
+        sum += relative_luminance([c[0], c[1], c[2]]) * w;
+        weight += w;
+    }
+    if weight > 0.0 { sum / weight } else { 0.08 }
+}
+
+// maps background luminance + glare to dark scrim alphas guaranteeing WCAG AA >= 4.5:1 even over white artwork
+fn adaptive_scrim_alphas(luminance: f32, glare: f32) -> (f32, f32) {
+    let brightness = luminance.clamp(0.0, 1.0).max(glare.clamp(0.0, 1.0) * 0.85);
+    let left = 0.68 + 0.20 * brightness;
+    let mid = 0.10 + 0.14 * brightness;
+    (left.min(0.88), mid.min(0.24))
 }
 
 fn hero_cover_tint(url: &str, covers: &Covers<'_>) -> Color {
@@ -1130,12 +1434,27 @@ pub struct Personal<'a> {
     pub recent: Option<&'a SongItem>,
     // your recent and liked songs for the gacha
     pub gacha: &'a [SongItem],
+    pub liked: &'a [SongItem],
+    pub forgotten: &'a [SongItem],
+    pub followed: &'a [FollowedArtist],
+    pub saved_collections: &'a [SavedCollection],
+    pub playlists: &'a [PlaylistSummary],
+    pub hourly: &'a [u32],
     // the recommendation rows grown from what you play, new releases from your artists first
     pub picks: &'a [FeedSection],
 }
 
 // the most personal rows go first and get at most this many cards, so youtube's home still has a say
 const PERSONAL_CARDS: usize = 4;
+
+fn time_of_day_label(hour: u32) -> &'static str {
+    match hour {
+        5..=11 => "Morning mix",
+        12..=17 => "Afternoon focus",
+        18..=21 => "Evening unwind",
+        _ => "Late night",
+    }
+}
 
 fn first_artist(item: &YTItem) -> Option<String> {
     match item {
@@ -1144,12 +1463,19 @@ fn first_artist(item: &YTItem) -> Option<String> {
     }
 }
 
-fn build_cards(greeting: &str, page: Option<&HomePage>, current: Option<&SongItem>, personal: Personal<'_>, pool: &[SongItem]) -> Vec<HeroCard> {
+fn build_cards(
+    greeting: &str,
+    page: Option<&HomePage>,
+    current: Option<&SongItem>,
+    personal: Personal<'_>,
+    pool: &[SongItem],
+    dismissed: &HashSet<String>,
+) -> Vec<HeroCard> {
     let mut cards = Vec::new();
     let mut shown = HashSet::new();
     let mut artists = HashSet::new();
 
-    // card 0, a greeting with now playing or the last song you played, falling back to the first cover item in the feed
+    // card 0, greeting with now playing / last song / saved collection or pinned playlist
     let first_song = current.or(personal.recent).cloned().or_else(|| pool.first().cloned());
     if let Some(song) = first_song {
         shown.insert(format!("song-{}", song.id));
@@ -1157,13 +1483,45 @@ fn build_cards(greeting: &str, page: Option<&HomePage>, current: Option<&SongIte
             id: format!("greeting-{}", song.id),
             kind: CardKind::Greeting,
             title: greeting.to_string(),
-            reason: "Continue".to_string(),
+            reason: if current.is_some() { "Continue listening".to_string() } else { "Continue".to_string() },
             subject: Some(song.title.clone()),
             label_cover: None,
             round_label_cover: false,
             thumbnail: Some(song.thumbnail.clone()),
             song: Some(song),
             open: None,
+        });
+    } else if let Some(saved) = personal.saved_collections.first() {
+        let cid = match saved.kind {
+            SavedCollectionKind::Album => CollectionId::Album(saved.id.clone()),
+            SavedCollectionKind::Playlist => CollectionId::Playlist(saved.id.clone()),
+        };
+        let cover = saved.custom_cover.clone().or_else(|| saved.cover.clone());
+        cards.push(HeroCard {
+            id: format!("greeting-saved-{}", saved.id),
+            kind: CardKind::Greeting,
+            title: greeting.to_string(),
+            reason: "Continue listening".to_string(),
+            subject: Some(saved.title.clone()),
+            label_cover: cover.clone(),
+            round_label_cover: false,
+            thumbnail: cover,
+            song: None,
+            open: Some(super::Opened { id: cid, title: saved.title.clone(), cover: saved.cover.clone() }),
+        });
+    } else if let Some(pl) = personal.playlists.iter().find(|p| p.is_pinned).or_else(|| personal.playlists.first()) {
+        let cover = pl.cover.clone().or_else(|| pl.covers.first().cloned());
+        cards.push(HeroCard {
+            id: format!("greeting-pl-{}", pl.id),
+            kind: CardKind::Greeting,
+            title: greeting.to_string(),
+            reason: "Continue listening".to_string(),
+            subject: Some(pl.name.clone()),
+            label_cover: None,
+            round_label_cover: false,
+            thumbnail: cover.clone(),
+            song: None,
+            open: Some(super::Opened { id: CollectionId::Playlist(pl.id.clone()), title: pl.name.clone(), cover }),
         });
     } else if let Some(item) = page.and_then(|p| p.sections.iter().flat_map(|s| s.items.iter()).find(|i| i.thumbnail().is_some_and(|t| !t.is_empty()))) {
         shown.insert(item.id());
@@ -1210,13 +1568,95 @@ fn build_cards(greeting: &str, page: Option<&HomePage>, current: Option<&SongIte
         });
     }
 
+    // contextual card: newest release from followed artists (unseen first)
+    let release_artist = personal
+        .followed
+        .iter()
+        .find(|a| a.has_unseen_release && a.latest_release.is_some())
+        .or_else(|| personal.followed.iter().find(|a| a.latest_release.is_some()));
+    if let Some(artist) = release_artist {
+        if let Some(rel) = &artist.latest_release {
+            let cid = format!("release-{}-{}", artist.id, rel.browse_id);
+            if !dismissed.contains(&cid) {
+                let thumb = rel.cover.clone().or_else(|| artist.thumbnail.clone());
+                let open = (!rel.browse_id.is_empty()).then(|| super::Opened {
+                    id: CollectionId::Album(rel.browse_id.clone()),
+                    title: rel.title.clone(),
+                    cover: thumb.clone(),
+                });
+                cards.push(HeroCard {
+                    id: cid,
+                    kind: CardKind::Regular,
+                    title: format!("{} - {}", rel.title, artist.name),
+                    reason: "New release".to_string(),
+                    subject: Some(artist.name.clone()),
+                    label_cover: artist.thumbnail.clone(),
+                    round_label_cover: artist.thumbnail.is_some(),
+                    thumbnail: thumb,
+                    song: None,
+                    open,
+                });
+            }
+        }
+    }
+
+    // contextual card: rediscover high-play favorite not heard in >30 days
+    if let Some(song) = personal
+        .forgotten
+        .iter()
+        .find(|s| !s.thumbnail.is_empty() && !shown.contains(&format!("song-{}", s.id)) && !dismissed.contains(&format!("rediscover-{}", s.id)))
+    {
+        let cid = format!("rediscover-{}", song.id);
+        shown.insert(format!("song-{}", song.id));
+        cards.push(HeroCard {
+            id: cid,
+            kind: CardKind::Regular,
+            title: format_song_title(song),
+            reason: "Rediscover".to_string(),
+            subject: None,
+            label_cover: None,
+            round_label_cover: false,
+            thumbnail: Some(song.thumbnail.clone()),
+            song: Some(song.clone()),
+            open: None,
+        });
+    }
+
+    // contextual card: time-of-day mix when there is listening history
+    let has_history = personal.hourly.iter().any(|&c| c > 0) || !personal.liked.is_empty();
+    if has_history {
+        let (hour, _, _, _) = local_clock_now();
+        let label = time_of_day_label(hour);
+        if let Some(song) = personal
+            .liked
+            .iter()
+            .chain(personal.gacha.iter())
+            .find(|s| !s.thumbnail.is_empty() && !shown.contains(&format!("song-{}", s.id)) && !dismissed.contains(&format!("tod-{}", s.id)))
+        {
+            let cid = format!("tod-{}", song.id);
+            shown.insert(format!("song-{}", song.id));
+            cards.push(HeroCard {
+                id: cid,
+                kind: CardKind::Regular,
+                title: format_song_title(song),
+                reason: label.to_string(),
+                subject: None,
+                label_cover: None,
+                round_label_cover: false,
+                thumbnail: Some(song.thumbnail.clone()),
+                song: Some(song.clone()),
+                open: None,
+            });
+        }
+    }
+
     // cards from your own recommendation rows, one per row and per artist, before anything from youtube's home
     let mut personal_cards = 0;
     for sec in personal.picks {
-        if personal_cards >= PERSONAL_CARDS {
+        if personal_cards >= PERSONAL_CARDS || cards.len() >= 6 {
             break;
         }
-        let fresh = |i: &&YTItem| !shown.contains(&i.id()) && first_artist(i).is_none_or(|a| !artists.contains(&a));
+        let fresh = |i: &&YTItem| !shown.contains(&i.id()) && !dismissed.contains(&i.id()) && first_artist(i).is_none_or(|a| !artists.contains(&a));
         let pick = sec
             .items
             .iter()
@@ -1257,8 +1697,8 @@ fn build_cards(greeting: &str, page: Option<&HomePage>, current: Option<&SongIte
             let pick = sec
                 .items
                 .iter()
-                .find(|i| matches!(i, YTItem::Song(s) if !s.thumbnail.is_empty()) && !shown.contains(&i.id()))
-                .or_else(|| sec.items.iter().find(|i| i.thumbnail().is_some_and(|t| !t.is_empty()) && !shown.contains(&i.id())));
+                .find(|i| matches!(i, YTItem::Song(s) if !s.thumbnail.is_empty()) && !shown.contains(&i.id()) && !dismissed.contains(&i.id()))
+                .or_else(|| sec.items.iter().find(|i| i.thumbnail().is_some_and(|t| !t.is_empty()) && !shown.contains(&i.id()) && !dismissed.contains(&i.id())));
             if let Some(item) = pick {
                 shown.insert(item.id());
                 cards.push(HeroCard {
@@ -1284,8 +1724,8 @@ fn build_cards(greeting: &str, page: Option<&HomePage>, current: Option<&SongIte
             let pick = sec
                 .items
                 .iter()
-                .find(|i| matches!(i, YTItem::Song(s) if !s.thumbnail.is_empty()) && !shown.contains(&i.id()))
-                .or_else(|| sec.items.iter().find(|i| i.thumbnail().is_some_and(|t| !t.is_empty()) && !shown.contains(&i.id())));
+                .find(|i| matches!(i, YTItem::Song(s) if !s.thumbnail.is_empty()) && !shown.contains(&i.id()) && !dismissed.contains(&i.id()))
+                .or_else(|| sec.items.iter().find(|i| i.thumbnail().is_some_and(|t| !t.is_empty()) && !shown.contains(&i.id()) && !dismissed.contains(&i.id())));
             if let Some(item) = pick {
                 shown.insert(item.id());
                 cards.push(HeroCard {
@@ -1307,13 +1747,22 @@ fn build_cards(greeting: &str, page: Option<&HomePage>, current: Option<&SongIte
     cards
 }
 
-fn signature(page: Option<&HomePage>, current: Option<&SongItem>, personal: Personal<'_>) -> u64 {
+fn signature(page: Option<&HomePage>, current: Option<&SongItem>, personal: Personal<'_>, dismissed_len: usize) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut h = DefaultHasher::new();
+    dismissed_len.hash(&mut h);
     personal.recent.map(|s| &s.id).hash(&mut h);
     personal.gacha.len().hash(&mut h);
     personal.gacha.first().map(|s| &s.id).hash(&mut h);
+    personal.liked.len().hash(&mut h);
+    personal.forgotten.len().hash(&mut h);
+    personal.followed.len().hash(&mut h);
+    for a in personal.followed.iter().take(4) {
+        a.id.hash(&mut h);
+        a.has_unseen_release.hash(&mut h);
+        a.latest_release.as_ref().map(|r| &r.browse_id).hash(&mut h);
+    }
     for s in personal.picks {
         s.title.hash(&mut h);
         s.items.len().hash(&mut h);
@@ -1368,11 +1817,26 @@ mod tests {
             continuation: None,
         };
         let pool = extract_pool(Some(&page));
-        let cards = build_cards("Hello, Roo", Some(&page), None, Personal::default(), &pool);
+        let cards = build_cards("Hello, Roo", Some(&page), None, Personal::default(), &pool, &HashSet::new());
         assert!(cards.len() >= 3);
         assert_eq!(cards[0].kind, CardKind::Greeting);
         assert_eq!(cards[1].kind, CardKind::Gacha);
         assert_eq!(cards[2].reason, "Listen again");
+    }
+
+    #[test]
+    fn adaptive_scrim_guarantees_wcag_aa_on_white_cover() {
+        let (left_a, _mid_a) = adaptive_scrim_alphas(1.0, 1.0);
+        let bg = panel();
+        let composite = [
+            bg.r * left_a + (1.0 - left_a),
+            bg.g * left_a + (1.0 - left_a),
+            bg.b * left_a + (1.0 - left_a),
+        ];
+        let l_bg = relative_luminance(composite);
+        let l_fg = relative_luminance([1.0, 1.0, 1.0]);
+        let ratio = (l_fg.max(l_bg) + 0.05) / (l_fg.min(l_bg) + 0.05);
+        assert!(ratio >= 4.5, "expected WCAG AA contrast >= 4.5 on white artwork, got {ratio:.2} (alpha={left_a})");
     }
 
     #[test]
@@ -1397,7 +1861,22 @@ mod tests {
             }],
             continuation: None,
         };
-        hero.sync(Some(&page), None, Personal { recent: None, gacha: &[], picks: &[] }, 0.0);
+        hero.sync(
+            Some(&page),
+            None,
+            Personal {
+                recent: None,
+                gacha: &[],
+                liked: &[],
+                forgotten: &[],
+                followed: &[],
+                saved_collections: &[],
+                playlists: &[],
+                hourly: &[],
+                picks: &[],
+            },
+            0.0,
+        );
         assert_eq!(hero.index, 0);
 
         // simulate one flick followed by 1.2s of decaying trackpad momentum

@@ -164,6 +164,9 @@ pub fn preserve_machine_prefs(incoming: &mut AppSettings, current: &AppSettings)
     let cur_theme_path = current.prefs.pointer("/appearance/nativeThemePath").cloned();
     set_nested_value(&mut incoming.prefs, "appearance", "nativeThemePath", cur_theme_path);
 
+    let cur_ui_zoom = current.prefs.pointer("/appearance/uiZoom").cloned();
+    set_nested_value(&mut incoming.prefs, "appearance", "uiZoom", cur_ui_zoom);
+
     if !incoming.prefs.is_object() {
         incoming.prefs = Value::Object(Map::new());
     }
@@ -326,7 +329,7 @@ mod tests {
         let mut exported = AppSettings::default();
         exported.prefs = json!({
             "playback": { "outputDevice": "usb-dac-A" },
-            "appearance": { "nativeThemePath": "/a/colors.json", "blur": true },
+            "appearance": { "nativeThemePath": "/a/colors.json", "uiZoom": 1.3, "blur": true },
             "network": { "ipVersion": "ipv4", "proxyPass": "secret123" }
         });
         exported.shared_folders = vec!["/music-a".into()];
@@ -343,7 +346,7 @@ mod tests {
         host.device_name = "Box B".into();
         host.prefs = json!({
             "playback": { "outputDevice": "hdmi-B" },
-            "appearance": { "nativeThemePath": "/b/colors.json" },
+            "appearance": { "nativeThemePath": "/b/colors.json", "uiZoom": 1.0 },
             "network": { "ipVersion": "auto", "proxyPass": "host-pass" }
         });
 
@@ -354,6 +357,7 @@ mod tests {
         assert_eq!(incoming.device_name, "Box B");
         assert_eq!(incoming.prefs.pointer("/playback/outputDevice").and_then(Value::as_str), Some("hdmi-B"));
         assert_eq!(incoming.prefs.pointer("/appearance/nativeThemePath").and_then(Value::as_str), Some("/b/colors.json"));
+        assert_eq!(incoming.prefs.pointer("/appearance/uiZoom").and_then(Value::as_f64), Some(1.0));
         assert_eq!(incoming.prefs.pointer("/network/proxyPass").and_then(Value::as_str), Some("host-pass"));
         assert_eq!(incoming.prefs.pointer("/appearance/blur").and_then(Value::as_bool), Some(true));
     }

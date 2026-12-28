@@ -259,6 +259,19 @@ pub enum Reply {
     VideoStream { song_id: String, stream: Option<natki_core::youtube::models::VideoStreamInfo> },
     LocalTracks { tracks: Vec<natki_core::local::LocalTrack>, scanning: bool },
     Offline(OfflineNews),
+    Remote(RemoteReply),
+}
+
+pub enum RemoteReply {
+    List(Vec<natki_core::sources::RemoteAccountSummary>),
+    Saved(Result<natki_core::sources::RemoteAccountSummary, String>),
+    Removed(Result<String, String>),
+    Tested(Result<natki_core::sources::RemoteTestResult, String>),
+    Browsed {
+        account_id: String,
+        query: String,
+        result: Result<natki_core::sources::RemoteBrowseResult, String>,
+    },
 }
 
 // updates from the offline download queue and index
@@ -612,6 +625,20 @@ enum Request {
     YtMusicFetchRemoteTracks { collection_id: String },
     YtMusicImportArtists,
     CheckArtistReleases,
+    RemoteList,
+    RemoteSave {
+        account: natki_core::sources::RemoteAccount,
+        secret: Option<natki_core::sources::RemoteSecretInput>,
+    },
+    RemoteDelete(String),
+    RemoteTest {
+        account: natki_core::sources::RemoteAccount,
+        secret: natki_core::sources::RemoteSecretInput,
+    },
+    RemoteBrowse {
+        account_id: String,
+        query: String,
+    },
 }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -775,6 +802,7 @@ impl Backend {
                     let smart_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let smart_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
                     let release_check_lock = Arc::new(tokio::sync::Mutex::new(()));
+                    let remote_sources = Arc::new(natki_core::sources::RemoteSources::new(library.data_dir()));
                     let spotify = SpotifyStore::open(&library.data_dir());
                     let spotify_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let spotify_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
@@ -810,6 +838,7 @@ impl Backend {
                     let _ = outgoing.send(Reply::Settings(initial_settings.clone()));
                     let _ = outgoing.send(Reply::Session(library.get_session().await));
                     let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
+                    let _ = outgoing.send(Reply::Remote(RemoteReply::List(remote_sources.list().await)));
                     let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
                     let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
                     let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
@@ -1089,6 +1118,7 @@ impl Backend {
                         let smart_lock = smart_lock.clone();
                         let smart_active = smart_active.clone();
                         let release_check_lock = release_check_lock.clone();
+                        let remote_sources = remote_sources.clone();
                         let spotify = spotify.clone();
                         let spotify_sync_lock = spotify_sync_lock.clone();
                         let spotify_active = spotify_active.clone();
@@ -1118,7 +1148,7 @@ impl Backend {
                                 }
                                 Request::Image { key, url, width, height, blur, fit } => {
                                     let _permit = image_gate.acquire_owned().await.ok();
-                                    let pixels = match own_art(&link, &local, &url).await {
+                                    let pixels = match own_art(&link, &local, &remote_sources, &url).await {
                                         Some(Some(bytes)) => tokio::task::spawn_blocking(move || cover_pixels(&bytes, width, height, blur, false, fit)).await.ok().flatten(),
                                         Some(None) => None,
                                         None => {
@@ -1180,6 +1210,7 @@ impl Backend {
                                                 library: &library,
                                                 local: &local,
                                                 offline: &offline,
+                                                remote: &remote_sources,
                                                 lyrics: &lyrics,
                                                 mods: &mods,
                                             };
@@ -1247,6 +1278,7 @@ impl Backend {
                                         library: &library,
                                         local: &local,
                                         offline: &offline,
+                                        remote: &remote_sources,
                                         lyrics: &lyrics,
                                         mods: &mods,
                                     };
@@ -1418,7 +1450,7 @@ impl Backend {
                                     if fresh {
                                         innertube.invalidate_stream(&song_id).await;
                                     }
-                                    let mut result = linked_or_local(&link, &local, &song).await;
+                                    let mut result = linked_or_local(&link, &local, &remote_sources, &song).await;
                                     // offline-first lookup: O(1) ram check + lazy stat(), zero network requests on hit
                                     if result.is_none() && song.source.is_none() {
                                         match offline.lookup_for_playback(&song_id) {
@@ -1506,7 +1538,7 @@ impl Backend {
                                     // Phase 3.3: fall back to enabled song modules when YouTube is rate-limiting or bot-checking
                                     if !tried_modules
                                         && matches!(&result, Err(f) if f.kind.is_bot_check() || matches!(f.kind, StreamErrorKind::RateLimited { .. }))
-                                        && song.source.as_deref().is_none_or(|s| s != "local" && !s.starts_with("link:"))
+                                        && song.source.is_none()
                                     {
                                         let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
                                         for module in &sources {
@@ -1580,7 +1612,7 @@ impl Backend {
                                     Some(Reply::PoTokenTested(res))
                                 }
                                 Request::Collection(id) => {
-                                    let result = load_collection(&innertube, &library, &id).await;
+                                    let result = load_collection(&innertube, &library, &remote_sources, &id).await;
                                     Some(Reply::Collection { id, result })
                                 }
                                 // youtube music's own radio for the song, the queue that plays after a single pick
@@ -1747,6 +1779,9 @@ impl Backend {
                                     None
                                 }
                                 Request::RecordPlay { song, at } => {
+                                    if song.is_remote_server() {
+                                        remote_sources.report_play(&song, true);
+                                    }
                                     offline.touch_played(&song.id, at);
                                     library.record_play(song, at).await;
                                     None
@@ -2027,6 +2062,30 @@ impl Backend {
                                     None
                                 }
                                 Request::LocalTracks => Some(Reply::LocalTracks { tracks: local.all().await, scanning: false }),
+                                Request::RemoteList => Some(Reply::Remote(RemoteReply::List(remote_sources.list().await))),
+                                Request::RemoteSave { account, secret } => {
+                                    let res = remote_sources.upsert(account, secret).await;
+                                    if res.is_ok() {
+                                        let _ = outgoing.send(Reply::Remote(RemoteReply::List(remote_sources.list().await)));
+                                    }
+                                    Some(Reply::Remote(RemoteReply::Saved(res)))
+                                }
+                                Request::RemoteDelete(account_id) => {
+                                    let res = remote_sources.remove(&account_id).await.map(|_| account_id);
+                                    if res.is_ok() {
+                                        let _ = outgoing.send(Reply::Remote(RemoteReply::List(remote_sources.list().await)));
+                                    }
+                                    Some(Reply::Remote(RemoteReply::Removed(res)))
+                                }
+                                Request::RemoteTest { account, secret } => {
+                                    let res = remote_sources.test_connection(account, secret).await;
+                                    Some(Reply::Remote(RemoteReply::Tested(res)))
+                                }
+                                Request::RemoteBrowse { account_id, query } => {
+                                    let q = query.trim();
+                                    let result = remote_sources.browse(&account_id, (!q.is_empty()).then_some(q)).await;
+                                    Some(Reply::Remote(RemoteReply::Browsed { account_id, query, result }))
+                                }
                                 Request::PickMusicFolder => {
                                     if let Some(folder) = crate::system::pick_folder("Add a music folder").await {
                                         let path = folder.to_string_lossy().into_owned();
@@ -3717,6 +3776,34 @@ impl Backend {
         let _ = self.requests.send(Request::LocalTracks);
     }
 
+    pub fn remote_list(&self) {
+        let _ = self.requests.send(Request::RemoteList);
+    }
+
+    pub fn remote_save(
+        &self,
+        account: natki_core::sources::RemoteAccount,
+        secret: Option<natki_core::sources::RemoteSecretInput>,
+    ) {
+        let _ = self.requests.send(Request::RemoteSave { account, secret });
+    }
+
+    pub fn remote_delete(&self, account_id: String) {
+        let _ = self.requests.send(Request::RemoteDelete(account_id));
+    }
+
+    pub fn remote_test(
+        &self,
+        account: natki_core::sources::RemoteAccount,
+        secret: natki_core::sources::RemoteSecretInput,
+    ) {
+        let _ = self.requests.send(Request::RemoteTest { account, secret });
+    }
+
+    pub fn remote_browse(&self, account_id: String, query: String) {
+        let _ = self.requests.send(Request::RemoteBrowse { account_id, query });
+    }
+
     pub fn remove_local_folder(&self, folder: String) {
         let _ = self.requests.send(Request::RemoveLocalFolder(folder));
     }
@@ -4202,6 +4289,7 @@ struct LyricsDeps<'a> {
     library: &'a Arc<Library>,
     local: &'a Arc<LocalMusic>,
     offline: &'a Arc<offline::OfflineStore>,
+    remote: &'a Arc<natki_core::sources::RemoteSources>,
     lyrics: &'a Arc<LyricsService>,
     mods: &'a Arc<tokio::sync::RwLock<Vec<Module>>>,
 }
@@ -4222,6 +4310,14 @@ async fn resolve_auto_lyrics(song: &SongItem, include_imported: bool, deps: &Lyr
         if let Some(lrc) = deps.local.sidecar_lyrics(song_id).await {
             if let Some(mut parsed) = natki_core::lyrics::parser::LyricsParser::parse(&lrc, LyricsProvider::Module) {
                 parsed.provider_name = LOCAL_LYRICS_NAME.into();
+                from_override = Some(parsed);
+            }
+        }
+    }
+    if from_override.is_none() && song.is_remote_server() {
+        if let Some(raw) = deps.remote.fetch_lyrics(song).await {
+            if let Some(mut parsed) = natki_core::lyrics::parser::LyricsParser::parse(&raw, LyricsProvider::Module) {
+                parsed.provider_name = "Media server".into();
                 from_override = Some(parsed);
             }
         }
@@ -4300,10 +4396,19 @@ async fn lastfm_sign_in(http: &reqwest::Client, key: &str, secret: &str) -> Inte
     IntegrationNews::LastfmFailed("Last.fm wasn't approved in time. Try connecting again.".into())
 }
 
-async fn load_collection(innertube: &InnerTube, library: &Library, id: &CollectionId) -> Result<Collection, String> {
+async fn load_collection(
+    innertube: &InnerTube,
+    library: &Library,
+    remote_sources: &natki_core::sources::RemoteSources,
+    id: &CollectionId,
+) -> Result<Collection, String> {
     let sorry = |_| "Couldn't open this. Check your connection and try again.".to_string();
     match id {
         CollectionId::Album(browse_id) => {
+            if let Some((account_id, item_id)) = natki_core::sources::parse_remote_collection_id(browse_id) {
+                let col = remote_sources.album_tracks(account_id, item_id).await?;
+                return Ok(Collection { title: col.title, subtitle: col.subtitle, cover: col.cover, songs: col.songs });
+            }
             let page = innertube.album(browse_id).await.map_err(sorry)?;
             let artists = page.album.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
             let subtitle = match (artists.is_empty(), page.album.year) {
@@ -4316,6 +4421,10 @@ async fn load_collection(innertube: &InnerTube, library: &Library, id: &Collecti
             Ok(Collection { title: page.album.title, subtitle, cover: picked.or(Some(page.album.thumbnail)), songs: page.songs })
         }
         CollectionId::Playlist(playlist_id) => {
+            if let Some((account_id, item_id)) = natki_core::sources::parse_remote_collection_id(playlist_id) {
+                let col = remote_sources.playlist_tracks(account_id, item_id).await?;
+                return Ok(Collection { title: col.title, subtitle: col.subtitle, cover: col.cover, songs: col.songs });
+            }
             if playlist_id == LOCAL_LIKED_ID {
                 library.reload().await;
                 let snap = library.snapshot().await;
@@ -4587,12 +4696,20 @@ fn track_of(song: &SongItem) -> modules::Track {
     }
 }
 
-// a song living on a paired phone plays from the phone over the wi-fi, and a file on this computer straight from the disk, while anything else is youtube's
-async fn linked_or_local(link: &Arc<LinkHub>, local: &LocalMusic, song: &SongItem) -> Option<Result<Playable, String>> {
+// a song living on a paired phone, local disk, or a self-hosted media server; anything else goes to youtube
+async fn linked_or_local(
+    link: &Arc<LinkHub>,
+    local: &LocalMusic,
+    remote_sources: &Arc<natki_core::sources::RemoteSources>,
+    song: &SongItem,
+) -> Option<Result<Playable, String>> {
     let source = song.source.as_deref()?;
     let duration = song.duration.map(|d| d as f64);
     if let Some(device_id) = source.strip_prefix("link:") {
         return Some(start_device_stream(link, device_id, song, duration).await);
+    }
+    if natki_core::sources::parse_source_tag(source).is_some() {
+        return Some(start_remote_server_stream(remote_sources, song, duration).await);
     }
     if source != "local" {
         return None;
@@ -5211,8 +5328,107 @@ async fn download_from_device(link: Arc<LinkHub>, device_id: String, path: Strin
     }
 }
 
-// a cover kept inside a song file on this computer or on a paired phone, none for a web url, and an empty answer when the file has no picture or the phone is away
-async fn own_art(link: &LinkHub, local: &LocalMusic, url: &str) -> Option<Option<Vec<u8>>> {
+async fn start_remote_server_stream(
+    remote_sources: &Arc<natki_core::sources::RemoteSources>,
+    song: &SongItem,
+    duration: Option<f64>,
+) -> Result<Playable, String> {
+    let stream = remote_sources.resolve_stream(song).await?;
+    let client = remote_sources.stream_client(stream.allow_invalid_certs);
+    let buffer = StreamBuffer::new();
+    let mode_label = if stream.transcoded { "Transcoded" } else { "Direct play" };
+    let meta = StreamMeta {
+        provider: stream.provider_label,
+        codec: stream.codec,
+        mime: stream.mime,
+        sample_rate: stream.sample_rate,
+        bitrate: stream.bitrate_kbps,
+        loudness_db: None,
+        replay_gain: stream.replay_gain,
+        file_size: stream.file_size,
+        media_id: song.id.clone(),
+        device: Some(mode_label.into()),
+    };
+    remote_sources.report_play(song, false);
+    tokio::spawn(download_from_remote(client, stream.url, stream.headers, buffer.clone()));
+    Ok(Playable {
+        buffer,
+        duration: stream.duration_secs.or(duration),
+        loudness_db: None,
+        replay_gain: stream.replay_gain,
+        meta,
+    })
+}
+
+// downloads audio from OpenSubsonic/Jellyfin/Emby using auth headers; supports ranged direct play and non-ranged transcoded streams
+async fn download_from_remote(
+    client: reqwest::Client,
+    url: String,
+    headers: Vec<(String, String)>,
+    buffer: Arc<StreamBuffer>,
+) {
+    let mut at = 0u64;
+    let mut total: Option<u64> = None;
+    let mut misses = 0usize;
+    loop {
+        if unwanted(&buffer) {
+            return buffer.finish(false);
+        }
+        let mut req = client.get(&url);
+        for (k, v) in &headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        if at > 0 || total.is_some() {
+            req = req.header("Range", format!("bytes={at}-{}", at + LINK_CHUNK - 1));
+        }
+        let response = match req.send().await {
+            Ok(r) if r.status().is_success() => Some(r),
+            Ok(r) if matches!(r.status().as_u16(), 401 | 403 | 404 | 416) => {
+                crate::diag::log(&format!("[remote] stream HTTP {}", r.status().as_u16()));
+                return buffer.finish(r.status().as_u16() == 416 && at > 0);
+            }
+            Ok(r) => {
+                crate::diag::log(&format!("[remote] transient HTTP {}", r.status().as_u16()));
+                None
+            }
+            Err(e) => {
+                crate::diag::log(&format!("[remote] stream error: {e}"));
+                None
+            }
+        };
+        let before = at;
+        if let Some(response) = response {
+            let status = response.status().as_u16();
+            match take_answer(response, &buffer, &mut at, &mut total).await {
+                Taken::Finished => return buffer.finish(true),
+                Taken::Unwanted | Taken::SizeMismatch { .. } => return buffer.finish(false),
+                Taken::More { cut_err } => {
+                    if status == 200 && total.is_none() && cut_err.is_none() {
+                        return buffer.finish(true);
+                    }
+                }
+            }
+        }
+        misses = if at > before { 0 } else { misses + 1 };
+        if misses > LINK_TRIES {
+            return buffer.finish(false);
+        }
+        if misses > 0 {
+            tokio::time::sleep(Duration::from_millis(450 * misses as u64)).await;
+        }
+    }
+}
+
+// a cover kept inside a song file on this computer, on a paired phone, or on a remote media server
+async fn own_art(
+    link: &LinkHub,
+    local: &LocalMusic,
+    remote_sources: &natki_core::sources::RemoteSources,
+    url: &str,
+) -> Option<Option<Vec<u8>>> {
+    if url.starts_with(natki_core::sources::REMOTE_COVER_PREFIX) {
+        return Some(remote_sources.fetch_cover(url).await);
+    }
     if let Some(id) = url.strip_prefix("local-art:") {
         return Some(local.art(id).await.map(|(bytes, _)| bytes));
     }

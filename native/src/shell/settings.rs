@@ -36,7 +36,7 @@ const MOTIF_ROSE: Color = Color::hex(0x8e727c);
 const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
     ("Listening", &[Category::AudioLab, Category::Playback, Category::Local]),
     ("Look & feel", &[Category::NowPlaying, Category::Appearance, Category::Behavior]),
-    ("Library & sync", &[Category::Integrations, Category::Storage, Category::Devices, Category::Modules]),
+    ("Library & sync", &[Category::Integrations, Category::MediaServers, Category::Storage, Category::Devices, Category::Modules]),
     ("System", &[Category::Profiles, Category::Advanced, Category::Experimental]),
 ];
 
@@ -53,6 +53,7 @@ pub(crate) struct SettingsUi {
     pub audio_lab_sub: Option<&'static str>,
     pub devices: devices::DevicesUi,
     pub integrations: IntegrationsUi,
+    pub media_servers: super::settings_sources::MediaServersUi,
     pub proxy_host: String,
     pub proxy_user: String,
     pub proxy_pass: String,
@@ -93,6 +94,7 @@ impl Default for SettingsUi {
             audio_lab_sub: None,
             devices: devices::DevicesUi::default(),
             integrations: IntegrationsUi::default(),
+            media_servers: super::settings_sources::MediaServersUi::default(),
             proxy_host: String::new(),
             proxy_user: String::new(),
             proxy_pass: String::new(),
@@ -466,6 +468,7 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
         ),
         Category::Devices => devices::render(shell, ui, dirty),
         Category::Integrations => settings_integrations::render(shell, ui, dirty),
+        Category::MediaServers => super::settings_sources::render(shell, ui),
         Category::Modules if super::settings_prefs::category_coming_soon(Category::Modules) => coming_soon_category_page(
             "flask",
             "Modules",
@@ -1664,6 +1667,48 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         MOTIF_AMBER,
     );
 
+    let zoom = super::settings_prefs::ui_zoom(&shell.settings);
+    let (r_zoom_slider, zoom_changed) = slider_row(
+        ui,
+        id("ap-zoom"),
+        "Interface zoom",
+        format!("{}%", (zoom * 100.0).round() as i32),
+        zoom,
+        super::settings_prefs::UI_ZOOM_MIN,
+        super::settings_prefs::UI_ZOOM_MAX,
+        0.05,
+    );
+    let zoom_reset_id = id("ap-zoom-reset");
+    let show_zoom_reset = (zoom - super::settings_prefs::UI_ZOOM_DEFAULT).abs() > 0.005;
+    if show_zoom_reset && ui.clicked(zoom_reset_id) {
+        super::settings_prefs::set_ui_zoom(&mut shell.settings, super::settings_prefs::UI_ZOOM_DEFAULT);
+        *dirty = true;
+    }
+    let r_zoom = if show_zoom_reset {
+        let zh = hover(ui, zoom_reset_id);
+        let zp = bounce(ui, zoom_reset_id, 1.0, 0.94);
+        row()
+            .w_full()
+            .align_center()
+            .gap(4.0)
+            .child(div().grow(1.0).min_w(0.0).child(r_zoom_slider))
+            .child(
+                row()
+                    .id(zoom_reset_id)
+                    .h(26.0)
+                    .px(10.0)
+                    .margin(0.0, 10.0, 0.0, 0.0)
+                    .radius(999.0)
+                    .center()
+                    .no_shrink()
+                    .bg(surface_hover().with_alpha(0.65 + 0.35 * zh))
+                    .stroke(1.0, border_subtle())
+                    .scale(zp)
+                    .child(text("Reset", bold(11.5, text_color()).lines(1))),
+            )
+    } else {
+        r_zoom_slider
+    };
     let (r_prad, prad_changed) = slider_row(ui, id("ap-prad"), "Panel rounding", format!("{} px", panel_r.round() as i32), panel_r, 0.0, 22.0, 2.0);
     let r_rad = coming_soon_row("album", "Cover rounding");
     let r_bq = blur_quality_row(shell, ui, dirty);
@@ -1684,6 +1729,10 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         let next = !sq;
         set_pref(&mut shell.settings, &["nowPlaying", "squarePlayer"], json!(next));
         set_pref(&mut shell.settings, &["nowPlaying", "playerStyle"], json!(if next { "square" } else { "edge" }));
+        *dirty = true;
+    }
+    if let Some(v) = zoom_changed {
+        super::settings_prefs::set_ui_zoom(&mut shell.settings, v);
         *dirty = true;
     }
     if let Some(v) = prad_changed {
@@ -1731,6 +1780,8 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         .child(section_title("Fine-tuning"))
         .child(
             card_group()
+                .child(r_zoom)
+                .child(row_divider())
                 .child(r_prad)
                 .child(row_divider())
                 .child(r_rad)

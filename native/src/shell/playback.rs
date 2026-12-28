@@ -328,7 +328,7 @@ impl Shell {
         if self.steer.is_some() {
             return;
         }
-        let after = self.index + 1;
+        let after = if self.current.is_some() { self.index + 1 } else { 0 };
         if from == to || from < after || to < after || from >= self.queue.len() || to >= self.queue.len() {
             return;
         }
@@ -360,11 +360,11 @@ impl Shell {
             }
             return;
         }
-        if at >= self.queue.len() || at == self.index {
+        if at >= self.queue.len() || (self.current.is_some() && at == self.index) {
             return;
         }
         let gone = self.queue.remove(at);
-        if at < self.index {
+        if self.current.is_some() && at < self.index {
             self.index -= 1;
         }
         if let Some(original) = self.unshuffled.as_mut() {
