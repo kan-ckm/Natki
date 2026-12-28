@@ -3380,7 +3380,8 @@ impl InnerTube {
             let lower = reason.to_lowercase();
             if lower.contains("login_required") && !Self::is_bot_check_error(reason) {
                 if used_auth {
-                    self.auth_expired.store(true, Ordering::Release);
+                    // Single-video LOGIN_REQUIRED (age-gate or bot check) can happen with valid cookies;
+                    // retry guest without marking the entire YouTube Music session expired.
                     let visitor = self.visitor_for(client).await;
                     let body = json!({
                         "videoId": video_id,

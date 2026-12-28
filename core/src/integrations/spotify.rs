@@ -12,7 +12,6 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -89,15 +88,20 @@ impl SpotifyConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncedPlaylist {
+    #[serde(default)]
     pub spotify_id: String,
+    #[serde(default)]
     pub local_playlist_id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub snapshot_id: String,
     #[serde(default)]
     pub cover_url: Option<String>,
+    #[serde(default)]
     pub last_synced_at: i64,
 }
 
@@ -118,10 +122,12 @@ impl UndoBatch {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedPathfinderQuery {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub hash: String,
     #[serde(default = "default_pathfinder_url")]
     pub url: String,
@@ -222,12 +228,16 @@ pub struct TokenResponse {
     pub expires_in: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotifyPlaylistMeta {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub snapshot_id: String,
+    #[serde(default)]
     pub tracks_total: usize,
     #[serde(default)]
     pub cover_url: Option<String>,
@@ -256,13 +266,37 @@ pub struct SpotifyStore {
     data: Arc<Mutex<SpotifyStoreData>>,
 }
 
+fn recover_spotify_store(val: &Value) -> SpotifyStoreData {
+    let opt_str = |k: &str| val.get(k).and_then(Value::as_str).map(str::to_string);
+    let config = serde_json::from_value::<SpotifyConfig>(val.clone()).unwrap_or_default();
+    SpotifyStoreData {
+        config,
+        refresh_token: opt_str("refreshToken"),
+        access_token: opt_str("accessToken"),
+        sp_dc: opt_str("spDc"),
+        client_token: opt_str("clientToken"),
+        web_client_id: opt_str("webClientId"),
+        client_version: opt_str("clientVersion"),
+        app_platform: opt_str("appPlatform"),
+        app_version: opt_str("appVersion"),
+        pathfinder_queries: super::recover_map(val, "pathfinderQueries"),
+        expires_at_unix: val.get("expiresAtUnix").and_then(Value::as_i64).unwrap_or(0),
+        user_id: opt_str("userId"),
+        display_name: opt_str("displayName"),
+        last_synced_at: val.get("lastSyncedAt").and_then(Value::as_i64),
+        needs_reconnect: val.get("needsReconnect").and_then(Value::as_bool).unwrap_or(false),
+        track_map: super::recover_map(val, "trackMap"),
+        playlist_map: super::recover_map(val, "playlistMap"),
+        last_undo: val.get("lastUndo").and_then(|v| serde_json::from_value(v.clone()).ok()),
+        unmatched: super::recover_vec(val, "unmatched"),
+        cached_playlists: super::recover_vec(val, "cachedPlaylists"),
+    }
+}
+
 impl SpotifyStore {
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(STORE_FILE);
-        let data = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<SpotifyStoreData>(&raw).ok())
-            .unwrap_or_default();
+        let data = super::load_store_resilient(&path, recover_spotify_store);
         Self { path, data: Arc::new(Mutex::new(data)) }
     }
 
@@ -989,6 +1023,9 @@ pub async fn refresh_access_token_from_cookie(http: &reqwest::Client, store: &Sp
         })?;
     let cookie = format!("sp_dc={sp_dc}");
 
+    let mut confirmed_anonymous_1 = false;
+    let mut confirmed_anonymous_2 = false;
+
     // 1. Try /get_access_token endpoint first
     if let Ok(resp) = http
         .get("https://open.spotify.com/get_access_token?reason=transport&productType=web-player")
@@ -1004,6 +1041,9 @@ pub async fn refresh_access_token_from_cookie(http: &reqwest::Client, store: &Sp
         if resp.status().is_success() {
             if let Ok(json) = resp.json::<Value>().await {
                 let is_anon = json.get("isAnonymous").and_then(Value::as_bool).unwrap_or(false);
+                if is_anon {
+                    confirmed_anonymous_1 = true;
+                }
                 if let Some(tok) = json.get("accessToken").and_then(Value::as_str).filter(|t| t.len() >= 20 && !is_anon) {
                     let cid = json.get("clientId").and_then(Value::as_str).map(str::to_string);
                     store.update_web_token(tok.to_string(), cid);
@@ -1028,6 +1068,9 @@ pub async fn refresh_access_token_from_cookie(http: &reqwest::Client, store: &Sp
                 if let Some(raw) = extract_script_body(&html, "session") {
                     if let Ok(json) = serde_json::from_str::<Value>(&raw) {
                         let is_anon = json.get("isAnonymous").and_then(Value::as_bool).unwrap_or(false);
+                        if is_anon {
+                            confirmed_anonymous_2 = true;
+                        }
                         if let Some(tok) = json.get("accessToken").and_then(Value::as_str).filter(|t| t.len() >= 20 && !is_anon) {
                             let cid = json.get("clientId").and_then(Value::as_str).map(str::to_string);
                             store.update_web_token(tok.to_string(), cid);
@@ -1039,11 +1082,12 @@ pub async fn refresh_access_token_from_cookie(http: &reqwest::Client, store: &Sp
         }
     }
 
-    // only mark needs_reconnect if no live access token remains; transient refresh errors shouldn't wipe a working session
-    if store.token_state().1.is_none() {
+    // Only mark needs_reconnect when Spotify explicitly confirmed the sp_dc cookie is anonymous/revoked.
+    if confirmed_anonymous_1 && confirmed_anonymous_2 {
         store.mark_needs_reconnect();
+        return Err("Spotify session expired. Please sign in again.".to_string());
     }
-    Err("Spotify session expired. Please sign in again.".to_string())
+    Err("Couldn't refresh Spotify session right now. Check your connection and try again.".to_string())
 }
 
 // extracts Spotify Pathfinder persisted-query SHA-256 hashes from web player JS bundles
@@ -2297,6 +2341,7 @@ pub async fn match_track(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use crate::youtube::models::{AlbumRef, ArtistRef};
 
     fn sample_song(id: &str, title: &str, artist: &str, album: Option<&str>, duration: i64, mv_type: Option<&str>) -> SongItem {
@@ -2692,6 +2737,29 @@ spotify:track:2222222222222222222222,Đom Đóm,Jack,Single,245000,\r\n";
         assert_eq!(on_disk_after.get_match("sp:1").unwrap().song.id, "pin_id");
         assert_eq!(on_disk_after.get_match("sp:2").unwrap().song.id, "auto_id");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovers_credentials_from_schema_drifted_or_bak_store() {
+        let dir = temp_dir("recover");
+        let path = dir.join(STORE_FILE);
+        // Schema drift in trackMap must preserve spDc and accessToken
+        fs::write(
+            &path,
+            r#"{"spDc":"valid_sp_dc_cookie_1234567890","accessToken":"valid_access_token_1234567890","displayName":"Kan","trackMap":{"bad":"oops"}}"#,
+        )
+        .unwrap();
+        let recovered = SpotifyStore::open(&dir);
+        assert!(recovered.snapshot().connected);
+        assert_eq!(recovered.snapshot().display_name.as_deref(), Some("Kan"));
+
+        // Save once to create valid .bak on next write, then corrupt primary file
+        recovered.set_display_name("Kan2".into());
+        fs::write(&path, "{truncated json").unwrap();
+        let from_bak = SpotifyStore::open(&dir);
+        assert!(from_bak.snapshot().connected);
+        assert!(path.with_extension("json.corrupt").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

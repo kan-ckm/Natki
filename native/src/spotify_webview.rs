@@ -397,6 +397,7 @@ mod desktop {
             WebviewLoginSpec {
                 title: "Sign in to Spotify — Natki",
                 log_name: "spotify",
+                session_key: "spotify",
                 temp_prefix: "natki-sp-wv",
                 start_url: START_URL,
                 hook_js: HOOK_JS,

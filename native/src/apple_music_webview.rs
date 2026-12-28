@@ -196,6 +196,7 @@ mod desktop {
             WebviewLoginSpec {
                 title: "Sign in to Apple Music — Natki",
                 log_name: "apple music",
+                session_key: "apple_music",
                 temp_prefix: "natki-am-wv",
                 start_url: START_URL,
                 hook_js: HOOK_JS,

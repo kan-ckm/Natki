@@ -10,7 +10,6 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -85,26 +84,35 @@ impl AppleMusicConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleMusicPlaylistMeta {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub snapshot_id: String,
+    #[serde(default)]
     pub tracks_total: usize,
     #[serde(default)]
     pub cover_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncedApplePlaylist {
+    #[serde(default)]
     pub apple_id: String,
+    #[serde(default)]
     pub local_playlist_id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub snapshot_id: String,
     #[serde(default)]
     pub cover_url: Option<String>,
+    #[serde(default)]
     pub last_synced_at: i64,
 }
 
@@ -180,13 +188,30 @@ pub struct AppleMusicStore {
     data: Arc<Mutex<AppleMusicStoreData>>,
 }
 
+fn recover_apple_store(val: &Value) -> AppleMusicStoreData {
+    let opt_str = |k: &str| val.get(k).and_then(Value::as_str).map(str::to_string);
+    let config = serde_json::from_value::<AppleMusicConfig>(val.clone()).unwrap_or_default();
+    AppleMusicStoreData {
+        config,
+        music_user_token: opt_str("musicUserToken"),
+        developer_token: opt_str("developerToken"),
+        dev_token_expires_at: val.get("devTokenExpiresAt").and_then(Value::as_u64).unwrap_or(0),
+        storefront: opt_str("storefront"),
+        display_name: opt_str("displayName"),
+        last_synced_at: val.get("lastSyncedAt").and_then(Value::as_i64),
+        needs_reconnect: val.get("needsReconnect").and_then(Value::as_bool).unwrap_or(false),
+        track_map: super::recover_map(val, "trackMap"),
+        playlist_map: super::recover_map(val, "playlistMap"),
+        last_undo: val.get("lastUndo").and_then(|v| serde_json::from_value(v.clone()).ok()),
+        unmatched: super::recover_vec(val, "unmatched"),
+        cached_playlists: super::recover_vec(val, "cachedPlaylists"),
+    }
+}
+
 impl AppleMusicStore {
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(STORE_FILE);
-        let data = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<AppleMusicStoreData>(&raw).ok())
-            .unwrap_or_default();
+        let data = super::load_store_resilient(&path, recover_apple_store);
         Self { path, data: Arc::new(Mutex::new(data)) }
     }
 
@@ -640,6 +665,7 @@ async fn amp_get(
     };
     let url = full_amp_url(path_or_url, ensure_include_catalog);
     let mut dev_token = ensure_developer_token(http, store).await.map_err(AmpError::Other)?;
+    let mut refreshed_dev_token = false;
 
     for attempt in 0..2 {
         let resp = http
@@ -664,11 +690,17 @@ async fn amp_get(
                     seed_shared_developer_token(fresh.clone(), exp).await;
                     store.set_developer_token(fresh.clone(), exp);
                     dev_token = fresh;
+                    refreshed_dev_token = true;
                     continue;
                 }
+                return Err(AmpError::Other("Couldn't refresh Apple Music web token right now. Try again shortly.".into()));
             }
-            store.mark_needs_reconnect();
-            return Err(AmpError::Unauthorized("Apple Music session expired. Please sign in again.".into()));
+            // Only mark needs_reconnect when a freshly fetched developer token still receives HTTP 401.
+            if refreshed_dev_token && status.as_u16() == 401 {
+                store.mark_needs_reconnect();
+                return Err(AmpError::Unauthorized("Apple Music session expired. Please sign in again.".into()));
+            }
+            return Err(AmpError::Other(format!("Apple Music returned HTTP {} — try again shortly.", status.as_u16())));
         }
         if !status.is_success() {
             return Err(AmpError::Other(format!("Apple Music returned HTTP {}.", status.as_u16())));
@@ -678,8 +710,7 @@ async fn amp_get(
             .await
             .map_err(|e| AmpError::Other(format!("Invalid response from Apple Music ({e}).")));
     }
-    store.mark_needs_reconnect();
-    Err(AmpError::Unauthorized("Apple Music session expired. Please sign in again.".into()))
+    Err(AmpError::Other("Apple Music request failed after retrying.".into()))
 }
 
 async fn amp_catalog_get(http: &reqwest::Client, store: &AppleMusicStore, path_or_url: &str) -> Result<Value, String> {
@@ -980,19 +1011,26 @@ pub fn parse_apple_music_url(input: &str) -> Option<(AppleMusicLinkKind, String,
     let trimmed = input.trim();
     let parsed = Url::parse(trimmed).ok()?;
     let host = parsed.host_str()?.to_lowercase();
-    if host != "music.apple.com" && host != "embed.music.apple.com" {
+    if !matches!(
+        host.as_str(),
+        "music.apple.com" | "embed.music.apple.com" | "geo.music.apple.com" | "itunes.apple.com"
+    ) {
         return None;
     }
     let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
-    if segments.len() < 3 {
+    if segments.len() < 2 {
         return None;
     }
-    let storefront = segments[0].to_lowercase();
-    if storefront.len() != 2 || !storefront.chars().all(|c| c.is_ascii_alphabetic()) {
+    let (storefront, rest) = if segments[0].len() == 2 && segments[0].chars().all(|c| c.is_ascii_alphabetic()) {
+        (segments[0].to_lowercase(), &segments[1..])
+    } else {
+        ("us".to_string(), &segments[..])
+    };
+    if rest.len() < 2 {
         return None;
     }
-    let kind_seg = segments[1].to_lowercase();
-    let last_id = segments.last()?.trim();
+    let kind_seg = rest[0].to_lowercase();
+    let last_id = rest.last()?.trim();
     if last_id.is_empty() {
         return None;
     }
@@ -1015,13 +1053,101 @@ pub fn parse_apple_music_url(input: &str) -> Option<(AppleMusicLinkKind, String,
     }
 }
 
-pub async fn fetch_public_link(
+pub fn parse_itunes_lookup(
+    json: &Value,
+    kind: AppleMusicLinkKind,
+) -> Option<(String, Option<String>, Vec<AppleMusicTrack>)> {
+    let results = json.get("results").and_then(Value::as_array)?;
+    let upgrade_art = |v: &Value| -> Option<String> {
+        v.get("artworkUrl100")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            .map(|u| u.replace("100x100bb.jpg", "600x600bb.jpg"))
+    };
+    let mut title = String::new();
+    let mut cover_url = None;
+    let mut tracks = Vec::new();
+    for item in results {
+        let wrapper = item.get("wrapperType").and_then(Value::as_str).unwrap_or_default();
+        if wrapper == "collection" {
+            if title.is_empty() {
+                title = item.get("collectionName").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            }
+            if cover_url.is_none() {
+                cover_url = upgrade_art(item);
+            }
+            continue;
+        }
+        if wrapper != "track" || item.get("kind").and_then(Value::as_str) == Some("podcast") {
+            continue;
+        }
+        let Some(name) = item.get("trackName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let artist = item.get("artistName").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let album = item.get("collectionName").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let duration_ms = item.get("trackTimeMillis").and_then(Value::as_i64).unwrap_or(0);
+        let art = upgrade_art(item);
+        if cover_url.is_none() {
+            cover_url = art.clone();
+        }
+        if title.is_empty() && kind == AppleMusicLinkKind::Song {
+            title = name.to_string();
+        }
+        let source_id = item
+            .get("trackId")
+            .and_then(Value::as_u64)
+            .map(|id| format!("am:{id}"))
+            .unwrap_or_else(|| fallback_source_id(name, &artist));
+        tracks.push(AppleMusicTrack {
+            source_id,
+            title: name.to_string(),
+            artist,
+            album,
+            duration_ms,
+            added_at_ms: None,
+            isrc: None,
+            cover_url: art,
+        });
+    }
+    if tracks.is_empty() {
+        return None;
+    }
+    if title.is_empty() {
+        title = tracks.first().map(|t| t.title.clone()).unwrap_or_else(|| "Imported from Apple Music".into());
+    }
+    Some((title, cover_url, tracks))
+}
+
+async fn fetch_itunes_lookup(
+    http: &reqwest::Client,
+    sf: &str,
+    kind: AppleMusicLinkKind,
+    id: &str,
+) -> Result<(String, Option<String>, Vec<AppleMusicTrack>), String> {
+    let entity = if kind == AppleMusicLinkKind::Album { "&entity=song" } else { "" };
+    let url = format!("https://itunes.apple.com/lookup?id={id}&country={sf}{entity}");
+    let json: Value = http
+        .get(&url)
+        .header("User-Agent", BROWSER_UA)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't reach iTunes Lookup ({e})."))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid iTunes Lookup response ({e})."))?;
+    parse_itunes_lookup(&json, kind)
+        .ok_or_else(|| "No tracks found at that Apple Music link.".to_string())
+}
+
+async fn fetch_amp_catalog_link(
     http: &reqwest::Client,
     store: &AppleMusicStore,
-    input: &str,
+    kind: AppleMusicLinkKind,
+    sf: &str,
+    id: &str,
 ) -> Result<(AppleMusicLinkKind, String, Option<String>, Vec<AppleMusicTrack>), String> {
-    let (kind, sf, id) = parse_apple_music_url(input)
-        .ok_or_else(|| "Unrecognized Apple Music link. Paste a music.apple.com playlist, album, or song link.".to_string())?;
     let endpoint = match kind {
         AppleMusicLinkKind::Playlist => format!("/v1/catalog/{sf}/playlists/{id}?include=tracks"),
         AppleMusicLinkKind::Album => format!("/v1/catalog/{sf}/albums/{id}?include=tracks"),
@@ -1080,6 +1206,36 @@ pub async fn fetch_public_link(
         return Err("No tracks found in that Apple Music link.".to_string());
     }
     Ok((kind, title, cover_url, tracks))
+}
+
+pub async fn fetch_public_link(
+    http: &reqwest::Client,
+    store: &AppleMusicStore,
+    input: &str,
+) -> Result<(AppleMusicLinkKind, String, Option<String>, Vec<AppleMusicTrack>), String> {
+    let (kind, sf, id) = parse_apple_music_url(input)
+        .ok_or_else(|| "Unrecognized Apple Music link. Paste a music.apple.com playlist, album, or song link.".to_string())?;
+    match fetch_amp_catalog_link(http, store, kind, &sf, &id).await {
+        Ok(res) => Ok(res),
+        Err(amp_err) => {
+            if sf != "us" {
+                if let Ok(res) = fetch_amp_catalog_link(http, store, kind, "us", &id).await {
+                    return Ok(res);
+                }
+            }
+            if matches!(kind, AppleMusicLinkKind::Song | AppleMusicLinkKind::Album) {
+                if let Ok((title, cover, tracks)) = fetch_itunes_lookup(http, &sf, kind, &id).await {
+                    return Ok((kind, title, cover, tracks));
+                }
+                if sf != "us" {
+                    if let Ok((title, cover, tracks)) = fetch_itunes_lookup(http, "us", kind, &id).await {
+                        return Ok((kind, title, cover, tracks));
+                    }
+                }
+            }
+            Err(amp_err)
+        }
+    }
 }
 
 // --- XML Plist / CSV / JSON File Importer ---
@@ -1413,6 +1569,7 @@ pub async fn find_candidates(innertube: &InnerTube, track: &UnmatchedTrack) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn parses_apple_music_public_urls() {
@@ -1432,8 +1589,56 @@ mod tests {
             parse_apple_music_url("https://embed.music.apple.com/jp/song/test/98765"),
             Some((AppleMusicLinkKind::Song, "jp".into(), "98765".into()))
         );
+        assert_eq!(
+            parse_apple_music_url("https://music.apple.com/song/1756182857"),
+            Some((AppleMusicLinkKind::Song, "us".into(), "1756182857".into()))
+        );
+        assert_eq!(
+            parse_apple_music_url("https://geo.music.apple.com/vn/song/past-lives/1756182857?l=vi"),
+            Some((AppleMusicLinkKind::Song, "vn".into(), "1756182857".into()))
+        );
+        assert_eq!(
+            parse_apple_music_url("https://itunes.apple.com/us/album/midnight/1440857781?i=1440857789"),
+            Some((AppleMusicLinkKind::Song, "us".into(), "1440857789".into()))
+        );
         assert!(parse_apple_music_url("https://open.spotify.com/playlist/abc").is_none());
         assert!(parse_apple_music_url("https://music.apple.com/us/artist/123").is_none());
+    }
+
+    #[test]
+    fn parses_itunes_lookup_and_recovers_drifted_store() {
+        let json = serde_json::json!({
+            "resultCount": 1,
+            "results": [{
+                "wrapperType": "track",
+                "kind": "song",
+                "trackId": 1756182857u64,
+                "trackName": "Past Lives",
+                "artistName": "sapientdream & Slushii",
+                "collectionName": "Past Lives - Single",
+                "trackTimeMillis": 153103,
+                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/53.jpg/100x100bb.jpg"
+            }]
+        });
+        let (title, cover, tracks) = parse_itunes_lookup(&json, AppleMusicLinkKind::Song).unwrap();
+        assert_eq!(title, "Past Lives");
+        assert_eq!(cover.as_deref(), Some("https://is1-ssl.mzstatic.com/image/thumb/53.jpg/600x600bb.jpg"));
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].source_id, "am:1756182857");
+        assert_eq!(tracks[0].duration_ms, 153103);
+
+        // Schema drift in trackMap must not wipe musicUserToken
+        let dir = std::env::temp_dir().join(format!("natki-am-recover-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(STORE_FILE),
+            r#"{"musicUserToken":"valid_mut_token_123456","storefront":"vn","trackMap":{"bad":"not_an_object"}}"#,
+        )
+        .unwrap();
+        let recovered = AppleMusicStore::open(&dir);
+        assert!(recovered.snapshot().connected);
+        assert_eq!(recovered.snapshot().storefront.as_deref(), Some("vn"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

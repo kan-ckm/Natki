@@ -195,6 +195,7 @@ mod desktop {
             WebviewLoginSpec {
                 title: "Sign in to YouTube Music — Natki",
                 log_name: "ytmusic",
+                session_key: "ytmusic",
                 temp_prefix: "natki-ytm-wv",
                 start_url: START_URL,
                 hook_js: HOOK_JS,

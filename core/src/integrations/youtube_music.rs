@@ -12,7 +12,6 @@ use ring::digest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -74,10 +73,12 @@ impl YouTubeMusicConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YtMusicPlaylistMeta {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub snapshot_id: String,
@@ -87,16 +88,20 @@ pub struct YtMusicPlaylistMeta {
     pub cover_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncedYtMusicPlaylist {
+    #[serde(default)]
     pub playlist_id: String,
+    #[serde(default)]
     pub local_playlist_id: String,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub snapshot_id: String,
     #[serde(default)]
     pub cover_url: Option<String>,
+    #[serde(default)]
     pub last_synced_at: i64,
 }
 
@@ -166,13 +171,33 @@ pub struct YouTubeMusicStore {
     data: Mutex<YouTubeMusicStoreData>,
 }
 
+fn recover_ytm_store(val: &Value) -> YouTubeMusicStoreData {
+    let opt_str = |k: &str| val.get(k).and_then(Value::as_str).map(str::to_string);
+    let config = val
+        .get("config")
+        .and_then(|v| serde_json::from_value::<YouTubeMusicConfig>(v.clone()).ok())
+        .unwrap_or_default();
+    YouTubeMusicStoreData {
+        cookie: opt_str("cookie"),
+        auth_user: opt_str("authUser"),
+        visitor_data: opt_str("visitorData"),
+        data_sync_id: opt_str("dataSyncId"),
+        page_id: opt_str("pageId"),
+        display_name: opt_str("displayName"),
+        needs_reconnect: val.get("needsReconnect").and_then(Value::as_bool).unwrap_or(false),
+        config,
+        playlist_map: super::recover_map(val, "playlistMap"),
+        synced_song_count: val.get("syncedSongCount").and_then(Value::as_u64).unwrap_or(0) as usize,
+        last_synced_at: val.get("lastSyncedAt").and_then(Value::as_i64),
+        last_undo: val.get("lastUndo").and_then(|v| serde_json::from_value(v.clone()).ok()),
+        cached_playlists: super::recover_vec(val, "cachedPlaylists"),
+    }
+}
+
 impl YouTubeMusicStore {
     pub fn open(data_dir: &Path) -> Arc<Self> {
         let path = data_dir.join(STORE_FILE);
-        let data = fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<YouTubeMusicStoreData>(&s).ok())
-            .unwrap_or_default();
+        let data = super::load_store_resilient(&path, recover_ytm_store);
         Arc::new(Self { path, data: Mutex::new(data) })
     }
 
@@ -531,9 +556,13 @@ async fn ytm_post(
         .map_err(|e| format!("Couldn't reach YouTube Music ({e})."))?;
 
     let status = resp.status().as_u16();
-    if status == 401 || status == 403 {
+    if status == 401 {
         store.mark_needs_reconnect();
         return Err("YouTube Music session expired — please sign in again.".to_string());
+    }
+    if status == 403 {
+        // HTTP 403 frequently reflects transient IP/anti-bot/region blocks; keep the saved cookie.
+        return Err("YouTube Music temporarily blocked this request (403). Try again later.".to_string());
     }
     if !(200..300).contains(&status) {
         return Err(format!("YouTube Music returned an error ({status})."));
@@ -1093,6 +1122,7 @@ pub async fn fetch_public_playlist(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("natki-ytm-test-{tag}-{}", uuid::Uuid::new_v4()));
@@ -1348,6 +1378,21 @@ mod tests {
         reloaded.disconnect();
         assert!(!reloaded.snapshot().connected);
         assert!(reloaded.snapshot().cached_playlists.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovers_cookie_from_schema_drifted_store() {
+        let dir = std::env::temp_dir().join(format!("natki-ytm-recover-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(STORE_FILE),
+            r#"{"cookie":"SAPISID=abc123; SID=xyz","displayName":"Kan","playlistMap":{"bad":123}}"#,
+        )
+        .unwrap();
+        let recovered = YouTubeMusicStore::open(&dir);
+        assert!(recovered.snapshot().connected);
+        assert_eq!(recovered.snapshot().display_name.as_deref(), Some("Kan"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

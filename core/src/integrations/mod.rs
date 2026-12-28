@@ -7,9 +7,22 @@ pub mod scrobble;
 pub mod spotify;
 pub mod youtube_music;
 
+// Returns true when pasted text is a supported YouTube, Apple Music, or Spotify link.
+pub fn is_supported_music_url(input: &str) -> bool {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    crate::youtube::search::parse_youtube_url(raw).is_some()
+        || apple_music::parse_apple_music_url(raw).is_some()
+        || spotify::parse_spotify_link(raw).is_some()
+        || raw.contains("spoti.fi/")
+        || raw.contains("spotify.link/")
+}
+
 const RENAME_BACKOFF_MS: [u64; 3] = [25, 50, 100];
 
-// Atomic JSON write with short retries for transient Windows AV/Defender locks during rename
+// Atomic JSON write keeping a `.bak` copy of the previous valid file for resilience across updates.
 pub(crate) fn atomic_write_json<T: serde::Serialize>(path: &std::path::Path, value: &T) -> bool {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -26,6 +39,15 @@ pub(crate) fn atomic_write_json<T: serde::Serialize>(path: &std::path::Path, val
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
+    if path.exists() {
+        let bak = path.with_extension("json.bak");
+        let _ = std::fs::copy(path, &bak);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
+        }
+    }
     for attempt in 0..=RENAME_BACKOFF_MS.len() {
         if std::fs::rename(&tmp, path).is_ok() {
             return true;
@@ -36,6 +58,66 @@ pub(crate) fn atomic_write_json<T: serde::Serialize>(path: &std::path::Path, val
     }
     let _ = std::fs::remove_file(&tmp);
     false
+}
+
+// Loads a store JSON file strictly first, then falls back to partial field recovery on schema drift,
+// and finally to `.bak` if the primary file is truncated/corrupt (preserving the corrupt copy).
+pub(crate) fn load_store_resilient<T>(
+    path: &std::path::Path,
+    recover: fn(&serde_json::Value) -> T,
+) -> T
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    let try_raw = |raw: &str| -> Option<T> {
+        if let Ok(parsed) = serde_json::from_str::<T>(raw) {
+            return Some(parsed);
+        }
+        let val = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+        val.is_object().then(|| recover(&val))
+    };
+
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Some(store) = try_raw(&raw) {
+            return store;
+        }
+        // Preserve corrupt file for diagnostics instead of silently overwriting it on next save.
+        let corrupt = path.with_extension("json.corrupt");
+        let _ = std::fs::copy(path, corrupt);
+    }
+
+    let bak = path.with_extension("json.bak");
+    if let Ok(raw) = std::fs::read_to_string(&bak) {
+        if let Some(store) = try_raw(&raw) {
+            return store;
+        }
+    }
+
+    T::default()
+}
+
+pub(crate) fn recover_map<V: serde::de::DeserializeOwned>(val: &serde_json::Value, key: &str) -> std::collections::HashMap<String, V> {
+    let mut out = std::collections::HashMap::new();
+    if let Some(obj) = val.get(key).and_then(serde_json::Value::as_object) {
+        for (k, v) in obj {
+            if let Ok(item) = serde_json::from_value::<V>(v.clone()) {
+                out.insert(k.clone(), item);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn recover_vec<V: serde::de::DeserializeOwned>(val: &serde_json::Value, key: &str) -> Vec<V> {
+    let mut out = Vec::new();
+    if let Some(arr) = val.get(key).and_then(serde_json::Value::as_array) {
+        for v in arr {
+            if let Ok(item) = serde_json::from_value::<V>(v.clone()) {
+                out.push(item);
+            }
+        }
+    }
+    out
 }
 
 fn is_web_url(url: &str) -> bool {
