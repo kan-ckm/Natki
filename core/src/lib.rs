@@ -15,6 +15,7 @@ pub mod palette;
 pub mod profiles;
 pub mod recommend;
 pub mod replaygain;
+pub mod romanize;
 pub mod song_about;
 pub mod sources;
 pub mod updater;

@@ -1,30 +1,38 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistRef {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumRef {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SongItem {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub artists: Vec<ArtistRef>,
     #[serde(default)]
     pub album: Option<AlbumRef>,
     #[serde(default)]
     pub duration: Option<i64>,
+    #[serde(default)]
     pub thumbnail: String,
     #[serde(default)]
     pub explicit: bool,
