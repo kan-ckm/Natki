@@ -705,7 +705,17 @@ fn sync_unmatched_card<'a>(
                         .min_w(0.0)
                         .gap(2.0)
                         .child(text(tr.title.clone(), bold(13.0, text_color()).lines(1)))
-                        .child(text(format!("{} \u{b7} {}", tr.artist, tr.reason), font(11.5, text_secondary()).lines(1))),
+                        .child(text(
+                            format!("{} \u{b7} {}", tr.artist, crate::i18n::tr(tr.reason.as_str().into())),
+                            font(11.5, text_secondary()).lines(1),
+                        ))
+                        .child_if(tr.matched_summary.is_some(), || {
+                            let summary = tr.matched_summary.as_deref().unwrap_or_default();
+                            text(
+                                crate::i18n::tr(format!("Auto-matched: {summary}").into()).into_owned(),
+                                font(11.0, text_tertiary()).lines(1),
+                            )
+                        }),
                 )
                 .child(action_pill(ui, id_at(spec.unmatched_pick_prefix, i), "Choose version", false, false)),
         );
@@ -1206,6 +1216,10 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             page = page.child(sync_progress_card(ui, prog));
         }
 
+        if let Some(section) = render_unmatched_section(shell, ui, svc, spec, &unmatched) {
+            page = page.child(section_title("Needs review")).child(section);
+        }
+
         page = page
             .child(section_title("Import without signing in"))
             .child(sync_quick_import_card(shell, ui, svc, busy));
@@ -1489,32 +1503,45 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     }
 
     // Step 3: Needs review (only when unmatched items exist)
-    if !unmatched.is_empty() {
-        let playing_id = shell.current.as_ref().map(|s| s.id.clone());
-        let playback = crate::pages::PagePlayback { playing_id: playing_id.as_deref(), sounding: shell.playing(), shuffle: shell.shuffle };
-        let (list, action) = match svc {
-            SyncService::Spotify => sync_unmatched_card(spec, &mut shell.settings_ui.integrations.spotify, &mut shell.images, &shell.backend, ui, playback, &unmatched),
-            SyncService::AppleMusic => sync_unmatched_card(spec, &mut shell.settings_ui.integrations.apple, &mut shell.images, &shell.backend, ui, playback, &unmatched),
-            SyncService::YouTubeMusic => unreachable!(),
-        };
-        if let Some(act) = action {
-            match (svc, act) {
-                (_, UnmatchedAction::Preview(song)) => shell.preview_song(song),
-                (_, UnmatchedAction::TogglePlay) => shell.toggle_play(),
-                (SyncService::Spotify, UnmatchedAction::ClearAll) => shell.backend.spotify_clear_unmatched(),
-                (SyncService::Spotify, UnmatchedAction::FetchCandidates(tr)) => shell.backend.spotify_candidates(tr),
-                (SyncService::Spotify, UnmatchedAction::Pin { track, song }) => shell.backend.spotify_pin_match(track, song),
-                (SyncService::AppleMusic, UnmatchedAction::ClearAll) => shell.backend.apple_music_clear_unmatched(),
-                (SyncService::AppleMusic, UnmatchedAction::FetchCandidates(tr)) => shell.backend.apple_music_candidates(tr),
-                (SyncService::AppleMusic, UnmatchedAction::Pin { track, song }) => shell.backend.apple_music_pin_match(track, song),
-                (SyncService::YouTubeMusic, _) => {}
-            }
-        }
+    if let Some(list) = render_unmatched_section(shell, ui, svc, spec, &unmatched) {
         page = page.child(section_title("Needs review")).child(list);
     }
 
     page.child(section_title("Quick import"))
         .child(sync_quick_import_card(shell, ui, svc, busy))
+}
+
+fn render_unmatched_section<'a>(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    svc: SyncService,
+    spec: &SyncPickerSpec,
+    unmatched: &[natki_core::integrations::spotify::UnmatchedTrack],
+) -> Option<El<'a>> {
+    if unmatched.is_empty() || svc == SyncService::YouTubeMusic {
+        return None;
+    }
+    let playing_id = shell.current.as_ref().map(|s| s.id.clone());
+    let playback = crate::pages::PagePlayback { playing_id: playing_id.as_deref(), sounding: shell.playing(), shuffle: shell.shuffle };
+    let (list, action) = match svc {
+        SyncService::Spotify => sync_unmatched_card(spec, &mut shell.settings_ui.integrations.spotify, &mut shell.images, &shell.backend, ui, playback, unmatched),
+        SyncService::AppleMusic => sync_unmatched_card(spec, &mut shell.settings_ui.integrations.apple, &mut shell.images, &shell.backend, ui, playback, unmatched),
+        SyncService::YouTubeMusic => unreachable!(),
+    };
+    if let Some(act) = action {
+        match (svc, act) {
+            (_, UnmatchedAction::Preview(song)) => shell.preview_song(song),
+            (_, UnmatchedAction::TogglePlay) => shell.toggle_play(),
+            (SyncService::Spotify, UnmatchedAction::ClearAll) => shell.backend.spotify_clear_unmatched(),
+            (SyncService::Spotify, UnmatchedAction::FetchCandidates(tr)) => shell.backend.spotify_candidates(tr),
+            (SyncService::Spotify, UnmatchedAction::Pin { track, song }) => shell.backend.spotify_pin_match(track, song),
+            (SyncService::AppleMusic, UnmatchedAction::ClearAll) => shell.backend.apple_music_clear_unmatched(),
+            (SyncService::AppleMusic, UnmatchedAction::FetchCandidates(tr)) => shell.backend.apple_music_candidates(tr),
+            (SyncService::AppleMusic, UnmatchedAction::Pin { track, song }) => shell.backend.apple_music_pin_match(track, song),
+            (SyncService::YouTubeMusic, _) => {}
+        }
+    }
+    Some(list)
 }
 
 fn sync_progress_card<'a>(ui: &mut Ui, prog: &super::SpotifyProgress) -> El<'a> {

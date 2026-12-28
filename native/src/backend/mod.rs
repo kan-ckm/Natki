@@ -804,6 +804,7 @@ impl Backend {
                     let release_check_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let remote_sources = Arc::new(natki_core::sources::RemoteSources::new(library.data_dir()));
                     let spotify = SpotifyStore::open(&library.data_dir());
+                    let shared_matches = natki_core::integrations::matcher::SharedMatchCache::open(&library.data_dir());
                     let spotify_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let spotify_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
                     let apple = AppleMusicStore::open(&library.data_dir());
@@ -915,6 +916,7 @@ impl Backend {
                             download_sem: download_sem.clone(),
                             active_downloads: active_downloads.clone(),
                             fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                             outgoing: outgoing.clone(),
                             lib_outgoing: lib_outgoing.clone(),
                             wake: wake.clone(),
@@ -945,6 +947,7 @@ impl Backend {
                             download_sem: download_sem.clone(),
                             active_downloads: active_downloads.clone(),
                             fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                             outgoing: outgoing.clone(),
                             lib_outgoing: lib_outgoing.clone(),
                             wake: wake.clone(),
@@ -975,6 +978,7 @@ impl Backend {
                             download_sem: download_sem.clone(),
                             active_downloads: active_downloads.clone(),
                             fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                             outgoing: outgoing.clone(),
                             lib_outgoing: lib_outgoing.clone(),
                             wake: wake.clone(),
@@ -1120,6 +1124,7 @@ impl Backend {
                         let release_check_lock = release_check_lock.clone();
                         let remote_sources = remote_sources.clone();
                         let spotify = spotify.clone();
+                        let shared_matches = shared_matches.clone();
                         let spotify_sync_lock = spotify_sync_lock.clone();
                         let spotify_active = spotify_active.clone();
                         let apple = apple.clone();
@@ -2338,32 +2343,69 @@ impl Backend {
                                 Request::LastfmConnect { key, secret } => Some(Reply::Integration(lastfm_sign_in(&innertube.http, &key, &secret).await)),
                                 Request::Search { query, filter, hide_explicit } => {
                                     let result = match filter.as_deref() {
-                                        None => innertube.search_summary(&query).await.map(|s| {
-                                            let top = s.top.filter(|item| !hide_explicit || !is_explicit_item(item));
-                                            let sections = s
-                                                .sections
-                                                .into_iter()
-                                                .filter_map(|mut sec| {
-                                                    sec.items = strip_explicit(sec.items, hide_explicit);
-                                                    (!sec.items.is_empty()).then_some(sec)
+                                        None => {
+                                            let trimmed_q = query.trim();
+                                            let am_link = apple_music::parse_apple_music_url(trimmed_q);
+                                            let is_sp_short = trimmed_q.contains("spoti.fi/") || trimmed_q.contains("spotify.link/");
+                                            let sp_link = spotify::parse_spotify_link(trimmed_q);
+                                            if let Some((kind, _, _)) = am_link {
+                                                if kind != AppleMusicLinkKind::Song {
+                                                    Err("Use Settings → Music Sync → Quick import for playlists and albums.".to_string())
+                                                } else {
+                                                    match apple_music::fetch_public_link(&innertube.http, &apple, trimmed_q).await {
+                                                        Ok((_, _, _, tracks)) if !tracks.is_empty() => {
+                                                            resolve_external_song_search(&innertube, &shared_matches, &tracks[0], hide_explicit).await
+                                                        }
+                                                        Ok(_) => Err("Couldn't find that track at the pasted link.".to_string()),
+                                                        Err(e) => Err(e),
+                                                    }
+                                                }
+                                            } else if sp_link.is_some() || is_sp_short {
+                                                if matches!(sp_link, Some((k, _)) if k != SpotifyLinkKind::Track) {
+                                                    Err("Use Settings → Music Sync → Quick import for playlists and albums.".to_string())
+                                                } else {
+                                                    match spotify::fetch_public_link(&innertube.http, trimmed_q).await {
+                                                        Ok((kind, _, _, tracks)) if kind == SpotifyLinkKind::Track && !tracks.is_empty() => {
+                                                            resolve_external_song_search(&innertube, &shared_matches, &tracks[0], hide_explicit).await
+                                                        }
+                                                        Ok((kind, _, _, _)) if kind != SpotifyLinkKind::Track => {
+                                                            Err("Use Settings → Music Sync → Quick import for playlists and albums.".to_string())
+                                                        }
+                                                        Ok(_) => Err("Couldn't find that track at the pasted link.".to_string()),
+                                                        Err(e) => Err(e),
+                                                    }
+                                                }
+                                            } else {
+                                                innertube.search_summary(&query).await.map(|s| {
+                                                    let top = s.top.filter(|item| !hide_explicit || !is_explicit_item(item));
+                                                    let sections = s
+                                                        .sections
+                                                        .into_iter()
+                                                        .filter_map(|mut sec| {
+                                                            sec.items = strip_explicit(sec.items, hide_explicit);
+                                                            (!sec.items.is_empty()).then_some(sec)
+                                                        })
+                                                        .collect();
+                                                    SearchOutcome {
+                                                        top,
+                                                        sections,
+                                                        items: Vec::new(),
+                                                        corrected_query: s.corrected_query,
+                                                        did_you_mean: s.did_you_mean,
+                                                        continuation: None,
+                                                    }
                                                 })
-                                                .collect();
-                                            SearchOutcome {
-                                                top,
-                                                sections,
-                                                items: Vec::new(),
-                                                corrected_query: s.corrected_query,
-                                                did_you_mean: s.did_you_mean,
-                                                continuation: None,
+                                                .map_err(|_| "Couldn't search right now. Check your connection and try again.".to_string())
                                             }
-                                        }),
+                                        }
                                         Some(f) => innertube.search(&query, f).await.map(|r| SearchOutcome {
                                             items: strip_explicit(r.items, hide_explicit),
                                             continuation: r.continuation,
                                             ..SearchOutcome::default()
-                                        }),
+                                        })
+                                        .map_err(|_| "Couldn't search right now. Check your connection and try again.".to_string()),
                                     };
-                                    Some(Reply::Search { query, filter, result: result.map_err(|_| "Couldn't search right now. Check your connection and try again.".to_string()) })
+                                    Some(Reply::Search { query, filter, result })
                                 }
                                 Request::SearchMore { query, filter, token, hide_explicit } => {
                                     let result = innertube
@@ -2609,6 +2651,8 @@ impl Backend {
                                         h.abort();
                                     }
                                     spotify.disconnect();
+                                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                    crate::webview_login::desktop::clear_webview_session(&library.data_dir(), "spotify");
                                     let _ = outgoing.send(Reply::Spotify(SpotifyNews::Connecting(false)));
                                     let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
                                     Some(Reply::Toast("Disconnected Spotify.".into()))
@@ -2668,6 +2712,7 @@ impl Backend {
                                         download_sem: download_sem.clone(),
                                         active_downloads: active_downloads.clone(),
                                         fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                         outgoing: outgoing.clone(),
                                         lib_outgoing: lib_outgoing.clone(),
                                         wake: wake.clone(),
@@ -2719,6 +2764,7 @@ impl Backend {
                                         download_sem: download_sem.clone(),
                                         active_downloads: active_downloads.clone(),
                                         fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                         outgoing: outgoing.clone(),
                                         lib_outgoing: lib_outgoing.clone(),
                                         wake: wake.clone(),
@@ -2758,6 +2804,7 @@ impl Backend {
                                             download_sem: download_sem.clone(),
                                             active_downloads: active_downloads.clone(),
                                             fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                             outgoing: outgoing.clone(),
                                             lib_outgoing: lib_outgoing.clone(),
                                             wake: wake.clone(),
@@ -2823,7 +2870,25 @@ impl Backend {
                                     Some(Reply::Spotify(SpotifyNews::Candidates { source_id, candidates }))
                                 }
                                 Request::SpotifyPinMatch { track, song } => {
+                                    let probe = SpotifyTrack {
+                                        source_id: track.source_id.clone(),
+                                        title: track.title.clone(),
+                                        artist: track.artist.clone(),
+                                        album: track.album.clone(),
+                                        duration_ms: track.duration_ms,
+                                        added_at_ms: None,
+                                        isrc: track.isrc.clone(),
+                                        cover_url: track.cover_url.clone(),
+                                    };
                                     spotify.pin_match(track.source_id, song.clone());
+                                    shared_matches.pin(&probe, song.clone());
+                                    if let Some(old_id) = track.matched_video_id.as_deref().filter(|id| *id != song.id) {
+                                        if let Some(ref pid) = track.target_playlist_id {
+                                            library.remove_from_playlist(old_id, pid).await;
+                                        } else {
+                                            library.undo_spotify_sync(&[old_id.to_string()], &[], &[]).await;
+                                        }
+                                    }
                                     if let Some(pid) = track.target_playlist_id {
                                         library.add_all_to_playlist(vec![song.clone()], &pid).await;
                                     } else {
@@ -2860,6 +2925,8 @@ impl Backend {
                                         h.abort();
                                     }
                                     apple.disconnect();
+                                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                    crate::webview_login::desktop::clear_webview_session(&library.data_dir(), "apple_music");
                                     let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Connecting(false)));
                                     let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
                                     Some(Reply::Toast("Disconnected Apple Music.".into()))
@@ -2957,6 +3024,7 @@ impl Backend {
                                         download_sem: download_sem.clone(),
                                         active_downloads: active_downloads.clone(),
                                         fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                         outgoing: outgoing.clone(),
                                         lib_outgoing: lib_outgoing.clone(),
                                         wake: wake.clone(),
@@ -3008,6 +3076,7 @@ impl Backend {
                                         download_sem: download_sem.clone(),
                                         active_downloads: active_downloads.clone(),
                                         fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                         outgoing: outgoing.clone(),
                                         lib_outgoing: lib_outgoing.clone(),
                                         wake: wake.clone(),
@@ -3048,6 +3117,7 @@ impl Backend {
                                             download_sem: download_sem.clone(),
                                             active_downloads: active_downloads.clone(),
                                             fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                             outgoing: outgoing.clone(),
                                             lib_outgoing: lib_outgoing.clone(),
                                             wake: wake.clone(),
@@ -3114,7 +3184,25 @@ impl Backend {
                                     Some(Reply::AppleMusic(AppleMusicNews::Candidates { source_id, candidates }))
                                 }
                                 Request::AppleMusicPinMatch { track, song } => {
+                                    let probe = SpotifyTrack {
+                                        source_id: track.source_id.clone(),
+                                        title: track.title.clone(),
+                                        artist: track.artist.clone(),
+                                        album: track.album.clone(),
+                                        duration_ms: track.duration_ms,
+                                        added_at_ms: None,
+                                        isrc: track.isrc.clone(),
+                                        cover_url: track.cover_url.clone(),
+                                    };
                                     apple.pin_match(track.source_id, song.clone());
+                                    shared_matches.pin(&probe, song.clone());
+                                    if let Some(old_id) = track.matched_video_id.as_deref().filter(|id| *id != song.id) {
+                                        if let Some(ref pid) = track.target_playlist_id {
+                                            library.remove_from_playlist(old_id, pid).await;
+                                        } else {
+                                            library.undo_spotify_sync(&[old_id.to_string()], &[], &[]).await;
+                                        }
+                                    }
                                     if let Some(pid) = track.target_playlist_id {
                                         library.add_all_to_playlist(vec![song.clone()], &pid).await;
                                     } else {
@@ -3151,6 +3239,8 @@ impl Backend {
                                         h.abort();
                                     }
                                     ytmusic.disconnect();
+                                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                    crate::webview_login::desktop::clear_webview_session(&library.data_dir(), "ytmusic");
                                     sync_ytmusic_auth(&innertube, &ytmusic, &library.get_settings().await).await;
                                     let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Connecting(false)));
                                     let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(ytmusic.snapshot())));
@@ -3249,6 +3339,7 @@ impl Backend {
                                         download_sem: download_sem.clone(),
                                         active_downloads: active_downloads.clone(),
                                         fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                         outgoing: outgoing.clone(),
                                         lib_outgoing: lib_outgoing.clone(),
                                         wake: wake.clone(),
@@ -3282,6 +3373,7 @@ impl Backend {
                                             download_sem: download_sem.clone(),
                                             active_downloads: active_downloads.clone(),
                                             fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                             outgoing: outgoing.clone(),
                                             lib_outgoing: lib_outgoing.clone(),
                                             wake: wake.clone(),
@@ -3417,6 +3509,7 @@ impl Backend {
                                         download_sem: download_sem.clone(),
                                         active_downloads: active_downloads.clone(),
                                         fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                         outgoing: outgoing.clone(),
                                         lib_outgoing: lib_outgoing.clone(),
                                         wake: wake.clone(),
@@ -3436,6 +3529,7 @@ impl Backend {
                                         download_sem: download_sem.clone(),
                                         active_downloads: active_downloads.clone(),
                                         fail_streak: consecutive_dl_failures.clone(),
+                            shared_matches: shared_matches.clone(),
                                         outgoing: outgoing.clone(),
                                         lib_outgoing: lib_outgoing.clone(),
                                         wake: wake.clone(),
@@ -5646,6 +5740,56 @@ fn is_explicit_item(item: &YTItem) -> bool {
         YTItem::Album(a) => a.explicit,
         _ => false,
     }
+}
+
+async fn resolve_external_song_search(
+    innertube: &InnerTube,
+    shared_matches: &natki_core::integrations::matcher::SharedMatchCache,
+    track: &SpotifyTrack,
+    hide_explicit: bool,
+) -> Result<SearchOutcome, String> {
+    let (top_song, mut alts) = match shared_matches.get(track) {
+        Some(hit) => {
+            let probe = spotify::UnmatchedTrack {
+                source_id: track.source_id.clone(),
+                title: track.title.clone(),
+                artist: track.artist.clone(),
+                album: track.album.clone(),
+                duration_ms: track.duration_ms,
+                reason: String::new(),
+                target_playlist_id: None,
+                cover_url: track.cover_url.clone(),
+                isrc: track.isrc.clone(),
+                matched_video_id: None,
+                matched_summary: None,
+                confidence: None,
+            };
+            let found_alts = natki_core::integrations::matcher::find_candidates(innertube, &probe).await;
+            (Some(hit.song), found_alts)
+        }
+        None => match natki_core::integrations::matcher::match_track_detailed(innertube, track).await? {
+            Some(o) => (Some(o.matched.song), o.alternatives),
+            None => (None, Vec::new()),
+        },
+    };
+    if let Some(ref best) = top_song {
+        alts.retain(|s| s.id != best.id);
+    }
+    let top = top_song.map(YTItem::Song).filter(|item| !hide_explicit || !is_explicit_item(item));
+    let alt_items = strip_explicit(alts.into_iter().map(YTItem::Song).collect(), hide_explicit);
+    let sections = if alt_items.is_empty() {
+        Vec::new()
+    } else {
+        vec![natki_core::youtube::models::FeedSection {
+            title: "Matching versions".into(),
+            label: None,
+            thumbnail: None,
+            more_browse_id: None,
+            more_params: None,
+            items: alt_items,
+        }]
+    };
+    Ok(SearchOutcome { top, sections, ..SearchOutcome::default() })
 }
 
 fn strip_explicit(items: Vec<YTItem>, hide: bool) -> Vec<YTItem> {

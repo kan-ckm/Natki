@@ -12,7 +12,7 @@ use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
 use natki_core::local::LocalTrack;
 use natki_core::youtube::models::{AlbumItem, MoodSection, PlaylistItem, SearchSuggestions, SongItem, YTItem};
-use natki_core::youtube::search::{fold_phrase, parse_youtube_url, search_words};
+use natki_core::youtube::search::{fold_phrase, search_words};
 use std::collections::{HashMap, HashSet};
 
 pub const FIELD: &str = "search-field";
@@ -274,7 +274,7 @@ impl SearchPage {
             self.library_key = None;
         } else {
             self.refresh_library_hits(&query, library, local_tracks, hide_explicit);
-            let is_url = parse_youtube_url(&query).is_some();
+            let is_url = natki_core::integrations::is_supported_music_url(&query);
             if !is_url && query.chars().count() >= 2 && self.suggest_asked != query {
                 if now - self.typed_at > SUGGEST_SETTLE {
                     self.suggest_asked = query.clone();
@@ -1266,7 +1266,7 @@ fn item_subtitle(item: &YTItem) -> String {
 
 // instant accent folded search across liked songs, listening history, playlists and local audio
 fn match_library(snap: Option<&LibrarySnapshot>, local_tracks: &[LocalTrack], query: &str, filter: usize, hide_explicit: bool) -> Vec<YTItem> {
-    if parse_youtube_url(query).is_some() {
+    if natki_core::integrations::is_supported_music_url(query) {
         return Vec::new();
     }
     let q_phrase = fold_phrase(query);

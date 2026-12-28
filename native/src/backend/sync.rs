@@ -86,6 +86,7 @@ pub(super) struct SyncServices {
     pub(super) download_sem: Arc<Semaphore>,
     pub(super) active_downloads: Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
     pub(super) fail_streak: Arc<AtomicUsize>,
+    pub(super) shared_matches: natki_core::integrations::matcher::SharedMatchCache,
     pub(super) outgoing: mpsc::Sender<Reply>,
     pub(super) lib_outgoing: mpsc::Sender<LibraryReply>,
     pub(super) wake: Wake,
@@ -253,9 +254,30 @@ pub(super) async fn match_sync_tracks(
     let mut last_emit = Instant::now() - SPOTIFY_PROGRESS_INTERVAL;
 
     'tracks: for track in tracks {
-        // Tier 1 cache hits skip pacing and network completely
+        // Tier 1: per-service cache with 0ms self-healing sanity validation
         if let Some(hit) = store.get_match(&track.source_id) {
+            if natki_core::integrations::matcher::is_valid_cached_match(&track, &hit) {
+                error_streak = 0;
+                matched_count += 1;
+                matched.push(hit.song);
+                done += 1;
+                if done == total || last_emit.elapsed() >= SPOTIFY_PROGRESS_INTERVAL {
+                    last_emit = Instant::now();
+                    store.emit_progress(svc, stage.to_string(), done, total, matched_count, unmatched_count);
+                }
+                continue;
+            }
+        }
+
+        // Tier 1b: shared cross-platform cache (Spotify <-> Apple Music <-> YTM ATV)
+        if let Some(hit) = svc.shared_matches.get(&track) {
             error_streak = 0;
+            store.put_match_deferred(track.source_id.clone(), hit.clone());
+            dirty_matches += 1;
+            if dirty_matches >= SYNC_FLUSH_EVERY {
+                store.flush();
+                dirty_matches = 0;
+            }
             matched_count += 1;
             matched.push(hit.song);
             done += 1;
@@ -268,19 +290,22 @@ pub(super) async fn match_sync_tracks(
 
         let mut backoff_attempt = 0usize;
         loop {
-            match spotify::match_track_uncached(&svc.innertube, &track).await {
-                Ok(Some(m)) => {
+            match natki_core::integrations::matcher::match_track_detailed(&svc.innertube, &track).await {
+                Ok(Some(outcome)) => {
+                    let m = outcome.matched;
                     error_streak = 0;
-                    let low_conf = !m.pinned && m.confidence < spotify::LOW_CONFIDENCE_THRESHOLD;
                     store.put_match_deferred(track.source_id.clone(), m.clone());
+                    svc.shared_matches.put_deferred(&track, m.clone());
                     dirty_matches += 1;
                     if dirty_matches >= SYNC_FLUSH_EVERY {
                         store.flush();
+                        svc.shared_matches.flush();
                         dirty_matches = 0;
                     }
+                    let summary = format!("{} — {}", m.song.title, m.song.artist_names());
                     matched_count += 1;
                     matched.push(m.song);
-                    if low_conf {
+                    if let Some(reason) = outcome.review_reason {
                         unmatched_count += 1;
                         unmatched.push(UnmatchedTrack {
                             source_id: track.source_id.clone(),
@@ -288,9 +313,13 @@ pub(super) async fn match_sync_tracks(
                             artist: track.artist.clone(),
                             album: track.album.clone(),
                             duration_ms: track.duration_ms,
-                            reason: "Low confidence match — verify version".into(),
+                            reason,
                             target_playlist_id: target_playlist_id.clone(),
                             cover_url: track.cover_url.clone(),
+                            isrc: track.isrc.clone(),
+                            matched_video_id: Some(m.video_id.clone()),
+                            matched_summary: Some(summary),
+                            confidence: Some(m.confidence),
                         });
                     }
                     done += 1;
@@ -311,6 +340,10 @@ pub(super) async fn match_sync_tracks(
                         reason: "No close match found on YouTube Music".into(),
                         target_playlist_id: target_playlist_id.clone(),
                         cover_url: track.cover_url.clone(),
+                        isrc: track.isrc.clone(),
+                        matched_video_id: None,
+                        matched_summary: None,
+                        confidence: None,
                     });
                     done += 1;
                     if done < total {
@@ -327,6 +360,7 @@ pub(super) async fn match_sync_tracks(
                     if InnerTube::is_rate_limit_or_block_error(&err) {
                         if dirty_matches > 0 {
                             store.flush();
+                            svc.shared_matches.flush();
                             dirty_matches = 0;
                         }
                         if backoff_attempt < SYNC_BACKOFF_SECS.len() {
@@ -370,6 +404,10 @@ pub(super) async fn match_sync_tracks(
                         reason: "YouTube search error — try again later".into(),
                         target_playlist_id: target_playlist_id.clone(),
                         cover_url: track.cover_url.clone(),
+                        isrc: track.isrc.clone(),
+                        matched_video_id: None,
+                        matched_summary: None,
+                        confidence: None,
                     });
                     done += 1;
                     if error_streak >= SPOTIFY_ERROR_LIMIT {
@@ -392,6 +430,7 @@ pub(super) async fn match_sync_tracks(
 
     if dirty_matches > 0 {
         store.flush();
+        svc.shared_matches.flush();
     }
     if halted {
         store.emit_progress(svc, stage.to_string(), done, total, matched_count, unmatched_count);
@@ -671,6 +710,7 @@ pub(super) async fn run_spotify_account_sync(full: bool, silent_if_empty: bool, 
     }
 
     let added_total = newly_added_songs.len();
+    svc.shared_matches.flush();
     let unmatched_n = all_unmatched.len();
     if added_total > 0 || !undo.created_playlist_ids.is_empty() {
         let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
@@ -892,6 +932,7 @@ pub(super) async fn run_apple_account_sync(full: bool, silent_if_empty: bool, st
     }
 
     let added_total = newly_added_songs.len();
+    svc.shared_matches.flush();
     let unmatched_n = all_unmatched.len();
     if added_total > 0 || !undo.created_playlist_ids.is_empty() {
         let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
@@ -1002,6 +1043,9 @@ pub(super) async fn run_ytmusic_account_sync(full: bool, silent_if_empty: bool, 
                     .collect();
                 total_checked += songs.len();
                 if !songs.is_empty() {
+                    for s in &songs {
+                        svc.shared_matches.seed_ytm_song(s);
+                    }
                     let new_ids = svc.library.like_songs_batch(songs.clone()).await;
                     let new_set: std::collections::HashSet<&str> = new_ids.iter().map(String::as_str).collect();
                     newly_added_songs.extend(songs.into_iter().filter(|s| new_set.contains(s.id.as_str())));
@@ -1073,6 +1117,11 @@ pub(super) async fn run_ytmusic_account_sync(full: bool, silent_if_empty: bool, 
                     if songs.is_empty() {
                         continue;
                     }
+                    if !songs.is_empty() {
+                        for s in &songs {
+                            svc.shared_matches.seed_ytm_song(s);
+                        }
+                    }
                     total_checked += songs.len();
                     let local_id = if existing_local_alive {
                         existing.as_ref().unwrap().local_playlist_id.clone()
@@ -1130,6 +1179,7 @@ pub(super) async fn run_ytmusic_account_sync(full: bool, silent_if_empty: bool, 
     }
 
     let added_total = newly_added_songs.len();
+    svc.shared_matches.flush();
     if added_total > 0 || covers_updated > 0 || !undo.created_playlist_ids.is_empty() {
         let _ = svc.lib_outgoing.send(LibraryReply::Snapshot(svc.library.snapshot().await));
     }

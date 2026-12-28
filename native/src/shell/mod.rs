@@ -3088,7 +3088,7 @@ impl Shell {
     // a search made it to a result, so the words are worth keeping in the history
     fn remember_search(&mut self) {
         let q = self.search.query.trim().to_string();
-        if q.is_empty() || natki_core::youtube::search::parse_youtube_url(&q).is_some() {
+        if q.is_empty() || natki_core::integrations::is_supported_music_url(&q) {
             return;
         }
         self.settings.recent_searches.retain(|s| !s.eq_ignore_ascii_case(&q));
