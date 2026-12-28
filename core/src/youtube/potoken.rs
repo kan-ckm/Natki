@@ -15,6 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const BG_REQUEST_KEY: &str = "O43z0dpjhgX20SCx4KAo";
+// Public YouTube/Google BotGuard WAA (`jnn-pa.googleapis.com`) client key served to all web
+// browsers, not a private credential; secret-scanner alerts on this value are false positives.
 pub const BG_API_KEY: &str = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw";
 pub const WAA_CREATE_URL: &str =
     "https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/Create";
