@@ -4,6 +4,7 @@ mod alert;
 mod audiolab_pictures;
 pub(crate) mod backup_sheet;
 mod command_palette;
+mod companion;
 mod cover_fade;
 mod devices;
 mod download_bar;
@@ -36,6 +37,7 @@ pub(crate) mod hangul;
 pub(crate) mod romanize;
 mod settings;
 mod settings_audiolab;
+mod settings_companion;
 #[cfg(target_os = "windows")]
 mod smtc_bridge;
 mod settings_integrations;
@@ -301,6 +303,7 @@ pub struct Shell {
     pub storage: StorageStats,
     pub link_state: Option<LinkStateView>,
     pub(crate) settings_ui: settings::SettingsUi,
+    pub(crate) companion: companion::CompanionUi,
     pub(crate) guide: guide::GuideUi,
     pub(crate) onboarding: onboarding::OnboardingUi,
     pub(crate) tour: tour::TourUi,
@@ -542,6 +545,7 @@ impl Shell {
             storage: StorageStats::default(),
             link_state: None,
             settings_ui: settings::SettingsUi::default(),
+            companion: companion::CompanionUi::default(),
             guide: guide::GuideUi::default(),
             onboarding: onboarding::OnboardingUi::default(),
             tour: tour::TourUi::default(),
@@ -902,8 +906,15 @@ impl Shell {
 
     pub(crate) fn toggle_like(&mut self) {
         let Some(song) = self.current.clone().filter(|_| self.steer.is_none()) else { return };
-        if !self.liked_ids.remove(&song.id) {
+        let liked = if self.liked_ids.remove(&song.id) {
+            false
+        } else {
             self.liked_ids.insert(song.id.clone());
+            true
+        };
+        if liked {
+            let lang = settings_prefs::language(&self.settings).to_string();
+            self.companion.on_liked(&self.backend, &song.title, &lang, !self.restricted, self.clock_at);
         }
         self.backend.toggle_like(song);
     }
@@ -947,6 +958,18 @@ impl Shell {
         }
         self.onboarding.sync_resources(gpu, renderer);
         self.profiles.sync_resources(gpu, renderer, &self.settings);
+        let comp_visible = !self.full_open && !self.onboarding.active() && !self.settings_ui.open && !self.phone;
+        self.companion.sync_resources(
+            gpu,
+            renderer,
+            &self.backend,
+            &self.player,
+            self.playing(),
+            self.animations_enabled(),
+            self.restricted,
+            self.clock_at,
+            comp_visible,
+        );
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.poll_mpris();
         #[cfg(any(target_os = "linux", windows))]
@@ -1291,6 +1314,7 @@ impl Shell {
                 let was_canvas = settings_prefs::animated_covers_enabled(&self.settings);
                 let was_hq = settings_prefs::canvas_high_quality(&self.settings);
                 self.settings = s.clone();
+                self.companion.sync_from_settings(&s);
                 self.settings_ui.devices.device_name_synced = false;
                 self.onboarding.sync_profile_from_settings(&s);
                 self.apply_settings();
@@ -1464,6 +1488,52 @@ impl Shell {
             }
             Reply::McpStatus(status) => {
                 self.mcp_status = status;
+            }
+            Reply::CompanionVrmPicked(path) => {
+                self.companion.config.model_path = Some(path.clone());
+                self.companion.vrm_loading_path = Some(path);
+                self.companion.vrm_error = None;
+                self.companion.save_config(&mut self.settings, &self.backend);
+            }
+            Reply::CompanionVrmLoaded { path, result } => {
+                self.companion.vrm_loading_path = None;
+                match result {
+                    Ok(model) => {
+                        self.companion.queue_vrm(path, *model);
+                    }
+                    Err(err) => {
+                        self.companion.vrm_error = Some(err.clone());
+                        self.toast(format!("Could not load VRM model: {err}"));
+                    }
+                }
+            }
+            Reply::CompanionLlmTested { profile_id, result } => {
+                if self.companion.selected_profile().is_some_and(|p| p.id == profile_id) {
+                    self.companion.llm_testing = false;
+                    self.companion.llm_test_status = Some(result);
+                }
+            }
+            Reply::CompanionModelsFetched { profile_id, result } => {
+                if self.companion.selected_profile().is_some_and(|p| p.id == profile_id) {
+                    self.companion.models_fetching = false;
+                    match result {
+                        Ok(list) => {
+                            self.companion.fetched_models = list;
+                            self.companion.models_error = None;
+                        }
+                        Err(err) => {
+                            self.companion.models_error = Some(err);
+                        }
+                    }
+                }
+            }
+            Reply::CompanionReaction(res) => {
+                if let Ok(line) = res {
+                    self.companion.show_bubble(line, self.clock_at);
+                }
+            }
+            Reply::CompanionChatReply(res) => {
+                companion::handle_chat_reply(self, res, self.clock_at);
             }
             Reply::Search { query, filter, result } => self.search.accept(query, filter, result),
             Reply::SearchMore { query, filter, result } => self.search.accept_more(query, filter, result),
@@ -2230,8 +2300,9 @@ impl Shell {
             && ui.animations
             && !self.restricted;
         let want_tune_spec = self.sheet.is_song_tuning() && self.playing() && ui.animations && !self.restricted;
+        let want_companion_spec = self.companion.want_spectrum(self.playing(), ui.animations, self.restricted, self.full_open);
         if !self.full_open {
-            self.player.set_spectrum_enabled(want_lab_spec || want_tune_spec);
+            self.player.set_spectrum_enabled(want_lab_spec || want_tune_spec || want_companion_spec);
         }
         if let Some(done) = self.focus_timer.tick(time) {
             if done.pause_music && self.playing() {
@@ -2338,6 +2409,7 @@ impl Shell {
                 if !m.pane_beside && pane > 0.001 {
                     pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
                 }
+                companion::draw(self, ui, scene, text, m.width, m.height, bottom_bar_rect, bar_top, time);
             }
             if full > 0.001 {
                 let from = self.pill_rect.unwrap_or(bottom_bar_rect);

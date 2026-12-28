@@ -260,6 +260,21 @@ pub enum Reply {
     LocalTracks { tracks: Vec<natki_core::local::LocalTrack>, scanning: bool },
     Offline(OfflineNews),
     Remote(RemoteReply),
+    CompanionVrmPicked(String),
+    CompanionVrmLoaded {
+        path: String,
+        result: Result<Box<crate::pet3d::VrmModelData>, String>,
+    },
+    CompanionLlmTested {
+        profile_id: String,
+        result: Result<String, String>,
+    },
+    CompanionModelsFetched {
+        profile_id: String,
+        result: Result<Vec<String>, String>,
+    },
+    CompanionReaction(Result<String, String>),
+    CompanionChatReply(Result<natki_core::companion::ChatReply, String>),
 }
 
 pub enum RemoteReply {
@@ -638,6 +653,23 @@ enum Request {
     RemoteBrowse {
         account_id: String,
         query: String,
+    },
+    CompanionPickVrm,
+    CompanionLoadVrm(String),
+    CompanionTestLlm(natki_core::companion::LlmProfile),
+    CompanionFetchModels(natki_core::companion::LlmProfile),
+    CompanionReact {
+        profile: natki_core::companion::LlmProfile,
+        cfg: natki_core::companion::CompanionConfig,
+        lang: String,
+        context: String,
+    },
+    CompanionChat {
+        profile: natki_core::companion::LlmProfile,
+        cfg: natki_core::companion::CompanionConfig,
+        lang: String,
+        history: Vec<natki_core::companion::ChatMessage>,
+        now_playing: String,
     },
 }
 
@@ -2600,6 +2632,86 @@ impl Backend {
                                     mcp_host.lock().await.sync(crate::mcp::mcp_enabled(&current)).await;
                                     None
                                 }
+                                Request::CompanionPickVrm => {
+                                    let pets_dir = library.data_dir().join("pets");
+                                    let picked = crate::system::pick_file("Choose VRM character", "VRM models", &["vrm"]).await;
+                                    if let Some(src) = picked {
+                                        let dest_res = tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+                                            std::fs::create_dir_all(&pets_dir)
+                                                .map_err(|e| format!("Could not create pets folder: {e}"))?;
+                                            let stem = src
+                                                .file_stem()
+                                                .and_then(|s| s.to_str())
+                                                .unwrap_or("avatar")
+                                                .chars()
+                                                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                                                .collect::<String>();
+                                            let name = if stem.is_empty() { "avatar".to_string() } else { stem };
+                                            let dest = pets_dir.join(format!("{name}.vrm"));
+                                            if src != dest {
+                                                std::fs::copy(&src, &dest)
+                                                    .map_err(|e| format!("Could not copy VRM model: {e}"))?;
+                                            }
+                                            Ok(dest)
+                                        })
+                                        .await
+                                        .unwrap_or_else(|e| Err(format!("Copy failed: {e}")));
+                                        match dest_res {
+                                            Ok(dest) => {
+                                                let path_str = dest.to_string_lossy().into_owned();
+                                                let _ = outgoing.send(Reply::CompanionVrmPicked(path_str.clone()));
+                                                let load_res = tokio::task::spawn_blocking(move || {
+                                                    crate::pet3d::load_vrm_file(&dest).map(Box::new)
+                                                })
+                                                .await
+                                                .unwrap_or_else(|e| Err(format!("VRM load panicked: {e}")));
+                                                Some(Reply::CompanionVrmLoaded { path: path_str, result: load_res })
+                                            }
+                                            Err(err) => Some(Reply::Toast(err)),
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Request::CompanionLoadVrm(path_str) => {
+                                    let p = PathBuf::from(&path_str);
+                                    let load_res = tokio::task::spawn_blocking(move || {
+                                        crate::pet3d::load_vrm_file(&p).map(Box::new)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| Err(format!("VRM load panicked: {e}")));
+                                    Some(Reply::CompanionVrmLoaded { path: path_str, result: load_res })
+                                }
+                                Request::CompanionTestLlm(profile) => {
+                                    let pid = profile.id.clone();
+                                    let res = match natki_core::companion::build_llm_client() {
+                                        Ok(client) => natki_core::companion::test_profile(&client, &profile).await,
+                                        Err(e) => Err(e),
+                                    };
+                                    Some(Reply::CompanionLlmTested { profile_id: pid, result: res })
+                                }
+                                Request::CompanionFetchModels(profile) => {
+                                    let pid = profile.id.clone();
+                                    let res = match natki_core::companion::build_llm_client() {
+                                        Ok(client) => natki_core::companion::fetch_models(&client, &profile).await,
+                                        Err(e) => Err(e),
+                                    };
+                                    Some(Reply::CompanionModelsFetched { profile_id: pid, result: res })
+                                }
+                                Request::CompanionReact { profile, cfg, lang, context } => {
+                                    let res = match natki_core::companion::build_llm_client() {
+                                        Ok(client) => natki_core::companion::generate_reaction(&client, &profile, &cfg, &lang, &context).await,
+                                        Err(e) => Err(e),
+                                    };
+                                    Some(Reply::CompanionReaction(res))
+                                }
+                                Request::CompanionChat { profile, cfg, lang, history, now_playing } => {
+                                    let res = match natki_core::companion::build_llm_client() {
+                                        Ok(client) => natki_core::companion::chat_completion(&client, &profile, &cfg, &lang, &history, &now_playing).await,
+                                        Err(e) => Err(e),
+                                    };
+                                    Some(Reply::CompanionChatReply(res))
+                                }
                                 Request::SpotifySaveConfig(cfg) => {
                                     spotify.save_config(cfg);
                                     Some(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())))
@@ -4003,6 +4115,43 @@ impl Backend {
 
     pub fn mcp_restart(&self) {
         let _ = self.requests.send(Request::McpRestart);
+    }
+
+    pub fn companion_pick_vrm(&self) {
+        let _ = self.requests.send(Request::CompanionPickVrm);
+    }
+
+    pub fn companion_load_vrm(&self, path: String) {
+        let _ = self.requests.send(Request::CompanionLoadVrm(path));
+    }
+
+    pub fn companion_test_llm(&self, profile: natki_core::companion::LlmProfile) {
+        let _ = self.requests.send(Request::CompanionTestLlm(profile));
+    }
+
+    pub fn companion_fetch_models(&self, profile: natki_core::companion::LlmProfile) {
+        let _ = self.requests.send(Request::CompanionFetchModels(profile));
+    }
+
+    pub fn companion_react(
+        &self,
+        profile: natki_core::companion::LlmProfile,
+        cfg: natki_core::companion::CompanionConfig,
+        lang: String,
+        context: String,
+    ) {
+        let _ = self.requests.send(Request::CompanionReact { profile, cfg, lang, context });
+    }
+
+    pub fn companion_chat(
+        &self,
+        profile: natki_core::companion::LlmProfile,
+        cfg: natki_core::companion::CompanionConfig,
+        lang: String,
+        history: Vec<natki_core::companion::ChatMessage>,
+        now_playing: String,
+    ) {
+        let _ = self.requests.send(Request::CompanionChat { profile, cfg, lang, history, now_playing });
     }
 
     pub fn spotify_save_config(&self, config: SpotifyConfig) {

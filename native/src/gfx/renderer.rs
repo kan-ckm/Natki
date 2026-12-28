@@ -282,6 +282,28 @@ impl Renderer {
         }
     }
 
+    // offscreen RGBA8 texture usable as a 3D render target and sampled directly in Scene::image
+    pub fn create_render_target_image(&mut self, gpu: &Gpu, width: u32, height: u32) -> ImageId {
+        let tex = owned_texture(
+            gpu,
+            &self.pipes,
+            width.max(1),
+            height.max(1),
+            LAYER_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let slot = self.images.iter().position(Option::is_none).unwrap_or_else(|| {
+            self.images.push(None);
+            self.images.len() - 1
+        });
+        self.images[slot] = Some(tex);
+        ImageId(slot as u32)
+    }
+
+    pub fn image_view(&self, id: ImageId) -> Option<&wgpu::TextureView> {
+        self.images.get(id.0 as usize).and_then(|s| s.as_ref()).map(|t| &t.view)
+    }
+
     pub fn has_idle_pool(&self) -> bool {
         self.pool.has_items()
     }

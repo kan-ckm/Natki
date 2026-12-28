@@ -278,6 +278,7 @@ mod tests {
             ("progressive", include_str!("shaders/progressive.wgsl")),
             ("composite", include_str!("shaders/composite.wgsl")),
             ("runtime_vs", include_str!("shaders/runtime_vs.wgsl")),
+            ("pet3d", include_str!("shaders/pet3d.wgsl")),
         ];
         for (name, src) in wgsl_sources {
             let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name} parse: {}", e.emit_to_string(src)));

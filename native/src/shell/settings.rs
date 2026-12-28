@@ -36,7 +36,7 @@ const MOTIF_ROSE: Color = Color::hex(0x8e727c);
 const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
     ("Listening", &[Category::AudioLab, Category::Playback, Category::Local]),
     ("Look & feel", &[Category::NowPlaying, Category::Appearance, Category::Behavior]),
-    ("Library & sync", &[Category::Integrations, Category::MediaServers, Category::Storage, Category::Devices, Category::Modules]),
+    ("Library & sync", &[Category::Integrations, Category::MediaServers, Category::Companion, Category::Storage, Category::Devices, Category::Modules]),
     ("System", &[Category::Profiles, Category::Advanced, Category::Experimental]),
 ];
 
@@ -469,6 +469,7 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
         Category::Devices => devices::render(shell, ui, dirty),
         Category::Integrations => settings_integrations::render(shell, ui, dirty),
         Category::MediaServers => super::settings_sources::render(shell, ui),
+        Category::Companion => super::settings_companion::render(shell, ui),
         Category::Modules if super::settings_prefs::category_coming_soon(Category::Modules) => coming_soon_category_page(
             "flask",
             "Modules",

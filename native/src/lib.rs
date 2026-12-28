@@ -16,6 +16,7 @@ mod native_theme;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris;
 mod pages;
+mod pet3d;
 mod shell;
 #[cfg(target_os = "windows")]
 mod smtc;

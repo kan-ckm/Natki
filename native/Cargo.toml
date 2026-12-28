@@ -22,6 +22,9 @@ bytemuck = { version = "1", features = ["derive"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 etagere = "0.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+# lightweight gltf 2.0 + math for the optional lazy-loaded 3d vrm companion renderer
+gltf = { version = "1.4", default-features = false, features = ["extras", "names"] }
+glam = { version = "0.29", default-features = false, features = ["std"] }
 # youtube music, lyrics and the rest of the backend
 natki-core = { path = "../core" }
 serde_json = "1"

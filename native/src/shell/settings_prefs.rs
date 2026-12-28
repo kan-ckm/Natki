@@ -16,6 +16,7 @@ pub(crate) enum Category {
     Devices,
     Integrations,
     MediaServers,
+    Companion,
     Modules,
     Profiles,
     Local,
@@ -24,7 +25,7 @@ pub(crate) enum Category {
 }
 
 impl Category {
-    pub(crate) const ALL: [Category; 14] = [
+    pub(crate) const ALL: [Category; 15] = [
         Category::AudioLab,
         Category::Playback,
         Category::NowPlaying,
@@ -32,6 +33,7 @@ impl Category {
         Category::Appearance,
         Category::Integrations,
         Category::MediaServers,
+        Category::Companion,
         Category::Modules,
         Category::Storage,
         Category::Devices,
@@ -52,6 +54,7 @@ impl Category {
             Self::Devices => "Device integration",
             Self::Integrations => "Integrations",
             Self::MediaServers => "Media servers",
+            Self::Companion => "Companion",
             Self::Modules => "Modules",
             Self::Profiles => "Profiles",
             Self::Local => "Local music",
@@ -71,6 +74,7 @@ impl Category {
             Self::Devices => "swap",
             Self::Integrations => "share",
             Self::MediaServers => "link",
+            Self::Companion => "artist",
             Self::Modules => "flask",
             Self::Profiles => "artist",
             Self::Local => "music",
@@ -90,6 +94,7 @@ impl Category {
             "devices" | "link" => Some(Self::Devices),
             "integrations" | "discord" | "scrobble" | "lastfm" | "sync" | "spotify" | "apple" | "apple_music" | "applemusic" | "youtube" | "ytmusic" | "youtube_music" | "ytm" => Some(Self::Integrations),
             "servers" | "media_servers" | "mediaservers" | "subsonic" | "opensubsonic" | "navidrome" | "jellyfin" | "emby" => Some(Self::MediaServers),
+            "companion" | "pet" | "vrm" | "ai" => Some(Self::Companion),
             "modules" | "module" => Some(Self::Modules),
             "profiles" | "profile" => Some(Self::Profiles),
             "local" => Some(Self::Local),
@@ -190,6 +195,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Reset YouTube session", keywords: "visitor id bot check clear youtube session", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Use account for playback", keywords: "youtube music cookie login auth playback bot check", cat: Category::Integrations, sub: Some("youtube_music") },
     SearchEntry { title: "First-user onboarding", keywords: "welcome setup intro wizard", cat: Category::Experimental, sub: None },
+    SearchEntry { title: "Companion", keywords: "pet 3d vrm avatar ai chat llm ollama model", cat: Category::Companion, sub: None },
 ];
 
 #[derive(Clone, Copy)]

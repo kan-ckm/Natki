@@ -504,6 +504,17 @@ impl Shell {
             self.backend.record_listen(done, started, heard);
         }
         self.integrations.song_started(&song, self.clock_at);
+        let comp_lang = super::settings_prefs::language(&self.settings).to_string();
+        let comp_artist = song.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+        self.companion.on_track_started(
+            &self.backend,
+            &song.id,
+            &song.title,
+            &comp_artist,
+            &comp_lang,
+            !self.restricted,
+            self.clock_at,
+        );
         self.backend.record_play(song.clone(), self.integrations.started_ms());
         let mut song = song;
         if let Some(edit) = self.song_edits.get(&song.id) {
@@ -626,6 +637,8 @@ impl Shell {
         if self.steered().is_some() {
             return self.backend.link_remote_command("next", None);
         }
+        let lang = super::settings_prefs::language(&self.settings).to_string();
+        self.companion.on_skip(&self.backend, &lang, !self.restricted, self.clock_at);
         if matches!(self.pending_transport, Some(PendingTransport { action: TransportAction::Next, .. })) {
             self.pending_transport = None;
             self.player.cancel_transport_fx();
