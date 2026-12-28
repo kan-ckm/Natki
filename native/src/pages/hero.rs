@@ -306,6 +306,10 @@ impl Hero {
         }
     }
 
+    pub fn greeting(&self) -> &str {
+        &self.greeting
+    }
+
     pub fn set_greeting(&mut self, greeting: String) {
         if self.greeting != greeting {
             self.greeting = greeting;

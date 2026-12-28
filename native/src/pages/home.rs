@@ -77,7 +77,7 @@ impl Home {
     pub fn new() -> Self {
         Self {
             feed: Feed::Loading,
-            hero: Hero::new(greeting()),
+            hero: Hero::new("Welcome back".into()),
             library: None,
             recommended: Recommended::default(),
             offline_songs: Vec::new(),
@@ -151,7 +151,7 @@ impl Home {
     // updates the hero greeting when the user sets a profile name in onboarding
     pub fn set_greeting_name(&mut self, name: &str) {
         let trimmed = name.trim();
-        let next = if trimmed.is_empty() { greeting() } else { format!("Hello, {trimmed}") };
+        let next = if trimmed.is_empty() { "Welcome back".into() } else { format!("Hello, {trimmed}") };
         self.hero.set_greeting(next);
     }
 
@@ -515,7 +515,7 @@ impl Home {
     }
 
     fn hero_greeting(&self) -> String {
-        greeting()
+        self.hero.greeting().to_string()
     }
 }
 
@@ -553,7 +553,7 @@ fn personal_desk_bar<'a>(ui: &mut Ui, frame: &Frame, greeting_text: &str, librar
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
-                .child(text_raw(greeting_text.to_string(), bold(18.0, text_color()).lines(1)))
+                .child(text_raw(crate::i18n::tr(greeting_text.into()).into_owned(), bold(18.0, text_color()).lines(1)))
                 .child(text_raw(subline, font(11.5, text_tertiary()).lines(1))),
         )
         .child(
@@ -927,16 +927,6 @@ fn offline_banner<'a>(ui: &mut Ui, frame: &Frame, downloaded: usize, smart: usiz
         .child(row().wrap().gap(8.0).align_center().margin(8.0, 0.0, 0.0, 0.0).child(play_btn).child(shuffle_btn).child(retry_btn))
 }
 
-// says hello with the name from this computer's account, or a plain welcome when there's no name
-fn greeting() -> String {
-    let name = whoami::realname().ok().and_then(|n| n.split_whitespace().next().map(str::to_string)).unwrap_or_default();
-    if name.is_empty() {
-        "Welcome back".into()
-    } else {
-        format!("Hello, {name}")
-    }
-}
-
 // fills the own sections from the library snapshot and the recommendations, and orders every home row the phone's way
 fn arrange_rows(feed: &[FeedSection], library: Option<&LibrarySnapshot>, picked: &Recommended) -> Vec<Row> {
     let recommended = Own { categories: &picked.categories, live_shows: &picked.live_shows, music_videos: &picked.music_videos, ..Own::default() };
@@ -1131,5 +1121,15 @@ mod tests {
         assert!(tiles[0].is_liked);
         assert_eq!(tiles[1].title, "Focus");
         assert!(tiles.len() <= 6);
+    }
+
+    #[test]
+    fn hero_greeting_follows_profile_name_instead_of_os_user() {
+        let mut home = Home::new();
+        assert_eq!(home.hero_greeting(), "Welcome back");
+        home.set_greeting_name("Kan");
+        assert_eq!(home.hero_greeting(), "Hello, Kan");
+        home.set_greeting_name("");
+        assert_eq!(home.hero_greeting(), "Welcome back");
     }
 }

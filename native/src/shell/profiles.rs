@@ -586,10 +586,15 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
 }
 
 impl Shell {
-    // the home greets with the active profile's name, the one the profile page shows and renaming changes, and with onboarding's name or the computer's when it has none
+    // Prefer the saved in-app profile name over the OS account name so Home stays consistent with Profile.
     pub(crate) fn refresh_greeting(&mut self) {
-        let name = self.profiles.active().map(|p| p.name.trim().to_string()).filter(|n| !n.is_empty());
-        let name = name.unwrap_or_else(|| super::settings_prefs::profile_name(&self.settings));
+        let saved = super::settings_prefs::pref_str(&self.settings, &["profile", "name"], "").trim().to_string();
+        let active = self.profiles.active().map(|p| p.name.trim().to_string()).filter(|n| !n.is_empty());
+        let name = if !saved.is_empty() {
+            saved
+        } else {
+            active.filter(|n| n != "You").unwrap_or_default()
+        };
         self.home.set_greeting_name(&name);
     }
 }
