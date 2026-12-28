@@ -437,3 +437,18 @@ jobs:
             fi
             gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" $extra --target "${{ github.sha }}" --title "Natki $VERSION" --generate-notes
           fi
+
+      - name: Refresh /natki cache on profile site
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        continue-on-error: true
+        env:
+          SITE_URL: ${{ vars.PROFILE_SITE_URL }}
+          REVALIDATE_SECRET: ${{ secrets.PROFILE_REVALIDATE_SECRET }}
+        run: |
+          if [ -z "$SITE_URL" ] || [ -z "$REVALIDATE_SECRET" ]; then
+            echo "PROFILE_SITE_URL or PROFILE_REVALIDATE_SECRET not set; skipping cache refresh."
+            exit 0
+          fi
+          curl -fsSL --retry 2 --max-time 15 -X POST \
+            -H "x-revalidate-secret: ${REVALIDATE_SECRET}" \
+            "${SITE_URL%/}/api/revalidate"
