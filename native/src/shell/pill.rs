@@ -397,7 +397,7 @@ pub(super) fn draw(
 
     let glass_on = floating && blur_enabled(&shell.settings);
     let draw_rect = island_frame.map_or(rect, |f| f.rect);
-    let bar_r = island_frame.map_or(if floating { 24.0 } else { panel_radius() }, |f| f.radius);
+    let bar_r = island_frame.map_or(if floating { (panel_radius() + 12.0).clamp(6.0, 30.0) } else { panel_radius() }, |f| f.radius);
     let bar_stroke = island_frame.map_or(
         if floating { border_glass() } else { border_subtle() },
         island::IslandFrame::border_color,

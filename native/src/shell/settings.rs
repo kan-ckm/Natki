@@ -13,7 +13,7 @@ use super::Shell;
 use crate::backend::format_bytes;
 use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::theme::{
-    accent, accent_ink, bg, bold, border_glass, border_subtle, display, font, mono, panel, pill_active, surface, surface_hover,
+    accent, accent_ink, bg, bold, border_glass, border_subtle, display, font, mono, panel, panel_radius, pill_active, surface, surface_hover,
     text_color, text_secondary, text_tertiary,
 };
 use crate::ui::{col, div, droplet, icon, id, id_at, paint, row, text, text_raw, DropletStyle, El, Id, Painter, Ui};
@@ -237,7 +237,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .id(id("sp-card"))
         .w_full()
         .h_full()
-        .radius(20.0)
+        .radius((panel_radius() + 6.0).clamp(6.0, 26.0))
         .bg(panel())
         .stroke(1.0, border_glass())
         .shadow(28.0, 90.0, Color::BLACK.with_alpha(0.55 * open * open))
@@ -511,7 +511,7 @@ pub(super) fn page_title<'a>(label: &'static str) -> El<'a> {
 }
 
 pub(super) fn card_group<'a>() -> El<'a> {
-    col().w_full().radius(16.0).bg(surface()).stroke(1.0, border_subtle()).pad(6.0, 6.0, 6.0, 6.0).gap(2.0)
+    col().w_full().radius((panel_radius() + 2.0).clamp(4.0, 22.0)).bg(surface()).stroke(1.0, border_subtle()).pad(6.0, 6.0, 6.0, 6.0).gap(2.0)
 }
 
 pub(super) fn row_divider<'a>() -> El<'a> {
@@ -1679,47 +1679,93 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     );
 
     let zoom = super::settings_prefs::ui_zoom(&shell.settings);
-    let (r_zoom_slider, zoom_changed) = slider_row(
-        ui,
-        id("ap-zoom"),
-        "Interface zoom",
-        format!("{}%", (zoom * 100.0).round() as i32),
-        zoom,
-        super::settings_prefs::UI_ZOOM_MIN,
-        super::settings_prefs::UI_ZOOM_MAX,
-        0.05,
-    );
-    let zoom_reset_id = id("ap-zoom-reset");
-    let show_zoom_reset = (zoom - super::settings_prefs::UI_ZOOM_DEFAULT).abs() > 0.005;
-    if show_zoom_reset && ui.clicked(zoom_reset_id) {
-        super::settings_prefs::set_ui_zoom(&mut shell.settings, super::settings_prefs::UI_ZOOM_DEFAULT);
-        *dirty = true;
+    const ZOOM_STEPS: [(&str, f32); 6] = [
+        ("80%", 0.80),
+        ("90%", 0.90),
+        ("100%", 1.00),
+        ("110%", 1.10),
+        ("125%", 1.25),
+        ("150%", 1.50),
+    ];
+    let active_zoom = ZOOM_STEPS
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (a.1 - zoom).abs().total_cmp(&(b.1 - zoom).abs()))
+        .map(|(i, _)| i);
+    for (i, &(_, val)) in ZOOM_STEPS.iter().enumerate() {
+        if ui.clicked(id_at("ap-zoom-opt", i)) {
+            super::settings_prefs::set_ui_zoom(&mut shell.settings, val);
+            *dirty = true;
+        }
     }
-    let r_zoom = if show_zoom_reset {
-        let zh = hover(ui, zoom_reset_id);
-        let zp = bounce(ui, zoom_reset_id, 1.0, 0.94);
-        row()
-            .w_full()
-            .align_center()
-            .gap(4.0)
-            .child(div().grow(1.0).min_w(0.0).child(r_zoom_slider))
-            .child(
-                row()
-                    .id(zoom_reset_id)
-                    .h(26.0)
-                    .px(10.0)
-                    .margin(0.0, 10.0, 0.0, 0.0)
-                    .radius(999.0)
-                    .center()
-                    .no_shrink()
-                    .bg(surface_hover().with_alpha(0.65 + 0.35 * zh))
-                    .stroke(1.0, border_subtle())
-                    .scale(zp)
-                    .child(text("Reset", bold(11.5, text_color()).lines(1))),
-            )
-    } else {
-        r_zoom_slider
-    };
+    let zoom_drop = droplet(
+        ui,
+        id("ap-zoom-drop"),
+        active_zoom.map(|i| id_at("ap-zoom-opt", i)),
+        None,
+        DropletStyle::accent(8.0),
+    );
+    let mut zoom_bar = row()
+        .w_full()
+        .p(3.0)
+        .gap(3.0)
+        .radius(10.0)
+        .bg(bg().with_alpha(0.55))
+        .stroke(1.0, border_subtle())
+        .child(zoom_drop.layer);
+    for (i, &(label, _)) in ZOOM_STEPS.iter().enumerate() {
+        let me = id_at("ap-zoom-opt", i);
+        let on = active_zoom == Some(i);
+        let h = hover(ui, me);
+        let on_t = ui.active_t(me, on);
+        let press = bounce(ui, me, 1.0, 0.95);
+        let btn_bg = if on && !zoom_drop.active_drawn {
+            accent()
+        } else if on {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha(h * (1.0 - on_t))
+        };
+        zoom_bar = zoom_bar.child(
+            row()
+                .id(me)
+                .grow(1.0)
+                .h(30.0)
+                .radius(8.0)
+                .center()
+                .bg(btn_bg)
+                .scale(press)
+                .child(text_raw(label, bold(11.5, text_secondary().lerp(accent_ink(), on_t)).lines(1))),
+        );
+    }
+    let r_zoom = col()
+        .w_full()
+        .pad(10.0, 14.0, 12.0, 14.0)
+        .gap(9.0)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .align_center()
+                .gap(8.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .align_center()
+                        .child(text("Interface zoom", font(13.5, text_color()).lines(1)))
+                        .child(text_raw("Ctrl + / - / 0", mono(10.0, text_tertiary()).lines(1))),
+                )
+                .child(
+                    row()
+                        .px(8.0)
+                        .py(2.0)
+                        .radius(999.0)
+                        .bg(surface_hover())
+                        .stroke(1.0, border_subtle())
+                        .child(text_raw(format!("{}%", (zoom * 100.0).round() as i32), mono(10.5, text_secondary()).lines(1))),
+                ),
+        )
+        .child(zoom_bar);
     let (r_prad, prad_changed) = slider_row(ui, id("ap-prad"), "Panel rounding", format!("{} px", panel_r.round() as i32), panel_r, 0.0, 22.0, 2.0);
     let r_rad = coming_soon_row("album", "Cover rounding");
     let r_bq = blur_quality_row(shell, ui, dirty);
@@ -1742,11 +1788,8 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         set_pref(&mut shell.settings, &["nowPlaying", "playerStyle"], json!(if next { "square" } else { "edge" }));
         *dirty = true;
     }
-    if let Some(v) = zoom_changed {
-        super::settings_prefs::set_ui_zoom(&mut shell.settings, v);
-        *dirty = true;
-    }
     if let Some(v) = prad_changed {
+        crate::theme::set_panel_radius(v);
         set_pref(&mut shell.settings, &["appearance", "panelRadius"], json!(v));
         *dirty = true;
     }
@@ -2715,7 +2758,7 @@ fn render_experimental<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .px(14.0)
         .py(10.0)
         .gap(13.0)
-        .radius(20.0)
+        .radius((panel_radius() + 2.0).clamp(4.0, 22.0))
         .align_center()
         .child(light_badge("natki"))
         .child(text("First-user onboarding", bold(14.0, text_color())).grow(1.0).min_w(0.0))

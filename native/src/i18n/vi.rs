@@ -2032,5 +2032,6 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("No upcoming tracks", "Không có bài tiếp theo"),
     ("15m", "15p"),
     ("30m", "30p"),
+    ("8D", "8D"),
 ];
 

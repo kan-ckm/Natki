@@ -5,7 +5,7 @@ use super::settings_prefs::{self, pref_bool, set_pref};
 use super::{multi_select, toast, Metrics, Shell};
 use crate::gfx::{Color, Rect};
 use crate::theme::{
-    accent, border_glass, border_subtle, bold, font, mono, pill_active, surface, surface_hover,
+    accent, border_glass, border_subtle, bold, font, mono, panel_radius, pill_active, surface, surface_hover,
     text_color, text_secondary, text_tertiary, DOCK_H,
 };
 use crate::ui::{col, div, icon, id, id_at, row, text, text_raw, El, Id, Spring, Ui};
@@ -35,11 +35,6 @@ const W_TOAST: f32 = 0.0;
 const W_MULTI: f32 = 20.0;
 const W_EXPANDED: f32 = 44.0;
 
-const R_COMPACT: f32 = 24.0;
-const R_TOAST: f32 = 26.0;
-const R_MULTI: f32 = 26.0;
-const R_EXPANDED: f32 = 28.0;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum IslandMode {
     #[default]
@@ -51,11 +46,12 @@ pub(crate) enum IslandMode {
 
 impl IslandMode {
     fn metrics(self) -> (f32, f32, f32) {
+        let pr = panel_radius();
         match self {
-            Self::Compact => (H_COMPACT, W_COMPACT, R_COMPACT),
-            Self::Toast => (H_TOAST, W_TOAST, R_TOAST),
-            Self::MultiSelect => (H_MULTI, W_MULTI, R_MULTI),
-            Self::Expanded => (H_EXPANDED, W_EXPANDED, R_EXPANDED),
+            Self::Compact => (H_COMPACT, W_COMPACT, (pr + 12.0).clamp(6.0, 30.0)),
+            Self::Toast => (H_TOAST, W_TOAST, (pr + 14.0).clamp(8.0, 32.0)),
+            Self::MultiSelect => (H_MULTI, W_MULTI, (pr + 14.0).clamp(8.0, 32.0)),
+            Self::Expanded => (H_EXPANDED, W_EXPANDED, (pr + 16.0).clamp(10.0, 34.0)),
         }
     }
 
@@ -98,7 +94,7 @@ impl Default for IslandState {
             expanded: false,
             h: Spring::at(H_COMPACT),
             w_extra: Spring::at(W_COMPACT),
-            r: Spring::at(R_COMPACT),
+            r: Spring::at(IslandMode::Compact.metrics().2),
             bay_t: Spring::at(0.0),
             shown_mode: IslandMode::Compact,
             last_song_id: None,
@@ -206,7 +202,7 @@ impl IslandState {
 
         IslandFrame {
             rect: Rect::new(x, y, total_w, cur_h),
-            radius: self.r.x.clamp(20.0, 32.0),
+            radius: self.r.x.clamp(4.0, 34.0),
             bay_alpha: self.bay_t.x.clamp(0.0, 1.0),
             bay_height: (cur_h - DOCK_H).max(0.0),
             shown_mode: self.shown_mode,
@@ -273,6 +269,13 @@ pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui, now: f32) {
             let next = !pref_bool(&shell.settings, &["audioLab", "reverb", "enabled"], false);
             set_pref(&mut shell.settings, &["audioLab", "reverb", "enabled"], json!(next));
             shell.player.set_reverb(settings_prefs::reverb_params(&shell.settings));
+            shell.backend.update_settings(shell.settings.clone());
+            return;
+        }
+        if ui.clicked(id("island-dsp-8d")) {
+            let next = !pref_bool(&shell.settings, &["audioLab", "eightD", "enabled"], false);
+            set_pref(&mut shell.settings, &["audioLab", "eightD", "enabled"], json!(next));
+            shell.player.set_eight_d(settings_prefs::eight_d_params(&shell.settings));
             shell.backend.update_settings(shell.settings.clone());
             return;
         }
@@ -422,17 +425,19 @@ fn build_expanded_bay<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> 
     let eq_on = pref_bool(&shell.settings, &["audioLab", "eq", "enabled"], false);
     let spatial_on = pref_bool(&shell.settings, &["audioLab", "spatial", "crossfeedEnabled"], false);
     let reverb_on = pref_bool(&shell.settings, &["audioLab", "reverb", "enabled"], false);
+    let eight_d_on = pref_bool(&shell.settings, &["audioLab", "eightD", "enabled"], false);
     let sleep_badge = shell.sleep_timer.badge();
     let sleep_active = shell.sleep_timer.is_active();
     let sleep_eos = shell.sleep_timer.is_end_of_song();
 
     let dsp_row = row()
         .w_full()
-        .gap(6.0)
+        .gap(5.0)
         .align_center()
         .child(quick_toggle(ui, id("island-dsp-eq"), "graphicEq", "EQ", eq_on))
         .child(quick_toggle(ui, id("island-dsp-spatial"), "volume", "Spatial", spatial_on))
-        .child(quick_toggle(ui, id("island-dsp-reverb"), "music", "Reverb", reverb_on));
+        .child(quick_toggle(ui, id("island-dsp-reverb"), "music", "Reverb", reverb_on))
+        .child(quick_toggle(ui, id("island-dsp-8d"), "radio", "8D", eight_d_on));
 
     let sleep_row = row()
         .w_full()
@@ -486,8 +491,8 @@ fn quick_toggle<'a>(ui: &mut Ui, me: Id, glyph: &'static str, label: &'static st
         .id(me)
         .grow(1.0)
         .h(30.0)
-        .px(8.0)
-        .gap(5.0)
+        .px(6.0)
+        .gap(4.0)
         .radius(9.0)
         .center()
         .bg(bg)
@@ -524,13 +529,14 @@ mod tests {
     #[test]
     fn island_morphs_open_and_settles_to_idle() {
         let mut s = IslandState::default();
+        let exp_r = IslandMode::Expanded.metrics().2;
         for _ in 0..120 {
             s.step_springs(IslandMode::Expanded, 1.0 / 60.0, true);
         }
         assert!(!s.is_animating(), "island should settle to 0 FPS");
         assert!((s.h.x - H_EXPANDED).abs() < 0.1);
         assert!((s.w_extra.x - W_EXPANDED).abs() < 0.1);
-        assert!((s.r.x - R_EXPANDED).abs() < 0.1);
+        assert!((s.r.x - exp_r).abs() < 0.1);
         assert!((s.bay_t.x - 1.0).abs() < 0.01);
         assert_eq!(s.shown_mode, IslandMode::Expanded);
     }
@@ -563,11 +569,12 @@ mod tests {
     #[test]
     fn island_snaps_instantly_when_animations_disabled() {
         let mut s = IslandState::default();
+        let exp_r = IslandMode::Expanded.metrics().2;
         s.step_springs(IslandMode::Expanded, 1.0 / 60.0, false);
         assert!(s.settled);
         assert_eq!(s.h.x, H_EXPANDED);
         assert_eq!(s.w_extra.x, W_EXPANDED);
-        assert_eq!(s.r.x, R_EXPANDED);
+        assert_eq!(s.r.x, exp_r);
         assert_eq!(s.bay_t.x, 1.0);
         assert_eq!(s.shown_mode, IslandMode::Expanded);
 

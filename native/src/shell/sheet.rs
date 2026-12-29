@@ -5,7 +5,7 @@ use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
-use crate::theme::{accent, accent_ink, bold, border_glass, font, glass_tint, mono, panel as theme_panel, surface, surface_hover, text_color, text_secondary, text_tertiary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION};
+use crate::theme::{accent, accent_ink, bold, border_glass, font, glass_tint, mono, panel as theme_panel, panel_radius, surface, surface_hover, text_color, text_secondary, text_tertiary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION};
 use crate::ui::{col, div, icon, id, id_at, row, sub, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::SavedCollectionKind;
@@ -881,7 +881,7 @@ pub(super) fn panel<'a>(me: Id, open: f32, rise: f32, width: f32, ph: f32, pad: 
         .h_full()
         .p(pad)
         .gap(GAP)
-        .radius(16.0)
+        .radius((panel_radius() + 4.0).clamp(6.0, 24.0))
         .bg(if glass { glass_tint() } else { theme_panel() })
         .stroke(1.0, border_glass())
         .shadow(16.0, 40.0, Color::BLACK.with_alpha(0.45 * open * open))
@@ -957,7 +957,7 @@ fn actions<'a>(shell: &Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32
     let ph = PAD * 2.0 + CARD_H + GAP * groups.len() as f32 + ROW_H * rows as f32;
     let mut body = vec![cards.iter().fold(row().gap(GAP), |r, item| r.child(card(ui, *item)))];
     for group in &groups {
-        body.push(group.iter().fold(col().radius(16.0).bg(surface()).clip(), |list, item| list.child(menu_row(shell, ui, *item))));
+        body.push(group.iter().fold(col().radius((panel_radius() + 2.0).clamp(4.0, 20.0)).bg(surface()).clip(), |list, item| list.child(menu_row(shell, ui, *item))));
     }
     (body, ph)
 }
