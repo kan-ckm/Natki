@@ -40,6 +40,7 @@ pub enum LocalAction {
     Rescan,
     RemoveFolder(String),
     RemoveFile(String),
+    MultiSelect { songs: Vec<SongItem>, index: usize, cmd: bool, shift: bool },
 }
 
 #[derive(Default)]
@@ -641,9 +642,19 @@ fn track_list<'a>(
         let more = id_at(more_key, pos);
         let lit = hover(ui, me).max(hover(ui, more));
         let m_lit = hover(ui, more);
+        ui.register_song_drag(me, &track.song());
         if ui.clicked(me) {
             let queue: Vec<SongItem> = indices.iter().map(|&i| tracks[i].song()).collect();
-            *action = LocalAction::Play(queue, pos);
+            if ui.input.cmd || ui.input.shift {
+                *action = LocalAction::MultiSelect {
+                    songs: queue,
+                    index: pos,
+                    cmd: ui.input.cmd,
+                    shift: ui.input.shift,
+                };
+            } else {
+                *action = LocalAction::Play(queue, pos);
+            }
         }
         if ui.context_clicked(me) || ui.clicked(more) {
             *action = LocalAction::Menu(YTItem::Song(track.song()));
@@ -681,7 +692,13 @@ fn track_list<'a>(
         let quality = track.quality();
         let dur = format_duration(track.duration);
 
+        let selected = ui.is_song_selected(&track.id);
         let act_t = ui.active_t(me, active);
+        let idx_el = if selected {
+            row().w(26.0).no_shrink().justify_center().child(icon("check", 13.0, accent()))
+        } else {
+            row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, text_tertiary())))
+        };
         list = list.child(
             row()
                 .id(me)
@@ -691,8 +708,8 @@ fn track_list<'a>(
                 .gap(10.0)
                 .radius(10.0)
                 .align_center()
-                .bg(surface_hover().with_alpha(lit).lerp(pill_active(), act_t))
-                .child(row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, text_tertiary()))))
+                .bg(if selected { pill_active() } else { surface_hover().with_alpha(lit).lerp(pill_active(), act_t) })
+                .child(idx_el)
                 .child(thumb)
                 .child(
                     col()

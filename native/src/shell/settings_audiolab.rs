@@ -11,7 +11,7 @@ use super::settings::{
 use super::settings_prefs::{
     animations_enabled, apply_fx_preset, build_eq_settings, clear_eq_presets, clear_fx_presets, delete_eq_preset, delete_fx_preset, eight_d_params, eq_bands,
     eq_profile_name, loudness_params, module_lossless_mode, next_custom_eq_id, pref_bool, pref_f32, pref_str, rename_eq_preset, rename_fx_preset,
-    reverb_params, reverb_preset_id, save_eq_preset, save_fx_preset, saved_eq_presets, saved_fx_presets, set_eq_bands, set_pref, set_reverb_preset,
+    reverb_params, reverb_preset_id, reset_audio_lab_defaults, save_eq_preset, save_fx_preset, saved_eq_presets, saved_fx_presets, set_eq_bands, set_pref, set_reverb_preset,
     spatial_params, transport_effect, transport_fade_enabled, transport_fade_ms, volume_curve_params, FxPreset, SavedEqPreset, EQ_FREQS, EQ_PRESETS,
     EQ_TYPES,
 };
@@ -112,24 +112,31 @@ pub(super) fn apply_parametric_eq(shell: &mut Shell, eq: ParametricEq) {
 pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if ui.clicked(id("alab-back")) {
         shell.settings_ui.audio_lab_sub = None;
+        shell.settings_ui.audiolab_reset_armed = false;
     }
     if ui.clicked(id("alab-open-eq")) {
         shell.settings_ui.audio_lab_sub = Some("eq");
+        shell.settings_ui.audiolab_reset_armed = false;
     }
     if ui.clicked(id("alab-open-spatial")) {
         shell.settings_ui.audio_lab_sub = Some("spatial");
+        shell.settings_ui.audiolab_reset_armed = false;
     }
     if ui.clicked(id("alab-open-reverb")) {
         shell.settings_ui.audio_lab_sub = Some("reverb");
+        shell.settings_ui.audiolab_reset_armed = false;
     }
     if ui.clicked(id("alab-open-transition")) {
         shell.settings_ui.audio_lab_sub = Some("transition");
+        shell.settings_ui.audiolab_reset_armed = false;
     }
     if ui.clicked(id("alab-open-volume")) {
         shell.settings_ui.audio_lab_sub = Some("volume");
+        shell.settings_ui.audiolab_reset_armed = false;
     }
     if ui.clicked(id("alab-open-quality")) {
         shell.settings_ui.audio_lab_sub = Some("quality");
+        shell.settings_ui.audiolab_reset_armed = false;
     }
 
     match shell.settings_ui.audio_lab_sub {
@@ -704,10 +711,42 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             .child(stage_frame(66.0, vc.enabled, volume_curve_picture(ui, id("alab-vc-mini"), vc, shell.player.volume(), ctx))),
     );
 
+    let reset_id = id("alab-reset-all");
+    if ui.clicked(reset_id) {
+        if shell.settings_ui.audiolab_reset_armed {
+            reset_audio_lab_defaults(&mut shell.settings);
+            shell.settings_ui.eq_selected_band = None;
+            shell.settings_ui.audiolab_reset_armed = false;
+            shell.apply_settings();
+            *dirty = true;
+            shell.toast("Audio Lab reset to defaults.".into());
+        } else {
+            shell.settings_ui.audiolab_reset_armed = true;
+        }
+    } else if shell.settings_ui.audiolab_reset_armed && ui.input.pressed && !ui.pointer_in(reset_id) {
+        shell.settings_ui.audiolab_reset_armed = false;
+    }
+    let reset_armed = shell.settings_ui.audiolab_reset_armed;
+    let reset_btn = action_pill(
+        ui,
+        reset_id,
+        if reset_armed { "Confirm reset" } else { "Reset to defaults" },
+        reset_armed,
+        false,
+    );
+
     col()
         .w_full()
         .gap(12.0)
-        .child(page_title("Audio Lab"))
+        .child(
+            row()
+                .w_full()
+                .align_center()
+                .justify_between()
+                .gap(12.0)
+                .child(page_title("Audio Lab"))
+                .child(reset_btn),
+        )
         .child(render_signal_path(shell, ui))
         .child(render_fx_presets_strip(shell, ui, dirty))
         .child(bento_row(shell.phone, eq_card, sp_card))

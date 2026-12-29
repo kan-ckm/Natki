@@ -1,17 +1,23 @@
-// unified self-hosted / remote media server layer (OpenSubsonic, Jellyfin, Emby)
+// unified self-hosted / remote media server layer (OpenSubsonic, Jellyfin, Emby, WebDAV, Plex, DLNA, Radio & Podcasts)
 // secrets live separately in RemoteSecrets.json (0600 on unix), never in Settings, Backup v2, URLs, or logs
 
+pub mod dlna;
 pub mod jellyfin;
 pub mod opensubsonic;
+pub mod plex;
+pub mod radio_rss;
+pub mod webdav;
 
 use crate::replaygain::ReplayGainInfo;
+use crate::romanize::transliterate_for_matching;
 use crate::youtube::models::{AlbumItem, PlaylistItem, SongItem};
+use crate::youtube::search::fold_phrase;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -33,16 +39,32 @@ pub enum ServerKind {
     OpenSubsonic,
     Jellyfin,
     Emby,
+    WebDav,
+    Plex,
+    Dlna,
+    RadioRss,
 }
 
 impl ServerKind {
-    pub const ALL: [Self; 3] = [Self::OpenSubsonic, Self::Jellyfin, Self::Emby];
+    pub const ALL: [Self; 7] = [
+        Self::OpenSubsonic,
+        Self::Jellyfin,
+        Self::Emby,
+        Self::WebDav,
+        Self::Plex,
+        Self::Dlna,
+        Self::RadioRss,
+    ];
 
     pub const fn prefix(self) -> &'static str {
         match self {
             Self::OpenSubsonic => "sub",
             Self::Jellyfin => "jf",
             Self::Emby => "emby",
+            Self::WebDav => "dav",
+            Self::Plex => "plex",
+            Self::Dlna => "dlna",
+            Self::RadioRss => "feed",
         }
     }
 
@@ -51,7 +73,26 @@ impl ServerKind {
             Self::OpenSubsonic => "OpenSubsonic",
             Self::Jellyfin => "Jellyfin",
             Self::Emby => "Emby",
+            Self::WebDav => "WebDAV",
+            Self::Plex => "Plex",
+            Self::Dlna => "DLNA",
+            Self::RadioRss => "Radio & Podcasts",
         }
+    }
+
+    pub const fn supports_auth(self) -> bool {
+        !matches!(self, Self::Dlna | Self::RadioRss)
+    }
+
+    pub const fn supports_transcode(self) -> bool {
+        matches!(self, Self::OpenSubsonic | Self::Jellyfin | Self::Emby | Self::Plex)
+    }
+
+    pub const fn supports_lossless_upgrade(self) -> bool {
+        matches!(
+            self,
+            Self::OpenSubsonic | Self::Jellyfin | Self::Emby | Self::Plex | Self::WebDav
+        )
     }
 
     pub fn from_prefix(prefix: &str) -> Option<Self> {
@@ -59,6 +100,10 @@ impl ServerKind {
             "sub" => Some(Self::OpenSubsonic),
             "jf" => Some(Self::Jellyfin),
             "emby" => Some(Self::Emby),
+            "dav" => Some(Self::WebDav),
+            "plex" => Some(Self::Plex),
+            "dlna" => Some(Self::Dlna),
+            "feed" => Some(Self::RadioRss),
             _ => None,
         }
     }
@@ -223,6 +268,28 @@ pub struct RemoteCollection {
     pub songs: Vec<SongItem>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredServer {
+    pub kind: ServerKind,
+    pub name: String,
+    pub base_url: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlexPinStart {
+    pub id: u64,
+    pub code: String,
+    pub auth_url: String,
+    pub device_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlexPinPoll {
+    pub token: Option<String>,
+    pub servers: Vec<DiscoveredServer>,
+}
+
 #[derive(Clone, Debug)]
 pub struct RemoteStreamInfo {
     pub url: String,
@@ -235,8 +302,20 @@ pub struct RemoteStreamInfo {
     pub duration_secs: Option<f64>,
     pub replay_gain: Option<ReplayGainInfo>,
     pub transcoded: bool,
+    pub live: bool,
     pub allow_invalid_certs: bool,
     pub provider_label: String,
+}
+
+pub fn is_live_remote_song(song: &SongItem) -> bool {
+    song.is_remote_server() && song.id.starts_with("live-")
+}
+
+pub fn is_lossless_codec(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_uppercase().as_str(),
+        "FLAC" | "ALAC" | "WAV" | "AIFF" | "PCM"
+    )
 }
 
 // Single Source of Truth URI / ID builders & parsers
@@ -361,6 +440,9 @@ pub struct RemoteSources {
     accounts_path: PathBuf,
     secrets_path: PathBuf,
     store: RwLock<Store>,
+    webdav_cache: RwLock<HashMap<String, webdav::WebDavIndex>>,
+    dlna_cache: RwLock<HashMap<String, dlna::DlnaCache>>,
+    radio_cache: RwLock<HashMap<String, radio_rss::FeedIndex>>,
     http_strict: reqwest::Client,
     http_insecure: reqwest::Client,
     stream_strict: reqwest::Client,
@@ -383,11 +465,20 @@ impl RemoteSources {
             accounts_path,
             secrets_path,
             store: RwLock::new(Store { accounts, secrets }),
+            webdav_cache: RwLock::new(HashMap::new()),
+            dlna_cache: RwLock::new(HashMap::new()),
+            radio_cache: RwLock::new(HashMap::new()),
             http_strict,
             http_insecure,
             stream_strict,
             stream_insecure,
         }
+    }
+
+    async fn clear_account_caches(&self, account_id: &str) {
+        self.webdav_cache.write().await.remove(account_id);
+        self.dlna_cache.write().await.remove(account_id);
+        self.radio_cache.write().await.remove(account_id);
     }
 
     fn api_client(&self, allow_invalid_certs: bool) -> &reqwest::Client {
@@ -450,6 +541,7 @@ impl RemoteSources {
 
         write_json_atomic(&self.accounts_path, &AccountsFile { accounts: accounts_snap }, false)?;
         write_json_atomic(&self.secrets_path, &SecretsFile { secrets: secrets_snap }, true)?;
+        self.clear_account_caches(&summary.account.id).await;
         Ok(summary)
     }
 
@@ -466,6 +558,7 @@ impl RemoteSources {
         };
         write_json_atomic(&self.accounts_path, &AccountsFile { accounts: accounts_snap }, false)?;
         write_json_atomic(&self.secrets_path, &SecretsFile { secrets: secrets_snap }, true)?;
+        self.clear_account_caches(account_id).await;
         Ok(())
     }
 
@@ -494,7 +587,73 @@ impl RemoteSources {
         match account.kind {
             ServerKind::OpenSubsonic => opensubsonic::test_connection(client, &account, &secret).await,
             ServerKind::Jellyfin | ServerKind::Emby => jellyfin::test_connection(client, &account, &secret).await,
+            ServerKind::WebDav => webdav::test_connection(client, &account, &secret).await,
+            ServerKind::Plex => plex::test_connection(client, &account, &secret).await,
+            ServerKind::Dlna => dlna::test_connection(client, &account).await,
+            ServerKind::RadioRss => radio_rss::test_connection(client, &account).await,
         }
+    }
+
+    pub async fn start_plex_pin(&self, existing_account_id: Option<&str>) -> Result<PlexPinStart, String> {
+        let device_id = existing_account_id
+            .and_then(|id| {
+                if id.is_empty() { None } else { Some(id) }
+            })
+            .map(|id| id.to_string());
+        let resolved_id = match device_id {
+            Some(id) => self
+                .store
+                .read()
+                .await
+                .secrets
+                .get(&id)
+                .map(|s| s.device_id.clone())
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| format!("natki-{}", Uuid::new_v4())),
+            None => format!("natki-{}", Uuid::new_v4()),
+        };
+        plex::start_pin(&self.http_strict, &resolved_id).await
+    }
+
+    pub async fn poll_plex_pin(&self, pin_id: u64, device_id: &str) -> Result<PlexPinPoll, String> {
+        plex::poll_pin(&self.http_strict, pin_id, device_id).await
+    }
+
+    pub async fn discover_dlna_lan(&self) -> Vec<DiscoveredServer> {
+        dlna::discover_lan(&self.http_strict).await
+    }
+
+    async fn ensure_webdav_index(
+        &self,
+        client: &reqwest::Client,
+        account: &RemoteAccount,
+        secret: &RemoteSecret,
+        force_refresh: bool,
+    ) -> Result<webdav::WebDavIndex, String> {
+        if !force_refresh {
+            if let Some(cached) = self.webdav_cache.read().await.get(&account.id).cloned() {
+                return Ok(cached);
+            }
+        }
+        let idx = webdav::crawl_index(client, account, secret).await?;
+        self.webdav_cache.write().await.insert(account.id.clone(), idx.clone());
+        Ok(idx)
+    }
+
+    async fn ensure_radio_index(
+        &self,
+        client: &reqwest::Client,
+        account: &RemoteAccount,
+        force_refresh: bool,
+    ) -> Result<radio_rss::FeedIndex, String> {
+        if !force_refresh {
+            if let Some(cached) = self.radio_cache.read().await.get(&account.id).cloned() {
+                return Ok(cached);
+            }
+        }
+        let idx = radio_rss::load_feed(client, account).await?;
+        self.radio_cache.write().await.insert(account.id.clone(), idx.clone());
+        Ok(idx)
     }
 
     pub async fn browse(&self, account_id: &str, query: Option<&str>) -> Result<RemoteBrowseResult, String> {
@@ -510,6 +669,21 @@ impl RemoteSources {
         match account.kind {
             ServerKind::OpenSubsonic => opensubsonic::browse(client, &account, &secret, q).await,
             ServerKind::Jellyfin | ServerKind::Emby => jellyfin::browse(client, &account, &secret, q).await,
+            ServerKind::WebDav => {
+                let idx = self.ensure_webdav_index(client, &account, &secret, q.is_none()).await?;
+                Ok(webdav::browse_from_index(&account.id, &idx, q))
+            }
+            ServerKind::Plex => plex::browse(client, &account, &secret, q).await,
+            ServerKind::Dlna => {
+                let mut cache = self.dlna_cache.read().await.get(&account.id).cloned().unwrap_or_default();
+                let res = dlna::browse(client, &account, &mut cache, q).await?;
+                self.dlna_cache.write().await.insert(account.id.clone(), cache);
+                Ok(res)
+            }
+            ServerKind::RadioRss => {
+                let idx = self.ensure_radio_index(client, &account, q.is_none()).await?;
+                Ok(radio_rss::browse_from_index(&account.id, &idx, q))
+            }
         }
     }
 
@@ -522,6 +696,18 @@ impl RemoteSources {
         match account.kind {
             ServerKind::OpenSubsonic => opensubsonic::album_tracks(client, &account, &secret, album_id).await,
             ServerKind::Jellyfin | ServerKind::Emby => jellyfin::collection_tracks(client, &account, &secret, album_id, true).await,
+            ServerKind::WebDav => {
+                let idx = self.ensure_webdav_index(client, &account, &secret, false).await?;
+                webdav::album_tracks_from_index(&account, &idx, album_id)
+            }
+            ServerKind::Plex => plex::album_tracks(client, &account, &secret, album_id).await,
+            ServerKind::Dlna => {
+                let mut cache = self.dlna_cache.read().await.get(&account.id).cloned().unwrap_or_default();
+                let res = dlna::container_tracks(client, &account, &mut cache, album_id).await?;
+                self.dlna_cache.write().await.insert(account.id.clone(), cache);
+                Ok(res)
+            }
+            ServerKind::RadioRss => Err("Radio and podcast feeds do not have albums.".into()),
         }
     }
 
@@ -534,6 +720,18 @@ impl RemoteSources {
         match account.kind {
             ServerKind::OpenSubsonic => opensubsonic::playlist_tracks(client, &account, &secret, playlist_id).await,
             ServerKind::Jellyfin | ServerKind::Emby => jellyfin::collection_tracks(client, &account, &secret, playlist_id, false).await,
+            ServerKind::Plex => plex::playlist_tracks(client, &account, &secret, playlist_id).await,
+            ServerKind::WebDav => {
+                let idx = self.ensure_webdav_index(client, &account, &secret, false).await?;
+                webdav::album_tracks_from_index(&account, &idx, playlist_id)
+            }
+            ServerKind::Dlna => {
+                let mut cache = self.dlna_cache.read().await.get(&account.id).cloned().unwrap_or_default();
+                let res = dlna::container_tracks(client, &account, &mut cache, playlist_id).await?;
+                self.dlna_cache.write().await.insert(account.id.clone(), cache);
+                Ok(res)
+            }
+            ServerKind::RadioRss => Err("Radio and podcast feeds do not have playlists.".into()),
         }
     }
 
@@ -551,6 +749,21 @@ impl RemoteSources {
         match kind {
             ServerKind::OpenSubsonic => opensubsonic::resolve_stream(client, &account, &secret, song).await,
             ServerKind::Jellyfin | ServerKind::Emby => jellyfin::resolve_stream(&account, &secret, song),
+            ServerKind::WebDav => {
+                let idx = self.ensure_webdav_index(client, &account, &secret, false).await?;
+                webdav::resolve_stream_from_index(&account, &secret, &idx, song)
+            }
+            ServerKind::Plex => plex::resolve_stream(client, &account, &secret, song).await,
+            ServerKind::Dlna => {
+                let mut cache = self.dlna_cache.read().await.get(&account.id).cloned().unwrap_or_default();
+                let res = dlna::resolve_stream(client, &account, &mut cache, song).await?;
+                self.dlna_cache.write().await.insert(account.id.clone(), cache);
+                Ok(res)
+            }
+            ServerKind::RadioRss => {
+                let idx = self.ensure_radio_index(client, &account, false).await?;
+                radio_rss::resolve_stream_from_index(&account, &idx, song)
+            }
         }
     }
 
@@ -564,6 +777,19 @@ impl RemoteSources {
         match kind {
             ServerKind::OpenSubsonic => opensubsonic::fetch_cover(client, &account, &secret, item_id).await,
             ServerKind::Jellyfin | ServerKind::Emby => jellyfin::fetch_cover(client, &account, &secret, item_id).await,
+            ServerKind::WebDav => {
+                let idx = self.webdav_cache.read().await.get(&account.id)?.clone();
+                webdav::fetch_cover(client, &account, &secret, &idx, item_id).await
+            }
+            ServerKind::Plex => plex::fetch_cover(client, &account, &secret, item_id).await,
+            ServerKind::Dlna => {
+                let cache = self.dlna_cache.read().await.get(&account.id)?.clone();
+                dlna::fetch_cover(client, &cache, item_id).await
+            }
+            ServerKind::RadioRss => {
+                let idx = self.radio_cache.read().await.get(&account.id)?.clone();
+                radio_rss::fetch_cover(client, &idx, item_id).await
+            }
         }
     }
 
@@ -578,13 +804,21 @@ impl RemoteSources {
         match kind {
             ServerKind::OpenSubsonic => opensubsonic::fetch_lyrics(client, &account, &secret, song).await,
             ServerKind::Jellyfin => jellyfin::fetch_lyrics(client, &account, &secret, &song.id).await,
-            ServerKind::Emby => None,
+            ServerKind::WebDav => {
+                let idx = self.webdav_cache.read().await.get(&account.id)?.clone();
+                webdav::fetch_lyrics(client, &account, &secret, &idx, &song.id).await
+            }
+            ServerKind::Plex => plex::fetch_lyrics(client, &account, &secret, &song.id).await,
+            ServerKind::Emby | ServerKind::Dlna | ServerKind::RadioRss => None,
         }
     }
 
     pub fn report_play(self: &Arc<Self>, song: &SongItem, submission: bool) {
         let Some(source) = song.source.as_deref() else { return };
         let Some((kind, account_id)) = parse_source_tag(source) else { return };
+        if matches!(kind, ServerKind::WebDav | ServerKind::Dlna | ServerKind::RadioRss) {
+            return;
+        }
         let this = self.clone();
         let account_id = account_id.to_string();
         let song_id = song.id.clone();
@@ -597,9 +831,165 @@ impl RemoteSources {
             match kind {
                 ServerKind::OpenSubsonic => opensubsonic::scrobble(client, &account, &secret, &song_id, submission).await,
                 ServerKind::Jellyfin | ServerKind::Emby => jellyfin::report_playback(client, &account, &secret, &song_id, submission).await,
+                ServerKind::Plex => plex::report_playback(client, &account, &secret, &song_id, submission).await,
+                ServerKind::WebDav | ServerKind::Dlna | ServerKind::RadioRss => {}
             }
         });
     }
+
+    // Searches enabled self-hosted servers for a verified direct-play lossless (FLAC/ALAC/WAV/AIFF) match
+    pub async fn find_lossless_match(&self, song: &SongItem) -> Option<(SongItem, RemoteStreamInfo)> {
+        let accounts: Vec<(RemoteAccount, RemoteSecret)> = {
+            let guard = self.store.read().await;
+            guard
+                .accounts
+                .iter()
+                .filter(|a| a.enabled && a.kind.supports_lossless_upgrade())
+                .map(|a| {
+                    let mut sec = guard.secrets.get(&a.id).cloned().unwrap_or_default();
+                    sec.ensure_device_id();
+                    (a.clone(), sec)
+                })
+                .collect()
+        };
+        if accounts.is_empty() {
+            return None;
+        }
+        let clean_query = clean_search_title(&song.title);
+        if clean_query.is_empty() {
+            return None;
+        }
+        for (account, secret) in accounts {
+            let Ok(browse) = self.browse(&account.id, Some(&clean_query)).await else {
+                continue;
+            };
+            let Some((_score, best)) = browse
+                .songs
+                .into_iter()
+                .filter_map(|cand| score_lossless_candidate(song, &cand).map(|sc| (sc, cand)))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+            else {
+                continue;
+            };
+            let Ok(mut stream) = self.resolve_stream(&best).await else {
+                continue;
+            };
+            if stream.transcoded || stream.live {
+                continue;
+            }
+            if stream.codec.is_empty() && matches!(account.kind, ServerKind::Jellyfin | ServerKind::Emby) {
+                let client = self.api_client(account.allow_invalid_certs);
+                if let Some((codec, mime, sr, size)) =
+                    jellyfin::fetch_direct_codec(client, &account, &secret, &best.id).await
+                {
+                    stream.codec = codec;
+                    if stream.mime.is_none() {
+                        stream.mime = mime;
+                    }
+                    if stream.sample_rate.is_none() {
+                        stream.sample_rate = sr;
+                    }
+                    if stream.file_size.is_none() {
+                        stream.file_size = size;
+                    }
+                }
+            }
+            if is_lossless_codec(&stream.codec) {
+                return Some((best, stream));
+            }
+        }
+        None
+    }
+}
+
+static TITLE_NOISE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?i)\s*[\(\[](?:feat\.?|ft\.?|official|audio|video|mv|lyric|remaster|hd|4k)[^\)\]]*[\)\]]").unwrap()
+});
+
+const VERSION_TAGS: &[&str] = &[
+    "live",
+    "remix",
+    "acoustic",
+    "cover",
+    "instrumental",
+    "slowed",
+    "sped up",
+    "nightcore",
+    "karaoke",
+];
+
+fn clean_search_title(raw: &str) -> String {
+    TITLE_NOISE_RE.replace_all(raw, "").trim().to_string()
+}
+
+fn norm_match_text(raw: &str) -> String {
+    let folded = fold_phrase(raw);
+    let translit = transliterate_for_matching(&folded);
+    fold_phrase(&translit)
+}
+
+fn version_flags(raw: &str) -> HashSet<&'static str> {
+    let lower = raw.to_ascii_lowercase();
+    VERSION_TAGS
+        .iter()
+        .copied()
+        .filter(|tag| {
+            lower
+                .split(|c: char| !c.is_alphanumeric() && c != ' ')
+                .any(|seg| seg.trim().contains(tag))
+        })
+        .collect()
+}
+
+fn token_jaccard(a: &str, b: &str) -> f32 {
+    if a == b && !a.is_empty() {
+        return 1.0;
+    }
+    let sa: HashSet<&str> = a.split_whitespace().collect();
+    let sb: HashSet<&str> = b.split_whitespace().collect();
+    if sa.is_empty() || sb.is_empty() {
+        return 0.0;
+    }
+    let inter = sa.intersection(&sb).count() as f32;
+    let union = sa.union(&sb).count() as f32;
+    inter / union
+}
+
+// Strict matcher for lossless HotSwap: prevents swapping onto remixes, covers, live versions, or wrong artists
+pub fn score_lossless_candidate(target: &SongItem, cand: &SongItem) -> Option<f32> {
+    let t_title = norm_match_text(&clean_search_title(&target.title));
+    let c_title = norm_match_text(&clean_search_title(&cand.title));
+    if t_title.is_empty() || c_title.is_empty() {
+        return None;
+    }
+    if version_flags(&target.title) != version_flags(&cand.title) {
+        return None;
+    }
+    let title_sim = token_jaccard(&t_title, &c_title);
+    if title_sim < 0.85 {
+        return None;
+    }
+    let t_artist = norm_match_text(&target.artist_names());
+    let c_artist = norm_match_text(&cand.artist_names());
+    let artist_ok = !t_artist.is_empty()
+        && !c_artist.is_empty()
+        && (t_artist == c_artist
+            || t_artist.contains(&c_artist)
+            || c_artist.contains(&t_artist)
+            || token_jaccard(&t_artist, &c_artist) >= 0.5);
+    if !artist_ok {
+        return None;
+    }
+    if let (Some(td), Some(cd)) = (target.duration, cand.duration) {
+        if td > 0 && cd > 0 && (td - cd).abs() > 6 {
+            return None;
+        }
+    }
+    let dur_bonus = match (target.duration, cand.duration) {
+        (Some(td), Some(cd)) if td > 0 && cd > 0 => 0.1 * (1.0 - ((td - cd).abs() as f32 / 6.0)).max(0.0),
+        _ => 0.0,
+    };
+    Some(title_sim + dur_bonus)
 }
 
 fn summary_of(account: &RemoteAccount, secret: Option<&RemoteSecret>) -> RemoteAccountSummary {
@@ -703,5 +1093,41 @@ mod tests {
         assert_eq!(merged.password, "old-pass");
         assert_eq!(merged.access_token, "old-tok");
         assert_eq!(merged.device_id, "dev-1");
+    }
+
+    #[test]
+    fn all_server_kind_prefixes_and_lossless_helpers_work() {
+        for kind in ServerKind::ALL {
+            assert_eq!(ServerKind::from_prefix(kind.prefix()), Some(kind));
+            let src = source_tag(kind, "acc-1");
+            assert_eq!(parse_source_tag(&src), Some((kind, "acc-1")));
+        }
+        assert!(is_lossless_codec("flac"));
+        assert!(is_lossless_codec("ALAC"));
+        assert!(is_lossless_codec("WAV"));
+        assert!(!is_lossless_codec("OPUS"));
+        assert!(!is_lossless_codec("MP3"));
+    }
+
+    #[test]
+    fn lossless_matcher_accepts_exact_and_rejects_variants() {
+        use crate::youtube::models::ArtistRef;
+        let mk = |title: &str, artist: &str, dur: Option<i64>| SongItem {
+            id: "x".into(),
+            title: title.into(),
+            artists: vec![ArtistRef { name: artist.into(), id: None }],
+            album: None,
+            duration: dur,
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        let target = mk("Midnight City (Official Audio)", "M83", Some(243));
+        assert!(score_lossless_candidate(&target, &mk("Midnight City", "M83", Some(244))).is_some());
+        assert!(score_lossless_candidate(&target, &mk("Midnight City (Remix)", "M83", Some(243))).is_none());
+        assert!(score_lossless_candidate(&target, &mk("Midnight City (Live)", "M83", Some(243))).is_none());
+        assert!(score_lossless_candidate(&target, &mk("Midnight City", "Other Artist", Some(243))).is_none());
+        assert!(score_lossless_candidate(&target, &mk("Midnight City", "M83", Some(280))).is_none());
     }
 }

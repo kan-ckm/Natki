@@ -598,6 +598,9 @@ struct StoreData {
     // bookmarked external playlists and albums from YouTube Music
     #[serde(default)]
     saved_collections: Vec<SavedCollection>,
+    // collapsible Zen Browser-style folders grouping sidebar playlists
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    playlist_folders: Vec<PlaylistFolder>,
     // artists followed by the listener on this device
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     followed_artists: Vec<FollowedArtist>,
@@ -709,6 +712,17 @@ pub struct PlaylistSummary {
     pub source: PlaylistSource,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistFolder {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub playlist_ids: Vec<String>,
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySnapshot {
@@ -731,6 +745,8 @@ pub struct LibrarySnapshot {
     pub ai_artists: HashMap<String, String>,
     #[serde(default)]
     pub saved_collections: Vec<SavedCollection>,
+    #[serde(default)]
+    pub playlist_folders: Vec<PlaylistFolder>,
     #[serde(default)]
     pub followed_artists: Vec<FollowedArtist>,
     #[serde(default)]
@@ -1493,6 +1509,38 @@ impl Library {
         self.save(&store).await;
     }
 
+    // reorders a playlist within your own playlists, or a saved collection within saved collections
+    pub async fn move_playlist(&self, playlist_id: &str, onto_id: &str) -> bool {
+        if playlist_id == onto_id {
+            return false;
+        }
+        let mut store = self.data.write().await;
+        if let (Some(from), Some(to)) = (
+            store.playlists.iter().position(|p| p.id == playlist_id),
+            store.playlists.iter().position(|p| p.id == onto_id),
+        ) {
+            if from != to {
+                let moved = store.playlists.remove(from);
+                store.playlists.insert(to, moved);
+                self.save(&store).await;
+                return true;
+            }
+            return false;
+        }
+        if let (Some(from), Some(to)) = (
+            store.saved_collections.iter().position(|c| c.id == playlist_id),
+            store.saved_collections.iter().position(|c| c.id == onto_id),
+        ) {
+            if from != to {
+                let moved = store.saved_collections.remove(from);
+                store.saved_collections.insert(to, moved);
+                self.save(&store).await;
+                return true;
+            }
+        }
+        false
+    }
+
     pub async fn toggle_pin(&self, id: &str) {
         let mut store = self.data.write().await;
         if let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) {
@@ -1509,10 +1557,218 @@ impl Library {
             let mut store = self.data.write().await;
             let prev = store.playlists.iter().find(|p| p.id == id).and_then(|p| p.cover.clone());
             store.playlists.retain(|p| p.id != id);
+            prune_playlist_from_folders(&mut store, id);
             self.save(&store).await;
             prev
         };
         self.remove_managed_cover(old.as_deref());
+    }
+
+    pub async fn create_folder(&self, id: String, name: String, initial_playlist_ids: Vec<String>) -> bool {
+        let trimmed = name.trim();
+        if id.trim().is_empty() || trimmed.is_empty() {
+            return false;
+        }
+        let mut store = self.data.write().await;
+        if store.playlist_folders.iter().any(|f| f.id == id) {
+            return false;
+        }
+        let mut unique = Vec::new();
+        for pid in initial_playlist_ids {
+            if !unique.contains(&pid) {
+                prune_playlist_from_folders(&mut store, &pid);
+                unique.push(pid);
+            }
+        }
+        store.playlist_folders.push(PlaylistFolder {
+            id,
+            name: trimmed.to_string(),
+            playlist_ids: unique,
+            collapsed: false,
+        });
+        self.save(&store).await;
+        true
+    }
+
+    pub async fn rename_folder(&self, folder_id: &str, name: String) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut store = self.data.write().await;
+        let Some(f) = store.playlist_folders.iter_mut().find(|f| f.id == folder_id) else {
+            return false;
+        };
+        if f.name == trimmed {
+            return false;
+        }
+        f.name = trimmed.to_string();
+        self.save(&store).await;
+        true
+    }
+
+    // removes a folder and leaves all its playlists intact at root level
+    pub async fn delete_folder(&self, folder_id: &str) -> bool {
+        let mut store = self.data.write().await;
+        let before = store.playlist_folders.len();
+        store.playlist_folders.retain(|f| f.id != folder_id);
+        if store.playlist_folders.len() == before {
+            return false;
+        }
+        self.save(&store).await;
+        true
+    }
+
+    pub async fn toggle_folder_collapsed(&self, folder_id: &str) -> bool {
+        let mut store = self.data.write().await;
+        let Some(f) = store.playlist_folders.iter_mut().find(|f| f.id == folder_id) else {
+            return false;
+        };
+        f.collapsed = !f.collapsed;
+        self.save(&store).await;
+        true
+    }
+
+    pub async fn set_folder_collapsed(&self, folder_id: &str, collapsed: bool) -> bool {
+        let mut store = self.data.write().await;
+        let Some(f) = store.playlist_folders.iter_mut().find(|f| f.id == folder_id) else {
+            return false;
+        };
+        if f.collapsed == collapsed {
+            return false;
+        }
+        f.collapsed = collapsed;
+        self.save(&store).await;
+        true
+    }
+
+    // moves a playlist into a folder (expanding it) or back to root, inserting before or after onto_playlist_id
+    // automatically drops any emptied folder when dragging the last playlist out
+    pub async fn move_playlist_to_folder(
+        &self,
+        playlist_id: &str,
+        folder_id: Option<&str>,
+        onto_playlist_id: Option<&str>,
+        after: bool,
+    ) -> bool {
+        if onto_playlist_id == Some(playlist_id) {
+            return false;
+        }
+        let mut store = self.data.write().await;
+        let orig_fid = store
+            .playlist_folders
+            .iter()
+            .find(|f| f.playlist_ids.iter().any(|id| id == playlist_id))
+            .map(|f| f.id.clone());
+
+        if let Some(target_fid) = folder_id {
+            if !store.playlist_folders.iter().any(|f| f.id == target_fid) {
+                return false;
+            }
+            prune_playlist_from_folders(&mut store, playlist_id);
+            if let Some(old_fid) = orig_fid.as_deref() {
+                if old_fid != target_fid {
+                    store.playlist_folders.retain(|f| f.id != old_fid || !f.playlist_ids.is_empty());
+                }
+            }
+            let Some(folder) = store.playlist_folders.iter_mut().find(|f| f.id == target_fid) else {
+                return false;
+            };
+            folder.collapsed = false;
+            if let Some(pos) = onto_playlist_id.and_then(|onto| folder.playlist_ids.iter().position(|id| id == onto)) {
+                let idx = if after { pos + 1 } else { pos };
+                folder.playlist_ids.insert(idx, playlist_id.to_string());
+            } else {
+                folder.playlist_ids.push(playlist_id.to_string());
+            }
+            self.save(&store).await;
+            return true;
+        }
+
+        let removed = prune_playlist_from_folders(&mut store, playlist_id);
+        if let Some(old_fid) = orig_fid.as_deref() {
+            store.playlist_folders.retain(|f| f.id != old_fid || !f.playlist_ids.is_empty());
+        }
+        let mut reordered = false;
+        if let Some(onto) = onto_playlist_id {
+            if let (Some(from), true) = (
+                store.playlists.iter().position(|p| p.id == playlist_id),
+                store.playlists.iter().any(|p| p.id == onto),
+            ) {
+                let moved = store.playlists.remove(from);
+                if let Some(to) = store.playlists.iter().position(|p| p.id == onto) {
+                    let idx = if after { to + 1 } else { to };
+                    if idx != from {
+                        reordered = true;
+                    }
+                    store.playlists.insert(idx, moved);
+                } else {
+                    store.playlists.insert(from, moved);
+                }
+            } else if let (Some(from), true) = (
+                store.saved_collections.iter().position(|c| c.id == playlist_id),
+                store.saved_collections.iter().any(|c| c.id == onto),
+            ) {
+                let moved = store.saved_collections.remove(from);
+                if let Some(to) = store.saved_collections.iter().position(|c| c.id == onto) {
+                    let idx = if after { to + 1 } else { to };
+                    if idx != from {
+                        reordered = true;
+                    }
+                    store.saved_collections.insert(idx, moved);
+                } else {
+                    store.saved_collections.insert(from, moved);
+                }
+            }
+        }
+        if removed || reordered {
+            self.save(&store).await;
+            return true;
+        }
+        false
+    }
+
+    // Discord-style: creates a new folder directly from two playlists dropped onto each other
+    pub async fn group_playlists_into_folder(&self, id: String, name: String, first_id: String, second_id: String) -> bool {
+        let trimmed = name.trim();
+        if id.trim().is_empty() || trimmed.is_empty() || first_id == second_id {
+            return false;
+        }
+        let mut store = self.data.write().await;
+        if store.playlist_folders.iter().any(|f| f.id == id) {
+            return false;
+        }
+        prune_playlist_from_folders(&mut store, &first_id);
+        prune_playlist_from_folders(&mut store, &second_id);
+        store.playlist_folders.retain(|f| !f.playlist_ids.is_empty());
+        store.playlist_folders.push(PlaylistFolder {
+            id,
+            name: trimmed.to_string(),
+            playlist_ids: vec![first_id, second_id],
+            collapsed: false,
+        });
+        self.save(&store).await;
+        true
+    }
+
+    pub async fn move_folder(&self, folder_id: &str, onto_folder_id: &str) -> bool {
+        if folder_id == onto_folder_id {
+            return false;
+        }
+        let mut store = self.data.write().await;
+        let (Some(from), Some(to)) = (
+            store.playlist_folders.iter().position(|f| f.id == folder_id),
+            store.playlist_folders.iter().position(|f| f.id == onto_folder_id),
+        ) else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        let moved = store.playlist_folders.remove(from);
+        store.playlist_folders.insert(to, moved);
+        self.save(&store).await;
+        true
     }
 
     // songs into a playlist, a whole album or playlist at once, saved once instead of once per song, and songs already there are left where they are
@@ -1537,6 +1793,177 @@ impl Library {
         }
         self.save(&store).await;
         added
+    }
+
+    // adds songs to a playlist skipping duplicates by exact id or normalized title|primary_artist
+    pub async fn add_all_to_playlist_report(&self, songs: Vec<SongItem>, playlist_id: &str) -> AddToPlaylistReport {
+        let mut store = self.data.write().await;
+        for song in &songs {
+            Self::upsert_song(&mut store, song);
+        }
+        let mut existing_ids: HashSet<String> = HashSet::new();
+        let mut existing_keys: HashSet<String> = HashSet::new();
+        if let Some(p) = store.playlists.iter().find(|p| p.id == playlist_id) {
+            for sid in &p.song_ids {
+                existing_ids.insert(sid.clone());
+                if let Some(entry) = store.songs.get(sid) {
+                    if let Some(key) = song_dedupe_key(&entry.item) {
+                        existing_keys.insert(key);
+                    }
+                }
+            }
+        } else {
+            return AddToPlaylistReport::default();
+        }
+        let mut report = AddToPlaylistReport::default();
+        let mut to_push = Vec::new();
+        for song in songs {
+            let key = song_dedupe_key(&song);
+            let dup_id = !existing_ids.insert(song.id.clone());
+            let dup_key = key.as_ref().is_some_and(|k| !existing_keys.insert(k.clone()));
+            if dup_id || dup_key {
+                report.skipped_duplicates += 1;
+            } else {
+                to_push.push(song.id);
+                report.added += 1;
+            }
+        }
+        if !to_push.is_empty() {
+            if let Some(p) = store.playlists.iter_mut().find(|p| p.id == playlist_id) {
+                p.song_ids.extend(to_push);
+            }
+            self.save(&store).await;
+        }
+        report
+    }
+
+    pub async fn diagnose_library(&self) -> LibraryDoctorReport {
+        let store = self.data.read().await;
+        inspect_library_health(&store)
+    }
+
+    pub async fn smart_playlist_songs(
+        &self,
+        kind: SmartPlaylistKind,
+        offline_ids: &HashSet<String>,
+        local_lossless: &[SongItem],
+    ) -> Vec<SongItem> {
+        let store = self.data.read().await;
+        match kind {
+            SmartPlaylistKind::RecentlyAdded => {
+                let mut entries: Vec<&LibrarySong> = store
+                    .songs
+                    .values()
+                    .filter(|s| s.liked_at.is_some())
+                    .collect();
+                entries.sort_by(|a, b| b.liked_at.cmp(&a.liked_at));
+                entries.into_iter().take(100).map(|s| s.item.clone()).collect()
+            }
+            SmartPlaylistKind::TopThisMonth => {
+                let since = Self::now_ms() - 30 * 86_400_000;
+                let mut counts: HashMap<&str, usize> = HashMap::new();
+                for ev in &store.events {
+                    if ev.played_at >= since {
+                        *counts.entry(ev.song_id.as_str()).or_insert(0) += 1;
+                    }
+                }
+                let mut ranked: Vec<(&str, usize)> = counts.into_iter().collect();
+                ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+                ranked
+                    .into_iter()
+                    .filter_map(|(id, _)| store.songs.get(id).map(|s| s.item.clone()))
+                    .take(100)
+                    .collect()
+            }
+            SmartPlaylistKind::NeverPlayed => {
+                let mut entries: Vec<&LibrarySong> = store
+                    .songs
+                    .values()
+                    .filter(|s| s.play_count == 0 && s.last_played_at.is_none())
+                    .collect();
+                entries.sort_by(|a, b| b.liked_at.cmp(&a.liked_at).then_with(|| a.item.title.cmp(&b.item.title)));
+                entries.into_iter().take(100).map(|s| s.item.clone()).collect()
+            }
+            SmartPlaylistKind::LosslessLocal => local_lossless.to_vec(),
+            SmartPlaylistKind::OfflineReady => {
+                let mut entries: Vec<&LibrarySong> = store
+                    .songs
+                    .values()
+                    .filter(|s| offline_ids.contains(&s.item.id))
+                    .collect();
+                entries.sort_by(|a, b| b.liked_at.cmp(&a.liked_at).then_with(|| b.last_played_at.cmp(&a.last_played_at)));
+                entries.into_iter().map(|s| s.item.clone()).collect()
+            }
+        }
+    }
+
+    pub async fn repair_library(&self) -> LibraryDoctorReport {
+        let mut store = self.data.write().await;
+        let report = inspect_library_health(&store);
+        if report.total_issues() == 0 {
+            return report;
+        }
+        let mut changed = false;
+
+        // drop dangling song references and duplicates inside each playlist
+        {
+            let s = &mut *store;
+            let songs = &s.songs;
+            for p in &mut s.playlists {
+                let mut seen_ids: HashSet<String> = HashSet::new();
+                let mut seen_keys: HashSet<String> = HashSet::new();
+                let mut cleaned = Vec::with_capacity(p.song_ids.len());
+                for sid in p.song_ids.drain(..) {
+                    let Some(entry) = songs.get(&sid) else {
+                        changed = true;
+                        continue;
+                    };
+                    let key = song_dedupe_key(&entry.item);
+                    if !seen_ids.insert(sid.clone()) || key.as_ref().is_some_and(|k| !seen_keys.insert(k.clone())) {
+                        changed = true;
+                        continue;
+                    }
+                    cleaned.push(sid);
+                }
+                p.song_ids = cleaned;
+            }
+
+            let liked_before = s.liked_order.len();
+            s.liked_order.retain(|sid| songs.contains_key(sid));
+            if s.liked_order.len() != liked_before {
+                changed = true;
+            }
+        }
+
+        let files_before = store.settings.local_files.len();
+        store.settings.local_files.retain(|p| Path::new(p).exists());
+        if store.settings.local_files.len() != files_before {
+            changed = true;
+        }
+
+        let valid_playlists: HashSet<String> = store
+            .playlists
+            .iter()
+            .map(|p| p.id.clone())
+            .chain(store.saved_collections.iter().map(|c| c.id.clone()))
+            .collect();
+        let folders_before = store.playlist_folders.len();
+        for folder in &mut store.playlist_folders {
+            let before = folder.playlist_ids.len();
+            folder.playlist_ids.retain(|id| valid_playlists.contains(id));
+            if folder.playlist_ids.len() != before {
+                changed = true;
+            }
+        }
+        store.playlist_folders.retain(|f| !f.playlist_ids.is_empty());
+        if store.playlist_folders.len() != folders_before {
+            changed = true;
+        }
+
+        if changed {
+            self.save(&store).await;
+        }
+        report
     }
 
     // reverts the most recent Spotify sync batch without touching pre-existing likes or user playlists
@@ -1696,6 +2123,7 @@ impl Library {
         if scope.library {
             filtered.playlists = store.playlists.clone();
             filtered.saved_collections = store.saved_collections.clone();
+            filtered.playlist_folders = store.playlist_folders.clone();
             filtered.followed_artists = store.followed_artists.clone();
             filtered.liked_order = store.liked_order.clone();
             let mut keep_ids: HashSet<&str> = HashSet::new();
@@ -1998,6 +2426,7 @@ impl Library {
                         }
                         store.playlists = parsed.playlists.clone();
                         store.saved_collections = parsed.saved_collections.clone();
+                        store.playlist_folders = parsed.playlist_folders.clone();
                         store.followed_artists = parsed.followed_artists.clone();
                         store.liked_order = parsed.liked_order.clone();
                     }
@@ -2052,6 +2481,29 @@ impl Library {
                         for inc_col in &parsed.saved_collections {
                             if seen_saved.insert(inc_col.id.clone()) {
                                 store.saved_collections.push(inc_col.clone());
+                            }
+                        }
+                        let mut assigned_in_folders: HashSet<String> = store
+                            .playlist_folders
+                            .iter()
+                            .flat_map(|f| f.playlist_ids.iter().cloned())
+                            .collect();
+                        for inc_folder in &parsed.playlist_folders {
+                            let unassigned: Vec<String> = inc_folder
+                                .playlist_ids
+                                .iter()
+                                .filter(|pid| assigned_in_folders.insert((*pid).clone()))
+                                .cloned()
+                                .collect();
+                            if let Some(existing) = store.playlist_folders.iter_mut().find(|f| f.id == inc_folder.id) {
+                                existing.playlist_ids.extend(unassigned);
+                            } else if !unassigned.is_empty() || inc_folder.playlist_ids.is_empty() {
+                                store.playlist_folders.push(PlaylistFolder {
+                                    id: inc_folder.id.clone(),
+                                    name: inc_folder.name.clone(),
+                                    playlist_ids: unassigned,
+                                    collapsed: inc_folder.collapsed,
+                                });
                             }
                         }
                         let mut seen_artists: HashSet<String> = store.followed_artists.iter().map(|a| a.id.clone()).collect();
@@ -2414,6 +2866,7 @@ impl Library {
             song_edits: store.song_edits.clone(),
             ai_artists: store.ai_artists.clone(),
             saved_collections,
+            playlist_folders: store.playlist_folders.clone(),
             followed_artists,
             insights,
         }
@@ -2658,6 +3111,7 @@ impl Library {
             let mut store = self.data.write().await;
             if let Some(pos) = store.saved_collections.iter().position(|c| c.kind == kind && c.id == id) {
                 let removed = store.saved_collections.remove(pos);
+                prune_playlist_from_folders(&mut store, &id);
                 self.save(&store).await;
                 removed.custom_cover
             } else if kind == SavedCollectionKind::Playlist && store.playlists.iter().any(|p| p.id == id) {
@@ -2688,6 +3142,7 @@ impl Library {
                 return false;
             };
             let removed = store.saved_collections.remove(pos);
+            prune_playlist_from_folders(&mut store, id);
             self.save(&store).await;
             removed.custom_cover
         };
@@ -2893,6 +3348,7 @@ fn summarize_store(
         liked_songs,
         playlists: store.playlists.len(),
         saved_collections: store.saved_collections.len(),
+        playlist_folders: store.playlist_folders.len(),
         followed_artists: store.followed_artists.len(),
         play_events: store.events.len(),
         listening_minutes: (listened_ms / 60_000) as usize,
@@ -3418,13 +3874,19 @@ mod tests {
 
         lib1.toggle_follow_artist("UCa".into(), "Alpha".into(), None, None).await;
         lib1.toggle_follow_artist("UCb".into(), "Beta".into(), None, None).await;
+        lib1.create_playlist("pf1".into(), "One".into(), None, None).await;
+        lib1.create_playlist("pf2".into(), "Two".into(), None, None).await;
+        lib1.create_folder("f_night".into(), "Night".into(), vec!["pf1".into(), "pf2".into()]).await;
         let exported = lib1.export_backup(crate::backup::BackupScope::all(), &[]).await.unwrap();
         let preview = Library::preview_backup(&exported, "b.json".into(), "/b.json".into()).unwrap();
         assert_eq!(preview.summary.followed_artists, 2);
+        assert_eq!(preview.summary.playlist_folders, 1);
         assert!(preview.available.library);
 
         lib2.toggle_follow_artist("UCb".into(), "Beta Existing".into(), None, None).await;
         lib2.toggle_follow_artist("UCc".into(), "Gamma".into(), None, None).await;
+        lib2.create_playlist("pf1".into(), "One".into(), None, None).await;
+        lib2.create_folder("f_local".into(), "Local Vibe".into(), vec!["pf1".into()]).await;
         let (merged, _) = lib2
             .import_backup(&exported, crate::backup::BackupScope::all(), crate::backup::BackupMode::Merge)
             .await
@@ -3432,6 +3894,12 @@ mod tests {
         assert_eq!(merged.followed_artists.len(), 3);
         let beta = merged.followed_artists.iter().find(|a| a.id == "UCb").unwrap();
         assert_eq!(beta.name, "Beta Existing");
+        assert_eq!(merged.playlist_folders.len(), 2);
+        // pf1 stays in existing f_local; incoming f_night gets only unassigned pf2
+        assert_eq!(
+            merged.playlist_folders.iter().find(|f| f.id == "f_night").unwrap().playlist_ids,
+            vec!["pf2"]
+        );
 
         let (replaced, _) = lib2
             .import_backup(&exported, crate::backup::BackupScope::all(), crate::backup::BackupMode::Replace)
@@ -3439,6 +3907,9 @@ mod tests {
             .unwrap();
         assert_eq!(replaced.followed_artists.len(), 2);
         assert!(!replaced.is_artist_followed("UCc"));
+        assert_eq!(replaced.playlist_folders.len(), 1);
+        assert_eq!(replaced.playlist_folders[0].id, "f_night");
+        assert_eq!(replaced.playlist_folders[0].playlist_ids, vec!["pf1", "pf2"]);
 
         let _ = fs::remove_dir_all(&dir1);
         let _ = fs::remove_dir_all(&dir2);
@@ -3518,6 +3989,213 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playlist_folders_crud_reorder_ungroup_and_prune() {
+        let dir = std::env::temp_dir().join(format!("natki-pl-folders-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("Library.json");
+        let lib = Library::open(path.clone());
+
+        lib.create_playlist("p1".into(), "Chill".into(), None, None).await;
+        lib.create_playlist("p2".into(), "Lo-fi".into(), None, None).await;
+        lib.create_playlist("p3".into(), "Gym".into(), None, None).await;
+
+        assert!(lib.create_folder("f1".into(), "Night Vibe".into(), vec!["p1".into()]).await);
+        assert!(lib.create_folder("f2".into(), "Workout".into(), vec!["p3".into()]).await);
+        assert!(!lib.create_folder("f3".into(), "   ".into(), vec![]).await);
+
+        // move p2 into f1 before p1
+        assert!(lib.move_playlist_to_folder("p2", Some("f1"), Some("p1"), false).await);
+        assert_eq!(lib.snapshot().await.playlist_folders[0].playlist_ids, vec!["p2", "p1"]);
+
+        // collapse + rename + reorder folders
+        assert!(lib.toggle_folder_collapsed("f1").await);
+        assert!(lib.rename_folder("f1", "Midnight".into()).await);
+        assert!(lib.move_folder("f2", "f1").await);
+
+        // persist across reopen
+        let reopened = Library::open(path);
+        let snap = reopened.snapshot().await;
+        assert_eq!(snap.playlist_folders.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), vec!["f2", "f1"]);
+        assert_eq!(snap.playlist_folders[1].name, "Midnight");
+        assert!(snap.playlist_folders[1].collapsed);
+
+        // moving p3 out of f2 into collapsed f1 expands f1 and auto-removes emptied f2 (Discord behavior)
+        assert!(reopened.move_playlist_to_folder("p3", Some("f1"), None, false).await);
+        let snap = reopened.snapshot().await;
+        assert_eq!(snap.playlist_folders.len(), 1);
+        assert!(!snap.playlist_folders[0].collapsed);
+        assert_eq!(snap.playlist_folders[0].playlist_ids, vec!["p2", "p1", "p3"]);
+
+        // reorder inside folder with after=true
+        assert!(reopened.move_playlist_to_folder("p2", Some("f1"), Some("p3"), true).await);
+        assert_eq!(reopened.snapshot().await.playlist_folders[0].playlist_ids, vec!["p1", "p3", "p2"]);
+
+        // drag out to root removes it from folder without deleting playlist
+        assert!(reopened.move_playlist_to_folder("p2", None, None, false).await);
+        assert_eq!(reopened.snapshot().await.playlist_folders[0].playlist_ids, vec!["p1", "p3"]);
+        assert_eq!(reopened.snapshot().await.playlists.len(), 3);
+
+        // deleting playlist prunes it from folder
+        reopened.delete_playlist("p1").await;
+        assert_eq!(reopened.snapshot().await.playlist_folders[0].playlist_ids, vec!["p3"]);
+
+        // deleting folder ungroups without deleting playlists
+        assert!(reopened.delete_folder("f1").await);
+        assert!(reopened.snapshot().await.playlists.iter().any(|p| p.id == "p3"));
+        assert!(!reopened.snapshot().await.playlist_folders.iter().any(|f| f.id == "f1"));
+
+        // Discord-style direct grouping of two playlists into a new folder
+        assert!(reopened.group_playlists_into_folder("fg".into(), "Vibe".into(), "p2".into(), "p3".into()).await);
+        assert!(!reopened.group_playlists_into_folder("fg2".into(), "Bad".into(), "p2".into(), "p2".into()).await);
+        let snap = reopened.snapshot().await;
+        assert_eq!(snap.playlist_folders.len(), 1);
+        assert_eq!(snap.playlist_folders[0].playlist_ids, vec!["p2", "p3"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn add_all_report_skips_exact_and_normalized_duplicates() {
+        let dir = std::env::temp_dir().join(format!("natki-dedupe-{}", uuid::Uuid::new_v4()));
+        let lib = Library::open(dir.join("Library.json"));
+        lib.create_playlist("p1".into(), "Mix".into(), None, None).await;
+        let mk = |id: &str, title: &str, artist: &str| SongItem {
+            id: id.into(),
+            title: title.into(),
+            artists: vec![crate::youtube::models::ArtistRef { name: artist.into(), id: None }],
+            album: None,
+            duration: Some(180),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        let r1 = lib.add_all_to_playlist_report(vec![mk("id1", "Night Drive", "M83")], "p1").await;
+        assert_eq!(r1, AddToPlaylistReport { added: 1, skipped_duplicates: 0 });
+        let r2 = lib
+            .add_all_to_playlist_report(
+                vec![
+                    mk("id1", "Night Drive", "M83"),
+                    mk("id2", "  night   drive ", "m83"),
+                    mk("id3", "Midnight City", "M83"),
+                ],
+                "p1",
+            )
+            .await;
+        assert_eq!(r2, AddToPlaylistReport { added: 1, skipped_duplicates: 2 });
+        assert_eq!(lib.snapshot().await.playlists[0].song_ids, vec!["id1", "id3"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn library_doctor_detects_and_repairs_all_issue_kinds() {
+        let dir = std::env::temp_dir().join(format!("natki-doctor-{}", uuid::Uuid::new_v4()));
+        let lib = Library::open(dir.join("Library.json"));
+        lib.create_playlist("p1".into(), "Mix".into(), None, None).await;
+        let song = |id: &str, title: &str, artist: &str| SongItem {
+            id: id.into(),
+            title: title.into(),
+            artists: vec![crate::youtube::models::ArtistRef { name: artist.into(), id: None }],
+            album: None,
+            duration: Some(180),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        {
+            let mut store = lib.data.write().await;
+            Library::upsert_song(&mut store, &song("a1", "Echo", "Nova"));
+            Library::upsert_song(&mut store, &song("a2", "  echo ", "NOVA"));
+            let p = store.playlists.iter_mut().find(|p| p.id == "p1").unwrap();
+            p.song_ids = vec!["a1".into(), "a1".into(), "a2".into(), "missing-id".into()];
+            store.liked_order = vec!["missing-like".into()];
+            store.settings.local_files = vec!["/nonexistent/natki/missing.flac".into()];
+            store.playlist_folders.push(PlaylistFolder {
+                id: "empty-f".into(),
+                name: "Ghost".into(),
+                playlist_ids: vec!["no-such-pl".into()],
+                collapsed: false,
+            });
+            lib.save(&store).await;
+        }
+
+        let before = lib.diagnose_library().await;
+        assert_eq!(before.duplicate_entries, 2);
+        assert_eq!(before.affected_playlists, 1);
+        assert_eq!(before.dangling_song_refs, 2);
+        assert_eq!(before.missing_local_files, 1);
+        assert_eq!(before.empty_folders, 1);
+        assert!(before.total_issues() > 0);
+
+        let fixed = lib.repair_library().await;
+        assert_eq!(fixed, before);
+        let after = lib.diagnose_library().await;
+        assert_eq!(after.total_issues(), 0);
+        let snap = lib.snapshot().await;
+        assert_eq!(snap.playlists[0].song_ids, vec!["a1"]);
+        assert!(snap.playlist_folders.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn smart_playlists_compute_all_five_rules_accurately() {
+        let dir = std::env::temp_dir().join(format!("natki-smart-pl-{}", uuid::Uuid::new_v4()));
+        let lib = Library::open(dir.join("Library.json"));
+        let mk = |id: &str, title: &str| SongItem {
+            id: id.into(),
+            title: title.into(),
+            artists: vec![],
+            album: None,
+            duration: Some(180),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        };
+        let s1 = mk("s1", "Alpha");
+        let s2 = mk("s2", "Beta");
+        let s3 = mk("s3", "Gamma");
+        let mut flac = mk("l1", "Studio FLAC");
+        flac.source = Some("local".into());
+
+        lib.toggle_like(s1.clone()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        lib.toggle_like(s2.clone()).await;
+        {
+            let mut store = lib.data.write().await;
+            Library::upsert_song(&mut store, &s3);
+            lib.save(&store).await;
+        }
+        let now = Library::now_ms();
+        lib.record_play(s1.clone(), now - 10_000).await;
+        lib.record_listen(s1.clone(), now - 10_000, 120_000).await;
+        lib.record_play(s1.clone(), now - 5_000).await;
+        lib.record_listen(s1.clone(), now - 5_000, 120_000).await;
+        lib.record_play(s2.clone(), now).await;
+        lib.record_listen(s2.clone(), now, 120_000).await;
+
+        let recent = lib.smart_playlist_songs(SmartPlaylistKind::RecentlyAdded, &HashSet::new(), &[]).await;
+        assert_eq!(recent.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["s2", "s1"]);
+
+        let top = lib.smart_playlist_songs(SmartPlaylistKind::TopThisMonth, &HashSet::new(), &[]).await;
+        assert_eq!(top.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["s1", "s2"]);
+
+        let never = lib.smart_playlist_songs(SmartPlaylistKind::NeverPlayed, &HashSet::new(), &[]).await;
+        assert_eq!(never.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["s3"]);
+
+        let lossless = lib.smart_playlist_songs(SmartPlaylistKind::LosslessLocal, &HashSet::new(), std::slice::from_ref(&flac)).await;
+        assert_eq!(lossless.len(), 1);
+        assert_eq!(lossless[0].id, "l1");
+
+        let mut off = HashSet::new();
+        off.insert("s2".into());
+        let offline = lib.smart_playlist_songs(SmartPlaylistKind::OfflineReady, &off, &[]).await;
+        assert_eq!(offline.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["s2"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn move_in_liked_persists_custom_order_and_puts_new_likes_on_top() {
         let dir = std::env::temp_dir().join(format!("mochy-liked-order-{}", uuid::Uuid::new_v4()));
         let path = dir.join("Library.json");
@@ -3558,6 +4236,48 @@ mod tests {
         // unliking drops it from custom order cleanly
         reopened.toggle_like(mk("c")).await;
         assert_eq!(reopened.snapshot().await.liked_ids, vec!["d", "a", "b"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn move_playlist_reorders_own_and_saved_separately_and_persists() {
+        let dir = std::env::temp_dir().join(format!("natki-pl-order-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("Library.json");
+        let lib = Library::open(path.clone());
+
+        lib.create_playlist("p1".into(), "One".into(), None, None).await;
+        lib.create_playlist("p2".into(), "Two".into(), None, None).await;
+        lib.create_playlist("p3".into(), "Three".into(), None, None).await;
+        lib.toggle_saved_collection("s1".into(), SavedCollectionKind::Playlist, "Saved 1".into(), None, None).await;
+        lib.toggle_saved_collection("s2".into(), SavedCollectionKind::Playlist, "Saved 2".into(), None, None).await;
+
+        assert!(lib.move_playlist("p3", "p1").await);
+        assert_eq!(
+            lib.snapshot().await.playlists.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["p3", "p1", "p2"]
+        );
+
+        // cross-group move is ignored
+        assert!(!lib.move_playlist("p1", "s1").await);
+        // moving onto self is ignored
+        assert!(!lib.move_playlist("p1", "p1").await);
+
+        assert!(lib.move_playlist("s2", "s1").await);
+        assert_eq!(
+            lib.snapshot().await.saved_collections.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["s2", "s1"]
+        );
+
+        let reopened = Library::open(path);
+        assert_eq!(
+            reopened.snapshot().await.playlists.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["p3", "p1", "p2"]
+        );
+        assert_eq!(
+            reopened.snapshot().await.saved_collections.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["s2", "s1"]
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -4114,6 +4834,164 @@ fn compute_insights(store: &StoreData, now_ms: i64) -> ListeningInsights {
         month,
         all_time,
     }
+}
+
+pub const SMART_PLAYLIST_PREFIX: &str = "smart:";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SmartPlaylistKind {
+    RecentlyAdded,
+    TopThisMonth,
+    NeverPlayed,
+    LosslessLocal,
+    OfflineReady,
+}
+
+impl SmartPlaylistKind {
+    pub const ALL: [Self; 5] = [
+        Self::RecentlyAdded,
+        Self::TopThisMonth,
+        Self::NeverPlayed,
+        Self::LosslessLocal,
+        Self::OfflineReady,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "smart:recently-added",
+            Self::TopThisMonth => "smart:top-month",
+            Self::NeverPlayed => "smart:never-played",
+            Self::LosslessLocal => "smart:lossless",
+            Self::OfflineReady => "smart:offline",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.id() == id)
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "Recently added",
+            Self::TopThisMonth => "Top this month",
+            Self::NeverPlayed => "Never played",
+            Self::LosslessLocal => "Lossless & FLAC",
+            Self::OfflineReady => "Ready offline",
+        }
+    }
+
+    pub const fn subtitle(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "Latest liked & saved tracks",
+            Self::TopThisMonth => "Most played in 30 days",
+            Self::NeverPlayed => "Songs in your library with 0 plays",
+            Self::LosslessLocal => "Local FLAC, ALAC & WAV files",
+            Self::OfflineReady => "Downloaded for offline playback",
+        }
+    }
+
+    pub const fn icon(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "clock",
+            Self::TopThisMonth => "chart",
+            Self::NeverPlayed => "music",
+            Self::LosslessLocal => "graphicEq",
+            Self::OfflineReady => "download",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AddToPlaylistReport {
+    pub added: usize,
+    pub skipped_duplicates: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryDoctorReport {
+    pub duplicate_entries: usize,
+    pub affected_playlists: usize,
+    pub dangling_song_refs: usize,
+    pub missing_local_files: usize,
+    pub empty_folders: usize,
+}
+
+impl LibraryDoctorReport {
+    pub const fn total_issues(&self) -> usize {
+        self.duplicate_entries + self.dangling_song_refs + self.missing_local_files + self.empty_folders
+    }
+}
+
+fn normalize_dedupe_part(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn song_dedupe_key(song: &SongItem) -> Option<String> {
+    let title = normalize_dedupe_part(&song.title);
+    let artist = song
+        .artists
+        .first()
+        .map(|a| normalize_dedupe_part(&a.name))
+        .unwrap_or_default();
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    Some(format!("{title}|{artist}"))
+}
+
+fn inspect_library_health(store: &StoreData) -> LibraryDoctorReport {
+    let mut report = LibraryDoctorReport::default();
+    for p in &store.playlists {
+        let mut seen_ids: HashSet<&str> = HashSet::new();
+        let mut seen_keys: HashSet<String> = HashSet::new();
+        let mut dup_here = 0usize;
+        for sid in &p.song_ids {
+            let Some(entry) = store.songs.get(sid) else {
+                report.dangling_song_refs += 1;
+                continue;
+            };
+            let key = song_dedupe_key(&entry.item);
+            if !seen_ids.insert(sid.as_str()) || key.as_ref().is_some_and(|k| !seen_keys.insert(k.clone())) {
+                dup_here += 1;
+            }
+        }
+        if dup_here > 0 {
+            report.duplicate_entries += dup_here;
+            report.affected_playlists += 1;
+        }
+    }
+    report.dangling_song_refs += store.liked_order.iter().filter(|sid| !store.songs.contains_key(*sid)).count();
+    report.missing_local_files = store
+        .settings
+        .local_files
+        .iter()
+        .filter(|p| !Path::new(p).exists())
+        .count();
+    let valid_playlists: HashSet<&str> = store
+        .playlists
+        .iter()
+        .map(|p| p.id.as_str())
+        .chain(store.saved_collections.iter().map(|c| c.id.as_str()))
+        .collect();
+    report.empty_folders = store
+        .playlist_folders
+        .iter()
+        .filter(|f| !f.playlist_ids.iter().any(|id| valid_playlists.contains(id.as_str())))
+        .count();
+    report
+}
+
+fn prune_playlist_from_folders(store: &mut StoreData, playlist_id: &str) -> bool {
+    let mut changed = false;
+    for folder in &mut store.playlist_folders {
+        let before = folder.playlist_ids.len();
+        folder.playlist_ids.retain(|id| id != playlist_id);
+        if folder.playlist_ids.len() != before {
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn ordered_liked_ids(store: &StoreData) -> Vec<String> {

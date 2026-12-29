@@ -230,6 +230,8 @@ pub enum Reply {
     ProxyTested(Result<u64, String>),
     PoTokenTested(Result<u64, String>),
     Storage(StorageStats),
+    LibraryDoctor(natki_core::library::LibraryDoctorReport),
+    LibraryDoctorFixed(natki_core::library::LibraryDoctorReport),
     BackupExportReady(natki_core::backup::BackupSummary),
     BackupImportReady(Result<natki_core::backup::BackupPreview, String>),
     BackupFinished { is_import: bool, result: Result<String, String> },
@@ -272,6 +274,9 @@ pub enum RemoteReply {
         query: String,
         result: Result<natki_core::sources::RemoteBrowseResult, String>,
     },
+    PlexPinStarted(Result<natki_core::sources::PlexPinStart, String>),
+    PlexPinAuthorized(Result<natki_core::sources::PlexPinPoll, String>),
+    DlnaDiscovered(Vec<natki_core::sources::DiscoveredServer>),
 }
 
 // updates from the offline download queue and index
@@ -376,6 +381,17 @@ pub enum PlaylistEdit {
     Remove { song_id: String, playlist_id: String },
     // a song dragged onto another's spot in one of yours
     Move { playlist_id: String, song_id: String, onto: String },
+    // a playlist dragged onto another playlist's spot to change order
+    MovePlaylist { playlist_id: String, onto: String },
+    // Zen Browser-style collapsible sidebar folders grouping playlists
+    CreateFolder { id: String, name: String, playlist_ids: Vec<String> },
+    RenameFolder { id: String, name: String },
+    DeleteFolder(String),
+    ToggleFolderCollapsed(String),
+    SetFolderCollapsed { id: String, collapsed: bool },
+    MovePlaylistToFolder { playlist_id: String, folder_id: Option<String>, onto: Option<String>, after: bool },
+    GroupPlaylistsIntoFolder { id: String, name: String, first_id: String, second_id: String },
+    MoveFolder { folder_id: String, onto: String },
     // a new playlist of yours, with its cover and the songs it was made for already in it
     Create { id: String, name: String, description: Option<String>, cover: Option<CoverPick>, songs: Vec<SongItem> },
     // a new name and description, and a new cover when one was picked
@@ -530,6 +546,8 @@ enum Request {
     GetSettings,
     UpdateSettings(AppSettings),
     StorageStats,
+    DiagnoseLibrary,
+    RepairLibrary,
     ClearCache,
     ImportUserData,
     PrepareBackupExport,
@@ -639,6 +657,11 @@ enum Request {
         account_id: String,
         query: String,
     },
+    RemotePlexPinStart {
+        account_id: Option<String>,
+    },
+    RemotePlexPinCancel,
+    RemoteDiscoverDlna,
 }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -803,6 +826,7 @@ impl Backend {
                     let smart_active: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
                     let release_check_lock = Arc::new(tokio::sync::Mutex::new(()));
                     let remote_sources = Arc::new(natki_core::sources::RemoteSources::new(library.data_dir()));
+                    let plex_pin_abort: Arc<tokio::sync::Mutex<Option<AbortHandle>>> = Arc::new(tokio::sync::Mutex::new(None));
                     let spotify = SpotifyStore::open(&library.data_dir());
                     let shared_matches = natki_core::integrations::matcher::SharedMatchCache::open(&library.data_dir());
                     let spotify_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -1123,6 +1147,7 @@ impl Backend {
                         let smart_active = smart_active.clone();
                         let release_check_lock = release_check_lock.clone();
                         let remote_sources = remote_sources.clone();
+                        let plex_pin_abort = plex_pin_abort.clone();
                         let spotify = spotify.clone();
                         let shared_matches = shared_matches.clone();
                         let spotify_sync_lock = spotify_sync_lock.clone();
@@ -1455,9 +1480,9 @@ impl Backend {
                                     if fresh {
                                         innertube.invalidate_stream(&song_id).await;
                                     }
-                                    let mut result = linked_or_local(&link, &local, &remote_sources, &song).await;
+                                    let mut result = None;
                                     // offline-first lookup: O(1) ram check + lazy stat(), zero network requests on hit
-                                    if result.is_none() && song.source.is_none() {
+                                    if song.source.is_none() || song.is_remote_server() {
                                         match offline.lookup_for_playback(&song_id) {
                                             LookupResult::Ready { entry, path } => {
                                                 if let Some(buffer) = StreamBuffer::from_file(path.clone()) {
@@ -1471,7 +1496,7 @@ impl Backend {
                                                         None
                                                     };
                                                     let meta = StreamMeta {
-                                                        provider: "Offline (Natki)".into(),
+                                                        provider: if song.is_remote_server() { "Offline (Server)" } else { "Offline (Natki)" }.into(),
                                                         codec: entry.codec,
                                                         mime: Some(entry.mime),
                                                         sample_rate: None,
@@ -1519,6 +1544,9 @@ impl Backend {
                                             }
                                             LookupResult::NotFound => {}
                                         }
+                                    }
+                                    if result.is_none() {
+                                        result = linked_or_local(&link, &local, &remote_sources, &song).await;
                                     }
                                     // a module that plays songs gets the next go when preferred, and youtube plays what none of them have
                                     let mut tried_modules = false;
@@ -1572,34 +1600,85 @@ impl Backend {
                                 }
                                 Request::UpgradeStream { song, main_source, position_secs } => {
                                     let song_id = song.id.clone();
-                                    let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
                                     let mut upgraded = None;
-                                    for module in &sources {
-                                        if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
-                                            let playable = start_module_stream(&innertube, &song_id, found);
-                                            let copy_src = playable.buffer.clone();
-                                            let copy_wait = copy_src.clone();
-                                            // wait up to 4 s for initial chunks so symphonia can probe and align cleanly
+                                    let settings_now = library.get_settings().await;
+                                    if crate::shell::settings_prefs::self_hosted_flac_upgrade(&settings_now) && song.source.is_none() {
+                                        if let Some((_cand, stream)) = remote_sources.find_lossless_match(&song).await {
+                                            let client = remote_sources.stream_client(stream.allow_invalid_certs);
+                                            let buffer = StreamBuffer::new();
+                                            let duration = stream.duration_secs.or_else(|| song.duration.map(|d| d as f64));
+                                            let meta = StreamMeta {
+                                                provider: stream.provider_label,
+                                                codec: stream.codec,
+                                                mime: stream.mime,
+                                                sample_rate: stream.sample_rate,
+                                                bitrate: stream.bitrate_kbps,
+                                                loudness_db: None,
+                                                replay_gain: stream.replay_gain,
+                                                file_size: stream.file_size,
+                                                media_id: song_id.clone(),
+                                                device: Some("Direct play".into()),
+                                            };
+                                            tokio::spawn(download_from_remote(client, stream.url, stream.headers, buffer.clone(), false));
+                                            let copy_wait = buffer.clone();
                                             for _ in 0..20 {
                                                 if copy_wait.has_enough(256 * 1024) || copy_wait.failed() {
                                                     break;
                                                 }
                                                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                                             }
-                                            if copy_wait.failed() {
+                                            if !copy_wait.failed() {
+                                                let align_main = main_source.clone();
+                                                let copy_src = buffer.clone();
+                                                let aligned = tokio::task::spawn_blocking(move || {
+                                                    crate::audio::upgrade_align::align_streams(align_main, copy_src, position_secs)
+                                                })
+                                                .await
+                                                .ok()
+                                                .flatten();
+                                                let (lag_ms, level_db) = aligned.map_or((0, 0.0), |a| (if a.sure { a.lag_ms } else { 0 }, a.level_db));
+                                                let playable = Playable {
+                                                    buffer,
+                                                    duration,
+                                                    loudness_db: None,
+                                                    replay_gain: stream.replay_gain,
+                                                    meta,
+                                                };
+                                                upgraded = Some(Reply::StreamUpgraded { song_id: song_id.clone(), playable, lag_ms, level_db });
+                                            } else {
                                                 copy_wait.abandon();
-                                                continue;
                                             }
-                                            let align_main = main_source.clone();
-                                            let aligned = tokio::task::spawn_blocking(move || {
-                                                crate::audio::upgrade_align::align_streams(align_main, copy_src, position_secs)
-                                            })
-                                            .await
-                                            .ok()
-                                            .flatten();
-                                            let (lag_ms, level_db) = aligned.map_or((0, 0.0), |a| (if a.sure { a.lag_ms } else { 0 }, a.level_db));
-                                            upgraded = Some(Reply::StreamUpgraded { song_id, playable, lag_ms, level_db });
-                                            break;
+                                        }
+                                    }
+                                    if upgraded.is_none() && crate::shell::settings_prefs::module_lossless_mode(&settings_now) == "hotswap" {
+                                        let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
+                                        for module in &sources {
+                                            if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
+                                                let playable = start_module_stream(&innertube, &song_id, found);
+                                                let copy_src = playable.buffer.clone();
+                                                let copy_wait = copy_src.clone();
+                                                // wait up to 4 s for initial chunks so symphonia can probe and align cleanly
+                                                for _ in 0..20 {
+                                                    if copy_wait.has_enough(256 * 1024) || copy_wait.failed() {
+                                                        break;
+                                                    }
+                                                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                                }
+                                                if copy_wait.failed() {
+                                                    copy_wait.abandon();
+                                                    continue;
+                                                }
+                                                let align_main = main_source.clone();
+                                                let aligned = tokio::task::spawn_blocking(move || {
+                                                    crate::audio::upgrade_align::align_streams(align_main, copy_src, position_secs)
+                                                })
+                                                .await
+                                                .ok()
+                                                .flatten();
+                                                let (lag_ms, level_db) = aligned.map_or((0, 0.0), |a| (if a.sure { a.lag_ms } else { 0 }, a.level_db));
+                                                upgraded = Some(Reply::StreamUpgraded { song_id, playable, lag_ms, level_db });
+                                                break;
+                                            }
                                         }
                                     }
                                     upgraded
@@ -1617,7 +1696,7 @@ impl Backend {
                                     Some(Reply::PoTokenTested(res))
                                 }
                                 Request::Collection(id) => {
-                                    let result = load_collection(&innertube, &library, &remote_sources, &id).await;
+                                    let result = load_collection(&innertube, &library, &remote_sources, &local, &offline, &id).await;
                                     Some(Reply::Collection { id, result })
                                 }
                                 // youtube music's own radio for the song, the queue that plays after a single pick
@@ -1676,8 +1755,26 @@ impl Backend {
                                     let (emit, note) = match edit {
                                         PlaylistEdit::AddAll { songs, playlist_id, name } => {
                                             let count = songs.len();
-                                            library.add_all_to_playlist(songs, &playlist_id).await;
-                                            (true, Some(if count == 1 { format!("Added to {name}.") } else { format!("Added {count} songs to {name}.") }))
+                                            if playlist_id == LOCAL_LIKED_ID {
+                                                library.like_songs_batch(songs).await;
+                                                (true, Some(if count == 1 { format!("Added to {name}.") } else { format!("Added {count} songs to {name}.") }))
+                                            } else {
+                                                let rep = library.add_all_to_playlist_report(songs, &playlist_id).await;
+                                                let note = if rep.added == 0 && rep.skipped_duplicates > 0 {
+                                                    if count == 1 {
+                                                        format!("Already in {name}.")
+                                                    } else {
+                                                        format!("All songs are already in {name}.")
+                                                    }
+                                                } else if rep.skipped_duplicates > 0 {
+                                                    format!("Added {} to {name} ({} duplicates skipped).", rep.added, rep.skipped_duplicates)
+                                                } else if rep.added == 1 {
+                                                    format!("Added to {name}.")
+                                                } else {
+                                                    format!("Added {} songs to {name}.", rep.added)
+                                                };
+                                                (rep.added > 0, Some(note))
+                                            }
                                         }
                                         PlaylistEdit::Remove { song_id, playlist_id } => {
                                             library.remove_from_playlist(&song_id, &playlist_id).await;
@@ -1690,6 +1787,39 @@ impl Backend {
                                                 library.move_in_playlist(&playlist_id, &song_id, &onto).await;
                                             }
                                             (true, None)
+                                        }
+                                        PlaylistEdit::MovePlaylist { playlist_id, onto } => {
+                                            let moved = library.move_playlist(&playlist_id, &onto).await;
+                                            (moved, None)
+                                        }
+                                        PlaylistEdit::CreateFolder { id, name, playlist_ids } => {
+                                            let created = library.create_folder(id, name, playlist_ids).await;
+                                            (created, created.then(|| "Folder created.".to_string()))
+                                        }
+                                        PlaylistEdit::RenameFolder { id, name } => {
+                                            let renamed = library.rename_folder(&id, name).await;
+                                            (renamed, renamed.then(|| "Folder renamed.".to_string()))
+                                        }
+                                        PlaylistEdit::DeleteFolder(id) => {
+                                            let deleted = library.delete_folder(&id).await;
+                                            (deleted, deleted.then(|| "Folder ungrouped.".to_string()))
+                                        }
+                                        PlaylistEdit::ToggleFolderCollapsed(id) => {
+                                            (library.toggle_folder_collapsed(&id).await, None)
+                                        }
+                                        PlaylistEdit::SetFolderCollapsed { id, collapsed } => {
+                                            (library.set_folder_collapsed(&id, collapsed).await, None)
+                                        }
+                                        PlaylistEdit::MovePlaylistToFolder { playlist_id, folder_id, onto, after } => {
+                                            let moved = library.move_playlist_to_folder(&playlist_id, folder_id.as_deref(), onto.as_deref(), after).await;
+                                            (moved, None)
+                                        }
+                                        PlaylistEdit::GroupPlaylistsIntoFolder { id, name, first_id, second_id } => {
+                                            let created = library.group_playlists_into_folder(id, name, first_id, second_id).await;
+                                            (created, created.then(|| "Folder created.".to_string()))
+                                        }
+                                        PlaylistEdit::MoveFolder { folder_id, onto } => {
+                                            (library.move_folder(&folder_id, &onto).await, None)
                                         }
                                         PlaylistEdit::Edit { id, name, description, cover } => {
                                             library.edit_playlist(&id, name, description).await;
@@ -1808,6 +1938,15 @@ impl Backend {
                                     let _ = outgoing.send(Reply::AutoBackups(natki_core::backup::list_auto_backups(&library.data_dir())));
                                     Some(Reply::Storage(compute_storage(&library, &local, &offline).await))
                                 }
+                                Request::DiagnoseLibrary => {
+                                    Some(Reply::LibraryDoctor(library.diagnose_library().await))
+                                }
+                                Request::RepairLibrary => {
+                                    let report = library.repair_library().await;
+                                    let snap = library.snapshot().await;
+                                    let _ = lib_outgoing.send(LibraryReply::Snapshot(snap));
+                                    Some(Reply::LibraryDoctorFixed(report))
+                                }
                                 Request::ClearCache => {
                                     let cleared = clear_covers_cache(&library);
                                     let stats = compute_storage(&library, &local, &offline).await;
@@ -1820,44 +1959,39 @@ impl Backend {
                                 }
                                 Request::DownloadSong { song, high_quality } => {
                                     consecutive_dl_failures.store(0, Ordering::Release);
-                                    let _ = enqueue_offline_download(
-                                        song,
-                                        high_quality,
-                                        false,
-                                        &innertube,
-                                        &offline,
-                                        &library,
-                                        &local,
-                                        &download_sem,
-                                        &active_downloads,
-                                        &consecutive_dl_failures,
-                                        &outgoing,
-                                        &wake,
-                                    )
-                                    .await;
+                                    let deps = OfflineDlDeps {
+                                        innertube: &innertube,
+                                        remote_sources: Some(&remote_sources),
+                                        offline: &offline,
+                                        library: &library,
+                                        local: &local,
+                                        sem: &download_sem,
+                                        active: &active_downloads,
+                                        fail_streak: &consecutive_dl_failures,
+                                        outgoing: &outgoing,
+                                        wake: &wake,
+                                    };
+                                    let _ = enqueue_offline_download(song, high_quality, false, &deps).await;
                                     None
                                 }
                                 Request::DownloadBatch { songs, high_quality } => {
                                     consecutive_dl_failures.store(0, Ordering::Release);
                                     let is_batch = songs.len() > 1;
+                                    let deps = OfflineDlDeps {
+                                        innertube: &innertube,
+                                        remote_sources: Some(&remote_sources),
+                                        offline: &offline,
+                                        library: &library,
+                                        local: &local,
+                                        sem: &download_sem,
+                                        active: &active_downloads,
+                                        fail_streak: &consecutive_dl_failures,
+                                        outgoing: &outgoing,
+                                        wake: &wake,
+                                    };
                                     let mut queued = 0usize;
                                     for song in songs {
-                                        if enqueue_offline_download(
-                                            song,
-                                            high_quality,
-                                            is_batch,
-                                            &innertube,
-                                            &offline,
-                                            &library,
-                                            &local,
-                                            &download_sem,
-                                            &active_downloads,
-                                            &consecutive_dl_failures,
-                                            &outgoing,
-                                            &wake,
-                                        )
-                                        .await
-                                        {
+                                        if enqueue_offline_download(song, high_quality, is_batch, &deps).await {
                                             queued += 1;
                                         }
                                     }
@@ -1874,24 +2008,21 @@ impl Backend {
                                     } else {
                                         consecutive_dl_failures.store(0, Ordering::Release);
                                         let is_batch = songs.len() > 1;
+                                        let deps = OfflineDlDeps {
+                                            innertube: &innertube,
+                                            remote_sources: Some(&remote_sources),
+                                            offline: &offline,
+                                            library: &library,
+                                            local: &local,
+                                            sem: &download_sem,
+                                            active: &active_downloads,
+                                            fail_streak: &consecutive_dl_failures,
+                                            outgoing: &outgoing,
+                                            wake: &wake,
+                                        };
                                         let mut queued = 0usize;
                                         for song in songs {
-                                            if enqueue_offline_download(
-                                                song,
-                                                high_quality,
-                                                is_batch,
-                                                &innertube,
-                                                &offline,
-                                                &library,
-                                                &local,
-                                                &download_sem,
-                                                &active_downloads,
-                                                &consecutive_dl_failures,
-                                                &outgoing,
-                                                &wake,
-                                            )
-                                            .await
-                                            {
+                                            if enqueue_offline_download(song, high_quality, is_batch, &deps).await {
                                                 queued += 1;
                                             }
                                         }
@@ -2090,6 +2221,62 @@ impl Backend {
                                     let q = query.trim();
                                     let result = remote_sources.browse(&account_id, (!q.is_empty()).then_some(q)).await;
                                     Some(Reply::Remote(RemoteReply::Browsed { account_id, query, result }))
+                                }
+                                Request::RemotePlexPinCancel => {
+                                    if let Some(h) = plex_pin_abort.lock().await.take() {
+                                        h.abort();
+                                    }
+                                    None
+                                }
+                                Request::RemotePlexPinStart { account_id } => {
+                                    if let Some(h) = plex_pin_abort.lock().await.take() {
+                                        h.abort();
+                                    }
+                                    let res = remote_sources.start_plex_pin(account_id.as_deref()).await;
+                                    match res {
+                                        Ok(pin) => {
+                                            let _ = natki_core::integrations::open_in_browser(&pin.auth_url);
+                                            let _ = outgoing.send(Reply::Remote(RemoteReply::PlexPinStarted(Ok(pin.clone()))));
+                                            wake();
+                                            let rs = remote_sources.clone();
+                                            let out = outgoing.clone();
+                                            let wk = wake.clone();
+                                            let slot = plex_pin_abort.clone();
+                                            let handle = tokio::spawn(async move {
+                                                let mut finished = false;
+                                                for _ in 0..60 {
+                                                    tokio::time::sleep(Duration::from_millis(2500)).await;
+                                                    match rs.poll_plex_pin(pin.id, &pin.device_id).await {
+                                                        Ok(poll) if poll.token.is_some() => {
+                                                            let _ = out.send(Reply::Remote(RemoteReply::PlexPinAuthorized(Ok(poll))));
+                                                            wk();
+                                                            finished = true;
+                                                            break;
+                                                        }
+                                                        Ok(_) => {}
+                                                        Err(err) => {
+                                                            let _ = out.send(Reply::Remote(RemoteReply::PlexPinAuthorized(Err(err))));
+                                                            wk();
+                                                            finished = true;
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                                if !finished {
+                                                    let _ = out.send(Reply::Remote(RemoteReply::PlexPinAuthorized(Err("Plex sign-in timed out.".into()))));
+                                                    wk();
+                                                }
+                                                slot.lock().await.take();
+                                            });
+                                            *plex_pin_abort.lock().await = Some(handle.abort_handle());
+                                            None
+                                        }
+                                        Err(err) => Some(Reply::Remote(RemoteReply::PlexPinStarted(Err(err)))),
+                                    }
+                                }
+                                Request::RemoteDiscoverDlna => {
+                                    let found = remote_sources.discover_dlna_lan().await;
+                                    Some(Reply::Remote(RemoteReply::DlnaDiscovered(found)))
                                 }
                                 Request::PickMusicFolder => {
                                     if let Some(folder) = crate::system::pick_folder("Add a music folder").await {
@@ -2896,21 +3083,19 @@ impl Backend {
                                     }
                                     if spotify.config().auto_download_synced {
                                         let hq = library.get_settings().await.high_quality_audio;
-                                        let _ = enqueue_offline_download(
-                                            song,
-                                            hq,
-                                            false,
-                                            &innertube,
-                                            &offline,
-                                            &library,
-                                            &local,
-                                            &download_sem,
-                                            &active_downloads,
-                                            &consecutive_dl_failures,
-                                            &outgoing,
-                                            &wake,
-                                        )
-                                        .await;
+                                        let deps = OfflineDlDeps {
+                                            innertube: &innertube,
+                                            remote_sources: None,
+                                            offline: &offline,
+                                            library: &library,
+                                            local: &local,
+                                            sem: &download_sem,
+                                            active: &active_downloads,
+                                            fail_streak: &consecutive_dl_failures,
+                                            outgoing: &outgoing,
+                                            wake: &wake,
+                                        };
+                                        let _ = enqueue_offline_download(song, hq, false, &deps).await;
                                     }
                                     let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
                                     let _ = outgoing.send(Reply::Spotify(SpotifyNews::Snapshot(spotify.snapshot())));
@@ -3210,21 +3395,19 @@ impl Backend {
                                     }
                                     if apple.config().auto_download_synced {
                                         let hq = library.get_settings().await.high_quality_audio;
-                                        let _ = enqueue_offline_download(
-                                            song,
-                                            hq,
-                                            false,
-                                            &innertube,
-                                            &offline,
-                                            &library,
-                                            &local,
-                                            &download_sem,
-                                            &active_downloads,
-                                            &consecutive_dl_failures,
-                                            &outgoing,
-                                            &wake,
-                                        )
-                                        .await;
+                                        let deps = OfflineDlDeps {
+                                            innertube: &innertube,
+                                            remote_sources: None,
+                                            offline: &offline,
+                                            library: &library,
+                                            local: &local,
+                                            sem: &download_sem,
+                                            active: &active_downloads,
+                                            fail_streak: &consecutive_dl_failures,
+                                            outgoing: &outgoing,
+                                            wake: &wake,
+                                        };
+                                        let _ = enqueue_offline_download(song, hq, false, &deps).await;
                                     }
                                     let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
                                     let _ = outgoing.send(Reply::AppleMusic(AppleMusicNews::Snapshot(apple.snapshot())));
@@ -3570,7 +3753,7 @@ impl Backend {
                 });
             })
             .map_err(|e| format!("Couldn't start the background worker ({e})."))?;
-        let discord = Discord::start(option_env!("DISCORD_CLIENT_ID").unwrap_or_default().to_string());
+        let discord = Discord::start(crate::shell::integrations::builtin_discord_client_id().unwrap_or_default());
         Ok(Self { requests, discord, replies, library_replies, link_replies, mcp_commands })
     }
 
@@ -3821,6 +4004,14 @@ impl Backend {
         let _ = self.requests.send(Request::StorageStats);
     }
 
+    pub fn diagnose_library(&self) {
+        let _ = self.requests.send(Request::DiagnoseLibrary);
+    }
+
+    pub fn repair_library(&self) {
+        let _ = self.requests.send(Request::RepairLibrary);
+    }
+
     pub fn clear_cache(&self) {
         let _ = self.requests.send(Request::ClearCache);
     }
@@ -3896,6 +4087,18 @@ impl Backend {
 
     pub fn remote_browse(&self, account_id: String, query: String) {
         let _ = self.requests.send(Request::RemoteBrowse { account_id, query });
+    }
+
+    pub fn remote_plex_pin_start(&self, account_id: Option<String>) {
+        let _ = self.requests.send(Request::RemotePlexPinStart { account_id });
+    }
+
+    pub fn remote_plex_pin_cancel(&self) {
+        let _ = self.requests.send(Request::RemotePlexPinCancel);
+    }
+
+    pub fn remote_discover_dlna(&self) {
+        let _ = self.requests.send(Request::RemoteDiscoverDlna);
     }
 
     pub fn remove_local_folder(&self, folder: String) {
@@ -4072,6 +4275,18 @@ impl Backend {
 
     pub fn discord_client(&self, id: String) {
         self.discord.set_client_id(id);
+    }
+
+    pub fn discord_set_enabled(&self, enabled: bool) {
+        self.discord.set_enabled(enabled);
+    }
+
+    pub fn discord_reconnect(&self) {
+        self.discord.reconnect();
+    }
+
+    pub fn discord_last_error(&self) -> Option<String> {
+        self.discord.last_error()
     }
 
     pub fn discord_status(&self) -> DiscordStatus {
@@ -4419,7 +4634,7 @@ async fn resolve_auto_lyrics(song: &SongItem, include_imported: bool, deps: &Lyr
     if from_override.is_none() {
         let embedded_path = if song.source.as_deref() == Some("local") {
             deps.local.get(song_id).await.map(|t| PathBuf::from(t.path))
-        } else if song.source.is_none() {
+        } else if song.source.is_none() || song.is_remote_server() {
             match deps.offline.lookup_for_playback(song_id) {
                 LookupResult::Ready { path, .. } => Some(path),
                 _ => None,
@@ -4494,6 +4709,8 @@ async fn load_collection(
     innertube: &InnerTube,
     library: &Library,
     remote_sources: &natki_core::sources::RemoteSources,
+    local: &natki_core::local::LocalMusic,
+    offline: &natki_core::offline::OfflineStore,
     id: &CollectionId,
 ) -> Result<Collection, String> {
     let sorry = |_| "Couldn't open this. Check your connection and try again.".to_string();
@@ -4525,6 +4742,34 @@ async fn load_collection(
                 let cover = snap.liked_songs.first().map(|s| s.thumbnail.clone()).filter(|u| !u.is_empty());
                 let subtitle = song_count_label(snap.liked_songs.len());
                 return Ok(Collection { title: "Liked songs".into(), subtitle, cover, songs: snap.liked_songs });
+            }
+            if let Some(kind) = natki_core::library::SmartPlaylistKind::from_id(playlist_id) {
+                let offline_ids: std::collections::HashSet<String> = offline
+                    .snapshot()
+                    .entries
+                    .into_iter()
+                    .filter(|e| e.status == natki_core::offline::OfflineStatus::Ready)
+                    .map(|e| e.song.id)
+                    .collect();
+                let local_lossless: Vec<SongItem> = local
+                    .all()
+                    .await
+                    .into_iter()
+                    .filter(|t| {
+                        let fmt = t.format.to_ascii_uppercase();
+                        matches!(fmt.as_str(), "FLAC" | "ALAC" | "WAV" | "AIFF" | "WV" | "APE" | "DSD" | "DSF" | "DFF")
+                    })
+                    .map(|t| t.song())
+                    .collect();
+                let songs = library.smart_playlist_songs(kind, &offline_ids, &local_lossless).await;
+                let cover = songs.first().map(|s| s.thumbnail.clone()).filter(|u| !u.is_empty());
+                let subtitle = format!("{} · {}", crate::i18n::tr_str(kind.subtitle()), song_count_label(songs.len()));
+                return Ok(Collection {
+                    title: crate::i18n::tr_str(kind.title()).to_string(),
+                    subtitle,
+                    cover,
+                    songs,
+                });
             }
             if let Some((title, cover_choice, description, songs)) = library.playlist_songs(playlist_id).await {
                 let picked = cover_choice.filter(|c| local_image_path(c).is_some() || c.starts_with("http://") || c.starts_with("https://") || c.starts_with("link-playlist-art:"));
@@ -5429,8 +5674,14 @@ async fn start_remote_server_stream(
 ) -> Result<Playable, String> {
     let stream = remote_sources.resolve_stream(song).await?;
     let client = remote_sources.stream_client(stream.allow_invalid_certs);
-    let buffer = StreamBuffer::new();
-    let mode_label = if stream.transcoded { "Transcoded" } else { "Direct play" };
+    let buffer = if stream.live { StreamBuffer::new_live() } else { StreamBuffer::new() };
+    let mode_label = if stream.live {
+        "Live stream"
+    } else if stream.transcoded {
+        "Transcoded"
+    } else {
+        "Direct play"
+    };
     let meta = StreamMeta {
         provider: stream.provider_label,
         codec: stream.codec,
@@ -5444,22 +5695,23 @@ async fn start_remote_server_stream(
         device: Some(mode_label.into()),
     };
     remote_sources.report_play(song, false);
-    tokio::spawn(download_from_remote(client, stream.url, stream.headers, buffer.clone()));
+    tokio::spawn(download_from_remote(client, stream.url, stream.headers, buffer.clone(), stream.live));
     Ok(Playable {
         buffer,
-        duration: stream.duration_secs.or(duration),
+        duration: if stream.live { None } else { stream.duration_secs.or(duration) },
         loudness_db: None,
         replay_gain: stream.replay_gain,
         meta,
     })
 }
 
-// downloads audio from OpenSubsonic/Jellyfin/Emby using auth headers; supports ranged direct play and non-ranged transcoded streams
+// downloads audio from remote servers using auth headers; skips Range requests for live radio streams
 async fn download_from_remote(
     client: reqwest::Client,
     url: String,
     headers: Vec<(String, String)>,
     buffer: Arc<StreamBuffer>,
+    live: bool,
 ) {
     let mut at = 0u64;
     let mut total: Option<u64> = None;
@@ -5472,7 +5724,7 @@ async fn download_from_remote(
         for (k, v) in &headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        if at > 0 || total.is_some() {
+        if !live && (at > 0 || total.is_some()) {
             req = req.header("Range", format!("bytes={at}-{}", at + LINK_CHUNK - 1));
         }
         let response = match req.send().await {

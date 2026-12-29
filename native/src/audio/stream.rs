@@ -8,6 +8,7 @@ use std::time::Duration;
 
 // caps upfront vector reserve so huge lossless streams grow gradually instead of spiking ram at once
 const MAX_RESERVE_BYTES: usize = 8 * 1024 * 1024;
+const LIVE_TRIM_THRESHOLD: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 struct Bytes {
@@ -18,6 +19,9 @@ struct Bytes {
     failed: bool,
     // the player moved on, so the download stops and a decoder waiting on it lets go
     dropped: bool,
+    // live radio streams aren't seekable and drop consumed prefix bytes to bound RAM
+    live: bool,
+    base_offset: u64,
 }
 
 enum Backing {
@@ -38,6 +42,24 @@ impl Default for StreamBuffer {
 impl StreamBuffer {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    pub fn new_live() -> Arc<Self> {
+        let mut b = Bytes::default();
+        b.live = true;
+        Arc::new(Self {
+            backing: Backing::Memory {
+                bytes: Mutex::new(b),
+                arrived: Condvar::new(),
+            },
+        })
+    }
+
+    pub fn is_live(&self) -> bool {
+        match &self.backing {
+            Backing::Memory { bytes, .. } => bytes.lock().map(|b| b.live).unwrap_or(false),
+            Backing::File { .. } => false,
+        }
     }
 
     // streams a local audio file straight from disk so large flac files never sit in ram
@@ -106,7 +128,10 @@ impl StreamBuffer {
     // enough of the song is here to start it without waiting on the network
     pub fn has_enough(&self, bytes_needed: usize) -> bool {
         match &self.backing {
-            Backing::Memory { bytes, .. } => bytes.lock().map(|b| b.done && !b.failed || b.data.len() >= bytes_needed).unwrap_or(false),
+            Backing::Memory { bytes, .. } => bytes
+                .lock()
+                .map(|b| b.done && !b.failed || b.base_offset as usize + b.data.len() >= bytes_needed)
+                .unwrap_or(false),
             Backing::File { .. } => true,
         }
     }
@@ -114,7 +139,7 @@ impl StreamBuffer {
     // how far the download got, so a dropped connection can pick up from there
     pub fn len(&self) -> u64 {
         match &self.backing {
-            Backing::Memory { bytes, .. } => bytes.lock().map(|b| b.data.len() as u64).unwrap_or(0),
+            Backing::Memory { bytes, .. } => bytes.lock().map(|b| b.base_offset + b.data.len() as u64).unwrap_or(0),
             Backing::File { len, .. } => *len,
         }
     }
@@ -148,10 +173,13 @@ impl Reader {
             ReaderSource::Memory { buffer, .. } => {
                 let Backing::Memory { bytes, arrived } = &buffer.backing else { return None };
                 let mut b = bytes.lock().ok()?;
+                if b.live {
+                    return None;
+                }
                 while b.total.is_none() && !b.done {
                     b = arrived.wait_timeout(b, Duration::from_millis(200)).ok()?.0;
                 }
-                b.total.or(Some(b.data.len() as u64))
+                b.total.or(Some(b.base_offset + b.data.len() as u64))
             }
             ReaderSource::File { len, .. } => Some(*len),
             ReaderSource::Broken => None,
@@ -168,12 +196,22 @@ impl Read for Reader {
                 };
                 let mut b = bytes.lock().map_err(|_| io::Error::other("the download stopped"))?;
                 loop {
-                    let have = b.data.len() as u64;
-                    if *pos < have {
-                        let start = *pos as usize;
+                    let avail_end = b.base_offset + b.data.len() as u64;
+                    if *pos < avail_end {
+                        if b.live && *pos < b.base_offset {
+                            *pos = b.base_offset;
+                        }
+                        let start = pos.saturating_sub(b.base_offset) as usize;
                         let n = out.len().min(b.data.len() - start);
                         out[..n].copy_from_slice(&b.data[start..start + n]);
                         *pos += n as u64;
+                        if b.live {
+                            let consumed = pos.saturating_sub(b.base_offset) as usize;
+                            if consumed >= LIVE_TRIM_THRESHOLD {
+                                b.data.drain(..consumed);
+                                b.base_offset += consumed as u64;
+                            }
+                        }
                         return Ok(n);
                     }
                     if b.failed {
@@ -199,6 +237,11 @@ impl Seek for Reader {
         if matches!(self.source, ReaderSource::Broken) {
             return Err(io::Error::other("couldn't open the local file"));
         }
+        if let ReaderSource::Memory { buffer, .. } = &self.source {
+            if buffer.is_live() {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "live stream isn't seekable"));
+            }
+        }
         let cur = match &self.source {
             ReaderSource::Memory { pos, .. } => *pos as i64,
             _ => unreachable!(),
@@ -221,11 +264,17 @@ impl Seek for Reader {
 
 impl symphonia::core::io::MediaSource for Reader {
     fn is_seekable(&self) -> bool {
-        true
+        match &self.source {
+            ReaderSource::Memory { buffer, .. } => !buffer.is_live(),
+            _ => true,
+        }
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.total()
+        match &self.source {
+            ReaderSource::Memory { buffer, .. } if buffer.is_live() => None,
+            _ => self.total(),
+        }
     }
 }
 
@@ -294,5 +343,27 @@ mod tests {
         assert_eq!(all, b"abcdef");
         assert_eq!(reader.seek(SeekFrom::End(-2)).unwrap(), 4);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn live_stream_is_unseekable_and_trims_consumed_prefix() {
+        use symphonia::core::io::MediaSource;
+        let buffer = StreamBuffer::new_live();
+        assert!(buffer.is_live());
+        let mut reader = Reader::new(buffer.clone());
+        assert!(!reader.is_seekable());
+        assert_eq!(reader.byte_len(), None);
+        assert!(reader.seek(SeekFrom::Start(0)).is_err());
+
+        let chunk = vec![42u8; LIVE_TRIM_THRESHOLD + 128];
+        buffer.push(&chunk);
+        buffer.finish(true);
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), chunk.len());
+        let Backing::Memory { bytes, .. } = &buffer.backing else { unreachable!() };
+        let guard = bytes.lock().unwrap();
+        assert!(guard.base_offset >= LIVE_TRIM_THRESHOLD as u64);
+        assert!(guard.data.len() < chunk.len());
     }
 }

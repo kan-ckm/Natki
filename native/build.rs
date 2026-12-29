@@ -2,6 +2,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/app-icons/icon.ico");
+    load_build_env_keys();
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
@@ -78,5 +79,61 @@ fn push_resource(res: &mut Vec<u8>, kind: u16, id: u16, flags: u16, data: &[u8])
     res.extend_from_slice(data);
     while res.len() % 4 != 0 {
         res.push(0);
+    }
+}
+
+// loads whitelisted build-time integration keys from repo .env or ~/.natki-keys.env when not already set in the process environment
+fn load_build_env_keys() {
+    const ALLOWED: [&str; 3] = ["DISCORD_CLIENT_ID", "LASTFM_API_KEY", "LASTFM_SECRET"];
+    for key in ALLOWED {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let mut emitted = std::collections::HashSet::new();
+    for key in ALLOWED {
+        if std::env::var(key).ok().is_some_and(|v| !v.trim().is_empty()) {
+            emitted.insert(key.to_string());
+        }
+    }
+
+    let mut candidates = Vec::new();
+    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
+        if let Some(parent) = std::path::Path::new(&manifest_dir).parent() {
+            candidates.push(parent.join(".env"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(std::path::Path::new(&home).join(".natki-keys.env"));
+    }
+
+    for path in candidates {
+        if !path.is_file() {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", path.display());
+        let Ok(content) = std::fs::read_to_string(&path) else { continue };
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let line = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let key = k.trim();
+            if !ALLOWED.contains(&key) || emitted.contains(key) {
+                continue;
+            }
+            let mut val = v.trim();
+            if val.len() >= 2
+                && ((val.starts_with('"') && val.ends_with('"'))
+                    || (val.starts_with('\'') && val.ends_with('\'')))
+            {
+                val = &val[1..val.len() - 1];
+            }
+            let val = val.trim();
+            if !val.is_empty() {
+                println!("cargo:rustc-env={key}={val}");
+                emitted.insert(key.to_string());
+            }
+        }
     }
 }

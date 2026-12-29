@@ -4,7 +4,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("ctl") {
+        std::process::exit(natki_native::ctl::run_cli(&raw_args[1..]));
+    }
+    let mut args = raw_args.into_iter();
     while let Some(arg) = args.next() {
         if arg == natki_native::spotify_webview::LOGIN_FLAG {
             if let Some(out_path) = args.next() {

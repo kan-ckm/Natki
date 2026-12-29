@@ -8,7 +8,7 @@ mod cover_fade;
 mod devices;
 mod download_bar;
 mod guide;
-mod integrations;
+pub(crate) mod integrations;
 mod launch_splash;
 mod lyrics;
 mod lyrics_anim;
@@ -43,7 +43,9 @@ mod settings_modules;
 mod settings_sources;
 pub(crate) mod settings_prefs;
 mod playlist_form;
+mod multi_select;
 mod sheet;
+mod song_drag;
 mod sleep_timer;
 mod song_details;
 mod song_edit;
@@ -240,6 +242,10 @@ pub struct Shell {
     pub(crate) theme: ThemeState,
     // the sheet every menu opens in, what it's about and where it opened from
     pub sheet: sheet::SheetState,
+    pub(crate) song_drag: song_drag::SongDrag,
+    pub(crate) multi_select: multi_select::MultiSelect,
+    pub(crate) rail_folders: rail::RailFolderUi,
+    ctl: Option<(crate::ctl::CtlBridge, std::sync::mpsc::Receiver<crate::ctl::CtlCommand>)>,
     // cached song about data for the shared song details menu pages
     pub song_about: song_details::SongAboutCache,
     // countdown state for the sleep timer inside the shared menu
@@ -503,6 +509,10 @@ impl Shell {
             visualizer: player_focus::VisualizerState::default(),
             theme: ThemeState::default(),
             sheet: sheet::SheetState::default(),
+            song_drag: song_drag::SongDrag::default(),
+            multi_select: multi_select::MultiSelect::default(),
+            rail_folders: rail::RailFolderUi::default(),
+            ctl: None,
             song_about: song_details::SongAboutCache::default(),
             sleep_timer: sleep_timer::SleepTimer::default(),
             play_on: play_on::PlayOnUi::default(),
@@ -691,6 +701,8 @@ impl Shell {
         self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.ai_artists.clone());
         self.apply_song_tuning();
         self.player.set_output(play_on::picked_output(self));
+        self.backend.discord_set_enabled(settings_prefs::pref_bool(&self.settings, &["integrations", "discord", "enabled"], true));
+        self.backend.discord_client(integrations::resolve_discord_client_id(&self.settings));
         self.restore_volume();
         crate::theme::set_panel_radius(settings_prefs::panel_radius(&self.settings));
         if !self.mini_open {
@@ -1315,6 +1327,20 @@ impl Shell {
                 self.maybe_check_update();
             }
             Reply::Storage(stats) => self.storage = stats,
+            Reply::LibraryDoctor(report) => {
+                self.settings_ui.doctor_busy = false;
+                self.settings_ui.doctor_report = Some(report);
+            }
+            Reply::LibraryDoctorFixed(report) => {
+                self.settings_ui.doctor_busy = false;
+                let fixed = report.total_issues();
+                self.settings_ui.doctor_report = Some(natki_core::library::LibraryDoctorReport::default());
+                if fixed > 0 {
+                    self.toast(format!("Cleaned {fixed} library issues."));
+                } else {
+                    self.toast("Library is already clean.".into());
+                }
+            }
             Reply::BackupExportReady(summary) => self.backup_ui.open_export(summary),
             Reply::BackupImportReady(res) => match res {
                 Ok(preview) => self.backup_ui.open_import(preview),
@@ -1370,6 +1396,51 @@ impl Shell {
                 }
                 crate::backend::RemoteReply::Browsed { account_id, query, result } => {
                     self.library.accept_remote_browse(account_id, query, result);
+                }
+                crate::backend::RemoteReply::PlexPinStarted(res) => match res {
+                    Ok(pin) => {
+                        self.settings_ui.media_servers.plex_pin = Some(pin);
+                        self.settings_ui.media_servers.plex_signing_in = true;
+                        self.settings_ui.media_servers.plex_error = None;
+                        self.toast("Browser opened for Plex sign-in.".into());
+                    }
+                    Err(err) => {
+                        self.settings_ui.media_servers.plex_signing_in = false;
+                        self.settings_ui.media_servers.plex_pin = None;
+                        self.settings_ui.media_servers.plex_error = Some(err.clone());
+                        self.toast(err);
+                    }
+                },
+                crate::backend::RemoteReply::PlexPinAuthorized(res) => {
+                    self.settings_ui.media_servers.plex_signing_in = false;
+                    self.settings_ui.media_servers.plex_pin = None;
+                    match res {
+                        Ok(poll) => {
+                            if let Some(tok) = poll.token {
+                                self.settings_ui.media_servers.access_token = tok;
+                                self.settings_ui.media_servers.auth_mode = settings_sources::AuthMode::ApiKey;
+                            }
+                            self.settings_ui.media_servers.plex_servers = poll.servers.clone();
+                            if self.settings_ui.media_servers.base_url.trim().is_empty() {
+                                if let Some(first) = poll.servers.first() {
+                                    self.settings_ui.media_servers.base_url = first.base_url.clone();
+                                    if self.settings_ui.media_servers.name.trim().is_empty() {
+                                        self.settings_ui.media_servers.name = first.name.clone();
+                                    }
+                                }
+                            }
+                            self.toast("Plex account connected.".into());
+                        }
+                        Err(err) => {
+                            self.settings_ui.media_servers.plex_error = Some(err.clone());
+                            self.toast(err);
+                        }
+                    }
+                }
+                crate::backend::RemoteReply::DlnaDiscovered(found) => {
+                    self.settings_ui.media_servers.dlna_scanning = false;
+                    self.settings_ui.media_servers.dlna_scanned = true;
+                    self.settings_ui.media_servers.dlna_found = found;
                 }
             },
             Reply::Offline(news) => match news {
@@ -2244,6 +2315,24 @@ impl Shell {
             };
             self.toast(msg.into());
         }
+        let drag_blocked = self.profiles.gate
+            || self.onboarding.covers_app()
+            || self.settings_ui.open
+            || self.palette_ui.open
+            || self.sheet.is_open()
+            || self.playlist_form.is_open()
+            || self.backup_ui.is_open()
+            || self.guide.open
+            || self.insights_ui.open
+            || self.full_open;
+        if ui.input.escape && self.multi_select.is_active() && !self.sheet.is_open() && !self.palette_ui.open && !self.settings_ui.open {
+            self.multi_select.clear();
+        }
+        let sel_ctx = self.active_select_context();
+        self.multi_select.sync_context(sel_ctx.as_deref());
+        ui.set_selected_song_ids(self.multi_select.ids_set());
+        self.drain_ctl_commands();
+        self.song_drag.begin_frame(ui, drag_blocked);
         self.handle_clicks(ui);
         if self.pending_seek.is_some() {
             // keep polling frames even while paused until the decoder confirms or expires the pending seek
@@ -2378,6 +2467,16 @@ impl Shell {
             (false, false, false) => bottom_bar_rect.y + 12.0,
         };
         let toast_bounds = if m.phone { main } else { Rect::new(0.0, 0.0, m.width, m.height) };
+        if !m.phone {
+            let ms_bottom = if self.full_open || bar_top {
+                24.0
+            } else {
+                (m.height - bottom_bar_rect.y + 14.0).max(24.0)
+            };
+            multi_select::draw_bar(self, ui, scene, text, m.width, m.height, ms_bottom);
+            song_drag::finish_frame(self, ui, scene, text, m.width, m.height, time);
+        }
+        self.publish_ctl_snapshot();
         toast::draw(self, ui, scene, text, toast_bounds, toast_at, time);
         profiles::draw_gate(self, ui, scene, text, m.width, m.height);
         let fallback_logo = if m.phone {
@@ -2725,6 +2824,9 @@ impl Shell {
                     Some(s) if s.starts_with("link:") => {
                         self.backend.save_from_device(song);
                         self.toast("Copying from the phone...".into());
+                    }
+                    _ if natki_core::sources::is_live_remote_song(&song) => {
+                        self.toast("Live radio streams can't be downloaded.".into());
                     }
                     _ if self.offline_active.contains_key(&song.id) => {
                         self.backend.cancel_download(song.id);
@@ -3125,6 +3227,20 @@ impl Shell {
                 let opts = crate::pages::home::HomeViewOpts { show_guide, show_bento };
                 let view = self.home.view(ui, &mut covers, &frame, main.h, self.current.as_ref(), playing, time, opts);
                 ui.render(scene, text, view, main);
+                if self.song_drag.is_playlist_active() && self.song_drag.is_dragged_playlist_reorderable() {
+                    let dragged_id = self.song_drag.dragged_playlist_id().map(str::to_string);
+                    for (tid, pid) in self.home.playlist_card_targets() {
+                        if dragged_id.as_deref() != Some(pid.as_str()) {
+                            self.song_drag.register_target(
+                                tid,
+                                song_drag::DropTarget::ReorderPlaylist {
+                                    onto_id: pid,
+                                    tile_id: tid,
+                                },
+                            );
+                        }
+                    }
+                }
                 let picks = covers.take();
                 self.follow(picks, ui, clicked_rect);
             }
@@ -3187,9 +3303,85 @@ impl Shell {
                     LibraryAction::BrowseRemote { account_id, query } => {
                         self.library.browse_remote_server(&account_id, query, &self.backend);
                     }
+                    LibraryAction::HandoffDrag(song, ptr) => {
+                        self.song_drag.handoff_from_reorder(song, ptr, ui.time(), None);
+                    }
+                    LibraryAction::MultiSelect { songs, index, cmd, shift } => {
+                        self.multi_select.handle_click("lib:songs", None, &songs, index, cmd, shift);
+                    }
                     other => {
                         if let Some(opened) = self.library.handle(other, &self.backend) {
                             self.open(opened, clicked_rect);
+                        }
+                    }
+                }
+                if self.song_drag.is_song_active() {
+                    if let Some(snap) = self.library.snapshot() {
+                        let lib_filter = self.library.filter();
+                        if lib_filter == crate::pages::library::FILTER_ALL {
+                            self.song_drag.register_target(
+                                id_at("lib-cat", 0),
+                                song_drag::DropTarget::LibraryLiked { tile_id: id_at("lib-cat", 0) },
+                            );
+                        }
+                        if matches!(
+                            lib_filter,
+                            crate::pages::library::FILTER_ALL | crate::pages::library::FILTER_PLAYLISTS
+                        ) {
+                            for (idx, p) in snap.playlists.iter().enumerate() {
+                                if p.device_id.is_none() {
+                                    let tid = id_at("lib-playlist", idx);
+                                    self.song_drag.register_target(
+                                        tid,
+                                        song_drag::DropTarget::LibraryPlaylist {
+                                            playlist_id: p.id.clone(),
+                                            name: p.name.clone(),
+                                            tile_id: tid,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                } else if self.song_drag.is_playlist_active() && self.song_drag.is_dragged_playlist_reorderable() {
+                    if let Some(snap) = self.library.snapshot() {
+                        let dragged_id = self.song_drag.dragged_playlist_id().map(str::to_string);
+                        let lib_filter = self.library.filter();
+                        if matches!(
+                            lib_filter,
+                            crate::pages::library::FILTER_ALL | crate::pages::library::FILTER_PLAYLISTS
+                        ) {
+                            for (idx, p) in snap.playlists.iter().enumerate() {
+                                if p.device_id.is_none() && dragged_id.as_deref() != Some(p.id.as_str()) {
+                                    let tid = id_at("lib-playlist", idx);
+                                    self.song_drag.register_target(
+                                        tid,
+                                        song_drag::DropTarget::ReorderPlaylist {
+                                            onto_id: p.id.clone(),
+                                            tile_id: tid,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        for (idx, saved) in snap.saved_collections.iter().enumerate() {
+                            if dragged_id.as_deref() == Some(saved.id.as_str()) {
+                                continue;
+                            }
+                            let prefix = match lib_filter {
+                                crate::pages::library::FILTER_ALL => {
+                                    if saved.is_pinned { "lib-saved-pin" } else { "lib-saved-all" }
+                                }
+                                _ => "lib-saved",
+                            };
+                            let tid = id_at(prefix, idx);
+                            self.song_drag.register_target(
+                                tid,
+                                song_drag::DropTarget::ReorderPlaylist {
+                                    onto_id: saved.id.clone(),
+                                    tile_id: tid,
+                                },
+                            );
                         }
                     }
                 }
@@ -3238,6 +3430,9 @@ impl Shell {
                     }
                     LocalAction::RemoveFolder(folder) => self.backend.remove_local_folder(folder),
                     LocalAction::RemoveFile(file) => self.backend.remove_local_file(file),
+                    LocalAction::MultiSelect { songs, index, cmd, shift } => {
+                        self.multi_select.handle_click("tab:local", None, &songs, index, cmd, shift);
+                    }
                 }
                 self.follow(picks, ui, clicked_rect);
             }
@@ -3384,6 +3579,20 @@ impl Shell {
                     }
                 }
             }
+            Action::HandoffDrag(song, ptr) => {
+                self.song_drag.handoff_from_reorder(song, ptr, ui.time(), None);
+            }
+            Action::SaveAsPlaylist(list) => {
+                playlist_form::open_new(self, list);
+            }
+            Action::MultiSelect { visible, index, cmd, shift } => {
+                let ctx = self.active_select_context().unwrap_or_else(|| "collection".into());
+                let editable_pid = match &reload {
+                    CollectionId::Playlist(pid) if sheet::is_yours(self, pid) => Some(pid.clone()),
+                    _ => None,
+                };
+                self.multi_select.handle_click(&ctx, editable_pid, &visible, index, cmd, shift);
+            }
             Action::Menu(i, at_pointer) => {
                 if let Some(song) = songs.get(i).cloned() {
                     sheet::open_listed(self, song, &reload, id_at("collection-more", i), if at_pointer { ui.input.pointer } else { None });
@@ -3394,6 +3603,147 @@ impl Shell {
 }
 
 // maps main into the morphing card rect without adding a spurious main.x/main.y shift when main is inset by the sidebar
+impl Shell {
+    pub fn set_ctl(&mut self, bridge: crate::ctl::CtlBridge, rx: std::sync::mpsc::Receiver<crate::ctl::CtlCommand>) {
+        self.ctl = Some((bridge, rx));
+    }
+
+    fn active_select_context(&self) -> Option<String> {
+        if let Some(route) = &self.route {
+            return match &route.opened.id {
+                CollectionId::Album(id) => Some(format!("alb:{id}")),
+                CollectionId::Playlist(id) => Some(format!("pl:{id}")),
+            };
+        }
+        match self.tab {
+            Tab::Library => Some("lib:songs".into()),
+            Tab::Local => Some("tab:local".into()),
+            _ => None,
+        }
+    }
+
+    fn drain_ctl_commands(&mut self) {
+        let mut cmds = Vec::new();
+        if let Some((_, rx)) = self.ctl.as_ref() {
+            while let Ok(cmd) = rx.try_recv() {
+                cmds.push(cmd);
+            }
+        }
+        for cmd in cmds {
+            self.apply_ctl_command(cmd);
+        }
+    }
+
+    fn apply_ctl_command(&mut self, cmd: crate::ctl::CtlCommand) {
+        use crate::ctl::{CtlCommand, SeekArg, VolumeArg};
+        match cmd {
+            CtlCommand::PlayPause => self.toggle_play(),
+            CtlCommand::Play => {
+                if !self.playing() {
+                    self.toggle_play();
+                }
+            }
+            CtlCommand::Pause => {
+                if self.playing() {
+                    self.toggle_play();
+                }
+            }
+            CtlCommand::Next => self.next(),
+            CtlCommand::Prev => self.previous(),
+            CtlCommand::Stop => {
+                if self.playing() {
+                    self.toggle_play();
+                }
+            }
+            CtlCommand::Shuffle(opt) => self.set_shuffle(opt.unwrap_or(!self.shuffle)),
+            CtlCommand::Repeat(opt) => match opt.as_deref() {
+                None => self.toggle_repeat(),
+                Some("off") => {
+                    self.repeat = RepeatMode::Off;
+                    self.push_player_mirror(true);
+                }
+                Some("all") => {
+                    self.repeat = RepeatMode::All;
+                    self.push_player_mirror(true);
+                }
+                Some("one") => {
+                    self.repeat = RepeatMode::One;
+                    self.push_player_mirror(true);
+                }
+                _ => {}
+            },
+            CtlCommand::Volume(arg) => {
+                let target = match arg {
+                    VolumeArg::Set(v) => v,
+                    VolumeArg::Delta(d) => self.player.volume() + d,
+                }
+                .clamp(0.0, 1.0);
+                self.player.set_volume(target);
+            }
+            CtlCommand::Seek(arg) => {
+                let dur = self.player.duration().max(0.0);
+                let target = match arg {
+                    SeekArg::Set(s) => s,
+                    SeekArg::Delta(d) => self.clock + d,
+                }
+                .clamp(0.0, if dur > 0.0 { dur } else { f64::MAX });
+                self.seek(target);
+            }
+            CtlCommand::Like => {
+                if let Some(song) = self.current.clone() {
+                    self.backend.toggle_like(song);
+                }
+            }
+        }
+    }
+
+    fn publish_ctl_snapshot(&self) {
+        let Some((bridge, _)) = self.ctl.as_ref() else { return };
+        let snap = if let Some(song) = &self.current {
+            let liked = self.liked_ids.contains(&song.id);
+            let repeat = match self.repeat {
+                RepeatMode::Off => "off",
+                RepeatMode::All => "all",
+                RepeatMode::One => "one",
+            };
+            crate::ctl::CtlSnapshot {
+                status: String::new(),
+                playing: self.playing(),
+                title: song.title.clone(),
+                artist: song.artist_names(),
+                album: song.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                id: song.id.clone(),
+                cover: song.thumbnail.clone(),
+                position: self.clock.max(0.0),
+                duration: self.player.duration().max(0.0),
+                percentage: 0,
+                volume: self.player.volume(),
+                shuffle: self.shuffle,
+                repeat: repeat.into(),
+                liked,
+                queue_len: self.queue.len(),
+                source: song.source.clone().unwrap_or_else(|| "youtube".into()),
+                text: String::new(),
+                tooltip: String::new(),
+                class: String::new(),
+            }
+            .finalize()
+        } else {
+            let mut s = crate::ctl::CtlSnapshot::stopped();
+            s.volume = self.player.volume();
+            s.shuffle = self.shuffle;
+            s.repeat = match self.repeat {
+                RepeatMode::Off => "off",
+                RepeatMode::All => "all",
+                RepeatMode::One => "one",
+            }
+            .into();
+            s
+        };
+        bridge.publish(snap);
+    }
+}
+
 fn morph_transform(main: Rect, rect: Rect) -> (f32, (f32, f32)) {
     let scale = (rect.w / main.w.max(1.0)).max(rect.h / main.h.max(1.0));
     let offset = (

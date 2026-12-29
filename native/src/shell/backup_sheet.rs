@@ -354,44 +354,21 @@ fn build_card<'a>(ui: &mut Ui, flow: &BackupFlow, open: f32) -> El<'a> {
                 .child(tiny_link(ui, id("bk-sel-none"), "None")),
         );
 
-    let lib_sub = match (summary.followed_artists > 0, summary.custom_covers > 0) {
-        (true, true) => crate::i18n::tr(
-            format!(
-                "{} liked · {} playlists · {} saved · {} artists · {} covers",
-                summary.liked_songs,
-                summary.playlists,
-                summary.saved_collections,
-                summary.followed_artists,
-                summary.custom_covers
-            )
-            .into(),
-        )
-        .into_owned(),
-        (true, false) => crate::i18n::tr(
-            format!(
-                "{} liked · {} playlists · {} saved · {} artists",
-                summary.liked_songs, summary.playlists, summary.saved_collections, summary.followed_artists
-            )
-            .into(),
-        )
-        .into_owned(),
-        (false, true) => crate::i18n::tr(
-            format!(
-                "{} liked · {} playlists · {} saved · {} covers",
-                summary.liked_songs, summary.playlists, summary.saved_collections, summary.custom_covers
-            )
-            .into(),
-        )
-        .into_owned(),
-        (false, false) => crate::i18n::tr(
-            format!(
-                "{} liked · {} playlists · {} saved",
-                summary.liked_songs, summary.playlists, summary.saved_collections
-            )
-            .into(),
-        )
-        .into_owned(),
-    };
+    let mut lib_parts = vec![
+        crate::i18n::tr(format!("{} liked", summary.liked_songs).into()).into_owned(),
+        crate::i18n::tr(format!("{} playlists", summary.playlists).into()).into_owned(),
+        crate::i18n::tr(format!("{} saved", summary.saved_collections).into()).into_owned(),
+    ];
+    if summary.playlist_folders > 0 {
+        lib_parts.push(crate::i18n::tr(format!("{} folders", summary.playlist_folders).into()).into_owned());
+    }
+    if summary.followed_artists > 0 {
+        lib_parts.push(crate::i18n::tr(format!("{} artists", summary.followed_artists).into()).into_owned());
+    }
+    if summary.custom_covers > 0 {
+        lib_parts.push(crate::i18n::tr(format!("{} covers", summary.custom_covers).into()).into_owned());
+    }
+    let lib_sub = lib_parts.join(" · ");
     let hist_sub = format!("{} plays · {} min listened", summary.play_events, summary.listening_minutes);
     let song_sub = format!(
         "{} tunings · {} edits · {} offsets · {} lyrics",

@@ -1,6 +1,9 @@
 // the integrations page in settings, discord's status with a live preview of what friends see, plus last.fm and listenbrainz scrobbling
 
-use super::integrations::{accounts, activity, scrobbling_on};
+use super::integrations::{
+    accounts, activity, builtin_discord_client_id, is_valid_discord_client_id,
+    resolve_discord_client_id, scrobbling_on,
+};
 use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, slider_row, toggle_row};
 use super::settings_prefs::{pref_bool, pref_f32, pref_str, set_pref};
 use super::Shell;
@@ -178,15 +181,13 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     }
     for (me, sub) in [
         ("int-open-sync", "sync"),
+        ("int-open-discord", "discord"),
         ("int-open-lb", "listenbrainz"),
         ("int-open-mcp", "mcp"),
     ] {
         if ui.clicked(id(me)) {
             shell.settings_ui.integrations.sub = Some(sub);
         }
-    }
-    if discord_available(shell) && ui.clicked(id("int-open-discord")) {
-        shell.settings_ui.integrations.sub = Some("discord");
     }
     if lastfm_available(shell) && ui.clicked(id("int-open-lastfm")) {
         shell.settings_ui.integrations.sub = Some("lastfm");
@@ -294,18 +295,13 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         crate::i18n::tr_str("Spotify, Apple Music, YouTube Music").to_string()
     };
 
-    let discord_ok = discord_available(shell);
     let lastfm_ok = lastfm_available(shell);
     col()
         .w_full()
         .gap(12.0)
         .child(page_title("Integrations"))
         .child(hub_card(ui, "int-open-sync", "update", "Music Sync", sync_line, sync_live))
-        .child(if discord_ok {
-            hub_card(ui, "int-open-discord", "share", "Discord", discord_line, discord_live)
-        } else {
-            coming_soon_hub_card("share", "Discord")
-        })
+        .child(hub_card(ui, "int-open-discord", "share", "Discord", discord_line, discord_live))
         .child(if lastfm_ok {
             hub_card(ui, "int-open-lastfm", "chart", "Last.fm", signed(&lfm_user), !lfm_user.is_empty())
         } else {
@@ -342,11 +338,6 @@ fn coming_soon_hub_card<'a>(glyph: &'static str, title: &'static str) -> El<'a> 
         )
 }
 
-fn discord_available(shell: &Shell) -> bool {
-    option_env!("DISCORD_CLIENT_ID").is_some()
-        || !pref_str(&shell.settings, &["integrations", "discord", "clientId"], "").trim().is_empty()
-}
-
 fn lastfm_available(shell: &Shell) -> bool {
     natki_core::integrations::scrobble::LASTFM_KEY.is_some()
         || !pref_str(&shell.settings, &["integrations", "lastfm", "key"], "").trim().is_empty()
@@ -377,7 +368,7 @@ fn hub_card<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, title: &'sta
 }
 
 fn discord_client_missing(shell: &Shell) -> bool {
-    option_env!("DISCORD_CLIENT_ID").is_none() && pref_str(&shell.settings, &["integrations", "discord", "clientId"], "").trim().is_empty()
+    resolve_discord_client_id(&shell.settings).is_empty()
 }
 
 fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
@@ -392,9 +383,55 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
     for (flip, key, was) in [(f_on, "enabled", on), (f_hide, "clearOnPause", hide), (f_btn, "buttons", buttons)] {
         if flip {
             set_pref(&mut shell.settings, &["integrations", "discord", key], json!(!was));
+            if key == "enabled" {
+                shell.backend.discord_set_enabled(!was);
+                shell.backend.discord_client(resolve_discord_client_id(&shell.settings));
+            }
             *dirty = true;
         }
     }
+    if ui.clicked(id("dc-reconnect")) {
+        shell.backend.discord_client(resolve_discord_client_id(&shell.settings));
+        shell.backend.discord_set_enabled(pref_bool(&shell.settings, &["integrations", "discord", "enabled"], true));
+        shell.backend.discord_reconnect();
+        shell.toast("Reconnecting to Discord...".into());
+    }
+    if ui.clicked(id("dc-portal")) {
+        let _ = natki_core::integrations::open_in_browser("https://discord.com/developers/applications");
+    }
+    let (dc_status_line, dc_live) = match (on, shell.backend.discord_status()) {
+        (false, _) => ("Off", false),
+        (true, DiscordStatus::Connected) => ("Connected to Discord", true),
+        (true, _) if discord_client_missing(shell) => ("Needs an application ID", false),
+        (true, _) => ("Waiting for the Discord app", false),
+    };
+    let dc_err = shell.backend.discord_last_error();
+    let status_bar = card_group()
+        .pad(12.0, 14.0, 12.0, 14.0)
+        .margin(0.0, 0.0, 12.0, 0.0)
+        .child(
+            row()
+                .w_full()
+                .align_center()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(
+                            row()
+                                .gap(7.0)
+                                .align_center()
+                                .child(div().size(8.0, 8.0).radius(4.0).bg(if dc_live { GREEN } else { text_tertiary() }))
+                                .child(text(dc_status_line, bold(13.5, text_color()))),
+                        )
+                        .child_opt(dc_err.map(|e| text(e, font(11.5, Color::hex(0xff8a80)).lines(2)))),
+                )
+                .child(action_pill(ui, id("dc-reconnect"), "Reconnect", false, false)),
+        );
+
     for (i, kind) in ["listening", "playing"].iter().enumerate() {
         if ui.clicked(id_at("dc-kind", i)) {
             set_pref(&mut shell.settings, &["integrations", "discord", "kind"], json!(kind));
@@ -439,19 +476,30 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         ui,
         id("dc-client"),
         &mut shell.settings_ui.integrations.client_id,
-        TextFieldOpts { placeholder: if option_env!("DISCORD_CLIENT_ID").is_some() { "Built in" } else { "Application ID" }, max_len: 24, digits_only: true, ..TextFieldOpts::default() },
+        TextFieldOpts {
+            placeholder: if builtin_discord_client_id().is_some() { "Built in" } else { "Application ID" },
+            max_len: 22,
+            digits_only: true,
+            ..TextFieldOpts::default()
+        },
     );
     if id_changed {
         let v = shell.settings_ui.integrations.client_id.clone();
         set_pref(&mut shell.settings, &["integrations", "discord", "clientId"], json!(v));
+        shell.backend.discord_client(resolve_discord_client_id(&shell.settings));
         *dirty = true;
     }
+    let id_invalid = {
+        let v = shell.settings_ui.integrations.client_id.trim();
+        !v.is_empty() && !is_valid_discord_client_id(v)
+    };
 
     let preview = discord_preview(shell, ui);
     col()
         .w_full()
         .child(back_button(ui, id("int-back"), "Integrations"))
         .child(page_title("Discord"))
+        .child(status_bar)
         .child(preview)
         .child(card_group().margin(14.0, 0.0, 0.0, 0.0).child(r_on).child(row_divider()).child(r_hide).child(row_divider()).child(r_btn))
         .child(section_title("Activity"))
@@ -459,7 +507,30 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         .child(section_title("Lines"))
         .child(lines)
         .child(section_title("Discord app"))
-        .child(card_group().pad(14.0, 14.0, 14.0, 14.0).child(id_field))
+        .child(
+            card_group()
+                .pad(14.0, 14.0, 14.0, 14.0)
+                .gap(10.0)
+                .child(id_field)
+                .child_if(id_invalid, || text("Application IDs are 17–22 digits.", font(11.5, Color::hex(0xff8a80))))
+                .child(
+                    row()
+                        .w_full()
+                        .align_center()
+                        .justify_between()
+                        .gap(10.0)
+                        .wrap()
+                        .child(
+                            text(
+                                "Create an app in the Discord Developer Portal and copy its Application ID here, or set DISCORD_CLIENT_ID.",
+                                font(11.5, text_tertiary()).line_height(1.35),
+                            )
+                            .grow(1.0)
+                            .min_w(160.0),
+                        )
+                        .child(action_pill(ui, id("dc-portal"), "Open Discord Developer Portal", false, false)),
+                ),
+        )
 }
 
 fn chip<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str, active: bool, drop_drawn: bool) -> El<'a> {

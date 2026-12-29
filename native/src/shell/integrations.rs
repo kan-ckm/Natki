@@ -130,10 +130,8 @@ impl Integrations {
         }
         self.presence = Some((song.id.clone(), playing, start));
         self.presence_at = now;
-        let client = pref_str(settings, &["integrations", "discord", "clientId"], "").trim().to_string();
-        if !client.is_empty() {
-            backend.discord_client(client);
-        }
+        backend.discord_set_enabled(on);
+        backend.discord_client(resolve_discord_client_id(settings));
         backend.presence(Some(activity(settings, song, position, duration, playing)));
     }
 }
@@ -153,7 +151,9 @@ pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, d
     };
     let mut buttons = Vec::new();
     if pref_bool(settings, &["integrations", "discord", "buttons"], true) {
-        buttons.push(("Listen on YouTube Music".to_string(), format!("https://music.youtube.com/watch?v={}", song.id)));
+        if song.source.is_none() {
+            buttons.push(("Listen on YouTube Music".to_string(), format!("https://music.youtube.com/watch?v={}", song.id)));
+        }
         buttons.push(("Get Natki".to_string(), GITHUB_URL.to_string()));
     }
     let cover = song.thumbnail.trim();
@@ -173,6 +173,28 @@ pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, d
 
 pub(crate) fn scrobbling_on(settings: &AppSettings) -> bool {
     pref_bool(settings, &["integrations", "scrobble"], true)
+}
+
+pub(crate) fn builtin_discord_client_id() -> Option<String> {
+    std::env::var("DISCORD_CLIENT_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| option_env!("DISCORD_CLIENT_ID").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+}
+
+pub(crate) fn resolve_discord_client_id(settings: &AppSettings) -> String {
+    let custom = pref_str(settings, &["integrations", "discord", "clientId"], "").trim();
+    if !custom.is_empty() {
+        custom.to_string()
+    } else {
+        builtin_discord_client_id().unwrap_or_default()
+    }
+}
+
+pub(crate) fn is_valid_discord_client_id(id: &str) -> bool {
+    let s = id.trim();
+    (17..=22).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 // the accounts as settings keep them, with the build's own last.fm key when nobody added one
@@ -196,5 +218,43 @@ fn listen(song: &SongItem, length: f64, started: i64) -> Listen {
         duration_secs: (length > 0.0).then_some(length as i64),
         started_at: started,
         video_id: (song.source.is_none()).then(|| song.id.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use natki_core::youtube::models::ArtistRef;
+
+    #[test]
+    fn validates_discord_client_ids() {
+        assert!(is_valid_discord_client_id("123456789012345678"));
+        assert!(is_valid_discord_client_id("12345678901234567890"));
+        assert!(!is_valid_discord_client_id("12345"));
+        assert!(!is_valid_discord_client_id("12345678901234567a"));
+        assert!(!is_valid_discord_client_id(""));
+    }
+
+    #[test]
+    fn local_and_remote_songs_omit_youtube_button() {
+        let settings = AppSettings::default();
+        let mk = |source: Option<&str>| SongItem {
+            id: "track-1".into(),
+            title: "Test Track".into(),
+            artists: vec![ArtistRef { name: "Artist".into(), id: None }],
+            album: None,
+            duration: Some(180),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: None,
+            source: source.map(str::to_string),
+        };
+        let yt = activity(&settings, &mk(None), 10.0, 180.0, true);
+        assert_eq!(yt.buttons.len(), 2);
+        let local = activity(&settings, &mk(Some("local")), 10.0, 180.0, true);
+        assert_eq!(local.buttons.len(), 1);
+        assert_eq!(local.buttons[0].0, "Get Natki");
+        let remote = activity(&settings, &mk(Some("sub:s1")), 10.0, 180.0, true);
+        assert_eq!(remote.buttons.len(), 1);
     }
 }

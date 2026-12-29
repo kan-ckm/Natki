@@ -70,6 +70,7 @@ enum PaletteAction {
     ToggleFocusPlayer,
     ToggleVisualizer,
     TogglePane(PaneTab),
+    SaveQueueAsPlaylist,
     SetTheme(&'static str),
     ToggleCoverAccent,
     ToggleFloatingIsland,
@@ -118,6 +119,7 @@ fn static_entries() -> Vec<PaletteEntry> {
     push("Toggle Full Player", "Window", "expand", "full player screen toan man hinh", PaletteAction::ToggleFullPlayer);
     push("Toggle Lyrics Pane", "View", "lyrics", "lyrics loi bai hat", PaletteAction::TogglePane(PaneTab::Lyrics));
     push("Toggle Queue Pane", "View", "queue", "queue hang doi", PaletteAction::TogglePane(PaneTab::Queue));
+    push("Save queue as playlist", "Queue", "playlistAdd", "save queue playlist luu hang cho danh sach phat", PaletteAction::SaveQueueAsPlaylist);
 
     push("Theme: Obsidian", "Appearance", "grid", "theme obsidian dark default", PaletteAction::SetTheme("obsidian"));
     push("Theme: Native", "Appearance", "grid", "theme native matugen dotfiles quickshell hyprland", PaletteAction::SetTheme("native"));
@@ -130,6 +132,19 @@ fn static_entries() -> Vec<PaletteEntry> {
     push("Listening Insights / Recap", "Library", "chart", "recap insights stats thong ke top", PaletteAction::ToggleInsights);
     push("Focus / Study Player", "Playback", "clock", "focus study pomodoro timer clock", PaletteAction::ToggleFocusPlayer);
     push("Toggle Visualizer", "Playback", "graphicEq", "visualizer spectrum eq bars glow", PaletteAction::ToggleVisualizer);
+    for kind in natki_core::library::SmartPlaylistKind::ALL {
+        push(
+            kind.title(),
+            "Smart playlist",
+            kind.icon(),
+            "smart playlist auto tu dong",
+            PaletteAction::OpenPlaylist(Opened {
+                id: crate::backend::CollectionId::Playlist(kind.id().to_string()),
+                title: crate::i18n::tr_str(kind.title()).to_string(),
+                cover: None,
+            }),
+        );
+    }
     v
 }
 
@@ -388,6 +403,13 @@ fn apply_action(shell: &mut Shell, action: PaletteAction) {
         PaletteAction::Prev => shell.previous(),
         PaletteAction::ToggleShuffle => shell.set_shuffle(!shell.shuffle),
         PaletteAction::CycleRepeat => shell.toggle_repeat(),
+        PaletteAction::SaveQueueAsPlaylist => {
+            if shell.queue.is_empty() {
+                shell.toast("Queue is empty.".into());
+            } else {
+                super::playlist_form::open_new(shell, shell.queue.clone());
+            }
+        }
         PaletteAction::ToggleMini => shell.toggle_mini_player(false),
         PaletteAction::ToggleFullPlayer => shell.full_open = !shell.full_open && shell.current.is_some(),
         PaletteAction::ToggleInsights => shell.insights_ui.open = !shell.insights_ui.open,

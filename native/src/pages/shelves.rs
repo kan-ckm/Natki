@@ -5,7 +5,7 @@ use super::sections::Look;
 use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
 use crate::gfx::Color;
-use crate::theme::{bold, font, accent, accent_ink, border_subtle, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{bold, font, accent, accent_ink, border_subtle, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id_at, id_pair, image, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary};
@@ -316,9 +316,38 @@ fn local_playlist_art(summary: &PlaylistSummary) -> Art<'_> {
     artwork::summary_art(summary, None)
 }
 
+fn playlist_drag_meta<'a>(playlist_id: &str, thumbnail: Option<&'a str>, library: Option<&'a LibrarySnapshot>) -> (Option<&'a str>, bool) {
+    if playlist_id == LOCAL_LIKED_ID {
+        return (thumbnail, false);
+    }
+    if let Some(snap) = library {
+        if let Some(p) = snap.playlists.iter().find(|s| s.id == playlist_id) {
+            let picked = p.cover.as_deref().filter(|c| std::path::Path::new(c).is_absolute());
+            let cover = picked.or_else(|| p.covers.first().map(String::as_str)).or(thumbnail);
+            return (cover, p.device_id.is_none());
+        }
+        if let Some(c) = snap.saved_collections.iter().find(|s| s.id == playlist_id) {
+            let picked = c.custom_cover.as_deref().filter(|p| std::path::Path::new(p).is_absolute());
+            let cover = picked.or(c.cover.as_deref()).or(thumbnail);
+            return (cover, true);
+        }
+    }
+    (thumbnail, false)
+}
+
 // a square cover with two lines under it, artists get a circle and centred words, songs and albums a play button on hover
 fn cover_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, shelf: usize, index: usize, library: Option<&'a LibrarySnapshot>) -> El<'a> {
     let me = id_pair("cover", shelf, index);
+    let mut is_reorderable = false;
+    match item {
+        YTItem::Song(song) => ui.register_song_drag(me, song),
+        YTItem::Playlist(p) => {
+            let (cover, reorderable) = playlist_drag_meta(&p.id, p.thumbnail.as_deref(), library);
+            is_reorderable = reorderable;
+            ui.register_playlist_drag(me, &p.id, &p.title, cover, reorderable);
+        }
+        _ => {}
+    }
     let h = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.97);
     let round = matches!(item, YTItem::Artist(_));
@@ -332,14 +361,15 @@ fn cover_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, shelf:
     let art = artwork::artwork(covers, card_art(item, library), artwork::shape(item, 10.0), COVER_ART, COVER_ART)
         .child_if(playable && h > 0.001, || play_button(h));
     let words = if round { col().align_center() } else { col() };
-    col()
+    let reorder_here = is_reorderable && ui.is_playlist_drag_active() && ui.pointer_in(me);
+    let mut card = col()
         .id(me)
         .w(COVER_CARD)
         .no_shrink()
         .p(COVER_PAD)
         .radius(12.0)
-        .bg(surface_hover().with_alpha(h))
-        .scale(press)
+        .bg(if reorder_here { pill_active() } else { surface_hover().with_alpha(h) })
+        .scale(if reorder_here { 1.02 } else { press })
         .child(art)
         .child(
             words
@@ -347,7 +377,11 @@ fn cover_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, shelf:
                 .min_w(0.0)
                 .child(text_raw(item.title(), font(13.0, text_color()).lines(1)))
                 .child(text(subtitle(item), font(11.5, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
-        )
+        );
+    if reorder_here {
+        card = card.stroke(2.0, accent());
+    }
+    card
 }
 
 // the light round play button that settles into the corner of a cover under the pointer
@@ -366,6 +400,7 @@ fn play_button<'a>(shown: f32) -> El<'a> {
 // a wide card with the video's still and its words over a dark top fade
 fn video_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shelf: usize, index: usize) -> El<'a> {
     let me = id_pair("video", shelf, index);
+    ui.register_song_drag(me, song);
     let press = bounce(ui, me, 1.0, 0.97);
     if ui.clicked(me) {
         covers.picked = Some(song.clone());
@@ -419,6 +454,9 @@ fn video_title(title: &str) -> String {
 // the tall collections card, the cover fills it and the words sit on a dark foot with a chevron
 fn collection_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, shelf: usize, index: usize) -> El<'a> {
     let me = id_pair("collection", shelf, index);
+    if let YTItem::Playlist(p) = item {
+        ui.register_playlist_drag(me, &p.id, &p.title, p.thumbnail.as_deref(), false);
+    }
     let press = bounce(ui, me, 1.0, 0.97);
     if ui.clicked(me) {
         covers.opened = super::opens(item);
@@ -481,6 +519,7 @@ fn track_grid<'a>(ui: &mut Ui, covers: &mut Covers<'_>, songs: Vec<&'a SongItem>
 
 fn track_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shelf: usize, index: usize, rank: Option<usize>) -> El<'a> {
     let me = id_pair("track", shelf, index);
+    ui.register_song_drag(me, song);
     let more = id_pair("track-more", shelf, index);
     let h = hover(ui, me).max(hover(ui, more));
     if ui.clicked(me) {

@@ -9,7 +9,7 @@ use super::Covers;
 use crate::backend::{CollectionId, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene};
 use crate::theme::{bold, font, accent, accent_ink, bg, border_glass, border_subtle, panel, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Ui};
+use crate::ui::{col, div, icon, id, id_at, id_pair, image, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollectionKind};
 use natki_core::local::LocalTrack;
@@ -341,6 +341,45 @@ impl Home {
     pub fn backdrop(&self, _scene: &mut Scene, _area: Rect, _tint: Option<Color>) {}
 
     #[allow(clippy::too_many_arguments)]
+    pub fn playlist_card_targets(&self) -> Vec<(crate::ui::Id, String)> {
+        let Some(snap) = &self.library else { return Vec::new() };
+        let is_reorderable = |pid: &str| {
+            pid != LOCAL_LIKED_ID
+                && (snap.playlists.iter().any(|p| p.id == pid && p.device_id.is_none())
+                    || snap.saved_collections.iter().any(|c| c.id == pid))
+        };
+        let mut out = Vec::new();
+        let collect_section = |shelf_idx: usize, section: &FeedSection, out: &mut Vec<(crate::ui::Id, String)>| {
+            for (item_idx, item) in section.items.iter().enumerate() {
+                if let YTItem::Playlist(p) = item {
+                    if is_reorderable(&p.id) {
+                        out.push((id_pair("cover", shelf_idx, item_idx), p.id.clone()));
+                    }
+                }
+            }
+        };
+        match &self.feed {
+            Feed::Failed => {
+                for (i, r) in self.offline_rows.iter().enumerate() {
+                    collect_section(i, &r.section, &mut out);
+                }
+            }
+            Feed::Ready(home) => {
+                if self.rows_built {
+                    for (i, r) in self.rows.iter().enumerate() {
+                        collect_section(i, &r.section, &mut out);
+                    }
+                } else {
+                    for (i, s) in home.sections.iter().enumerate() {
+                        collect_section(i, s, &mut out);
+                    }
+                }
+            }
+            Feed::Loading => {}
+        }
+        out
+    }
+
     pub fn bento_tiles(&self) -> Vec<BentoTile> {
         const MAX_TILES: usize = 6;
         let mut out = Vec::with_capacity(MAX_TILES);
@@ -591,6 +630,14 @@ fn bento_grid<'a>(ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, tiles: &[
         } else {
             row().size(44.0, 44.0).radius(8.0).no_shrink().center().bg(panel()).child(icon("music", 16.0, text_tertiary()))
         };
+
+        match &tile.kind {
+            BentoKind::Song(song) => ui.register_song_drag(me, song),
+            BentoKind::Collection(CollectionId::Playlist(pid)) if pid != LOCAL_LIKED_ID => {
+                ui.register_playlist_drag(me, pid, &tile.title, tile.cover.as_deref(), true);
+            }
+            _ => {}
+        }
 
         grid = grid.child(
             row()
@@ -1012,6 +1059,7 @@ mod tests {
             song_edits: std::collections::HashMap::new(),
             ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
+            playlist_folders: vec![],
             followed_artists: vec![],
             insights: Default::default(),
         };
@@ -1073,6 +1121,7 @@ mod tests {
             song_edits: std::collections::HashMap::new(),
             ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
+            playlist_folders: vec![],
             followed_artists: vec![],
             insights: Default::default(),
         };
@@ -1107,6 +1156,7 @@ mod tests {
             song_edits: std::collections::HashMap::new(),
             ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
+            playlist_folders: vec![],
             followed_artists: vec![],
             insights: Default::default(),
         };

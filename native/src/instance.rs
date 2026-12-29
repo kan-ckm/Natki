@@ -54,8 +54,17 @@ impl Guard {
         }
     }
 
-    // starts listening for later launches and calls `on_raise` with any wayland activation token they passed along
+    // starts listening for later launches and optional `natki ctl` IPC requests
+    #[cfg(test)]
     pub(crate) fn listen(&mut self, on_raise: impl Fn(Option<String>) + Send + 'static) {
+        self.listen_with_ctl(on_raise, None);
+    }
+
+    pub(crate) fn listen_with_ctl(
+        &mut self,
+        on_raise: impl Fn(Option<String>) + Send + 'static,
+        ctl: Option<crate::ctl::CtlBridge>,
+    ) {
         let Some(listener) = self.listener.take() else {
             return;
         };
@@ -63,7 +72,7 @@ impl Guard {
         let shutdown = self.shutdown.clone();
         let handle = thread::Builder::new()
             .name("natki-instance".into())
-            .spawn(move || serve(listener, token, shutdown, on_raise))
+            .spawn(move || serve(listener, token, shutdown, on_raise, ctl))
             .ok();
         self.thread = handle;
     }
@@ -204,11 +213,58 @@ fn send_raise(port: u16, token: &str, activation: Option<&str>) -> bool {
     reader.read_line(&mut reply).is_ok() && reply.trim() == "OK"
 }
 
+pub(crate) fn ctl_request(dir: &Path, sub_cmd: &str) -> Result<String, String> {
+    let addr_path = dir.join(ADDR_FILE);
+    let (port, token, _) = read_addr(&addr_path).ok_or_else(|| "Natki is not running.".to_string())?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .map_err(|_| "Natki is not running.".to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let line = format!("CTL {token} {sub_cmd}\n");
+    stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    let _ = stream.flush();
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).map_err(|e| e.to_string())?;
+    let trimmed = reply.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Empty response from Natki.".into());
+    }
+    Ok(trimmed)
+}
+
+pub(crate) fn ctl_watch(dir: &Path, mut on_line: impl FnMut(&str) -> bool) -> Result<(), String> {
+    let addr_path = dir.join(ADDR_FILE);
+    let (port, token, _) = read_addr(&addr_path).ok_or_else(|| "Natki is not running.".to_string())?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .map_err(|_| "Natki is not running.".to_string())?;
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let line = format!("CTL {token} watch\n");
+    stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    let _ = stream.flush();
+    let mut reader = BufReader::new(stream);
+    let mut buf = String::new();
+    loop {
+        buf.clear();
+        match reader.read_line(&mut buf) {
+            Ok(0) => return Err("Disconnected from Natki.".into()),
+            Ok(_) => {
+                if !on_line(buf.trim()) {
+                    return Ok(());
+                }
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
 fn serve(
     listener: TcpListener,
     expected_token: String,
     shutdown: Arc<AtomicBool>,
     on_raise: impl Fn(Option<String>) + Send + 'static,
+    ctl: Option<crate::ctl::CtlBridge>,
 ) {
     for stream in listener.incoming() {
         if shutdown.load(Ordering::Acquire) {
@@ -222,8 +278,55 @@ fn serve(
             on_raise(activation);
             let _ = stream.write_all(b"OK\n");
             let _ = stream.flush();
+            continue;
+        }
+        if let (Some(rest), Some(bridge)) = (parse_ctl(&line, &expected_token), ctl.as_ref()) {
+            if rest == "status" {
+                let (_, snap) = bridge.current();
+                let payload = format!("{}\n", snap.to_json_line());
+                let _ = stream.write_all(payload.as_bytes());
+                let _ = stream.flush();
+            } else if rest == "watch" {
+                let bridge = bridge.clone();
+                let shutdown = shutdown.clone();
+                let _ = thread::Builder::new()
+                    .name("natki-ctl-watch".into())
+                    .spawn(move || {
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let (mut last_gen, snap) = bridge.current();
+                        let first = format!("{}\n", snap.to_json_line());
+                        if stream.write_all(first.as_bytes()).is_err() || stream.flush().is_err() {
+                            return;
+                        }
+                        while !shutdown.load(Ordering::Acquire) {
+                            let (next_gen, next_snap) = bridge.wait_change(last_gen, Duration::from_millis(250));
+                            if next_gen != last_gen {
+                                last_gen = next_gen;
+                                let msg = format!("{}\n", next_snap.to_json_line());
+                                if stream.write_all(msg.as_bytes()).is_err() || stream.flush().is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    });
+            } else if let Some(cmd_raw) = rest.strip_prefix("cmd ") {
+                let reply = match crate::ctl::CtlCommand::parse(cmd_raw) {
+                    Ok(cmd) if bridge.send_command(cmd.clone()) => "{\"ok\":true}\n".to_string(),
+                    Ok(_) => "{\"ok\":false,\"error\":\"app unavailable\"}\n".to_string(),
+                    Err(e) => format!("{}\n", serde_json::json!({ "ok": false, "error": e })),
+                };
+                let _ = stream.write_all(reply.as_bytes());
+                let _ = stream.flush();
+            }
         }
     }
+}
+
+fn parse_ctl<'a>(line: &'a str, expected_token: &str) -> Option<&'a str> {
+    let trimmed = line.trim();
+    let rest = trimmed.strip_prefix("CTL ")?;
+    let (token, sub) = rest.split_once(' ')?;
+    (token == expected_token).then_some(sub.trim())
 }
 
 fn read_bounded_line(stream: &TcpStream) -> Option<String> {
@@ -380,5 +483,40 @@ mod tests {
         drop(ga);
         let _ = fs::remove_dir_all(&a);
         let _ = fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn ctl_status_and_command_roundtrip_over_loopback() {
+        let dir = temp_dir("ctl");
+        let Outcome::Primary(mut primary) = acquire_with_options(&dir, None, false) else {
+            panic!("first launch should become primary");
+        };
+        let (bridge, cmd_rx) = crate::ctl::CtlBridge::new();
+        let mut snap = crate::ctl::CtlSnapshot::stopped();
+        snap.playing = true;
+        snap.title = "Night Drive".into();
+        snap.artist = "Natki".into();
+        snap.duration = 200.0;
+        snap.position = 50.0;
+        bridge.publish(snap.finalize());
+        primary.listen_with_ctl(|_| {}, Some(bridge));
+
+        let status = ctl_request(&dir, "status").expect("status should succeed");
+        let parsed: serde_json::Value = serde_json::from_str(&status).expect("valid json");
+        assert_eq!(parsed["title"], "Night Drive");
+        assert_eq!(parsed["artist"], "Natki");
+        assert_eq!(parsed["class"], "playing");
+        assert_eq!(parsed["percentage"], 25);
+
+        let reply = ctl_request(&dir, "cmd play-pause").expect("cmd should succeed");
+        let reply_json: serde_json::Value = serde_json::from_str(&reply).expect("valid reply json");
+        assert_eq!(reply_json["ok"], true);
+        assert_eq!(
+            cmd_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            crate::ctl::CtlCommand::PlayPause
+        );
+
+        drop(primary);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

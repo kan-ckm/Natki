@@ -278,6 +278,43 @@ pub async fn collection_tracks(
     Ok(RemoteCollection { title, subtitle, cover, songs })
 }
 
+pub async fn fetch_direct_codec(
+    client: &reqwest::Client,
+    account: &RemoteAccount,
+    secret: &RemoteSecret,
+    item_id: &str,
+) -> Option<(String, Option<String>, Option<i64>, Option<u64>)> {
+    let headers = auth_headers(account.kind, secret);
+    let url = format!("{}/{item_id}", items_prefix(account, secret));
+    let resp = apply_headers(client.get(url), &headers).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    let ms = body.get("MediaSources").and_then(Value::as_array).and_then(|a| a.first())?;
+    let container = ms.get("Container").and_then(Value::as_str).unwrap_or("");
+    let audio_stream = ms
+        .get("MediaStreams")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|s| s.get("Type").and_then(Value::as_str) == Some("Audio")));
+    let codec = audio_stream
+        .and_then(|s| s.get("Codec").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(container)
+        .to_ascii_uppercase();
+    let sample_rate = audio_stream.and_then(|s| s.get("SampleRate").and_then(Value::as_i64));
+    let size = ms.get("Size").and_then(Value::as_u64);
+    let mime = match codec.as_str() {
+        "FLAC" => Some("audio/flac".to_string()),
+        "ALAC" | "AAC" => Some("audio/mp4".to_string()),
+        "MP3" => Some("audio/mpeg".to_string()),
+        "OPUS" | "VORBIS" => Some("audio/ogg".to_string()),
+        "WAV" | "PCM" => Some("audio/wav".to_string()),
+        _ => None,
+    };
+    Some((codec, mime, sample_rate, size))
+}
+
 pub fn resolve_stream(
     account: &RemoteAccount,
     secret: &RemoteSecret,
@@ -320,6 +357,7 @@ pub fn resolve_stream(
         duration_secs: song.duration.map(|d| d as f64),
         replay_gain: None,
         transcoded,
+        live: false,
         allow_invalid_certs: account.allow_invalid_certs,
         provider_label: format!("{} ({})", account.name, account.kind.label()),
     })

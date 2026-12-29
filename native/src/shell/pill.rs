@@ -234,6 +234,15 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let (lyrics_btn, lyrics_lit) = lyrics_button(ui, lyrics_id, lyrics_on, pane_drop.active_drawn, compact_right);
     track_tip(ui, lyrics_id, if lyrics_on { "Hide lyrics" } else { "Lyrics" }, lyrics_lit);
     let (queue_btn, queue_lit) = pane_mode_button(ui, queue_id, "queue", 30.0, queue_on, pane_drop.active_drawn);
+    let queue_drop_here = shell.song_drag.is_hovering_pill_queue();
+    if shell.song_drag.is_song_active() {
+        shell.song_drag.register_target(queue_id, super::song_drag::DropTarget::PillQueue);
+    }
+    let queue_btn = if queue_drop_here {
+        queue_btn.bg(pill_active()).stroke(1.5, accent()).scale(1.06)
+    } else {
+        queue_btn
+    };
     track_tip(ui, queue_id, if queue_on { "Hide queue" } else { "Queue" }, queue_lit);
     let pane_group = row().gap(4.0).align_center().child(pane_drop.layer).child(lyrics_btn).child(queue_btn);
 

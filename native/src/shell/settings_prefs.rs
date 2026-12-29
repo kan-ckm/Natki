@@ -581,7 +581,7 @@ pub(crate) fn quick_guide_dismissed(s: &AppSettings) -> bool {
     pref_bool(s, &["guide", "dismissed"], false)
 }
 
-pub(crate) const CURRENT_TOUR_VERSION: u32 = 2;
+pub(crate) const CURRENT_TOUR_VERSION: u32 = 3;
 
 pub(crate) fn tour_seen_version(s: &AppSettings) -> u32 {
     s.prefs.pointer("/guide/tourSeenVersion").and_then(|v| v.as_u64()).unwrap_or(0) as u32
@@ -987,6 +987,80 @@ pub(crate) fn prefer_module_lossless(s: &AppSettings) -> bool {
     module_lossless_mode(s) == "before"
 }
 
+pub(crate) fn self_hosted_flac_upgrade(s: &AppSettings) -> bool {
+    pref_bool(s, &["mediaServers", "autoUpgradeFlac"], true)
+}
+
+// resets active Audio Lab DSP, transition, and quality tuning back to factory defaults while keeping saved EQ and FX presets intact
+pub(crate) fn reset_audio_lab_defaults(s: &mut AppSettings) {
+    let defaults = AppSettings::default();
+    s.normalize_volume = defaults.normalize_volume;
+    s.high_quality_audio = defaults.high_quality_audio;
+    s.audio_quality = defaults.audio_quality;
+
+    let flat_bands: Vec<Band> = (0..6)
+        .map(|i| Band {
+            kind: BandKind::parse(EQ_TYPES[i]),
+            freq: EQ_FREQS[i],
+            gain_db: 0.0,
+            q: if i == 0 || i == 5 { 0.71 } else { 1.41 },
+            enabled: true,
+        })
+        .collect();
+    set_eq_bands(s, &flat_bands, "flat", Some(""));
+    set_pref(s, &["audioLab", "eq", "enabled"], json!(false));
+    set_pref(s, &["audioLab", "eq", "preamp"], json!(0.0));
+    set_pref(s, &["audioLab", "eq", "autoPreamp"], json!(true));
+
+    set_pref(s, &["audioLab", "spatial", "crossfeedEnabled"], json!(false));
+    set_pref(s, &["audioLab", "spatial", "crossfeedCutoff"], json!(700.0));
+    set_pref(s, &["audioLab", "spatial", "crossfeedFeed"], json!(4.5));
+    set_pref(s, &["audioLab", "spatial", "crossfeedMix"], json!(1.0));
+    set_pref(s, &["audioLab", "spatial", "mono"], json!(false));
+    set_pref(s, &["audioLab", "spatial", "balance"], json!(0.0));
+    set_pref(s, &["audioLab", "spatial", "width"], json!(1.0));
+    set_pref(s, &["audioLab", "spatial", "monoBassHz"], json!(0.0));
+    set_pref(s, &["audioLab", "spatial", "swapChannels"], json!(false));
+    set_pref(s, &["audioLab", "spatial", "invertLeft"], json!(false));
+    set_pref(s, &["audioLab", "spatial", "invertRight"], json!(false));
+
+    set_pref(s, &["audioLab", "reverb", "enabled"], json!(false));
+    set_pref(s, &["audioLab", "reverb", "mix"], json!(0.50));
+    set_pref(s, &["audioLab", "reverb", "roomSize"], json!(0.55));
+    set_pref(s, &["audioLab", "reverb", "damping"], json!(0.45));
+    set_pref(s, &["audioLab", "reverb", "wet"], json!(0.60));
+    set_pref(s, &["audioLab", "reverb", "dry"], json!(1.00));
+    set_pref(s, &["audioLab", "reverb", "width"], json!(1.00));
+    set_pref(s, &["audioLab", "reverb", "preDelayMs"], json!(12.0));
+    set_pref(s, &["audioLab", "reverb", "lowCutHz"], json!(180.0));
+    set_pref(s, &["audioLab", "reverb", "presetId"], json!("room"));
+
+    set_pref(s, &["audioLab", "eightD", "enabled"], json!(false));
+    set_pref(s, &["audioLab", "eightD", "speedHz"], json!(0.15));
+    set_pref(s, &["audioLab", "eightD", "depth"], json!(0.85));
+    set_pref(s, &["audioLab", "eightD", "reverbLevel"], json!(0.40));
+
+    set_pref(s, &["audioLab", "loudness", "enabled"], json!(false));
+    set_pref(s, &["audioLab", "loudness", "boostDb"], json!(2.0));
+    set_pref(s, &["audioLab", "loudness", "compression"], json!(0.40));
+
+    set_pref(s, &["audioLab", "transport", "enabled"], json!(false));
+    set_pref(s, &["audioLab", "transport", "lengthMs"], json!(900.0));
+    set_pref(s, &["audioLab", "transport", "effect"], json!("off"));
+
+    set_pref(s, &["audioLab", "volumeCurve", "enabled"], json!(false));
+    set_pref(s, &["audioLab", "volumeCurve", "exponent"], json!(2.0));
+    set_pref(s, &["audioLab", "volumeCurve", "limit"], json!(1.0));
+
+    set_pref(s, &["audioLab", "moduleLosslessMode"], json!("before"));
+    set_pref(s, &["audioLab", "preferModuleLossless"], json!(true));
+
+    set_pref(s, &["playback", "transition"], json!("gapless"));
+    set_pref(s, &["playback", "crossfadeSecs"], json!(6.0));
+    set_pref(s, &["playback", "skipSilence"], json!(false));
+    set_pref(s, &["playback", "replayGainMode"], json!("track"));
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FxPreset {
     pub id: String,
@@ -1283,6 +1357,57 @@ mod tests {
         assert_eq!(eq_profile_name(&s), "Warm Vocal");
         clear_eq_presets(&mut s);
         assert!(saved_eq_presets(&s).is_empty());
+    }
+
+    #[test]
+    fn reset_audio_lab_defaults_restores_dsp_and_keeps_saved_presets() {
+        let mut s = AppSettings::default();
+        let fx_id = save_fx_preset(&mut s, "My FX".into());
+        save_eq_preset(
+            &mut s,
+            SavedEqPreset {
+                id: "custom-1".into(),
+                name: "My EQ".into(),
+                preamp_db: -2.0,
+                bands: vec![Band { kind: BandKind::Peak, freq: 500.0, gain_db: 4.0, q: 1.2, enabled: true }],
+            },
+        );
+        set_pref(&mut s, &["audioLab", "eq", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "eq", "preamp"], json!(6.0));
+        set_pref(&mut s, &["audioLab", "spatial", "crossfeedEnabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "spatial", "balance"], json!(0.6));
+        set_pref(&mut s, &["audioLab", "reverb", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "eightD", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "loudness", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "transport", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "volumeCurve", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "moduleLosslessMode"], json!("off"));
+        set_pref(&mut s, &["playback", "transition"], json!("crossfade"));
+        set_pref(&mut s, &["playback", "skipSilence"], json!(true));
+        set_pref(&mut s, &["playback", "replayGainMode"], json!("off"));
+        s.normalize_volume = true;
+        s.audio_quality = "low".into();
+
+        reset_audio_lab_defaults(&mut s);
+
+        let defaults = AppSettings::default();
+        assert_eq!(s.normalize_volume, defaults.normalize_volume);
+        assert_eq!(s.audio_quality, defaults.audio_quality);
+        assert!(!build_eq_settings(&s).enabled);
+        assert!(!spatial_params(&s).crossfeed_enabled);
+        assert_eq!(spatial_params(&s).balance, 0.0);
+        assert!(!reverb_params(&s).enabled);
+        assert!(!eight_d_params(&s).enabled);
+        assert!(!loudness_params(&s).enabled);
+        assert!(!transport_fade_enabled(&s));
+        assert!(!volume_curve_params(&s).enabled);
+        assert_eq!(module_lossless_mode(&s), "before");
+        assert_eq!(crossfade_secs(&s), 0.0);
+        assert!(!skip_silence_enabled(&s));
+        assert_eq!(saved_fx_presets(&s).len(), 1);
+        assert_eq!(saved_fx_presets(&s)[0].id, fx_id);
+        assert_eq!(saved_eq_presets(&s).len(), 1);
+        assert_eq!(saved_eq_presets(&s)[0].id, "custom-1");
     }
 
     #[test]

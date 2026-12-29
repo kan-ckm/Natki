@@ -322,6 +322,20 @@ impl Shell {
         }
     }
 
+    pub(crate) fn insert_in_queue(&mut self, at: usize, song: SongItem) {
+        if self.steer.is_some() {
+            let after = if self.current.is_some() { self.index + 1 } else { 0 };
+            let mode = if at <= after { "next" } else { "queue" };
+            return self.backend.link_remote_play(vec![song], 0, 0.0, mode, None);
+        }
+        let after = if self.current.is_some() { (self.index + 1).min(self.queue.len()) } else { 0 };
+        let clamped = at.clamp(after, self.queue.len());
+        self.queue.insert(clamped, song.clone());
+        if let Some(original) = self.unshuffled.as_mut() {
+            original.push(song);
+        }
+    }
+
     // moves a song that's still to come to another spot after the playing one, and turning shuffle off still brings back the order it had
     pub(crate) fn move_in_queue(&mut self, from: usize, to: usize) {
         // the phone has no way to be told a new order, so its queue stays as it is
@@ -831,9 +845,17 @@ impl Shell {
                     self.play.stall = None;
                     // fetch video after audio lands so /player video formats cached by audio are reused with 0 extra calls
                     self.maybe_request_yt_video(false);
-                    if super::settings_prefs::module_lossless_mode(&self.settings) == "hotswap"
-                        && self.stream_meta.as_ref().is_some_and(|m| m.provider == "YouTube Music")
-                        && self.modules.list.iter().any(|m| m.enabled && m.plays_songs())
+                    let wants_module_hotswap = super::settings_prefs::module_lossless_mode(&self.settings) == "hotswap"
+                        && self.modules.list.iter().any(|m| m.enabled && m.plays_songs());
+                    let wants_server_hotswap = super::settings_prefs::self_hosted_flac_upgrade(&self.settings)
+                        && self
+                            .settings_ui
+                            .media_servers
+                            .accounts
+                            .iter()
+                            .any(|a| a.account.enabled && a.account.kind.supports_lossless_upgrade());
+                    if self.stream_meta.as_ref().is_some_and(|m| m.provider == "YouTube Music")
+                        && (wants_module_hotswap || wants_server_hotswap)
                     {
                         if let (Some(cur), Some(src)) = (self.current.clone(), self.player.current_source()) {
                             self.backend.upgrade_stream(cur, src, self.position());

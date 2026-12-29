@@ -969,6 +969,11 @@ fn top_card<'a>(
     actions: &mut Vec<SearchAction>,
 ) -> El<'a> {
     let me = id("search-top");
+    match item {
+        YTItem::Song(song) => ui.register_song_drag(me, song),
+        YTItem::Playlist(p) => ui.register_playlist_drag(me, &p.id, &p.title, p.thumbnail.as_deref(), false),
+        _ => {}
+    }
     let play = sub(me, 4);
     let save_id = sub(me, 5);
     let save_info = save_target(item, library);
@@ -1049,6 +1054,11 @@ fn result_row<'a>(
     actions: &mut Vec<SearchAction>,
 ) -> El<'a> {
     let save_id = sub(me, 9);
+    match item {
+        YTItem::Song(song) => ui.register_song_drag(me, song),
+        YTItem::Playlist(p) => ui.register_playlist_drag(me, &p.id, &p.title, p.thumbnail.as_deref(), false),
+        _ => {}
+    }
     let save_info = save_target(item, library);
     let save_lit = if save_info.is_some() { hover(ui, save_id) } else { 0.0 };
     let lit = hover(ui, me).max(hover(ui, more)).max(save_lit);
@@ -1128,6 +1138,11 @@ fn explicit_badge<'a>() -> El<'a> {
 // a card in a category grid with cover on top and title underneath
 fn grid_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, index: usize, w: f32) -> El<'a> {
     let me = id_at("search-grid", index);
+    match item {
+        YTItem::Song(song) => ui.register_song_drag(me, song),
+        YTItem::Playlist(p) => ui.register_playlist_drag(me, &p.id, &p.title, p.thumbnail.as_deref(), false),
+        _ => {}
+    }
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.97);
     if ui.clicked(me) {
@@ -1517,6 +1532,7 @@ mod tests {
             song_edits: std::collections::HashMap::new(),
             ai_artists: std::collections::HashMap::new(),
             saved_collections: vec![],
+            playlist_folders: vec![],
             followed_artists: vec![],
             insights: Default::default(),
         }

@@ -444,22 +444,20 @@ pub(super) async fn maybe_auto_download_songs(songs: Vec<SongItem>, svc: &SyncSe
     }
     let hq = svc.library.get_settings().await.high_quality_audio;
     let is_batch = songs.len() > 1;
+    let deps = OfflineDlDeps {
+        innertube: &svc.innertube,
+        remote_sources: None,
+        offline: &svc.offline,
+        library: &svc.library,
+        local: &svc.local,
+        sem: &svc.download_sem,
+        active: &svc.active_downloads,
+        fail_streak: &svc.fail_streak,
+        outgoing: &svc.outgoing,
+        wake: &svc.wake,
+    };
     for song in songs {
-        let _ = enqueue_offline_download(
-            song,
-            hq,
-            is_batch,
-            &svc.innertube,
-            &svc.offline,
-            &svc.library,
-            &svc.local,
-            &svc.download_sem,
-            &svc.active_downloads,
-            &svc.fail_streak,
-            &svc.outgoing,
-            &svc.wake,
-        )
-        .await;
+        let _ = enqueue_offline_download(song, hq, is_batch, &deps).await;
     }
 }
 

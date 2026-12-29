@@ -16,6 +16,10 @@ pub enum TextOp {
 pub struct Input {
     // where the pointer is in scene units, none while it's outside the window
     pub pointer: Option<(f32, f32)>,
+    pub pointer_outside: bool,
+    pub focus_lost: bool,
+    pub cmd: bool,
+    pub shift: bool,
     pub down: bool,
     // a finger is on the glass, even while it scrolls rather than presses
     pub touching: bool,
@@ -53,6 +57,7 @@ impl Input {
 
     pub fn left(&mut self) {
         self.pointer = None;
+        self.pointer_outside = true;
     }
 
     pub fn button(&mut self, down: bool) {
@@ -63,6 +68,9 @@ impl Input {
             self.released = true;
         }
         self.down = down;
+        if !down {
+            self.pointer_outside = false;
+        }
     }
 
     pub fn scrolled(&mut self, dx: f32, dy: f32, direct: bool) {
@@ -130,5 +138,6 @@ impl Input {
         self.select_all = false;
         self.copy = false;
         self.cut = false;
+        self.focus_lost = false;
     }
 }

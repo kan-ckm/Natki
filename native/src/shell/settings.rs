@@ -78,6 +78,9 @@ pub(crate) struct SettingsUi {
     pub preset_renaming_id: Option<String>,
     pub preset_rename_input: String,
     pub preset_clear_armed: bool,
+    pub audiolab_reset_armed: bool,
+    pub doctor_report: Option<natki_core::library::LibraryDoctorReport>,
+    pub doctor_busy: bool,
     // typing saves a moment after the last key, so each letter isn't a write to disk
     pub save_at: Option<f32>,
     // on a phone the list of categories shows first and a tap opens one, and once settings cover the screen the page under them rests
@@ -119,6 +122,9 @@ impl Default for SettingsUi {
             preset_renaming_id: None,
             preset_rename_input: String::new(),
             preset_clear_armed: false,
+            audiolab_reset_armed: false,
+            doctor_report: None,
+            doctor_busy: false,
             save_at: None,
             phone_page: false,
             phone_covers: false,
@@ -140,6 +146,7 @@ impl SettingsUi {
         self.category = cat;
         self.phone_page = true;
         self.audio_lab_sub = None;
+        self.audiolab_reset_armed = false;
         self.fx_save_open = false;
         self.eq_save_open = false;
         self.close_preset_modal();
@@ -155,6 +162,7 @@ impl SettingsUi {
             backend.link_close_pairing();
         }
         self.open = false;
+        self.audiolab_reset_armed = false;
         self.fx_save_open = false;
         self.eq_save_open = false;
         self.close_preset_modal();
@@ -277,6 +285,8 @@ fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
             shell.settings_ui.integrations.reset();
             if cat == Category::Storage {
                 shell.backend.storage_stats();
+                shell.settings_ui.doctor_busy = true;
+                shell.backend.diagnose_library();
             } else if cat == Category::Devices && !super::settings_prefs::category_coming_soon(Category::Devices) {
                 shell.backend.link_state();
             }
@@ -2166,6 +2176,61 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         }
     }
 
+    if ui.clicked(id("st-doctor-scan")) {
+        shell.settings_ui.doctor_busy = true;
+        shell.backend.diagnose_library();
+    }
+    if ui.clicked(id("st-doctor-fix")) {
+        shell.settings_ui.doctor_busy = true;
+        shell.backend.repair_library();
+    }
+    let doctor_card = {
+        let busy = shell.settings_ui.doctor_busy;
+        let rep = shell.settings_ui.doctor_report;
+        let total = rep.map(|r| r.total_issues()).unwrap_or(0);
+        let status_line = if busy {
+            crate::i18n::tr_str("Scanning library...").to_string()
+        } else if let Some(r) = rep {
+            if r.total_issues() == 0 {
+                crate::i18n::tr_str("No issues found.").to_string()
+            } else {
+                let mut parts = Vec::new();
+                if r.duplicate_entries > 0 {
+                    parts.push(crate::i18n::tr(format!("{} duplicates", r.duplicate_entries).into()).into_owned());
+                }
+                if r.dangling_song_refs > 0 {
+                    parts.push(crate::i18n::tr(format!("{} broken refs", r.dangling_song_refs).into()).into_owned());
+                }
+                if r.missing_local_files > 0 {
+                    parts.push(crate::i18n::tr(format!("{} missing files", r.missing_local_files).into()).into_owned());
+                }
+                if r.empty_folders > 0 {
+                    parts.push(crate::i18n::tr(format!("{} empty folders", r.empty_folders).into()).into_owned());
+                }
+                parts.join(" · ")
+            }
+        } else {
+            crate::i18n::tr_str("Scan for duplicates, broken links, missing local files, and empty folders.").to_string()
+        };
+        card_group()
+            .pad(14.0, 14.0, 14.0, 14.0)
+            .gap(12.0)
+            .child(
+                col()
+                    .gap(3.0)
+                    .child(text("Library health", bold(13.5, text_color())))
+                    .child(text_raw(status_line, font(12.0, if total > 0 { accent() } else { text_secondary() }).lines(2))),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .wrap()
+                    .gap(10.0)
+                    .child(action_pill(ui, id("st-doctor-scan"), "Scan library", false, false))
+                    .child_if(total > 0 && !busy, || action_pill(ui, id("st-doctor-fix"), "Fix issues", false, true)),
+            )
+    };
+
     col()
         .w_full()
         .child(page_title("Storage"))
@@ -2208,6 +2273,8 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         )
         .child(section_title("Smart Downloads"))
         .child(smart_card)
+        .child(section_title("Library Doctor"))
+        .child(doctor_card)
         .child(section_title("Maintenance & Backups"))
         .child(maintenance_card)
 }

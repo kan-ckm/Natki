@@ -22,7 +22,7 @@ pub use layout::{col, div, icon, image, paint, row, text, text_paint, text_raw, 
 use crate::gfx::{Rect, Scene, TextSystem};
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use unicode_normalization::char::is_combining_mark;
@@ -130,6 +130,13 @@ struct TextEditState {
     blink_reset: f32,
 }
 
+#[derive(Clone, Debug)]
+pub enum DragItem {
+    Song(natki_core::youtube::models::SongItem),
+    Playlist { id: String, name: String, cover: Option<String>, reorderable: bool },
+    Folder { id: String, name: String, count: usize },
+}
+
 pub struct Ui {
     pub input: Input,
     pub icons: Icons,
@@ -161,6 +168,13 @@ pub struct Ui {
     engine: layout::Engine,
     // small bits of state an element keeps between frames, like a button's spring
     memory: HashMap<Id, (u64, Box<dyn Any>)>,
+    suppress_clicks: bool,
+    song_drag_active: bool,
+    playlist_drag_active: bool,
+    folder_drag_active: bool,
+    selected_song_ids: HashSet<String>,
+    drag_items_prev: Vec<(Id, DragItem)>,
+    drag_items_next: Vec<(Id, DragItem)>,
     frame_id: u64,
     time: f32,
     dt: f32,
@@ -201,6 +215,13 @@ impl Ui {
             wheeled: HashMap::new(),
             engine: layout::Engine::default(),
             memory: HashMap::new(),
+            suppress_clicks: false,
+            song_drag_active: false,
+            playlist_drag_active: false,
+            folder_drag_active: false,
+            selected_song_ids: HashSet::new(),
+            drag_items_prev: Vec::new(),
+            drag_items_next: Vec::new(),
             frame_id: 0,
             time: 0.0,
             dt: 1.0 / 60.0,
@@ -215,6 +236,9 @@ impl Ui {
         self.time = time;
         self.dt = dt;
         self.moving = false;
+        self.suppress_clicks = false;
+        std::mem::swap(&mut self.drag_items_prev, &mut self.drag_items_next);
+        self.drag_items_next.clear();
         let pointer = self.input.pointer;
         let under = |scroll: Option<Axis>| -> Option<Id> {
             let (x, y) = pointer?;
@@ -366,7 +390,100 @@ impl Ui {
     }
 
     pub fn clicked(&self, id: Id) -> bool {
-        self.clicked == Some(id)
+        !self.suppress_clicks && self.clicked == Some(id)
+    }
+
+    pub fn suppress_clicks(&mut self) {
+        self.suppress_clicks = true;
+    }
+
+    pub fn is_dragging_scrollbar(&self) -> bool {
+        self.dragging_bar.is_some()
+    }
+
+    pub fn is_text_dragging(&self) -> bool {
+        self.text_dragging
+    }
+
+    pub fn is_song_drag_active(&self) -> bool {
+        self.song_drag_active
+    }
+
+    pub fn set_song_drag_active(&mut self, active: bool) {
+        self.song_drag_active = active;
+    }
+
+    pub fn is_playlist_drag_active(&self) -> bool {
+        self.playlist_drag_active
+    }
+
+    pub fn set_playlist_drag_active(&mut self, active: bool) {
+        self.playlist_drag_active = active;
+    }
+
+    pub fn is_folder_drag_active(&self) -> bool {
+        self.folder_drag_active
+    }
+
+    pub fn set_folder_drag_active(&mut self, active: bool) {
+        self.folder_drag_active = active;
+    }
+
+    pub fn set_selected_song_ids(&mut self, ids: HashSet<String>) {
+        self.selected_song_ids = ids;
+    }
+
+    pub fn is_song_selected(&self, song_id: &str) -> bool {
+        !self.selected_song_ids.is_empty() && self.selected_song_ids.contains(song_id)
+    }
+
+    pub fn register_song_drag(&mut self, id: Id, song: &natki_core::youtube::models::SongItem) {
+        if !crate::system::MOBILE {
+            self.drag_items_next.push((id, DragItem::Song(song.clone())));
+        }
+    }
+
+    pub fn register_playlist_drag(&mut self, id: Id, playlist_id: &str, name: &str, cover: Option<&str>, reorderable: bool) {
+        if !crate::system::MOBILE {
+            self.drag_items_next.push((
+                id,
+                DragItem::Playlist {
+                    id: playlist_id.to_string(),
+                    name: name.to_string(),
+                    cover: cover.map(str::to_string),
+                    reorderable,
+                },
+            ));
+        }
+    }
+
+    pub fn register_folder_drag(&mut self, id: Id, folder_id: &str, name: &str, count: usize) {
+        if !crate::system::MOBILE {
+            self.drag_items_next.push((
+                id,
+                DragItem::Folder {
+                    id: folder_id.to_string(),
+                    name: name.to_string(),
+                    count,
+                },
+            ));
+        }
+    }
+
+    pub fn drag_item_under_pointer(&self) -> Option<(Id, DragItem)> {
+        let hot = self.hot?;
+        if let Some(found) = self.drag_items_prev.iter().rev().find(|(id, _)| *id == hot) {
+            return Some(found.clone());
+        }
+        let (x, y) = self.input.pointer?;
+        for hit in self.hits.iter().rev() {
+            if !hit.passive && hit.scroll.is_none() && hit.rect.contains(x, y) {
+                if let Some(found) = self.drag_items_prev.iter().rev().find(|(id, _)| *id == hit.id) {
+                    return Some(found.clone());
+                }
+            }
+        }
+        None
     }
 
     // the screen box of whatever element was clicked this frame, so detail pages can grow right out of the tapped card

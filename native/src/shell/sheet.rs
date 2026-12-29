@@ -33,6 +33,10 @@ pub(crate) enum Target {
     // a playlist living here, editable when it was made on this computer rather than mirrored from a phone or the liked songs
     Own { id: String, name: String, editable: bool },
     Artist { id: String, name: String, thumbnail: Option<String> },
+    // collapsible Zen Browser-style sidebar folder grouping playlists
+    Folder { id: String, name: String },
+    // multi-selected batch of songs opened directly to the playlist picker
+    Batch(Vec<SongItem>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +68,10 @@ enum Act {
     InMyPlaylists,
     ToggleSave,
     ToggleFollow,
+    MoveToFolder,
+    RemoveFromFolder,
+    RenameFolder,
+    UngroupFolder,
 }
 
 // one card or row, what it does, its icon and its words
@@ -76,6 +84,7 @@ pub(super) enum Page {
     #[default]
     Actions,
     Playlists,
+    Folders,
     Delete,
     SongDetails,
     AboutSong,
@@ -191,6 +200,26 @@ pub(super) fn open_sleep_timer(shell: &mut Shell, anchor: Id) {
     s.at = None;
 }
 
+// a right click on a sidebar playlist folder header
+pub(super) fn open_folder(shell: &mut Shell, folder_id: String, name: String, anchor: Id) {
+    open(shell, Target::Folder { id: folder_id, name }, anchor, None);
+}
+
+// opens the playlist picker directly for a multi-selected batch of songs
+pub(super) fn open_batch_playlists(shell: &mut Shell, songs: Vec<SongItem>, anchor: Id) {
+    if songs.is_empty() {
+        return;
+    }
+    shell.lyrics_menu = None;
+    let s = &mut shell.sheet;
+    s.open = true;
+    s.target = Some(Target::Batch(songs));
+    s.page = Page::Playlists;
+    s.return_to_actions = false;
+    s.anchor = anchor;
+    s.at = None;
+}
+
 // a right click on any card or row, songs, albums, playlists and artists each get their own sheet
 pub(super) fn open_item(shell: &mut Shell, item: YTItem, anchor: Id, at: Option<(f32, f32)>) {
     let target = match item {
@@ -293,6 +322,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             let (dl_icon, download) = match song.source.as_deref() {
                 Some(s) if s.starts_with("link:") => ("download", "Copy to this computer"),
                 Some("local") => ("check", "Already on computer"),
+                _ if natki_core::sources::is_live_remote_song(song) => ("radio", "Live stream"),
                 _ if shell.offline_active.contains_key(&song.id) => ("close", "Cancel download"),
                 _ if shell.offline_broken.contains(&song.id) => ("download", "Re-download"),
                 _ if shell.offline_ids.contains(&song.id) => ("check", "Remove download"),
@@ -313,23 +343,33 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
         }
         Target::Playlist(p) => {
             let saved = is_saved_collection(shell, SavedCollectionKind::Playlist, &p.id);
-            (
-                play,
-                vec![
-                    lists.to_vec(),
-                    vec![
-                        Item(Act::ToggleSave, if saved { "heartFilled" } else { "heart" }, if saved { "Remove from library" } else { "Save to library" }),
-                        Item(Act::StartRadio, "radio", "Start radio"),
-                        Item(Act::Share, "share", "Share"),
-                    ],
-                ],
-            )
+            let mut rows = vec![
+                Item(Act::ToggleSave, if saved { "heartFilled" } else { "heart" }, if saved { "Remove from library" } else { "Save to library" }),
+                Item(Act::StartRadio, "radio", "Start radio"),
+                Item(Act::Share, "share", "Share"),
+            ];
+            if saved {
+                rows.push(Item(Act::MoveToFolder, "folder", "Move to folder"));
+                if folder_containing(shell, &p.id).is_some() {
+                    rows.push(Item(Act::RemoveFromFolder, "close", "Remove from folder"));
+                }
+            }
+            (play, vec![lists.to_vec(), rows])
         }
         Target::Own { id, editable, .. } => {
             let mut groups = vec![lists.to_vec()];
             if *editable {
                 let pinned = shell.library.snapshot().is_some_and(|s| s.playlists.iter().any(|p| p.id == *id && p.is_pinned));
-                groups.push(vec![Item(Act::Edit, "list", "Edit"), Item(Act::Pin, "pin", if pinned { "Unpin" } else { "Pin" }), Item(Act::Delete, "close", "Delete")]);
+                let mut rows = vec![
+                    Item(Act::Edit, "list", "Edit"),
+                    Item(Act::Pin, "pin", if pinned { "Unpin" } else { "Pin" }),
+                    Item(Act::MoveToFolder, "folder", "Move to folder"),
+                ];
+                if folder_containing(shell, id).is_some() {
+                    rows.push(Item(Act::RemoveFromFolder, "close", "Remove from folder"));
+                }
+                rows.push(Item(Act::Delete, "close", "Delete"));
+                groups.push(rows);
             } else if let Some(shown) = shell.library.snapshot().and_then(|s| s.device_playlists.iter().find(|p| p.id == *id).map(|p| p.in_my_playlists)) {
                 // a device's playlist can't be changed here, but it can sit among your own
                 groups.push(vec![if shown {
@@ -340,6 +380,10 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             }
             (play, groups)
         }
+        Target::Folder { .. } | Target::Batch(_) => (
+            [Item(Act::RenameFolder, "edit", "Rename folder"), Item(Act::UngroupFolder, "close", "Ungroup folder")],
+            Vec::new(),
+        ),
         Target::Artist { id, .. } => {
             let snap = shell.library.snapshot();
             let followed = snap.is_some_and(|s| s.is_artist_followed(id));
@@ -393,6 +437,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     match shell.sheet.page {
         Page::Actions => action_clicks(shell, ui, target),
         Page::Playlists => playlist_clicks(shell, ui, target),
+        Page::Folders => folder_clicks(shell, ui, target),
         Page::Delete => delete_clicks(shell, ui, target),
         page @ (Page::SongDetails | Page::AboutSong | Page::AboutSource | Page::StreamInfo) => {
             if let Target::Song { song, .. } = target {
@@ -420,6 +465,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
     // these open a sub view in the same anchored panel instead of creating a new sheet
     let next_page = match act {
         Act::AddToPlaylist => Some(Page::Playlists),
+        Act::MoveToFolder => Some(Page::Folders),
         Act::Delete => Some(Page::Delete),
         Act::SongDetails => Some(Page::SongDetails),
         Act::Tune => Some(Page::SongTuning),
@@ -479,6 +525,9 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                 shell.toast("Copying from the phone...".into());
             }
             Some("local") => shell.toast("Already stored on this computer.".into()),
+            _ if natki_core::sources::is_live_remote_song(song) => {
+                shell.toast("Live radio streams can't be downloaded.".into());
+            }
             _ if shell.offline_active.contains_key(&song.id) => {
                 shell.backend.cancel_download(song.id.clone());
             }
@@ -578,6 +627,29 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             });
         }
         (Act::Edit, Target::Own { id, .. }) => super::playlist_form::open_edit(shell, id),
+        (Act::RemoveFromFolder, Target::Own { id, .. }) => {
+            shell.backend.playlist(PlaylistEdit::MovePlaylistToFolder {
+                playlist_id: id.clone(),
+                folder_id: None,
+                onto: None,
+                after: false,
+            });
+        }
+        (Act::RemoveFromFolder, Target::Playlist(p)) => {
+            shell.backend.playlist(PlaylistEdit::MovePlaylistToFolder {
+                playlist_id: p.id.clone(),
+                folder_id: None,
+                onto: None,
+                after: false,
+            });
+        }
+        (Act::RenameFolder, Target::Folder { id, name }) => {
+            shell.sidebar_open = true;
+            shell.rail_folders.start_rename(id.clone(), name.clone());
+        }
+        (Act::UngroupFolder, Target::Folder { id, .. }) => {
+            shell.backend.playlist(PlaylistEdit::DeleteFolder(id.clone()));
+        }
         (Act::Play, _) => with_songs(shell, &target, Then::Play),
         (Act::Shuffle, _) => with_songs(shell, &target, Then::Shuffle),
         (Act::PlayNext, _) => with_songs(shell, &target, Then::PlayNext),
@@ -609,7 +681,11 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
 // the picker's clicks, back, a new playlist made with these songs, or one of yours
 fn playlist_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
     if ui.clicked(id("sheet-back")) {
-        shell.sheet.page = Page::Actions;
+        if matches!(target, Target::Batch(_)) {
+            shell.sheet.open = false;
+        } else {
+            shell.sheet.page = Page::Actions;
+        }
         return;
     }
     if ui.clicked(id("sheet-create")) {
@@ -621,6 +697,56 @@ fn playlist_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
     if let Some((pid, pname)) = lists.into_iter().enumerate().find(|(i, _)| ui.clicked(id_at("sheet-list", *i))).map(|(_, l)| l) {
         shell.sheet.open = false;
         with_songs(shell, &target, Then::AddTo(pid, pname));
+    }
+}
+
+fn target_playlist_id(target: &Target) -> Option<String> {
+    match target {
+        Target::Own { id, .. } => Some(id.clone()),
+        Target::Playlist(p) => Some(p.id.clone()),
+        _ => None,
+    }
+}
+
+fn folder_containing(shell: &Shell, playlist_id: &str) -> Option<String> {
+    shell
+        .library
+        .snapshot()?
+        .playlist_folders
+        .iter()
+        .find(|f| f.playlist_ids.iter().any(|id| id == playlist_id))
+        .map(|f| f.id.clone())
+}
+
+fn folder_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
+    if ui.clicked(id("sheet-back")) {
+        if matches!(target, Target::Batch(_)) {
+            shell.sheet.open = false;
+        } else {
+            shell.sheet.page = Page::Actions;
+        }
+        return;
+    }
+    let Some(pid) = target_playlist_id(&target) else { return };
+    if ui.clicked(id("sheet-folder-new")) {
+        shell.sheet.open = false;
+        shell.sidebar_open = true;
+        shell.rail_folders.start_create(Some(pid));
+        return;
+    }
+    let folders: Vec<String> = shell
+        .library
+        .snapshot()
+        .map(|s| s.playlist_folders.iter().map(|f| f.id.clone()).collect())
+        .unwrap_or_default();
+    if let Some(fid) = folders.into_iter().enumerate().find(|(i, _)| ui.clicked(id_at("sheet-folder", *i))).map(|(_, f)| f) {
+        shell.sheet.open = false;
+        shell.backend.playlist(PlaylistEdit::MovePlaylistToFolder {
+            playlist_id: pid,
+            folder_id: Some(fid),
+            onto: None,
+            after: false,
+        });
     }
 }
 
@@ -654,7 +780,7 @@ fn share(shell: &mut Shell, target: &Target) {
         },
         Target::Playlist(p) => format!("https://music.youtube.com/playlist?list={}", p.id.strip_prefix("VL").unwrap_or(&p.id)),
         Target::Artist { id, .. } => format!("https://music.youtube.com/channel/{id}"),
-        Target::Own { .. } => return shell.toast("Playlists on this computer don't have a link to share yet.".into()),
+        Target::Own { .. } | Target::Folder { .. } | Target::Batch(_) => return shell.toast("Playlists on this computer don't have a link to share yet.".into()),
     };
     let copied = crate::system::copy_text(link);
     shell.toast(if copied { "Link copied." } else { "Couldn't copy link. Try again." }.into());
@@ -668,6 +794,8 @@ fn with_songs(shell: &mut Shell, target: &Target, then: Then) {
         Target::Playlist(p) => Waiting::Collection(CollectionId::Playlist(p.id.clone())),
         Target::Own { id, .. } => Waiting::Collection(CollectionId::Playlist(id.clone())),
         Target::Artist { id, .. } => Waiting::Artist(id.clone()),
+        Target::Folder { .. } => return,
+        Target::Batch(songs) => return finish(shell, songs.clone(), then),
     };
     if let Waiting::Collection(cid) = &waiting {
         let open = shell.route.as_ref().filter(|r| r.opened.id == *cid).and_then(|r| r.loaded.as_ref()).and_then(|l| l.as_ref().ok());
@@ -786,7 +914,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let at = shell.sheet.at;
     scrim(ui, scene, text_system, id("sheet-scrim"), open, w, h);
     let width = match page {
-        Page::Actions | Page::Playlists | Page::Delete => WIDTH,
+        Page::Actions | Page::Playlists | Page::Folders | Page::Delete => WIDTH,
         Page::SongDetails | Page::AboutSource | Page::SongTuning | Page::SongEdit | Page::SleepTimer | Page::Output => 320.0,
         Page::AboutSong | Page::StreamInfo => 360.0,
     }
@@ -794,6 +922,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let (body, ph) = match page {
         Page::Actions => actions(shell, ui, &target),
         Page::Playlists => playlists(shell, ui, &target),
+        Page::Folders => folders_page(shell, ui, &target),
         Page::Delete => confirm_delete(ui, &target),
         Page::SongDetails | Page::AboutSong | Page::AboutSource | Page::StreamInfo => match &target {
             Target::Song { song, .. } => super::song_details::build(shell, ui, page, song, show_back, scale),
@@ -866,6 +995,53 @@ fn playlists<'a>(shell: &mut Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>
                     .bg(surface_hover().with_alpha(lit))
                     .child(icon("playlistAdd", 15.0, Color::WHITE.with_alpha(0.85)))
                     .child(text(name, font(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0)),
+            );
+        }
+        body.push(list);
+    }
+    (body, ph)
+}
+
+fn folders_page<'a>(shell: &Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32) {
+    let pid = target_playlist_id(target).unwrap_or_default();
+    let current = folder_containing(shell, &pid);
+    let folders: Vec<(String, String)> = shell
+        .library
+        .snapshot()
+        .map(|s| s.playlist_folders.iter().map(|f| (f.id.clone(), f.name.clone())).collect())
+        .unwrap_or_default();
+    let list_h = (folders.len() as f32 * ROW_H).min(ROW_H * 7.0);
+    let ph = PAD * 2.0 + HEAD_H + GAP + ROW_H + if folders.is_empty() { 0.0 } else { GAP + list_h };
+    let create = id("sheet-folder-new");
+    let create_lit = hover(ui, create);
+    let new_row = row()
+        .id(create)
+        .h(ROW_H)
+        .px(14.0)
+        .gap(12.0)
+        .radius(16.0)
+        .align_center()
+        .bg(surface().lerp(surface_hover(), create_lit))
+        .child(icon("plus", 15.0, text_color()))
+        .child(text("New folder...", bold(13.5, text_color())));
+    let mut body = vec![head(ui, "Move to folder"), new_row];
+    if !folders.is_empty() {
+        let mut list = col().scroll_y(id("sheet-folders")).h(list_h).radius(16.0).bg(surface()).clip();
+        for (i, (fid, name)) in folders.into_iter().enumerate() {
+            let me = id_at("sheet-folder", i);
+            let lit = hover(ui, me);
+            let is_here = current.as_deref() == Some(fid.as_str());
+            list = list.child(
+                row()
+                    .id(me)
+                    .h(ROW_H)
+                    .px(14.0)
+                    .gap(12.0)
+                    .align_center()
+                    .bg(surface_hover().with_alpha(lit))
+                    .child(icon(if is_here { "folderFilled" } else { "folder" }, 15.0, if is_here { accent() } else { Color::WHITE.with_alpha(0.85) }))
+                    .child(text(name, font(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0))
+                    .child_if(is_here, || icon("check", 14.0, accent())),
             );
         }
         body.push(list);

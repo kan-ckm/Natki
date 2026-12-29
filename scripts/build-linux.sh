@@ -117,6 +117,14 @@ if [ "$INSTALL_DEPS" = true ]; then
   install_deps
 fi
 
+# Optional build-time integration keys kept outside the repo; never echoed.
+if [ -f "$HOME/.natki-keys.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$HOME/.natki-keys.env"
+  set +a
+fi
+
 if ! command -v cargo >/dev/null 2>&1; then
   echo "Cargo wasn't found. Install Rust from https://rustup.rs and try again." >&2
   exit 1

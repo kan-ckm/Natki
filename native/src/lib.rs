@@ -3,6 +3,7 @@
 mod audio;
 mod backend;
 mod canvas;
+pub mod ctl;
 mod firewall;
 mod gfx;
 mod i18n;
@@ -311,26 +312,39 @@ fn run_window(
         }
     };
     let proxy = Arc::new(Mutex::new(event_loop.create_proxy()));
+    let (ctl_bridge, ctl_rx) = ctl::CtlBridge::new();
+    {
+        let wake_proxy = proxy.clone();
+        ctl_bridge.set_wake(Arc::new(move || {
+            if let Ok(p) = wake_proxy.lock() {
+                let _ = p.send_event(());
+            }
+        }));
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let pending_raise: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(guard) = instance.as_mut() {
         let slot = pending_raise.clone();
         let wake_proxy = proxy.clone();
-        guard.listen(move |token| {
-            if let Ok(mut pending) = slot.lock() {
-                *pending = Some(token);
-            }
-            if let Ok(p) = wake_proxy.lock() {
-                let _ = p.send_event(());
-            }
-        });
+        guard.listen_with_ctl(
+            move |token| {
+                if let Ok(mut pending) = slot.lock() {
+                    *pending = Some(token);
+                }
+                if let Ok(p) = wake_proxy.lock() {
+                    let _ = p.send_event(());
+                }
+            },
+            Some(ctl_bridge.clone()),
+        );
     }
     let mut app = App {
         running: None,
         proxy,
         gpu_prefs,
         startup_demo,
+        ctl: Some((ctl_bridge, ctl_rx)),
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         pending_raise,
     };
@@ -346,6 +360,7 @@ struct App {
     proxy: Arc<Mutex<EventLoopProxy<()>>>,
     gpu_prefs: gfx::GpuPrefs,
     startup_demo: StartupDemo,
+    ctl: Option<(ctl::CtlBridge, std::sync::mpsc::Receiver<ctl::CtlCommand>)>,
     // set by the single-instance listener when a second launch asks to bring this window forward
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pending_raise: Arc<Mutex<Option<Option<String>>>>,
@@ -526,7 +541,7 @@ impl ApplicationHandler for App {
                 let _ = p.send_event(());
             }
         });
-        match Running::open(event_loop, wake, &self.gpu_prefs, &self.startup_demo) {
+        match Running::open(event_loop, wake, &self.gpu_prefs, &self.startup_demo, self.ctl.take()) {
             Ok(r) => self.running = Some(r),
             Err(e) => {
                 diag::fatal(&e);
@@ -604,17 +619,24 @@ impl ApplicationHandler for App {
                     r.dirty = true;
                 } else {
                     r.unfocused_since = Some(Instant::now());
+                    r.ui.input.focus_lost = true;
+                    if r.ui.input.down {
+                        r.ui.input.button(false);
+                    }
                     if r.ui.input.has_preedit() {
                         r.ui.clear_preedit();
-                        r.dirty = true;
                     }
+                    r.dirty = true;
                 }
                 r.sync_background_state();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = ((position.x / scale) as f32, (position.y / scale) as f32);
+                let vw = r.config.width as f32 / scale as f32;
+                let vh = r.config.height as f32 / scale as f32;
                 r.surface_occluded = false;
                 r.ui.input.moved(x, y);
+                r.ui.input.pointer_outside = x < 0.0 || y < 0.0 || x > vw || y > vh;
                 r.update_edge(x, y);
                 r.dirty = true;
             }
@@ -688,7 +710,15 @@ impl ApplicationHandler for App {
                 r.dirty = true;
             }
             WindowEvent::Touch(touch) => r.touch(touch, scale),
-            WindowEvent::ModifiersChanged(m) => r.modifiers = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                r.modifiers = m.state();
+                r.ui.input.cmd = if cfg!(target_os = "macos") {
+                    r.modifiers.super_key()
+                } else {
+                    r.modifiers.control_key()
+                };
+                r.ui.input.shift = r.modifiers.shift_key();
+            }
             WindowEvent::Ime(ime) => match ime {
                 Ime::Preedit(text, _) => {
                     if r.ui.has_focus() && r.ui.input.preedit != text {
@@ -1105,7 +1135,13 @@ impl ApplicationHandler for App {
 }
 
 impl Running {
-    fn open(event_loop: &ActiveEventLoop, wake: backend::Wake, gpu_prefs: &gfx::GpuPrefs, startup_demo: &StartupDemo) -> Result<Self, String> {
+    fn open(
+        event_loop: &ActiveEventLoop,
+        wake: backend::Wake,
+        gpu_prefs: &gfx::GpuPrefs,
+        startup_demo: &StartupDemo,
+        ctl: Option<(ctl::CtlBridge, std::sync::mpsc::Receiver<ctl::CtlCommand>)>,
+    ) -> Result<Self, String> {
         let attrs = window_attributes();
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("Couldn't open the window ({e})."))?);
         #[cfg(target_os = "macos")]
@@ -1137,6 +1173,9 @@ impl Running {
         let text = gfx::TextSystem::new_fast(wake.clone());
         let mut renderer = gfx::Renderer::new(&gpu, &text);
         let mut shell = shell::Shell::new(&gpu, &mut renderer, wake)?;
+        if let Some((bridge, rx)) = ctl {
+            shell.set_ctl(bridge, rx);
+        }
         startup_demo.apply(&mut shell);
         shell.main_transparent = main_transparent;
         #[cfg(target_os = "linux")]
@@ -1738,6 +1777,8 @@ impl Running {
         self.edge = None;
         self.chrome_pressed = None;
         self.modifiers = ModifiersState::empty();
+        self.ui.input.cmd = false;
+        self.ui.input.shift = false;
         self.redraw_pending_since = None;
         self.frame_stalled = false;
         self.next_wake = None;

@@ -104,6 +104,8 @@ pub enum LibraryAction {
     RemoveSaved { id: String, kind: SavedCollectionKind },
     OpenMediaServers,
     BrowseRemote { account_id: String, query: String },
+    HandoffDrag(SongItem, (f32, f32)),
+    MultiSelect { songs: Vec<SongItem>, index: usize, cmd: bool, shift: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -431,6 +433,14 @@ impl LibraryPage {
         self.snapshot.as_ref()
     }
 
+    pub fn filter(&self) -> usize {
+        self.filter
+    }
+
+    pub fn set_filter(&mut self, filter: usize) {
+        self.filter = filter.min(FILTERS.len() - 1);
+    }
+
     pub fn picker_open(&self) -> bool {
         self.picker.is_some()
     }
@@ -553,7 +563,9 @@ impl LibraryPage {
             | LibraryAction::DownloadSongs(_)
             | LibraryAction::CancelDownloads
             | LibraryAction::OpenMediaServers
-            | LibraryAction::BrowseRemote { .. } => None,
+            | LibraryAction::BrowseRemote { .. }
+            | LibraryAction::HandoffDrag(..)
+            | LibraryAction::MultiSelect { .. } => None,
         }
     }
 
@@ -1182,6 +1194,53 @@ impl LibraryPage {
                 let mut any_rendered = false;
 
                 if this.playlist_filter == PlaylistFilter::All {
+                    if query_folded.is_empty() {
+                        let mut smart_row = row().wrap().align_start().gap(10.0);
+                        for (idx, kind) in natki_core::library::SmartPlaylistKind::ALL.into_iter().enumerate() {
+                            let me = id_at("lib-smart-pl", idx);
+                            let h = hover(ui, me);
+                            let press = bounce(ui, me, 1.0, 0.97);
+                            if ui.clicked(me) {
+                                action = LibraryAction::Open(Opened {
+                                    id: CollectionId::Playlist(kind.id().to_string()),
+                                    title: crate::i18n::tr_str(kind.title()).to_string(),
+                                    cover: None,
+                                });
+                            }
+                            smart_row = smart_row.child(
+                                row()
+                                    .id(me)
+                                    .w(218.0)
+                                    .h(62.0)
+                                    .no_shrink()
+                                    .px(12.0)
+                                    .gap(10.0)
+                                    .radius(12.0)
+                                    .align_center()
+                                    .bg(surface().lerp(surface_hover(), h))
+                                    .stroke(1.0, border_subtle())
+                                    .scale(press)
+                                    .child(
+                                        row()
+                                            .size(36.0, 36.0)
+                                            .radius(9.0)
+                                            .center()
+                                            .no_shrink()
+                                            .bg(surface_hover())
+                                            .child(icon(kind.icon(), 16.0, text_color())),
+                                    )
+                                    .child(
+                                        col()
+                                            .grow(1.0)
+                                            .min_w(0.0)
+                                            .gap(2.0)
+                                            .child(text(kind.title(), bold(12.5, text_color()).lines(1)))
+                                            .child(text(kind.subtitle(), font(10.5, text_secondary()).lines(1))),
+                                    ),
+                            );
+                        }
+                        page = page.child(heading("Smart playlists")).child(smart_row);
+                    }
                     let local_idx: Vec<usize> = pl_indices.iter().copied().filter(|&i| snap.playlists[i].source == PlaylistSource::Local).collect();
                     let ytm_idx: Vec<usize> = pl_indices.iter().copied().filter(|&i| snap.playlists[i].source == PlaylistSource::YoutubeMusic).collect();
                     let sp_idx: Vec<usize> = pl_indices.iter().copied().filter(|&i| snap.playlists[i].source == PlaylistSource::Spotify).collect();
@@ -1763,7 +1822,7 @@ impl LibraryPage {
                             .align_center()
                             .child(icon("link", 24.0, text_tertiary()))
                             .child(text("No media servers connected", bold(15.0, text_color())))
-                            .child(text("Connect OpenSubsonic (Navidrome, Gonic, LMS), Jellyfin, or Emby in Settings.", font(12.5, text_secondary())))
+                            .child(text("Connect OpenSubsonic, Jellyfin, Emby, WebDAV, Plex, DLNA, or Radio & Podcasts in Settings.", font(12.5, text_secondary())))
                             .child(
                                 row()
                                     .id(add_id)
@@ -2319,6 +2378,7 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut Libra
         }
         let lit = hover(ui, me);
         let press = bounce(ui, me, 1.0, 0.97);
+        let drop_here = ui.is_song_drag_active() && k == 0 && ui.pointer_in(me);
         let has_dot = filter == FILTER_ARTISTS && unseen_artists > 0;
         let icon_box = row()
             .size(36.0, 36.0)
@@ -2346,9 +2406,9 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut Libra
                 .gap(12.0)
                 .align_center()
                 .radius(14.0)
-                .bg(surface().lerp(surface_hover(), lit))
-                .stroke(1.0, border_subtle())
-                .scale(press)
+                .bg(if drop_here { pill_active() } else { surface().lerp(surface_hover(), lit) })
+                .stroke(if drop_here { 2.0 } else { 1.0 }, if drop_here { accent() } else { border_subtle() })
+                .scale(if drop_here { 1.03 } else { press })
                 .child(icon_box)
                 .child(
                     col()
@@ -2389,11 +2449,21 @@ fn liked_song_list<'a>(
         let m_lit = hover(ui, more);
         let grip_lit = hover(ui, grip);
         if ui.clicked(me) && !drag.suppresses_click() {
-            *action = LibraryAction::Play(songs.to_vec(), i);
+            if ui.input.cmd || ui.input.shift {
+                *action = LibraryAction::MultiSelect {
+                    songs: songs.to_vec(),
+                    index: i,
+                    cmd: ui.input.cmd,
+                    shift: ui.input.shift,
+                };
+            } else {
+                *action = LibraryAction::Play(songs.to_vec(), i);
+            }
         }
         if (ui.context_clicked(me) || ui.clicked(more)) && !drag.suppresses_click() {
             *action = LibraryAction::Menu(YTItem::Song(song.clone()));
         }
+        let selected = ui.is_song_selected(&song.id);
         let art = match covers.get(&song.thumbnail, 40.0, 40.0) {
             Some(img) => crate::ui::image(img).size(40.0, 40.0).radius(8.0).no_shrink(),
             None => div().size(40.0, 40.0).radius(8.0).bg(surface()).no_shrink(),
@@ -2403,8 +2473,15 @@ fn liked_song_list<'a>(
         let hold_p = drag.holding.and_then(|(idx, p)| (idx == i).then_some(p));
         let row_bg = if let Some(p) = hold_p {
             surface_hover().with_alpha((0.55 + 0.35 * p).min(1.0))
+        } else if selected {
+            pill_active()
         } else {
             surface_hover().with_alpha(lit)
+        };
+        let idx_el = if selected {
+            row().w(26.0).no_shrink().justify_center().child(icon("check", 13.0, accent()))
+        } else {
+            row().w(26.0).no_shrink().justify_center().child(text((i + 1).to_string(), font(11.5, text_tertiary())))
         };
         let mut line = row()
             .id(me)
@@ -2416,7 +2493,7 @@ fn liked_song_list<'a>(
             .radius(10.0)
             .align_center()
             .bg(row_bg)
-            .child(row().w(26.0).no_shrink().justify_center().child(text((i + 1).to_string(), font(11.5, text_tertiary()))))
+            .child(idx_el)
             .child(art)
             .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(song.title.as_str(), font(13.5, text_color()).lines(1))).child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))))
             .child_if(show_album, || {
@@ -2473,6 +2550,13 @@ fn liked_song_list<'a>(
             }
         }
         list = list.child(line.offset(0.0, shift));
+    }
+    if let (Some((from, _, _)), Some(ptr)) = (drag.dragging, drag.pointer) {
+        if drag.drag_dx.abs() > 70.0 && !ui.pointer_in(id("library")) {
+            if let Some(song) = songs.get(from).cloned() {
+                *action = LibraryAction::HandoffDrag(song, ptr);
+            }
+        }
     }
     list
 }
@@ -2624,21 +2708,37 @@ fn song_list_indexed<'a>(
         let song = &songs[orig_idx];
         let me = id_at(key, pos);
         let more = id_at(more_key, pos);
+        ui.register_song_drag(me, song);
         let lit = hover(ui, me).max(hover(ui, more));
         let m_lit = hover(ui, more);
         if ui.clicked(me) {
             let queue: Vec<SongItem> = indices.iter().map(|&i| songs[i].clone()).collect();
-            *action = LibraryAction::Play(queue, pos);
+            if ui.input.cmd || ui.input.shift {
+                *action = LibraryAction::MultiSelect {
+                    songs: queue,
+                    index: pos,
+                    cmd: ui.input.cmd,
+                    shift: ui.input.shift,
+                };
+            } else {
+                *action = LibraryAction::Play(queue, pos);
+            }
         }
         if ui.context_clicked(me) || ui.clicked(more) {
             *action = LibraryAction::Menu(YTItem::Song(song.clone()));
         }
+        let selected = ui.is_song_selected(&song.id);
         let art = match covers.get(&song.thumbnail, 40.0, 40.0) {
             Some(img) => crate::ui::image(img).size(40.0, 40.0).radius(8.0).no_shrink(),
             None => div().size(40.0, 40.0).radius(8.0).bg(surface()).no_shrink(),
         };
         let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("");
         let dur = song.duration.filter(|&d| d > 0).map(|d| format!("{}:{:02}", d / 60, d % 60));
+        let idx_el = if selected {
+            row().w(26.0).no_shrink().justify_center().child(icon("check", 13.0, accent()))
+        } else {
+            row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, text_tertiary())))
+        };
         list = list.child(
             row()
                 .id(me)
@@ -2649,8 +2749,8 @@ fn song_list_indexed<'a>(
                 .gap(10.0)
                 .radius(10.0)
                 .align_center()
-                .bg(surface_hover().with_alpha(lit))
-                .child(row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, text_tertiary()))))
+                .bg(if selected { pill_active() } else { surface_hover().with_alpha(lit) })
+                .child(idx_el)
                 .child(art)
                 .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(song.title.as_str(), font(13.5, text_color()).lines(1))).child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))))
                 .child_if(show_album, || {
@@ -2795,6 +2895,11 @@ fn saved_tile<'a>(
     let SavedTileRender { spec: SavedTileSpec { saved, index, id_prefix, more_prefix }, choice, picker_here } = render;
     let me = id_at(id_prefix, index);
     let more = id_at(more_prefix, index);
+    let drag_cover = match choice {
+        Some(CoverChoice::Picked(path)) => Some(path.as_str()),
+        _ => saved.cover.as_deref(),
+    };
+    ui.register_playlist_drag(me, &saved.id, &saved.title, drag_cover, true);
     let over = ui.pointer_in(me) || picker_here;
     let h = ui.anim(sub(me, 2), if over { 1.0 } else { 0.0 }, HOVER, Curve::Ease);
     let press = bounce(ui, me, 1.0, 0.97);
@@ -2865,16 +2970,21 @@ fn saved_tile<'a>(
         .child_if(saved.is_pinned, || icon("pin", 11.0, text_secondary()))
         .child(icon("youtubeMusic", 11.0, text_secondary()))
         .child(text(label.to_string(), font(11.5, text_secondary()).lines(1)));
-    col()
+    let reorder_here = ui.is_playlist_drag_active() && ui.pointer_in(me);
+    let mut tile = col()
         .id(me)
         .w(TILE_W)
         .no_shrink()
         .p(TILE_PAD)
         .radius(12.0)
-        .bg(surface_hover().with_alpha(h))
-        .scale(press)
+        .bg(if reorder_here { pill_active() } else { surface_hover().with_alpha(h) })
+        .scale(if reorder_here { 1.02 } else { press })
         .child(art)
-        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(saved.title.as_str(), font(13.0, text_color()).lines(1))).child(sub_row))
+        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(saved.title.as_str(), font(13.0, text_color()).lines(1))).child(sub_row));
+    if reorder_here {
+        tile = tile.stroke(2.0, accent());
+    }
+    tile
 }
 
 fn playlist_tile<'a>(
@@ -2886,6 +2996,11 @@ fn playlist_tile<'a>(
     let PlaylistTileArgs { playlist, choice, index, picker_here } = args;
     let me = id_at("lib-playlist", index);
     let more = id_at("lib-more", index);
+    let drag_cover = match choice {
+        Some(CoverChoice::Picked(path)) => Some(path.as_str()),
+        _ => playlist.covers.first().map(String::as_str),
+    };
+    ui.register_playlist_drag(me, &playlist.id, &playlist.name, drag_cover, playlist.device_id.is_none());
     // pointer_in keeps the tile lit while the cursor moves onto its corner menu button
     let over = ui.pointer_in(me) || picker_here;
     let h = ui.anim(sub(me, 2), if over { 1.0 } else { 0.0 }, HOVER, Curve::Ease);
@@ -2948,16 +3063,21 @@ fn playlist_tile<'a>(
         .child_opt(source_icon.map(|g| icon(g, 11.0, text_secondary())))
         .child(text(sub_label, font(11.5, text_secondary()).lines(1)));
 
-    col()
+    let drop_here = (ui.is_song_drag_active() || ui.is_playlist_drag_active()) && playlist.device_id.is_none() && ui.pointer_in(me);
+    let mut tile = col()
         .id(me)
         .w(TILE_W)
         .no_shrink()
         .p(TILE_PAD)
         .radius(12.0)
-        .bg(surface_hover().with_alpha(h))
-        .scale(press)
+        .bg(if drop_here { pill_active() } else { surface_hover().with_alpha(h) })
+        .scale(if drop_here { 1.03 } else { press })
         .child(art)
-        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(playlist.name.as_str(), font(13.0, text_color()).lines(1))).child(sub_row))
+        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(playlist.name.as_str(), font(13.0, text_color()).lines(1))).child(sub_row));
+    if drop_here {
+        tile = tile.stroke(2.0, accent());
+    }
+    tile
 }
 
 fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, choice: Option<&'a CoverChoice>, index: usize, action: &mut LibraryAction) -> El<'a> {

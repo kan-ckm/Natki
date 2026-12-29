@@ -95,6 +95,9 @@ pub enum Action {
     Retry,
     // a song's menu, from its ••• (anchored there) or a right click (at the pointer)
     Menu(usize, bool),
+    HandoffDrag(SongItem, (f32, f32)),
+    SaveAsPlaylist(Vec<SongItem>),
+    MultiSelect { visible: Vec<SongItem>, index: usize, cmd: bool, shift: bool },
 }
 
 impl CollectionPage {
@@ -240,7 +243,10 @@ impl CollectionPage {
 
         let (downloadable_count, done_count, active_count, all_downloaded, has_local, song_count) = {
             let songs = self.songs();
-            let dl = songs.iter().filter(|s| s.source.is_none()).count();
+            let dl = songs
+                .iter()
+                .filter(|s| s.source.is_none() || (s.is_remote_server() && !natki_core::sources::is_live_remote_song(s)))
+                .count();
             let done = songs.iter().filter(|s| offline_ids.contains(&s.id)).count();
             let active = songs.iter().filter(|s| offline_active.contains_key(&s.id)).count();
             let local = songs.iter().any(|s| s.source.is_some());
@@ -451,6 +457,28 @@ impl CollectionPage {
             }
         };
 
+        let is_smart = matches!(&self.opened.id, CollectionId::Playlist(pid) if pid.starts_with(natki_core::library::SMART_PLAYLIST_PREFIX));
+        let save_smart_btn = (is_smart && !songs.is_empty()).then(|| {
+            let sid = id("collection-save-smart");
+            let slit = hover(ui, sid);
+            let spress = bounce(ui, sid, 1.0, 0.94);
+            if ui.clicked(sid) {
+                action = Action::SaveAsPlaylist(songs.to_vec());
+            }
+            row()
+                .id(sid)
+                .h(PILL_H)
+                .px(14.0)
+                .gap(6.0)
+                .radius(PILL_H * 0.5)
+                .align_center()
+                .bg(surface().lerp(surface_hover(), slit))
+                .stroke(1.0, border_subtle())
+                .scale(spress)
+                .child(icon("playlistAdd", 13.0, text_color()))
+                .child(text("Save as playlist", bold(13.0, text_color())))
+        });
+
         let meta_col = col()
             .grow(1.0)
             .min_w(0.0)
@@ -467,6 +495,7 @@ impl CollectionPage {
                     .child(play)
                     .child(shuffle)
                     .child_opt(save_btn)
+                    .child_opt(save_smart_btn)
                     .child_if(downloadable_count > 0, || dl_btn),
             );
 
@@ -738,8 +767,19 @@ impl CollectionPage {
                     }
                     let me = id_at("collection-row", i);
                     let more = id_at("collection-more", i);
+                    if !can_reorder {
+                        ui.register_song_drag(me, song);
+                    }
                     if ui.clicked(me) && !drag.suppresses_click() {
-                        if is_filtered_or_sorted {
+                        if ui.input.cmd || ui.input.shift {
+                            let visible = visible_indices.iter().map(|&idx| collection.songs[idx].clone()).collect();
+                            *action = Action::MultiSelect {
+                                visible,
+                                index: vis_pos,
+                                cmd: ui.input.cmd,
+                                shift: ui.input.shift,
+                            };
+                        } else if is_filtered_or_sorted {
                             let queue = visible_indices.iter().map(|&idx| collection.songs[idx].clone()).collect();
                             *action = Action::PlayList(queue, vis_pos);
                         } else {
@@ -755,6 +795,7 @@ impl CollectionPage {
                     let lit = hover(ui, me).max(hover(ui, more));
                     let more_lit = hover(ui, more);
                     let current = Some(song.id.as_str()) == playing;
+                    let selected = ui.is_song_selected(&song.id);
                     let thumb = covers.get(&song.thumbnail, THUMB, THUMB);
                     let art = div()
                         .size(THUMB, THUMB)
@@ -778,10 +819,15 @@ impl CollectionPage {
                     let hold_p = if can_reorder { drag.holding.and_then(|(idx, p)| (idx == i).then_some(p)) } else { None };
                     let row_bg = if let Some(p) = hold_p {
                         surface_hover().with_alpha((0.55 + 0.35 * p).min(1.0))
-                    } else if current {
+                    } else if selected || current {
                         pill_active()
                     } else {
                         surface_hover().with_alpha(lit)
+                    };
+                    let idx_cell = if selected {
+                        row().w(INDEX_W).no_shrink().justify_center().child(icon("check", 13.0, accent()))
+                    } else {
+                        row().w(INDEX_W).no_shrink().justify_center().child(text((vis_pos + 1).to_string(), font(11.5, text_tertiary())))
                     };
                     let mut line = row()
                         .id(me)
@@ -793,7 +839,7 @@ impl CollectionPage {
                         .radius(10.0)
                         .align_center()
                         .bg(row_bg)
-                        .child(row().w(INDEX_W).no_shrink().justify_center().child(text((vis_pos + 1).to_string(), font(11.5, text_tertiary()))))
+                        .child(idx_cell)
                         .child(art)
                         .child(
                             col()
@@ -849,6 +895,15 @@ impl CollectionPage {
                     list = list.child(div().h(((count - end) as f32 * stride - 2.0).max(0.0)).no_shrink());
                 }
 
+                if can_reorder {
+                    if let (Some((from, _, _)), Some(ptr)) = (drag.dragging, drag.pointer) {
+                        if drag.drag_dx.abs() > 70.0 && !ui.pointer_in(id("collection")) {
+                            if let Some(song) = collection.songs.get(from).cloned() {
+                                *action = Action::HandoffDrag(song, ptr);
+                            }
+                        }
+                    }
+                }
                 let drag_overlay = if can_reorder {
                     if let (Some((from, to, _)), Some(py_slot)) = (drag.dragging, pocket_y) {
                         collection.songs.get(from).map(|song| {
@@ -1033,7 +1088,10 @@ fn visible_song_indices(
                     SongFilter::All => true,
                     SongFilter::Liked => liked_ids.contains(&s.id),
                     SongFilter::Downloaded => offline_ids.contains(&s.id),
-                    SongFilter::NotDownloaded => s.source.is_none() && !offline_ids.contains(&s.id),
+                    SongFilter::NotDownloaded => {
+                        (s.source.is_none() || (s.is_remote_server() && !natki_core::sources::is_live_remote_song(s)))
+                            && !offline_ids.contains(&s.id)
+                    }
                     SongFilter::Local => s.source.is_some(),
                 }
         })

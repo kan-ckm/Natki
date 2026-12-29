@@ -350,6 +350,7 @@ pub async fn resolve_stream(
         duration_secs: song.duration.map(|d| d as f64),
         replay_gain: None,
         transcoded,
+        live: false,
         allow_invalid_certs: account.allow_invalid_certs,
         provider_label: format!("{} ({})", account.name, ServerKind::OpenSubsonic.label()),
     })
