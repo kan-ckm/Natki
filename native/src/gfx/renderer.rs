@@ -99,6 +99,8 @@ struct Look {
     opacity: f32,
     saturation: f32,
     brightness: f32,
+    refract: f32,
+    refract_scale: f32,
     mask: Option<Mask>,
     tint: Option<[f32; 4]>,
     gain: f32,
@@ -108,7 +110,7 @@ struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { clip: NO_CLIP, radii: [0.0; 4], opacity: 1.0, saturation: 1.0, brightness: 1.0, mask: None, tint: None, gain: 1.0, add: false, dither: false }
+        Self { clip: NO_CLIP, radii: [0.0; 4], opacity: 1.0, saturation: 1.0, brightness: 1.0, refract: 0.0, refract_scale: 1.0, mask: None, tint: None, gain: 1.0, add: false, dither: false }
     }
 }
 
@@ -155,7 +157,10 @@ struct CompositeParams {
     tint: [f32; 4],
     mask: [f32; 4],
     mask_alpha: [f32; 4],
+    // saturation, brightness, write linear light (srgb surfaces), dither
     adjust: [f32; 4],
+    // optical bevel displacement, chromatic split factor, specular lip strength, pixel scale
+    lens: [f32; 4],
 }
 
 struct OwnedTex {
@@ -765,6 +770,8 @@ impl Renderer {
                     opacity: b.opacity,
                     saturation: b.saturation,
                     brightness: b.brightness,
+                    refract: b.refract,
+                    refract_scale: scale,
                     mask: b.mask.map(|m| scale_mask(m, scale)),
                     dither: true,
                     ..Look::default()
@@ -1023,6 +1030,11 @@ impl Renderer {
             mask,
             mask_alpha,
             adjust: [look.saturation, look.brightness, 0.0, look.dither as u8 as f32],
+            lens: if look.refract > 0.0 {
+                [4.5 * look.refract * look.refract_scale, 0.22 * look.refract, 0.32 * look.refract, look.refract_scale]
+            } else {
+                [0.0; 4]
+            },
         };
         let params = self.arena.push(&params);
         let pipe = if look.add { Fx::CompositeAdd } else { Fx::Composite };
@@ -1043,6 +1055,7 @@ impl Renderer {
             mask_alpha: [1.0, 1.0, 0.0, 0.0],
             // convert to linear only when the surface applies srgb encoding or expects linear scrgb; preserve alpha for transparent windows
             adjust: [1.0, 1.0, present_needs_linear(format, color_space) as u8 as f32, transparent as u8 as f32],
+            lens: [0.0; 4],
         };
         self.arena.push(&params)
     }

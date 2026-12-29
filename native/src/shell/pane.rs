@@ -4,7 +4,7 @@ use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabl
 use super::{cover_fade, lyrics, Metrics, PaneTab, Shell};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, OUTER_GAP, panel, panel_radius, pill_active,
+    bg, bold, font, border_glass, border_subtle, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, glass_tint, HOVER, OUTER_GAP, panel, panel_radius, pill_active,
     surface, surface_hover, text_color, text_secondary,
 };
 use crate::ui::{col, div, droplet, icon, id, id_at, image, row, sub, text, Curve, DropletStyle, El, HoldReorderOpts, Id, Ui};
@@ -15,7 +15,7 @@ const QUEUE_PITCH: f32 = 52.0;
 const QUEUE_ROW_H: f32 = 52.0;
 const QUEUE_POCKET_EXPAND: f32 = 12.0;
 
-pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, m: &Metrics, rect: Rect, open: f32) {
+pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, m: &Metrics, rect: Rect, open: f32, seamless: bool) {
     let full = Rect::new(0.0, 0.0, m.width, m.height);
     if !m.pane_beside {
         // dark scrim without expensive full-screen blur, letting the pane's frosted glass carry the depth
@@ -105,20 +105,27 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .child_opt(sub_action),
         )
         .child(body);
-    let mut pane = col().w_full().h_full().radius(panel_radius()).clip().child(inner);
+    let mut pane = col().w_full().h_full().radius(if m.pane_beside && seamless { 0.0 } else { panel_radius() }).clip().child(inner);
     if m.pane_beside {
-        pane = pane.bg(panel()).stroke(1.0, border_subtle());
+        if seamless {
+            pane = pane.bg(bg().lerp(panel(), 0.55));
+        } else {
+            pane = pane.bg(panel()).stroke(1.0, border_subtle());
+        }
     } else {
         let glass_on = blur_enabled(&shell.settings);
         if glass_on {
-            pane = pane.glass(GLASS_BLUR, GLASS_SATURATION);
+            pane = pane.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.85);
         }
         pane = pane
             .bg(if glass_on { glass_tint() } else { panel() })
             .stroke(1.0, border_glass())
-            .shadow(0.0, 24.0, Color::BLACK.with_alpha(0.55 * open));
+            .shadow(0.0, 28.0, Color::BLACK.with_alpha(0.55 * open));
     }
     ui.render(scene, text_system, pane, rect);
+    if m.pane_beside && seamless {
+        scene.fill(Rect::new(rect.x, rect.y, 1.0, rect.h), 0.0, border_subtle());
+    }
 }
 
 fn tab_button<'a>(ui: &mut Ui, me: Id, name: &'static str, active: bool, drop_drawn: bool) -> El<'a> {

@@ -186,16 +186,21 @@ pub fn accent_ink() -> Color { palette().accent_ink }
 #[inline]
 pub fn glass_tint() -> Color { palette().glass_tint }
 
-// restrained frosted glassmorphism: 18px blur with 1.2 saturation
+// tier-1 surface frosted glass
 pub const GLASS_BLUR: f32 = 18.0;
 pub const GLASS_SATURATION: f32 = 1.2;
 
-// 3-pane bento shell measurements
+// tier-2 floating control glass with stronger optical blur & curved-edge refraction
+pub const DOCK_GLASS_BLUR: f32 = 28.0;
+pub const DOCK_GLASS_SATURATION: f32 = 1.45;
+
+// 3-pane / seamless shell measurements
 pub const OUTER_GAP: f32 = 8.0;
 pub const PANEL_RADIUS: f32 = 14.0;
 pub const RAIL_W_COMPACT: f32 = 60.0;
 pub const RAIL_W_EXPANDED: f32 = 216.0;
 pub const BOTTOM_BAR_H: f32 = 68.0;
+pub const DOCK_H: f32 = 74.0;
 pub const RIGHT_PANE_W: f32 = 328.0;
 pub const PAGE_PAD_X: f32 = 24.0;
 pub const PAGE_PAD_TOP: f32 = 20.0;
@@ -227,6 +232,16 @@ pub fn font(size: f32, color: Color) -> TextStyle {
 
 pub fn bold(size: f32, color: Color) -> TextStyle {
     TextStyle::new(size, Weight::Bold, color).tracking(default_tracking(size))
+}
+
+// editorial display voice for hero headings, desk greetings, and numbered shelf titles
+pub fn display(size: f32, color: Color) -> TextStyle {
+    TextStyle::new(size, Weight::Bold, color).display().tracking(-0.048).line_height(1.08)
+}
+
+// technical monospace voice for codecs, source badges, timestamps, and shelf indices
+pub fn mono(size: f32, color: Color) -> TextStyle {
+    TextStyle::new(size, Weight::SemiBold, color).mono().tracking(0.02)
 }
 
 #[cfg(test)]

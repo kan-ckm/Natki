@@ -6,7 +6,7 @@ use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
 use crate::theme::{
     accent, accent_ink, bold, border_glass, font, glass_tint, panel, panel_radius, pill_active, surface_hover, text_color, text_secondary,
-    text_tertiary, GLASS_BLUR, GLASS_SATURATION,
+    text_tertiary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION,
 };
 use crate::ui::{col, div, icon, id, id_at, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
@@ -58,7 +58,7 @@ impl CommandPaletteUi {
 enum PaletteAction {
     GoTab(Tab),
     OpenSettings(Option<&'static str>, Option<&'static str>),
-    ToggleGuide,
+    OpenWhatsNew,
     TogglePlay,
     Next,
     Prev,
@@ -108,7 +108,7 @@ fn static_entries() -> Vec<PaletteEntry> {
     push("Audio Lab & Equalizer", "Navigation", "graphicEq", "eq equalizer audio lab bass", PaletteAction::OpenSettings(Some("audiolab"), Some("eq")));
     push("Music Sync", "Navigation", "update", "sync spotify apple youtube music dong bo", PaletteAction::OpenSettings(Some("integrations"), Some("sync")));
     push("Media servers", "Navigation", "link", "opensubsonic navidrome jellyfin emby server self hosted", PaletteAction::OpenSettings(Some("media_servers"), None));
-    push("Help Guide", "Navigation", "info", "guide help huong dan", PaletteAction::ToggleGuide);
+    push("What's new", "Navigation", "info", "whats new tour changelog co gi moi", PaletteAction::OpenWhatsNew);
 
     push("Play / Pause", "Playback", "play", "play pause phat tam dung", PaletteAction::TogglePlay);
     push("Next Track", "Playback", "next", "next skip tiep", PaletteAction::Next);
@@ -364,7 +364,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 ),
         );
     if glass_on {
-        card = card.glass(GLASS_BLUR, GLASS_SATURATION);
+        card = card.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.85);
     }
 
     let full = Rect::new(0.0, 0.0, w, h);
@@ -394,9 +394,9 @@ fn apply_action(shell: &mut Shell, action: PaletteAction) {
             }
         }
         PaletteAction::OpenSettings(cat, sub) => shell.open_settings(cat, sub),
-        PaletteAction::ToggleGuide => {
+        PaletteAction::OpenWhatsNew => {
             shell.settings_ui.close(&shell.backend);
-            shell.guide.toggle();
+            shell.open_tour();
         }
         PaletteAction::TogglePlay => shell.toggle_play(),
         PaletteAction::Next => shell.next(),

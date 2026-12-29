@@ -32,6 +32,13 @@ pub enum Weight {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FontRole {
+    Sans,
+    Display,
+    Mono,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Align {
     Left,
     Center,
@@ -42,6 +49,7 @@ pub enum Align {
 pub struct TextStyle {
     pub size: f32,
     pub weight: Weight,
+    pub role: FontRole,
     pub color: Color,
     pub line_height: f32,
     pub max_width: Option<f32>,
@@ -56,7 +64,23 @@ pub struct TextStyle {
 
 impl TextStyle {
     pub fn new(size: f32, weight: Weight, color: Color) -> Self {
-        Self { size, weight, color, line_height: 1.25, max_width: None, align: Align::Left, tracking: TRACKING, max_lines: None, tabular: false }
+        Self { size, weight, role: FontRole::Sans, color, line_height: 1.25, max_width: None, align: Align::Left, tracking: TRACKING, max_lines: None, tabular: false }
+    }
+
+    pub fn role(mut self, role: FontRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    pub fn display(mut self) -> Self {
+        self.role = FontRole::Display;
+        self
+    }
+
+    pub fn mono(mut self) -> Self {
+        self.role = FontRole::Mono;
+        self.tabular = true;
+        self
     }
 
     pub fn wrap(mut self, width: f32) -> Self {
@@ -671,8 +695,12 @@ fn text_attrs(style: &TextStyle) -> Attrs<'static> {
         Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
         Weight::Bold => cosmic_text::Weight::BOLD,
     };
-    let mut attrs = Attrs::new().family(Family::Name(INTER_FAMILY)).weight(weight).letter_spacing(style.tracking);
-    if style.tabular {
+    let family = match style.role {
+        FontRole::Mono => Family::Monospace,
+        FontRole::Sans | FontRole::Display => Family::Name(INTER_FAMILY),
+    };
+    let mut attrs = Attrs::new().family(family).weight(weight).letter_spacing(style.tracking);
+    if style.tabular || style.role == FontRole::Mono {
         let mut features = cosmic_text::FontFeatures::new();
         features.enable(cosmic_text::FeatureTag::new(b"tnum"));
         attrs = attrs.font_features(features);
@@ -701,6 +729,7 @@ fn layout_key(text: &str, style: &TextStyle, scale: f32) -> u64 {
     mix(&mut h, style.max_width.map_or(u64::MAX, |w| w.to_bits() as u64));
     let flags = (style.weight as u64)
         | ((style.align as u64) << 2)
+        | ((style.role as u64) << 4)
         | ((style.tabular as u64) << 7)
         | (style.max_lines.map_or(0, |n| n as u64 + 1) << 8);
     mix(&mut h, flags);
@@ -796,6 +825,23 @@ mod tests {
         assert!(w_wide < 32.0, "4-char clock {w_wide} should fit in pill 32px slot");
         assert!(w_10 < 38.0, "5-char clock {w_10} should fit in pill 38px slot");
         assert!(w_100 < 46.0, "6-char clock {w_100} should fit in pill 46px slot");
+    }
+
+    #[test]
+    fn font_roles_produce_distinct_layout_keys_and_shape_mono() {
+        let sans = TextStyle::new(11.0, Weight::SemiBold, Color::WHITE).tracking(0.0);
+        let disp = sans.clone().display();
+        let mono = sans.clone().mono();
+        let ks = layout_key("FLAC", &sans, 1.0);
+        let kd = layout_key("FLAC", &disp, 1.0);
+        let km = layout_key("FLAC", &mono, 1.0);
+        assert_ne!(ks, kd);
+        assert_ne!(ks, km);
+        assert_ne!(kd, km);
+
+        let mut ts = TextSystem::new();
+        let laid = ts.layout("24:08", &mono, 1.0);
+        assert!(!laid.glyphs.is_empty());
     }
 
     #[test]

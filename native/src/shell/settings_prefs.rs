@@ -577,10 +577,6 @@ pub(crate) fn onboarding_completed(s: &AppSettings) -> bool {
     pref_bool(s, &["onboarding", "completed"], false)
 }
 
-pub(crate) fn quick_guide_dismissed(s: &AppSettings) -> bool {
-    pref_bool(s, &["guide", "dismissed"], false)
-}
-
 pub(crate) const CURRENT_TOUR_VERSION: u32 = 3;
 
 pub(crate) fn tour_seen_version(s: &AppSettings) -> u32 {
@@ -1312,14 +1308,6 @@ mod tests {
     #[test]
     fn category_from_str_maps_spotify_to_integrations() {
         assert_eq!(Category::from_str("spotify"), Some(Category::Integrations));
-    }
-
-    #[test]
-    fn quick_guide_dismissed_defaults_false_and_persists() {
-        let mut s = AppSettings::default();
-        assert!(!quick_guide_dismissed(&s));
-        set_pref(&mut s, &["guide", "dismissed"], json!(true));
-        assert!(quick_guide_dismissed(&s));
     }
 
     #[test]

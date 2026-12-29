@@ -241,6 +241,7 @@ pub struct Backdrop {
     pub saturation: f32,
     pub brightness: f32,
     pub opacity: f32,
+    pub refract: f32,
     pub mask: Option<Mask>,
     pub shader: Option<ShaderEffect>,
     // the clip it was recorded under, in physical pixels, so it never shows past what's around it
@@ -290,6 +291,7 @@ impl Backdrop {
             saturation: 1.0,
             brightness: 1.0,
             opacity: 1.0,
+            refract: 0.0,
             mask: None,
             shader: None,
             clip: NO_CLIP,
@@ -324,6 +326,11 @@ impl Backdrop {
 
     pub fn opacity(mut self, o: f32) -> Self {
         self.opacity = o;
+        self
+    }
+
+    pub fn refract(mut self, strength: f32) -> Self {
+        self.refract = strength.max(0.0);
         self
     }
 

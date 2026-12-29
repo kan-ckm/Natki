@@ -28,7 +28,7 @@ pub use runtime::{RuntimeShader, ShaderEffect};
 #[allow(unused_imports)]
 pub use scene::{Backdrop, BackdropBlur, Edge, Fill, Glow, GlowMode, GlyphAt, GlyphLook, Layer, Mask, Scene};
 #[allow(unused_imports)]
-pub use text::{Align, TextStyle, TextSystem, Weight};
+pub use text::{Align, FontRole, TextStyle, TextSystem, Weight};
 pub(crate) use text::Laid;
 
 #[cfg(test)]

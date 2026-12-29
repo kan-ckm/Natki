@@ -3,7 +3,7 @@
 use super::settings_prefs::blur_enabled;
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{border_glass, font, glass_tint, panel, text_color, GLASS_BLUR, GLASS_SATURATION};
+use crate::theme::{border_glass, font, glass_tint, panel, text_color, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION};
 use crate::ui::{icon, id, row, text, Ui};
 use crate::widgets::icon_button;
 
@@ -221,7 +221,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(text(item.message, font(13.0, text_color()).lines(2)).min_w(0.0))
         .child(icon_button(ui, id("toast-close"), "close", (12.0, 12.0), 28.0, 0.7));
     if glass_on {
-        pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);
+        pill = pill.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.85);
     }
     let bar = row().w_full().justify_center().px(24.0).child(pill);
     ui.render(scene, text_system, bar, Rect::new(main.x, foot - 78.0, main.w, 54.0));

@@ -255,7 +255,6 @@ pub fn run() {
 #[derive(Clone, Debug, Default)]
 struct StartupDemo {
     tour: bool,
-    spotlight: Option<String>,
     onboarding: bool,
     onboarding_step: Option<String>,
     onboarding_modal: Option<String>,
@@ -266,7 +265,6 @@ impl StartupDemo {
         let value = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
         Self {
             tour: args.iter().any(|a| a == "--tour"),
-            spotlight: value("--spotlight"),
             onboarding: args.iter().any(|a| a == "--onboarding"),
             onboarding_step: value("--onboarding-step"),
             onboarding_modal: value("--onboarding-modal"),
@@ -276,8 +274,6 @@ impl StartupDemo {
     fn apply(&self, shell: &mut shell::Shell) {
         if self.onboarding {
             shell.open_onboarding(self.onboarding_step.as_deref(), self.onboarding_modal.as_deref());
-        } else if let Some(deck) = self.spotlight.as_deref() {
-            shell.open_spotlight_named(deck);
         } else if self.tour {
             shell.open_tour();
         }
@@ -2840,9 +2836,6 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     }
     if flag("--tour") {
         shell.open_tour();
-    }
-    if let Some(deck) = value("--spotlight") {
-        shell.open_spotlight_named(deck);
     }
     draw(&mut ui, &mut shell, time - 2.0);
     let deadline = Instant::now() + Duration::from_secs(20);

@@ -5,7 +5,7 @@ use super::sections::Look;
 use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
 use crate::gfx::Color;
-use crate::theme::{bold, font, accent, accent_ink, border_subtle, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id_at, id_pair, image, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary};
@@ -233,11 +233,13 @@ fn header<'a>(ui: &mut Ui, covers: &mut Covers<'_>, section: &'a FeedSection, in
     }
     let show_nav = !crate::system::MOBILE && max_scroll > 1.0;
     let seed = section.thumbnail.as_deref().and_then(|url| covers.get(url, HEADER_COVER, HEADER_COVER));
-    let mut titles = col().min_w(0.0);
-    if let Some(label) = section.label.as_deref().filter(|l| !l.is_empty()) {
-        titles = titles.child(text_raw(sentence_case(label), font(11.0, text_tertiary()).lines(1)));
-    }
-    titles = titles.child(text_raw(crate::i18n::tr(section.title.as_str().into()), bold(19.0, text_secondary().lerp(text_color(), 0.65 + 0.35 * h)).line_height(1.2).lines(1)));
+    let mut titles = col().min_w(0.0).gap(1.0);
+    let eyebrow = match section.label.as_deref().filter(|l| !l.is_empty()) {
+        Some(label) => format!("{:02} · {}", index + 1, sentence_case(label).to_uppercase()),
+        None => format!("{:02}", index + 1),
+    };
+    titles = titles.child(text_raw(eyebrow, mono(9.5, accent().with_alpha(0.76)).lines(1)));
+    titles = titles.child(text_raw(crate::i18n::tr(section.title.as_str().into()), display(20.5, text_secondary().lerp(text_color(), 0.72 + 0.28 * h)).line_height(1.14).lines(1)));
     let nav_reserve = if show_nav { 78.0 } else { 0.0 };
     let mut head = row()
         .align_center()
@@ -367,17 +369,22 @@ fn cover_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, shelf:
         .w(COVER_CARD)
         .no_shrink()
         .p(COVER_PAD)
-        .radius(12.0)
-        .bg(if reorder_here { pill_active() } else { surface_hover().with_alpha(h) })
-        .scale(if reorder_here { 1.02 } else { press })
+        .radius(13.0)
+        .bg(if reorder_here { pill_active() } else { surface_hover().with_alpha(h * 0.92) })
+        .stroke(1.0, border_glass().with_alpha(border_glass().a * (0.28 + 1.8 * h)))
+        .scale(if reorder_here { 1.02 } else { press * (1.0 + 0.015 * h) })
+        .offset(0.0, -3.0 * h)
         .child(art)
         .child(
             words
                 .margin(8.0, 0.0, 0.0, 0.0)
                 .min_w(0.0)
-                .child(text_raw(item.title(), font(13.0, text_color()).lines(1)))
+                .child(text_raw(item.title(), bold(13.0, text_color()).lines(1)))
                 .child(text(subtitle(item), font(11.5, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
         );
+    if h > 0.01 && !reorder_here {
+        card = card.shadow(8.0 * h, 22.0 * h, Color::BLACK.with_alpha(0.42 * h));
+    }
     if reorder_here {
         card = card.stroke(2.0, accent());
     }
@@ -457,6 +464,7 @@ fn collection_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, s
     if let YTItem::Playlist(p) = item {
         ui.register_playlist_drag(me, &p.id, &p.title, p.thumbnail.as_deref(), false);
     }
+    let h = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.97);
     if ui.clicked(me) {
         covers.opened = super::opens(item);
@@ -475,7 +483,7 @@ fn collection_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, s
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text_raw(item.title(), bold(14.0, text_color()).line_height(1.2).lines(2)))
+                .child(text_raw(item.title(), display(15.0, text_color()).line_height(1.16).lines(2)))
                 .child(text(subtitle(item), font(11.5, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
         )
         .child(icon("chevron", 14.0, text_secondary()));
@@ -483,10 +491,12 @@ fn collection_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, s
         .id(me)
         .size(COLLECTION_W, COLLECTION_H)
         .no_shrink()
-        .radius(12.0)
+        .radius(14.0)
         .bg(surface())
-        .stroke(1.0, border_subtle())
-        .scale(press)
+        .stroke(1.0, border_glass().with_alpha(border_glass().a * (0.65 + 1.4 * h)))
+        .shadow(10.0 * h, 26.0 * h, Color::BLACK.with_alpha(0.46 * h))
+        .scale(press * (1.0 + 0.015 * h))
+        .offset(0.0, -3.0 * h)
         .clip()
         .child_opt(picture.map(|p| image(p).absolute(Some(0.0), None, None, Some(0.0)).size(COLLECTION_W, COLLECTION_H)))
         .child(foot)
@@ -537,7 +547,7 @@ fn track_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shelf
         .radius(10.0)
         .align_center()
         .bg(surface_hover().with_alpha(h))
-        .child_opt(rank.map(|n| row().w(RANK_W).no_shrink().justify_center().child(text(n.to_string(), bold(16.0, text_secondary()).lines(1)))))
+        .child_opt(rank.map(|n| row().w(RANK_W).no_shrink().justify_center().child(text_raw(format!("{n:02}"), mono(12.0, text_tertiary().lerp(accent(), h)).lines(1)))))
         .child(artwork::artwork(covers, artwork::song_art(song), artwork::Shape::Rounded(8.0), 40.0, 40.0))
         .child(
             col()
@@ -547,7 +557,7 @@ fn track_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shelf
                 .child(text_raw(song.title.as_str(), font(13.5, text_color()).lines(1)))
                 .child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))),
         )
-        .child_opt(dur.map(|d| text(d, font(11.0, text_tertiary()).lines(1)).no_shrink()))
+        .child_opt(dur.map(|d| text_raw(d, mono(10.5, text_tertiary()).lines(1)).no_shrink()))
         .child_if(h > 0.01, || {
             let m_lit = hover(ui, more);
             row()

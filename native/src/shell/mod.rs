@@ -7,7 +7,6 @@ mod command_palette;
 mod cover_fade;
 mod devices;
 mod download_bar;
-mod guide;
 pub(crate) mod integrations;
 mod launch_splash;
 mod lyrics;
@@ -83,7 +82,7 @@ use crate::pages::artist::{ArtistAction, ArtistView};
 use crate::pages::search::{SearchAction, SearchPage};
 use crate::pages::{Covers, Opened, Picks};
 use crate::theme::{
-    bg, border_subtle, BOTTOM_BAR_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, panel, panel_radius, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, surface,
+    bg, border_subtle, BOTTOM_BAR_H, DOCK_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, panel, panel_radius, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, surface,
 };
 use crate::ui::{id, id_at, sub, Curve, Id, Ui};
 use natki_core::library::AppSettings;
@@ -307,13 +306,11 @@ pub struct Shell {
     pub storage: StorageStats,
     pub link_state: Option<LinkStateView>,
     pub(crate) settings_ui: settings::SettingsUi,
-    pub(crate) guide: guide::GuideUi,
     pub(crate) onboarding: onboarding::OnboardingUi,
     pub(crate) tour: tour::TourUi,
     pub(crate) launch_splash: launch_splash::LaunchSplash,
     settings_loaded: bool,
     library_empty: Option<bool>,
-    quick_guide_forced: bool,
     liked_ids: HashSet<String>,
     pub(crate) offline_ids: HashSet<String>,
     pub(crate) smart_offline_ids: HashSet<String>,
@@ -552,13 +549,11 @@ impl Shell {
             storage: StorageStats::default(),
             link_state: None,
             settings_ui: settings::SettingsUi::default(),
-            guide: guide::GuideUi::default(),
             onboarding: onboarding::OnboardingUi::default(),
             tour: tour::TourUi::default(),
             launch_splash: launch_splash::LaunchSplash::new(),
             settings_loaded: false,
             library_empty: None,
-            quick_guide_forced: false,
             liked_ids: HashSet::new(),
             offline_ids: HashSet::new(),
             smart_offline_ids: HashSet::new(),
@@ -653,10 +648,6 @@ impl Shell {
         self.tour.open_tour(self.clock_at);
     }
 
-    pub fn open_spotlight_named(&mut self, name: &str) {
-        tour::start_deck_by_id(self, name);
-    }
-
     fn maybe_auto_launch_tour(&mut self) {
         if self.tour.auto_checked || self.tour.is_open() || self.onboarding.open || !self.settings_loaded {
             return;
@@ -678,13 +669,6 @@ impl Shell {
         if empty && !settings_prefs::onboarding_completed(&self.settings) {
             self.onboarding.launch(&self.settings);
         }
-    }
-
-    pub(crate) fn show_quick_guide(&self) -> bool {
-        self.quick_guide_forced
-            || (!settings_prefs::quick_guide_dismissed(&self.settings)
-                && self.library_empty == Some(true)
-                && self.offline_ids.is_empty())
     }
 
     pub(crate) fn apply_settings(&mut self) {
@@ -2301,8 +2285,10 @@ impl Shell {
             && ui.animations
             && !self.restricted;
         let want_tune_spec = self.sheet.is_song_tuning() && self.playing() && ui.animations && !self.restricted;
+        let floating_check = !self.phone && settings_prefs::floating_island_enabled(&self.settings);
+        let want_dock_spec = floating_check && self.playing() && ui.animations && !self.restricted;
         if !self.full_open {
-            self.player.set_spectrum_enabled(want_lab_spec || want_tune_spec);
+            self.player.set_spectrum_enabled(want_lab_spec || want_tune_spec || want_dock_spec);
         }
         if let Some(done) = self.focus_timer.tick(time) {
             if done.pause_music && self.playing() {
@@ -2322,7 +2308,6 @@ impl Shell {
             || self.sheet.is_open()
             || self.playlist_form.is_open()
             || self.backup_ui.is_open()
-            || self.guide.open
             || self.insights_ui.open
             || self.full_open;
         if ui.input.escape && self.multi_select.is_active() && !self.sheet.is_open() && !self.palette_ui.open && !self.settings_ui.open {
@@ -2345,52 +2330,67 @@ impl Shell {
         let floating = !m.phone && settings_prefs::floating_island_enabled(&self.settings);
         let bar_pos = settings_prefs::player_bar_position(&self.settings);
         let bar_top = !m.phone && bar_pos == "top";
+        let seamless = floating && !bar_top && !m.phone;
         let rail_t = ui.flag(id("rail"), self.sidebar_open && m.rail_allowed, if anim { 0.24 } else { 0.0 });
         let rail_w = RAIL_W_COMPACT + (RAIL_W_EXPANDED - RAIL_W_COMPACT) * rail_t;
         let pane = ui.flag(id("pane"), self.pane.is_some(), if !anim { 0.0 } else if self.pane.is_some() { 0.36 } else { 0.28 });
         if let Some(tab) = self.pane {
             self.shown_pane = tab;
         }
-        let body_y = if bar_top { OUTER_GAP + BOTTOM_BAR_H + OUTER_GAP } else { OUTER_GAP };
-        let body_h = if bar_top {
+        let body_y = if seamless {
+            0.0
+        } else if bar_top {
+            OUTER_GAP + BOTTOM_BAR_H + OUTER_GAP
+        } else {
+            OUTER_GAP
+        };
+        let body_h = if seamless {
+            m.height
+        } else if bar_top {
             (m.height - body_y - OUTER_GAP).max(200.0)
         } else if floating {
             (m.height - OUTER_GAP * 2.0).max(200.0)
         } else {
             (m.height - BOTTOM_BAR_H - OUTER_GAP * 3.0).max(200.0)
         };
-        let rail_rect = Rect::new(OUTER_GAP, body_y, rail_w, body_h);
+        let rail_rect = Rect::new(if seamless { 0.0 } else { OUTER_GAP }, body_y, rail_w, body_h);
         let pane_w_active = if m.pane_beside { m.pane_w * pane } else { 0.0 };
-        let pane_gap = if pane_w_active > 0.5 { OUTER_GAP } else { 0.0 };
-        let main_x = if m.rail_allowed { rail_rect.right() + OUTER_GAP } else { OUTER_GAP };
-        let main_w = (m.width - main_x - OUTER_GAP - pane_w_active - pane_gap).max(320.0);
+        let pane_gap = if !seamless && pane_w_active > 0.5 { OUTER_GAP } else { 0.0 };
+        let main_x = if m.rail_allowed {
+            rail_rect.right() + if seamless { 0.0 } else { OUTER_GAP }
+        } else if seamless {
+            0.0
+        } else {
+            OUTER_GAP
+        };
+        let main_w = (m.width - main_x - if seamless { 0.0 } else { OUTER_GAP } - pane_w_active - pane_gap).max(320.0);
         let main = if m.phone {
             Rect::new(0.0, 0.0, m.width, m.height)
         } else {
             Rect::new(main_x, body_y, main_w, body_h)
         };
         let right_pane_rect = if m.pane_beside {
-            Rect::new(main.right() + OUTER_GAP, body_y, m.pane_w, body_h)
+            Rect::new(main.right() + if seamless { 0.0 } else { OUTER_GAP }, body_y, m.pane_w, body_h)
         } else {
-            Rect::new(m.width - OUTER_GAP - m.pane_w * pane, body_y, m.pane_w, body_h)
+            Rect::new(m.width - if seamless { 0.0 } else { OUTER_GAP } - m.pane_w * pane, body_y, m.pane_w, body_h)
         };
         let bottom_bar_rect = if bar_top {
             let right_clear = if !self.mac { window_controls::LEFT_FROM_RIGHT + 12.0 } else { 0.0 };
             let avail_w = (m.width - OUTER_GAP * 2.0 - right_clear).max(320.0);
             if floating {
-                let island_w = (avail_w - 24.0).clamp(360.0, 920.0).min(avail_w);
-                Rect::new(OUTER_GAP + (avail_w - island_w) * 0.5, OUTER_GAP, island_w, BOTTOM_BAR_H)
+                let island_w = (avail_w - 24.0).clamp(440.0, 920.0).min(avail_w);
+                Rect::new(OUTER_GAP + (avail_w - island_w) * 0.5, OUTER_GAP, island_w, DOCK_H)
             } else {
                 Rect::new(OUTER_GAP, OUTER_GAP, avail_w, BOTTOM_BAR_H)
             }
         } else if floating {
-            let island_w = (main_w - 32.0).clamp(360.0, 920.0).min((main_w - 16.0).max(320.0)).max(320.0);
+            let island_w = (main_w - 48.0).clamp(440.0, 880.0).min((main_w - 20.0).max(320.0)).max(320.0);
             let x = match bar_pos {
-                "bottom-left" => main.x + 16.0,
-                "bottom-right" => (main.right() - island_w - 16.0).max(main.x + 8.0),
+                "bottom-left" => main.x + 18.0,
+                "bottom-right" => (main.right() - island_w - 18.0).max(main.x + 10.0),
                 _ => main.x + (main.w - island_w) * 0.5,
             };
-            Rect::new(x, m.height - BOTTOM_BAR_H - 14.0, island_w, BOTTOM_BAR_H)
+            Rect::new(x, m.height - DOCK_H - 16.0, island_w, DOCK_H)
         } else {
             Rect::new(OUTER_GAP, m.height - BOTTOM_BAR_H - OUTER_GAP, (m.width - OUTER_GAP * 2.0).max(320.0), BOTTOM_BAR_H)
         };
@@ -2405,27 +2405,30 @@ impl Shell {
                     self.phone_page(ui, scene, text, main, &m, time);
                 }
             } else if full < 0.999 {
-                scene.fill(main, panel_radius(), panel());
-                scene.push_clip(main, panel_radius());
+                let main_r = if seamless { 0.0 } else { panel_radius() };
+                scene.fill(main, main_r, if seamless { bg() } else { panel() });
+                scene.push_clip(main, main_r);
                 if floating && !bar_top {
-                    ui.set_floating_foot(Some(bottom_bar_rect.y - 12.0));
+                    ui.set_floating_foot(Some(bottom_bar_rect.y - 14.0));
                 }
                 self.page(ui, scene, text, main, PAGE_PAD_X, &m, time);
                 if floating && !bar_top {
                     ui.set_floating_foot(None);
                 }
                 scene.pop_clip();
-                scene.stroke(main, panel_radius(), 1.0, border_subtle());
+                if !seamless {
+                    scene.stroke(main, panel_radius(), 1.0, border_subtle());
+                }
                 if m.rail_allowed {
-                    rail::sidebar(self, ui, scene, text, rail_rect, rail_t);
+                    rail::sidebar(self, ui, scene, text, rail_rect, rail_t, seamless);
                 }
                 if m.pane_beside && pane > 0.001 {
-                    pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                    pane::draw(self, ui, scene, text, &m, right_pane_rect, pane, seamless);
                 }
                 pill::draw(self, ui, scene, text, bottom_bar_rect, &m);
                 self.pill_rect = ui.rect(id("pill-body")).or(Some(bottom_bar_rect));
                 if !m.pane_beside && pane > 0.001 {
-                    pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                    pane::draw(self, ui, scene, text, &m, right_pane_rect, pane, seamless);
                 }
             }
             if full > 0.001 {
@@ -2452,8 +2455,6 @@ impl Shell {
                 command_palette::draw(self, ui, scene, text, m.width, m.height);
             }
         }
-        let guide_action = guide::draw(self, ui, scene, text, m.width, m.height);
-        self.apply_guide_action(guide_action);
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
         backup_sheet::draw(self, ui, scene, text, m.width, m.height);
         update::draw_sheet(self, ui, scene, text, m.width, m.height);
@@ -2516,7 +2517,6 @@ impl Shell {
             && self.artist.is_none()
             && !self.settings_ui.open
             && !self.palette_ui.open
-            && !self.guide.open
             && !self.insights_ui.open
             && !self.backup_ui.is_open()
             && !self.onboarding.open
@@ -2653,8 +2653,6 @@ impl Shell {
         } else if self.insights_ui.open {
             self.insights_ui.close();
         } else if self.update.step_back() {
-        } else if self.guide.open {
-            self.guide.close();
         } else if self.settings_ui.open && self.settings_ui.preset_modal.is_some() {
             self.settings_ui.close_preset_modal();
         } else if self.settings_ui.open && self.phone && self.settings_ui.phone_page {
@@ -2804,9 +2802,13 @@ impl Shell {
                 self.open_settings(Some("integrations"), Some("sync"));
             }
         }
-        if ui.clicked(id("rail-guide")) {
+        if ui.clicked(id("rail-whats-new")) {
             self.settings_ui.close(&self.backend);
-            self.guide.toggle();
+            if self.tour.tour_open {
+                self.tour.close_tour(&mut self.settings, &self.backend);
+            } else {
+                self.open_tour();
+            }
         }
         if ui.clicked(id("rail-settings")) {
             self.open_settings(None, None);
@@ -2897,34 +2899,6 @@ impl Shell {
                 self.play_list_shuffled(songs);
             }
         }
-        if ui.clicked(id("home-guide-full")) {
-            self.guide.open_topic(guide::GuideTopic::QuickStart);
-        }
-        if ui.clicked(id("home-guide-dismiss")) {
-            self.quick_guide_forced = false;
-            settings_prefs::set_pref(&mut self.settings, &["guide", "dismissed"], serde_json::json!(true));
-            self.backend.update_settings(self.settings.clone());
-        }
-        if ui.clicked(id("home-guide-search")) {
-            self.tab = Tab::Search;
-            self.focus_search = true;
-            self.close_route();
-            self.close_artist();
-        }
-        if ui.clicked(id("home-guide-lyrics")) {
-            if self.current.is_some() {
-                self.pane = Some(PaneTab::Lyrics);
-            } else {
-                self.tab = Tab::Search;
-                self.focus_search = true;
-                self.close_route();
-                self.close_artist();
-                self.toast("Play any song first, then click Lyrics on the bottom bar.".into());
-            }
-        }
-        if ui.clicked(id("home-guide-spotify")) {
-            self.open_settings(Some("integrations"), Some("spotify"));
-        }
         if ui.clicked(id("home-open-insights")) || ui.clicked(id("home-insights-strip")) {
             self.insights_ui.open = true;
         }
@@ -2941,34 +2915,10 @@ impl Shell {
                 break;
             }
         }
-        if ui.clicked(id("home-guide-offline")) {
-            self.tab = Tab::Library;
-            self.close_route();
-            self.close_artist();
-            let _ = self.library.handle(LibraryAction::Filter(crate::pages::library::FILTER_DOWNLOADED), &self.backend);
-        }
     }
 
     fn toggle_pane(&mut self, tab: PaneTab) {
         self.pane = if self.pane == Some(tab) { None } else { Some(tab) };
-    }
-
-    fn apply_guide_action(&mut self, action: guide::GuideAction) {
-        use guide::GuideAction;
-        match action {
-            GuideAction::None => {}
-            GuideAction::OpenTour => {
-                self.settings_ui.close(&self.backend);
-                self.tour.open_tour(self.clock_at);
-            }
-            GuideAction::Spotlight(deck_id) => {
-                tour::start_deck_by_id(self, deck_id);
-            }
-            GuideAction::ReplayOnboarding => {
-                self.settings_ui.close(&self.backend);
-                self.onboarding.launch(&self.settings);
-            }
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3222,9 +3172,8 @@ impl Shell {
                 let cover = self.current.as_ref().map(|s| s.thumbnail.as_str()).or_else(|| self.home.first_cover());
                 self.home.backdrop(scene, main, cover.and_then(|url| self.images.theme(url)));
                 let playing = self.playing();
-                let show_guide = self.show_quick_guide();
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let opts = crate::pages::home::HomeViewOpts { show_guide, show_bento };
+                let opts = crate::pages::home::HomeViewOpts { show_bento };
                 let view = self.home.view(ui, &mut covers, &frame, main.h, self.current.as_ref(), playing, time, opts);
                 ui.render(scene, text, view, main);
                 if self.song_drag.is_playlist_active() && self.song_drag.is_dragged_playlist_reorderable() {

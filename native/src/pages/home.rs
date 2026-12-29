@@ -8,7 +8,7 @@ use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::{CollectionId, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene};
-use crate::theme::{bold, font, accent, accent_ink, bg, border_glass, border_subtle, panel, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{bold, display, font, mono, accent, accent_ink, bg, border_glass, border_subtle, panel, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, id_pair, image, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollectionKind};
@@ -19,7 +19,6 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug)]
 pub struct HomeViewOpts {
-    pub show_guide: bool,
     pub show_bento: bool,
 }
 
@@ -516,11 +515,6 @@ impl Home {
                 let vis_top = scroll_y - 360.0;
                 let vis_bot = scroll_y + viewport_h + 360.0;
                 let mut y = top_est + hero_h;
-                let guide_el = opts.show_guide.then(|| {
-                    const QUICK_START_EST_H: f32 = 210.0;
-                    y += QUICK_START_EST_H;
-                    quick_start_card(ui, frame, current.is_some())
-                });
                 let mut body = col();
                 if self.rows_built {
                     for (i, row) in self.rows.iter().enumerate() {
@@ -547,7 +541,6 @@ impl Home {
                     .child_opt(bento)
                     .child_opt(insights_strip)
                     .child(hero)
-                    .child_opt(guide_el)
                     .child(body)
             }
         }
@@ -583,7 +576,7 @@ fn personal_desk_bar<'a>(ui: &mut Ui, frame: &Frame, greeting_text: &str, librar
 
     row()
         .w_full()
-        .pad(frame.top + 8.0, frame.gutter.max(frame.sticky_right + 12.0), 8.0, frame.content_x)
+        .pad(frame.top + 10.0, frame.gutter.max(frame.sticky_right + 12.0), 10.0, frame.content_x)
         .gap(12.0)
         .align_center()
         .justify_between()
@@ -591,9 +584,9 @@ fn personal_desk_bar<'a>(ui: &mut Ui, frame: &Frame, greeting_text: &str, librar
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
-                .child(text_raw(crate::i18n::tr(greeting_text.into()).into_owned(), bold(18.0, text_color()).lines(1)))
-                .child(text_raw(subline, font(11.5, text_tertiary()).lines(1))),
+                .gap(3.0)
+                .child(text_raw(subline.to_uppercase(), mono(10.0, accent().with_alpha(0.82)).lines(1)))
+                .child(text_raw(crate::i18n::tr(greeting_text.into()).into_owned(), display(26.0, text_color()).lines(1))),
         )
         .child(
             row()
@@ -605,10 +598,10 @@ fn personal_desk_bar<'a>(ui: &mut Ui, frame: &Frame, greeting_text: &str, librar
                 .align_center()
                 .no_shrink()
                 .bg(surface().lerp(surface_hover(), recap_lit))
-                .stroke(1.0, border_subtle())
+                .stroke(1.0, border_glass())
                 .scale(recap_press)
                 .child(icon("chart", 13.0, accent()))
-                .child(text_raw(recap_label, bold(12.0, text_color()).tabular().lines(1))),
+                .child(text_raw(recap_label, mono(11.0, text_color()).lines(1))),
         )
 }
 
@@ -736,143 +729,6 @@ fn mini_insights_strip<'a>(ui: &mut Ui, frame: &Frame, ins: &natki_core::library
                     .child(icon("chevron", 10.0, accent())),
             ),
     )
-}
-
-// compact 4-card quick start guide shown for new users or when toggled from the sidebar
-fn quick_start_card<'a>(ui: &mut Ui, frame: &Frame, has_song: bool) -> El<'a> {
-    let full_id = id("home-guide-full");
-    let full_lit = hover(ui, full_id);
-    let full_press = bounce(ui, full_id, 1.0, 0.95);
-    let dismiss_id = id("home-guide-dismiss");
-    let dismiss_lit = hover(ui, dismiss_id);
-    let dismiss_press = bounce(ui, dismiss_id, 1.0, 0.90);
-    let header = row()
-        .w_full()
-        .justify_between()
-        .align_center()
-        .gap(12.0)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text("Quick start", bold(16.5, text_color())))
-                .child(text("Four essentials to get the most out of Natki", font(12.5, text_secondary()))),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .align_center()
-                .no_shrink()
-                .child(
-                    row()
-                        .id(full_id)
-                        .h(28.0)
-                        .px(10.0)
-                        .gap(5.0)
-                        .radius(14.0)
-                        .align_center()
-                        .bg(surface_hover().with_alpha(0.55 + 0.45 * full_lit))
-                        .stroke(1.0, border_subtle())
-                        .scale(full_press)
-                        .child(text("Full guide", bold(12.0, text_color())))
-                        .child(icon("arrowRight", 11.0, text_secondary().lerp(text_color(), full_lit))),
-                )
-                .child(
-                    row()
-                        .id(dismiss_id)
-                        .size(28.0, 28.0)
-                        .radius(8.0)
-                        .center()
-                        .no_shrink()
-                        .bg(surface_hover().with_alpha(dismiss_lit))
-                        .scale(dismiss_press)
-                        .child(icon("close", 13.0, text_secondary().lerp(text_color(), dismiss_lit))),
-                ),
-        );
-
-    let tiles = row()
-        .w_full()
-        .wrap()
-        .gap(10.0)
-        .child(guide_tile(
-            ui,
-            "home-guide-search",
-            "search",
-            "Play anything",
-            "YouTube Music is built in — no account needed. Search any song to play.",
-            "Open Search",
-        ))
-        .child(guide_tile(
-            ui,
-            "home-guide-lyrics",
-            "lyrics",
-            "Lyrics & full screen",
-            "Click Lyrics on the bottom bar for synced lyrics, or click the cover for full screen.",
-            if has_song { "Open Lyrics" } else { "Search a song" },
-        ))
-        .child(guide_tile(
-            ui,
-            "home-guide-spotify",
-            "update",
-            "Sync from Spotify",
-            "Import Liked Songs & playlists via 1-click sign-in, public link, or CSV.",
-            "Open Spotify Sync",
-        ))
-        .child(guide_tile(
-            ui,
-            "home-guide-offline",
-            "download",
-            "Download offline",
-            "Click the download icon next to the heart on the player bar, or Download all in Library.",
-            "Open Downloads",
-        ));
-
-    div().w_full().pad(16.0, frame.gutter, 6.0, frame.content_x).child(
-        col()
-            .w_full()
-            .p(16.0)
-            .gap(14.0)
-            .radius(16.0)
-            .bg(surface())
-            .stroke(1.0, border_subtle())
-            .child(header)
-            .child(tiles),
-    )
-}
-
-fn guide_tile<'a>(ui: &mut Ui, key: &'static str, glyph: &'static str, title: &'static str, desc: &'static str, cta: &'static str) -> El<'a> {
-    let me = id(key);
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.98);
-    col()
-        .id(me)
-        .w(0.0)
-        .grow(1.0)
-        .min_w(205.0)
-        .p(14.0)
-        .gap(6.0)
-        .radius(12.0)
-        .bg(panel().lerp(surface_hover(), h))
-        .stroke(1.0, border_subtle())
-        .scale(press)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .align_center()
-                .child(row().size(28.0, 28.0).radius(8.0).center().no_shrink().bg(surface_hover()).child(icon(glyph, 14.0, text_color())))
-                .child(text(title, bold(13.5, text_color()).lines(1)).min_w(0.0)),
-        )
-        .child(text(desc, font(12.0, text_secondary()).line_height(1.4)))
-        .child(
-            row()
-                .gap(4.0)
-                .align_center()
-                .margin(4.0, 0.0, 0.0, 0.0)
-                .child(text(cta, bold(12.0, accent())))
-                .child(icon("chevron", 11.0, accent())),
-        )
 }
 
 // a shelf's shape in plain blocks while the real one is on its way

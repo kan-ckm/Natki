@@ -1,4 +1,4 @@
-// the docked matte bottom player bar, split into track info + like/download, centered transport + seekbar, and lyrics/queue/volume utilities
+// the docked bar or signature floating refractive transport dock with micro-VU meter, mono source badge, and waveform scrubber
 
 use super::playback::RepeatMode;
 use super::player::clock;
@@ -6,11 +6,11 @@ use super::settings_prefs::{animations_enabled, blur_enabled};
 use super::{cover_fade, volume, Metrics, PaneTab, Shell};
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, panel_radius, pill_active, surface,
+    bold, font, mono, accent, accent_ink, border_glass, border_subtle, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, glass_tint, panel, panel_radius, pill_active, surface,
     surface_hover, text_color, text_secondary, text_tertiary,
 };
 use crate::transport::{play_glyph, skip_glyph};
-use crate::ui::{col, div, icon, id, row, text_raw, El, Id, Ui};
+use crate::ui::{col, div, icon, id, paint, row, text_raw, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover};
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, m: &Metrics) {
@@ -22,18 +22,30 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let is_downloaded = song
         .as_ref()
         .is_some_and(|s| shell.offline_ids.contains(&s.id) && !shell.offline_broken.contains(&s.id));
+    let floating = super::settings_prefs::floating_island_enabled(&shell.settings);
+    let playing = shell.playing();
+    let art_size = if floating { 46.0 } else { 44.0 };
+    let art_r = if floating { 12.0 } else { 8.0 };
     let (url, scale, anim) = (song.as_ref().map_or("", |s| s.thumbnail.as_str()), scene.scale(), animations_enabled(&shell.settings));
-    let cover = cover_fade::cover(ui, id("pill-cover"), url, anim, |u| shell.images.get(&shell.backend, u, 44.0, 44.0, scale));
+    let cover = cover_fade::cover(ui, id("pill-cover"), url, anim, |u| shell.images.get(&shell.backend, u, art_size, art_size, scale));
     let (title, artist, title_color) = match &song {
         Some(s) => (s.title.clone(), s.artist_names(), text_color()),
         None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string(), text_secondary()),
     };
+    let source_tag = song.as_ref().map(|s| source_badge_label(s.source.as_deref()));
+    let live_vu = floating && playing && anim && !shell.restricted;
+    let (spec_bands, spec_bass, _) = if live_vu {
+        ui.keep_moving();
+        shell.player.spectrum()
+    } else {
+        ([0.0; crate::audio::spectrum::BANDS], 0.0, 0.0)
+    };
     let art = cover.stack(
-        44.0,
-        44.0,
-        8.0,
+        art_size,
+        art_size,
+        art_r,
         row()
-            .radius(8.0)
+            .radius(art_r)
             .center()
             .bg(surface())
             .stroke(1.0, border_subtle())
@@ -43,13 +55,16 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let buffering = shell.buffering();
     let breath = ui.flag(id("pill-buffering"), buffering, 0.3);
     let pulse = 0.5 + 0.5 * (ui.time() * 4.0).sin();
-    let art = div()
-        .size(44.0, 44.0)
+    let mut art = div()
+        .size(art_size, art_size)
         .no_shrink()
-        .radius(8.0)
+        .radius(art_r)
         .clip()
         .child(art)
         .child(div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).bg(Color::BLACK.with_alpha(breath * (0.3 + 0.25 * pulse))));
+    if floating && playing {
+        art = art.stroke(1.0, accent().with_alpha(0.32 + 0.28 * spec_bass.clamp(0.0, 1.0)));
+    }
 
     let mut hovered_tip: Option<(Id, &'static str, f32)> = None;
     let mut track_tip = |ui: &Ui, me: Id, label: &'static str, lit: f32| {
@@ -62,12 +77,29 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let chip_lit = hover(ui, chip_id);
     let chip_press = bounce(ui, chip_id, 1.0, 0.98);
     track_tip(ui, chip_id, if has_song { "Open full player & lyrics" } else { "Play music" }, chip_lit);
+    let vu_bars = floating.then(|| micro_vu(spec_bands, playing && anim));
+    let sub_line = row()
+        .min_w(0.0)
+        .gap(5.0)
+        .align_center()
+        .child_opt(vu_bars)
+        .child(text_raw(artist, font(11.5, text_secondary()).lines(1)).min_w(0.0))
+        .child_opt(source_tag.filter(|_| floating && !m.compact).map(|tag| {
+            row()
+                .px(4.5)
+                .py(1.0)
+                .radius(4.0)
+                .no_shrink()
+                .bg(surface().lerp(accent(), 0.08))
+                .stroke(1.0, border_subtle())
+                .child(text_raw(tag, mono(8.5, accent().with_alpha(0.92)).lines(1)))
+        }));
     let chip = row()
         .id(chip_id)
         .min_w(0.0)
         .gap(10.0)
         .pad(4.0, 6.0, 4.0, 4.0)
-        .radius(10.0)
+        .radius(12.0)
         .align_center()
         .bg(surface_hover().with_alpha(chip_lit))
         .scale(chip_press)
@@ -76,10 +108,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             col()
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text_raw(title, font(13.5, title_color).lines(1)))
-                .child(text_raw(artist, font(12.0, text_secondary()).lines(1))),
+                .child(text_raw(title, bold(13.0, title_color).lines(1)))
+                .child(sub_line),
         )
-        .child_if(has_song && !m.compact, || icon("expand", 12.0, text_secondary().with_alpha(chip_lit * 0.85)));
+        .child_if(has_song && !m.compact, || icon("expand", 11.5, text_secondary().with_alpha(chip_lit * 0.85)));
 
     let like_id = id("pill-like");
     let like_lit = hover(ui, like_id);
@@ -151,16 +183,20 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let play_id = id("pill-play");
     let play_lit = hover(ui, play_id);
     let play_press = bounce(ui, play_id, 1.0, 0.92);
-    track_tip(ui, play_id, if shell.playing() { "Pause" } else { "Play" }, play_lit);
-    let play_btn = row()
+    let play_sz = if floating { 36.0 } else { 34.0 };
+    track_tip(ui, play_id, if playing { "Pause" } else { "Play" }, play_lit);
+    let mut play_btn = row()
         .id(play_id)
-        .size(34.0, 34.0)
-        .radius(17.0)
+        .size(play_sz, play_sz)
+        .radius(play_sz * 0.5)
         .center()
         .no_shrink()
         .bg(accent().with_alpha(0.92 + 0.08 * play_lit))
         .scale(play_press)
-        .child(play_glyph(ui, play_id, shell.playing(), (13.0, 15.0), accent_ink()));
+        .child(play_glyph(ui, play_id, playing, (13.0, 15.0), accent_ink()));
+    if floating && playing {
+        play_btn = play_btn.shadow(0.0, 14.0, accent().with_alpha(0.32 + 0.18 * spec_bass.clamp(0.0, 1.0)));
+    }
 
     let next_id = id("pill-next");
     let (next_btn, next_lit) = skip_button(ui, next_id, false, 30.0);
@@ -190,20 +226,27 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     let seek = id("pill-seek");
     let seek_lit = super::player::seek_lit(ui, seek, anim);
-    let seek_bar = super::player::seek_track(seek, 14.0, 3.0, 2.0, progress, seek_lit, 0.14, 0.92).grow(1.0).min_w(60.0);
+    let seed = song.as_ref().map_or("idle", |s| s.id.as_str());
+    let seek_bar = if floating {
+        waveform_seek(seek, seed, progress, seek_lit, spec_bass, playing && anim).grow(1.0).min_w(72.0)
+    } else {
+        super::player::seek_track(seek, 14.0, 3.0, 2.0, progress, seek_lit, 0.14, 0.92).grow(1.0).min_w(60.0)
+    };
 
     let time_pos = if has_song { clock(position) } else { "0:00".to_string() };
     let time_dur = if duration > 0.0 { clock(duration) } else { "0:00".to_string() };
     // reserve fixed tabular width from duration so changing digits never shifts the seek bar horizontally
-    let time_w = if duration >= 6000.0 { 46.0 } else if duration >= 600.0 { 38.0 } else { 32.0 };
+    let time_w = if duration >= 6000.0 { 48.0 } else if duration >= 600.0 { 40.0 } else { 34.0 };
+    let time_style_r = if floating { mono(10.0, text_tertiary()).lines(1).align(Align::Right) } else { font(11.0, text_tertiary()).lines(1).align(Align::Right).tabular() };
+    let time_style_l = if floating { mono(10.0, text_tertiary()).lines(1).align(Align::Left) } else { font(11.0, text_tertiary()).lines(1).align(Align::Left).tabular() };
     let seek_row = row()
         .w_full()
         .max_w(460.0)
         .gap(8.0)
         .align_center()
-        .child(text_raw(time_pos, font(11.0, text_tertiary()).lines(1).align(Align::Right).tabular()).w(time_w).no_shrink())
+        .child(text_raw(time_pos, time_style_r).w(time_w).no_shrink())
         .child(seek_bar)
-        .child(text_raw(time_dur, font(11.0, text_tertiary()).lines(1).align(Align::Left).tabular()).w(time_w).no_shrink());
+        .child(text_raw(time_dur, time_style_l).w(time_w).no_shrink());
 
     let center = col()
         .grow(4.0)
@@ -306,14 +349,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child_if(!shell.phone, || mini_btn)
         .child(expand_btn);
 
-    let floating = super::settings_prefs::floating_island_enabled(&shell.settings);
     let glass_on = floating && blur_enabled(&shell.settings);
-    let bar_r = if floating { (panel_radius() + 6.0).clamp(12.0, 24.0) } else { panel_radius() };
+    let bar_r = if floating { 24.0 } else { panel_radius() };
     let bar_bg = if floating {
         if glass_on {
-            glass_tint().lerp(accent(), 0.05)
+            glass_tint().lerp(accent(), 0.06)
         } else {
-            panel().lerp(accent(), 0.04)
+            panel().lerp(accent(), 0.05)
         }
     } else {
         panel()
@@ -322,7 +364,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .id(id("pill-body"))
         .w_full()
         .h_full()
-        .px(14.0)
+        .px(if floating { 14.0 } else { 14.0 })
         .gap(12.0)
         .align_center()
         .radius(bar_r)
@@ -333,10 +375,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(center)
         .child(right);
     if floating {
-        bar = bar.shadow(10.0, 28.0, Color::BLACK.with_alpha(0.45));
+        bar = bar.shadow(14.0, 38.0, Color::BLACK.with_alpha(0.56));
     }
     if glass_on {
-        bar = bar.glass(GLASS_BLUR, GLASS_SATURATION);
+        bar = bar.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 1.0);
     }
     ui.render(scene, text_system, bar, rect);
 
@@ -459,6 +501,86 @@ fn tooltip_rect(anchor: Rect, bar: Rect, tip_w: f32, tip_h: f32) -> Rect {
     Rect::new(x, y, tip_w, tip_h)
 }
 
+fn source_badge_label(source: Option<&str>) -> &'static str {
+    match source {
+        Some("local") => "LOCAL",
+        Some(s) if s.contains("opensubsonic") || s.contains("subsonic") => "SUBSONIC",
+        Some(s) if s.contains("jellyfin") => "JELLYFIN",
+        Some(s) if s.contains("emby") => "EMBY",
+        Some(s) if s.contains("webdav") => "WEBDAV",
+        Some(s) if s.contains("plex") => "PLEX",
+        Some(s) if s.contains("dlna") => "DLNA",
+        Some(s) if s.contains("radio") || s.contains("rss") || s.contains("podcast") => "RADIO",
+        Some(s) if s.starts_with("link:") => "LINK",
+        _ => "YTM",
+    }
+}
+
+fn micro_vu<'a>(bands: [f32; crate::audio::spectrum::BANDS], active: bool) -> El<'a> {
+    let sample = [bands[1], bands[6], bands[12], bands[18]];
+    paint(move |p: &mut Painter<'_>, r: Rect| {
+        let count = 4usize;
+        let gap = 1.5;
+        let bw = ((r.w - gap * (count - 1) as f32) / count as f32).max(1.5);
+        for i in 0..count {
+            let level = if active {
+                (0.22 + sample[i] * 0.95).clamp(0.18, 1.0)
+            } else {
+                0.22
+            };
+            let bh = (r.h * level).max(2.0);
+            let x = r.x + i as f32 * (bw + gap);
+            let y = r.y + (r.h - bh) * 0.5;
+            p.scene.fill(Rect::new(x, y, bw, bh), bw * 0.5, accent().with_alpha(if active { 0.88 } else { 0.42 }));
+        }
+    })
+    .size(13.0, 10.0)
+    .no_shrink()
+}
+
+// deterministic waveform scrubber hashed from song id, reactive playhead pulse when active
+fn waveform_seek<'a>(me: Id, seed: &str, progress: f32, lit: f32, bass: f32, playing: bool) -> El<'a> {
+    let mut hash = 0x811c_9dc5u32;
+    for b in seed.bytes() {
+        hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    const BARS: usize = 44;
+    let mut heights = [0.4f32; BARS];
+    let mut st = hash;
+    for (i, h) in heights.iter_mut().enumerate() {
+        st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let rnd = ((st >> 16) as f32 / 65535.0).clamp(0.0, 1.0);
+        let arch = 0.55 + 0.45 * ((i as f32 / (BARS - 1) as f32) * std::f32::consts::PI).sin();
+        *h = (0.20 + rnd * 0.80) * arch;
+    }
+    let progress = progress.clamp(0.0, 1.0);
+    let active_idx = (progress * BARS as f32).floor() as usize;
+    let fill_col = accent();
+    let idle_col = text_color().with_alpha(0.18 + 0.14 * lit);
+    let bass_k = if playing { bass.clamp(0.0, 1.0) } else { 0.0 };
+    paint(move |p: &mut Painter<'_>, r: Rect| {
+        let gap = 2.0;
+        let step = (r.w / BARS as f32).max(2.0);
+        let bw = (step - gap).clamp(1.2, 3.0);
+        let max_h = (r.h - 2.0).max(6.0);
+        for (i, &amp) in heights.iter().enumerate() {
+            let x = r.x + i as f32 * step + (step - bw) * 0.5;
+            let boost = if i == active_idx && playing { 1.0 + 0.24 * bass_k } else { 1.0 };
+            let bh = (max_h * amp * (0.86 + 0.14 * lit) * boost).clamp(2.5, r.h);
+            let y = r.y + (r.h - bh) * 0.5;
+            let frac = (i as f32 + 0.5) / BARS as f32;
+            let color = if frac <= progress { fill_col } else { idle_col };
+            p.scene.fill(Rect::new(x, y, bw, bh), bw * 0.5, color);
+        }
+        if lit > 0.01 {
+            let hx = (r.x + r.w * progress).clamp(r.x + 1.0, r.right() - 1.0);
+            p.scene.fill(Rect::new(hx - 1.0, r.y, 2.0, r.h), 1.0, text_color().with_alpha(0.9 * lit));
+        }
+    })
+    .id(me)
+    .h(18.0)
+}
+
 fn draw_tooltip(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, bar: Rect, anchor: Rect, label: &'static str, alpha: f32) {
     let style = font(12.0, text_color()).lines(1);
     let (tw, th) = text_system.measure(label, &style);
@@ -478,7 +600,7 @@ fn draw_tooltip(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
         .opacity(alpha)
         .child(text_raw(label, style));
     if glass_on {
-        chip = chip.glass(GLASS_BLUR, GLASS_SATURATION);
+        chip = chip.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.65);
     }
     ui.render(scene, text_system, chip, tip_rect);
 }

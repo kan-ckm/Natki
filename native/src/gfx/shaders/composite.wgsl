@@ -20,6 +20,8 @@ struct Params {
     mask_alpha: vec4<f32>,
     // saturation, brightness, write linear light (srgb surfaces), dither
     adjust: vec4<f32>,
+    // bevel displacement px, chromatic split strength, specular lip strength, pixel scale
+    lens: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -60,7 +62,39 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 fn fs(in: VOut) -> @location(0) vec4<f32> {
     let t = (in.p - params.dst.xy) / max(params.dst.zw, vec2(1e-4));
     let px = clamp(mix(params.src.xy, params.src.zw, t), params.src.xy + vec2(0.5), params.src.zw - vec2(0.5));
-    var c = textureSampleLevel(tex, samp, px / params.tex.xy, 0.0);
+    let rounded = max(max(params.radii.x, params.radii.y), max(params.radii.z, params.radii.w)) > 0.0;
+    let center = (params.clip.xy + params.clip.zw) * 0.5;
+    let half = (params.clip.zw - params.clip.xy) * 0.5;
+    let rel = in.p - center;
+    let d = sd_round_box(rel, half, params.radii);
+
+    let lo = params.src.xy + vec2(0.5);
+    let hi = params.src.zw - vec2(0.5);
+    let inv_tex = vec2(1.0) / params.tex.xy;
+    var c: vec4<f32>;
+    var spec_lip = 0.0;
+    if (rounded && params.lens.x > 0.0) {
+        let px_scale = max(params.lens.w, 1.0);
+        let band = max(16.0 * px_scale, 1.0);
+        let edge = clamp(1.0 + d / band, 0.0, 1.0);
+        let bevel = edge * edge * (3.0 - 2.0 * edge);
+        let dx = sd_round_box(rel + vec2(1.0, 0.0), half, params.radii) - d;
+        let dy = sd_round_box(rel + vec2(0.0, 1.0), half, params.radii) - d;
+        let n = vec2(dx, dy) / max(length(vec2(dx, dy)), 1e-4);
+        let offset = n * (bevel * params.lens.x);
+        let split = n * (0.75 * params.lens.w * edge * edge * edge * params.lens.y * 4.0);
+        let uv_r = clamp(px - offset + split, lo, hi) * inv_tex;
+        let uv_g = clamp(px - offset, lo, hi) * inv_tex;
+        let uv_b = clamp(px - offset - split, lo, hi) * inv_tex;
+        let cr = textureSampleLevel(tex, samp, uv_r, 0.0);
+        let cg = textureSampleLevel(tex, samp, uv_g, 0.0);
+        let cb = textureSampleLevel(tex, samp, uv_b, 0.0);
+        c = vec4(cr.r, cg.g, cb.b, cg.a);
+        let top_catch = clamp(-n.y * 0.72 + 0.28, 0.0, 1.0);
+        spec_lip = top_catch * smoothstep(0.68, 1.0, edge) * params.lens.z;
+    } else {
+        c = textureSampleLevel(tex, samp, px * inv_tex, 0.0);
+    }
 
     if (params.tex.w > 0.0) {
         c = params.tint * min(c.a * params.tex.w, 1.0);
@@ -73,6 +107,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         c = vec4(clamp(mix(vec3(luma), c.rgb, saturation), vec3(0.0), vec3(c.a)), c.a);
     }
     c = vec4(min(c.rgb * params.adjust.y, vec3(c.a)), c.a);
+    if (spec_lip > 0.0) {
+        c = vec4(min(c.rgb + vec3(spec_lip) * c.a, vec3(c.a)), c.a);
+    }
 
     if (params.adjust.w > 0.0) {
         let noise = fract(52.9829189 * fract(dot(in.p, vec2(0.06711056, 0.00583715)))) - 0.5;
@@ -81,10 +118,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
     // rectangular clips are already clamped in vs, so only rounded clips run the sdf
     var coverage = 1.0;
-    if (max(max(params.radii.x, params.radii.y), max(params.radii.z, params.radii.w)) > 0.0) {
-        let center = (params.clip.xy + params.clip.zw) * 0.5;
-        let half = (params.clip.zw - params.clip.xy) * 0.5;
-        coverage = clamp(0.5 - sd_round_box(in.p - center, half, params.radii), 0.0, 1.0);
+    if (rounded) {
+        coverage = clamp(0.5 - d, 0.0, 1.0);
     }
 
     if (params.mask_alpha.z > 0.5) {

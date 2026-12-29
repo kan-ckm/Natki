@@ -6,7 +6,7 @@ use crate::backend::PlaylistEdit;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{
     accent, accent_ink, bold, border_glass, border_subtle, font, glass_tint, panel, surface,
-    surface_hover, text_color, text_secondary, GLASS_BLUR, GLASS_SATURATION,
+    surface_hover, text_color, text_secondary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION,
 };
 use crate::ui::{div, icon, id, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
@@ -233,7 +233,7 @@ pub(super) fn draw_bar(
         .child(bar_btn(ui, id("ms-clear"), "close", "", false, true));
 
     if glass_on {
-        bar = bar.glass(GLASS_BLUR, GLASS_SATURATION);
+        bar = bar.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.85);
     }
 
     let full = Rect::new(0.0, 0.0, width, height);

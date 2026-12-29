@@ -5,7 +5,7 @@ use crate::backend::{CollectionId, PlaylistEdit};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
 use crate::theme::{
-    accent, bold, font, border_subtle, panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary,
+    accent, bg, bold, font, border_subtle, panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary,
 };
 use crate::ui::{col, div, droplet, icon, id, id_at, image, row, text, text_raw, DropletStyle, El, Id, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
@@ -48,7 +48,7 @@ impl RailFolderUi {
     }
 }
 
-pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, expand_t: f32) {
+pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, expand_t: f32, seamless: bool) {
     let expanded = expand_t >= 0.35;
     let label_alpha = ((expand_t - 0.25) / 0.75).clamp(0.0, 1.0);
     let top_pad = if shell.mac { 36.0 } else { 12.0 };
@@ -504,12 +504,12 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     }
 
     let sync = id("rail-sync");
-    let guide = id("rail-guide");
+    let whats_new = id("rail-whats-new");
     let gear = id("rail-settings");
     let cmd = id("rail-cmd");
     let sync_on = shell.sync_page_open();
     let sync_busy = shell.any_sync_active();
-    let guide_on = shell.guide.open || (shell.tab == Tab::Home && shell.route.is_none() && shell.artist.is_none() && !shell.settings_ui.open && shell.show_quick_guide());
+    let whats_new_on = shell.tour.tour_open;
     let gear_on = shell.settings_ui.open;
     let cmd_on = shell.palette_ui.open;
     let active_footer_id = if cmd_on {
@@ -518,8 +518,8 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         Some(gear)
     } else if sync_on {
         Some(sync)
-    } else if guide_on {
-        Some(guide)
+    } else if whats_new_on {
+        Some(whats_new)
     } else {
         None
     };
@@ -560,19 +560,19 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         })
         .child_if(expanded && sync_busy, || div().size(6.0, 6.0).radius(3.0).no_shrink().bg(Color::WHITE).opacity(label_alpha));
 
-    let guide_lit = hover(ui, guide);
-    let guide_on_t = ui.active_t(guide, guide_on);
-    let guide_press = bounce(ui, guide, 1.0, 0.95);
-    let guide_fg = text_secondary().lerp(text_color(), guide_on_t.max(guide_lit));
-    let guide_btn = footer_row(
-        guide,
+    let whats_new_lit = hover(ui, whats_new);
+    let whats_new_on_t = ui.active_t(whats_new, whats_new_on);
+    let whats_new_press = bounce(ui, whats_new, 1.0, 0.95);
+    let whats_new_fg = text_secondary().lerp(text_color(), whats_new_on_t.max(whats_new_lit));
+    let whats_new_btn = footer_row(
+        whats_new,
         expanded,
         label_alpha,
-        foot_bg(guide, guide_on, guide_lit, guide_on_t),
-        guide_press,
-        icon("info", 16.0, guide_fg),
-        "Guide",
-        guide_fg,
+        foot_bg(whats_new, whats_new_on, whats_new_lit, whats_new_on_t),
+        whats_new_press,
+        icon("info", 16.0, whats_new_fg),
+        "What's new",
+        whats_new_fg,
     );
 
     let gear_lit = hover(ui, gear);
@@ -635,15 +635,14 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         cmd_fg,
     );
 
-    let footer = col().w_full().gap(4.0).child(foot_drop.layer).child(cmd_btn).child(sync_btn).child(guide_btn).child(gear_btn).child(profile_btn);
+    let footer = col().w_full().gap(4.0).child(foot_drop.layer).child(cmd_btn).child(sync_btn).child(whats_new_btn).child(gear_btn).child(profile_btn);
 
-    let rail = col()
+    let mut rail = col()
         .w_full()
         .h_full()
         .pad(top_pad, 8.0, 10.0, 8.0)
-        .radius(panel_radius())
-        .bg(panel())
-        .stroke(1.0, border_subtle())
+        .radius(if seamless { 0.0 } else { panel_radius() })
+        .bg(if seamless { bg().lerp(panel(), 0.45) } else { panel() })
         .clip()
         .child(header)
         .child(divider())
@@ -652,7 +651,13 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .child(playlists)
         .child(divider())
         .child(footer);
+    if !seamless {
+        rail = rail.stroke(1.0, border_subtle());
+    }
     ui.render(scene, text_system, rail, rect);
+    if seamless {
+        scene.fill(Rect::new(rect.right() - 1.0, rect.y, 1.0, rect.h), 0.0, border_subtle());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

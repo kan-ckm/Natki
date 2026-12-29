@@ -34,7 +34,7 @@ struct Look {
     vertical: Option<(Color, Color)>,
     radius: f32,
     stroke: Option<(f32, Color)>,
-    glass: Option<(f32, f32)>,
+    glass: Option<(f32, f32, f32)>,
     shadow: Option<(f32, f32, Color)>,
     opacity: f32,
     scale: f32,
@@ -316,7 +316,13 @@ impl<'a> El<'a> {
 
     // glass, what's behind blurred by radius and saturated, under this box's own fill
     pub fn glass(mut self, blur: f32, saturation: f32) -> Self {
-        self.look.glass = Some((blur, saturation));
+        self.look.glass = Some((blur, saturation, 0.0));
+        self
+    }
+
+    // tier-2 liquid glass with curved-edge optical refraction, subtle chromatic rim, and top Fresnel lip
+    pub fn refractive_glass(mut self, blur: f32, saturation: f32, refract: f32) -> Self {
+        self.look.glass = Some((blur, saturation, refract.max(0.0)));
         self
     }
 
@@ -675,8 +681,8 @@ fn paint_look(scene: &mut Scene, look: &Look, rect: Rect) {
     if let Some((dy, blur, color)) = look.shadow {
         scene.soft(rect.translate(0.0, dy), look.radius, blur * 0.5, color);
     }
-    if let Some((blur, saturation)) = look.glass {
-        scene.backdrop(Backdrop::blur(rect, blur).radius(look.radius).saturation(saturation));
+    if let Some((blur, saturation, refract)) = look.glass {
+        scene.backdrop(Backdrop::blur(rect, blur).radius(look.radius).saturation(saturation).refract(refract));
     }
     if let Some(fill) = look.fill {
         scene.fill(rect, look.radius, fill);
