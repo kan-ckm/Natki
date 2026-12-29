@@ -63,6 +63,10 @@ impl MultiSelect {
             .collect()
     }
 
+    pub fn can_remove(&self) -> bool {
+        self.playlist_id.is_some()
+    }
+
     pub fn handle_click(
         &mut self,
         ctx: &str,
@@ -114,6 +118,99 @@ impl MultiSelect {
     }
 }
 
+pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui) -> bool {
+    if !shell.multi_select.is_active() {
+        return false;
+    }
+    let can_remove = shell.multi_select.can_remove();
+    if ui.clicked(id("ms-clear")) {
+        shell.multi_select.clear();
+        return true;
+    }
+    if ui.clicked(id("ms-queue")) {
+        let songs = shell.multi_select.selected_songs();
+        let n = songs.len();
+        for s in songs {
+            shell.add_to_queue(s);
+        }
+        shell.multi_select.clear();
+        shell.toast(if n == 1 {
+            "Added to the end of the queue.".into()
+        } else {
+            format!("Added {n} songs to the queue.")
+        });
+        return true;
+    }
+    if ui.clicked(id("ms-playlist")) {
+        let songs = shell.multi_select.selected_songs();
+        if !songs.is_empty() {
+            super::sheet::open_batch_playlists(shell, songs, id("ms-playlist"));
+        }
+        return true;
+    }
+    if ui.clicked(id("ms-download")) {
+        let songs: Vec<SongItem> = shell
+            .multi_select
+            .selected_songs()
+            .into_iter()
+            .filter(|s| s.source.as_deref() != Some("local"))
+            .collect();
+        let n = songs.len();
+        if n > 0 {
+            let hq = super::settings_prefs::high_quality_stream(&shell.settings);
+            shell.backend.download_batch(songs, hq);
+            shell.toast(format!("Queued {n} downloads."));
+        } else {
+            shell.toast("Selected songs are already local.".into());
+        }
+        shell.multi_select.clear();
+        return true;
+    }
+    if can_remove && ui.clicked(id("ms-remove")) {
+        if let Some(pid) = shell.multi_select.playlist_id.clone() {
+            let songs = shell.multi_select.selected_songs();
+            let n = songs.len();
+            for s in songs {
+                shell.backend.playlist(PlaylistEdit::Remove {
+                    song_id: s.id,
+                    playlist_id: pid.clone(),
+                });
+            }
+            shell.multi_select.clear();
+            shell.toast(if n == 1 {
+                "Taken out of the playlist.".into()
+            } else {
+                format!("Removed {n} songs from playlist.")
+            });
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn batch_controls<'a>(ui: &mut Ui, count: usize, can_remove: bool) -> El<'a> {
+    let badge_label = crate::i18n::tr(format!("{count} selected").into()).into_owned();
+    row()
+        .gap(6.0)
+        .align_center()
+        .no_shrink()
+        .child(
+            row()
+                .h(28.0)
+                .px(10.0)
+                .radius(14.0)
+                .center()
+                .bg(accent())
+                .child(text_raw(badge_label, bold(11.5, accent_ink()).tabular().lines(1))),
+        )
+        .child(div().w(1.0).h(20.0).bg(border_subtle()).margin(0.0, 2.0, 0.0, 2.0))
+        .child(bar_btn(ui, id("ms-queue"), "queueMusic", "Queue", false, false))
+        .child(bar_btn(ui, id("ms-playlist"), "playlistAdd", "Add to playlist", false, false))
+        .child(bar_btn(ui, id("ms-download"), "download", "Download", false, false))
+        .child_if(can_remove, || bar_btn(ui, id("ms-remove"), "close", "Remove", true, false))
+        .child(bar_btn(ui, id("ms-clear"), "close", "", false, true))
+}
+
 pub(super) fn draw_bar(
     shell: &mut Shell,
     ui: &mut Ui,
@@ -135,79 +232,16 @@ pub(super) fn draw_bar(
     }
 
     let count = shell.multi_select.len();
-    let can_remove = shell.multi_select.playlist_id.is_some();
+    let can_remove = shell.multi_select.can_remove();
 
-    if active {
-        if ui.clicked(id("ms-clear")) {
-            shell.multi_select.clear();
-            return;
-        }
-        if ui.clicked(id("ms-queue")) {
-            let songs = shell.multi_select.selected_songs();
-            let n = songs.len();
-            for s in songs {
-                shell.add_to_queue(s);
-            }
-            shell.multi_select.clear();
-            shell.toast(if n == 1 {
-                "Added to the end of the queue.".into()
-            } else {
-                format!("Added {n} songs to the queue.")
-            });
-            return;
-        }
-        if ui.clicked(id("ms-playlist")) {
-            let songs = shell.multi_select.selected_songs();
-            if !songs.is_empty() {
-                super::sheet::open_batch_playlists(shell, songs, id("ms-playlist"));
-            }
-            return;
-        }
-        if ui.clicked(id("ms-download")) {
-            let songs: Vec<SongItem> = shell
-                .multi_select
-                .selected_songs()
-                .into_iter()
-                .filter(|s| s.source.as_deref() != Some("local"))
-                .collect();
-            let n = songs.len();
-            if n > 0 {
-                let hq = super::settings_prefs::high_quality_stream(&shell.settings);
-                shell.backend.download_batch(songs, hq);
-                shell.toast(format!("Queued {n} downloads."));
-            } else {
-                shell.toast("Selected songs are already local.".into());
-            }
-            shell.multi_select.clear();
-            return;
-        }
-        if can_remove && ui.clicked(id("ms-remove")) {
-            if let Some(pid) = shell.multi_select.playlist_id.clone() {
-                let songs = shell.multi_select.selected_songs();
-                let n = songs.len();
-                for s in songs {
-                    shell.backend.playlist(PlaylistEdit::Remove {
-                        song_id: s.id,
-                        playlist_id: pid.clone(),
-                    });
-                }
-                shell.multi_select.clear();
-                shell.toast(if n == 1 {
-                    "Taken out of the playlist.".into()
-                } else {
-                    format!("Removed {n} songs from playlist.")
-                });
-                return;
-            }
-        }
+    if handle_clicks(shell, ui) {
+        return;
     }
 
-    let badge_label = crate::i18n::tr(format!("{count} selected").into()).into_owned();
     let glass_on = blur_enabled(&shell.settings);
     let mut bar = row()
         .h(BAR_H)
         .px(10.0)
-        .gap(6.0)
         .radius(BAR_H * 0.5)
         .align_center()
         .no_shrink()
@@ -216,21 +250,7 @@ pub(super) fn draw_bar(
         .shadow(12.0, 28.0, Color::BLACK.with_alpha(0.45 * t * t))
         .opacity(t)
         .offset(0.0, 14.0 * (1.0 - t))
-        .child(
-            row()
-                .h(28.0)
-                .px(10.0)
-                .radius(14.0)
-                .center()
-                .bg(accent())
-                .child(text_raw(badge_label, bold(11.5, accent_ink()).tabular().lines(1))),
-        )
-        .child(div().w(1.0).h(20.0).bg(border_subtle()).margin(0.0, 2.0, 0.0, 2.0))
-        .child(bar_btn(ui, id("ms-queue"), "queueMusic", "Queue", false, false))
-        .child(bar_btn(ui, id("ms-playlist"), "playlistAdd", "Add to playlist", false, false))
-        .child(bar_btn(ui, id("ms-download"), "download", "Download", false, false))
-        .child_if(can_remove, || bar_btn(ui, id("ms-remove"), "close", "Remove", true, false))
-        .child(bar_btn(ui, id("ms-clear"), "close", "", false, true));
+        .child(batch_controls(ui, count, can_remove));
 
     if glass_on {
         bar = bar.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.85);

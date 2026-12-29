@@ -15,7 +15,7 @@ const COLOR_ATLAS: u32 = 1024;
 const LAYOUT_IDLE_AGE: Duration = Duration::from_secs(15);
 const LAYOUT_SWEEP_EVERY: Duration = Duration::from_secs(2);
 const FONT_RELEASE_EVERY: Duration = Duration::from_secs(12);
-const MAX_CACHED_LAYOUTS: usize = 1024;
+const MAX_CACHED_LAYOUTS: usize = 2048;
 
 // every word is set at -0.04em, which is where inter gets its tight apple look
 const TRACKING: f32 = -0.04;
@@ -472,13 +472,13 @@ impl TextSystem {
         self.measures.retain(|_, m| now.saturating_duration_since(m.last_used) < LAYOUT_IDLE_AGE);
         self.min_widths.retain(|_, m| now.saturating_duration_since(m.last_used) < LAYOUT_IDLE_AGE);
         if self.layouts.len() > MAX_CACHED_LAYOUTS {
-            self.layouts.clear();
+            Self::evict_oldest_half(&mut self.layouts, |v| v.last_used);
         }
         if self.measures.len() > MAX_CACHED_LAYOUTS * 2 {
-            self.measures.clear();
+            Self::evict_oldest_half(&mut self.measures, |v| v.last_used);
         }
         if self.min_widths.len() > MAX_CACHED_LAYOUTS * 2 {
-            self.min_widths.clear();
+            Self::evict_oldest_half(&mut self.min_widths, |v| v.last_used);
         }
         if self.layouts.is_empty() {
             self.layouts.shrink_to_fit();
@@ -514,7 +514,19 @@ impl TextSystem {
         self.release_loaded_fonts();
     }
 
-    // cosmic-text keeps every font it opened while hunting for a missing glyph, sometimes all of them, so start it over on the same font list
+    fn evict_oldest_half<K: Copy + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, last_used: impl Fn(&V) -> Instant) {
+    let mut entries: Vec<(K, Instant)> = map.iter().map(|(&k, v)| (k, last_used(v))).collect();
+    let drop_count = entries.len() / 2;
+    if drop_count == 0 {
+        return;
+    }
+    entries.select_nth_unstable_by_key(drop_count, |&(_, t)| t);
+    for (k, _) in &entries[..drop_count] {
+        map.remove(k);
+    }
+}
+
+// cosmic-text keeps every font it opened while hunting for a missing glyph, sometimes all of them, so start it over on the same font list
     fn release_loaded_fonts(&mut self) {
         let fonts = std::mem::replace(&mut self.fonts, FontSystem::new_with_locale_and_db(String::new(), fontdb::Database::new()));
         let (locale, mut db) = fonts.into_locale_and_db();

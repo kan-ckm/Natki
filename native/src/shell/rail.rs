@@ -5,7 +5,7 @@ use crate::backend::{CollectionId, PlaylistEdit};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
 use crate::theme::{
-    accent, bg, bold, font, border_subtle, panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary,
+    accent, bg, bold, border_subtle, font, mono, panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary,
 };
 use crate::ui::{col, div, droplet, icon, id, id_at, image, row, text, text_raw, DropletStyle, El, Id, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
@@ -1039,7 +1039,7 @@ fn folder_header_row<'a>(
                 .align_center()
                 .no_shrink()
                 .child(
-                    text_raw(count.to_string(), font(11.0, text_tertiary()).tabular().lines(1))
+                    text_raw(count.to_string(), mono(10.5, text_tertiary()).lines(1))
                         .no_shrink()
                         .opacity(label_alpha),
                 )

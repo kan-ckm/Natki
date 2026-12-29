@@ -8,6 +8,7 @@ mod cover_fade;
 mod devices;
 mod download_bar;
 pub(crate) mod integrations;
+mod island;
 mod launch_splash;
 mod lyrics;
 mod lyrics_anim;
@@ -244,6 +245,7 @@ pub struct Shell {
     pub sheet: sheet::SheetState,
     pub(crate) song_drag: song_drag::SongDrag,
     pub(crate) multi_select: multi_select::MultiSelect,
+    pub(crate) island: island::IslandState,
     pub(crate) rail_folders: rail::RailFolderUi,
     ctl: Option<(crate::ctl::CtlBridge, std::sync::mpsc::Receiver<crate::ctl::CtlCommand>)>,
     // cached song about data for the shared song details menu pages
@@ -523,6 +525,7 @@ impl Shell {
             clock_at: 0.0,
             full_progress: None,
             pill_rect: None,
+            island: island::IslandState::default(),
             unshuffled: None,
             preview_song_id: None,
             route: None,
@@ -2025,7 +2028,7 @@ impl Shell {
             return None;
         }
         let closing_page = self.route_progress.is_none() && (self.closing_route.is_some() || (self.closing_artist.is_some() && self.route.is_none()));
-        if self.onboarding.active() || self.tour.is_animating() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
+        if self.island.is_animating() || self.onboarding.active() || self.tour.is_animating() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
             return Some(Duration::ZERO);
         }
         if self.buffering() {
@@ -2447,6 +2450,32 @@ impl Shell {
         let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
         let full = self.full_progress.unwrap_or(full);
 
+        let island_on = island::is_active(self, &m, floating, bar_top);
+        let mut island_frame: Option<island::IslandFrame> = None;
+        if island_on {
+            island::handle_clicks(self, ui, time);
+            let anim = settings_prefs::animations_enabled(&self.settings);
+            let playing = self.playing();
+            let restricted = self.restricted;
+            let has_toast = self.toast.is_some();
+            let has_multi = self.multi_select.is_active();
+            let song_id = self.current.as_ref().map(|s| s.id.as_str());
+            island_frame = Some(self.island.step(
+                ui,
+                island::IslandInputs {
+                    anim,
+                    restricted,
+                    has_toast,
+                    has_multi,
+                    song_id,
+                    playing,
+                    base_rect: bottom_bar_rect,
+                    main,
+                },
+            ));
+        }
+        let dock_top_y = island_frame.map_or(bottom_bar_rect.y, |f| f.rect.y);
+
         scene.background = if self.main_transparent { bg().with_alpha(0.84) } else { bg() };
         if !self.onboarding.covers_app() {
             // once the player covers everything, nothing under it is drawn at all
@@ -2475,8 +2504,8 @@ impl Shell {
                 if m.pane_beside && pane > 0.001 {
                     pane::draw(self, ui, scene, text, &m, right_pane_rect, pane, seamless);
                 }
-                pill::draw(self, ui, scene, text, bottom_bar_rect, &m);
-                self.pill_rect = ui.rect(id("pill-body")).or(Some(bottom_bar_rect));
+                pill::draw(self, ui, scene, text, bottom_bar_rect, &m, island_frame);
+                self.pill_rect = Some(bottom_bar_rect);
                 if !m.pane_beside && pane > 0.001 {
                     pane::draw(self, ui, scene, text, &m, right_pane_rect, pane, seamless);
                 }
@@ -2489,7 +2518,7 @@ impl Shell {
                 let dl_bounds = if m.phone {
                     Rect::new(main.x, main.y, main.w, (phone::foot_top(self, &m) - main.y).max(0.0))
                 } else if floating && !bar_top {
-                    Rect::new(main.x, main.y, main.w, (bottom_bar_rect.y - main.y - 8.0).max(0.0))
+                    Rect::new(main.x, main.y, main.w, (dock_top_y - main.y - 8.0).max(0.0))
                 } else {
                     main
                 };
@@ -2519,16 +2548,20 @@ impl Shell {
         };
         let toast_bounds = if m.phone { main } else { Rect::new(0.0, 0.0, m.width, m.height) };
         if !m.phone {
-            let ms_bottom = if self.full_open || bar_top {
-                24.0
-            } else {
-                (m.height - bottom_bar_rect.y + 14.0).max(24.0)
-            };
-            multi_select::draw_bar(self, ui, scene, text, m.width, m.height, ms_bottom);
+            if !island_on {
+                let ms_bottom = if self.full_open || bar_top {
+                    24.0
+                } else {
+                    (m.height - bottom_bar_rect.y + 14.0).max(24.0)
+                };
+                multi_select::draw_bar(self, ui, scene, text, m.width, m.height, ms_bottom);
+            }
             song_drag::finish_frame(self, ui, scene, text, m.width, m.height, time);
         }
         self.publish_ctl_snapshot();
-        toast::draw(self, ui, scene, text, toast_bounds, toast_at, time);
+        if !island_on {
+            toast::draw(self, ui, scene, text, toast_bounds, toast_at, time);
+        }
         profiles::draw_gate(self, ui, scene, text, m.width, m.height);
         let fallback_logo = if m.phone {
             Rect::new(18.0, 18.0, 22.0, 22.0)
@@ -2723,6 +2756,8 @@ impl Shell {
             self.window_request = Some(WindowRequest::ExitFullscreen);
         } else if self.full_open {
             self.full_open = false;
+        } else if self.island.expanded {
+            self.island.expanded = false;
         } else if self.route.is_some() {
             self.close_route();
         } else if self.artist.is_some() {
@@ -2949,7 +2984,7 @@ impl Shell {
                 self.play_list_shuffled(songs);
             }
         }
-        if ui.clicked(id("home-open-insights")) || ui.clicked(id("home-insights-strip")) {
+        if ui.clicked(id("home-insights-strip")) {
             self.insights_ui.open = true;
         }
         let bento_tiles = self.home.bento_tiles();
@@ -3393,6 +3428,11 @@ impl Shell {
                 let playback = crate::pages::PagePlayback { playing_id: playing_id.as_deref(), sounding: self.playing(), shuffle: self.shuffle };
                 let animations = settings_prefs::animations_enabled(&self.settings);
                 let glass = settings_prefs::blur_enabled(&self.settings);
+                let (local_drag, local_moved) = self.local.reorder_songs(ui, animations);
+                if let Some((track_id, onto_id)) = local_moved {
+                    self.backend.reorder_local(track_id, onto_id);
+                    self.home.set_local_tracks(&self.local.tracks);
+                }
                 let (action, picks) = {
                     let mut covers = Covers::new(&mut self.images, &self.backend, scale);
                     let (view, action) = self.local.view(
@@ -3400,6 +3440,8 @@ impl Shell {
                         &mut covers,
                         crate::pages::local::LocalViewArgs {
                             frame: &frame,
+                            area: main,
+                            drag: &local_drag,
                             folders: &folders,
                             files: &files,
                             playback,
@@ -3429,6 +3471,9 @@ impl Shell {
                     }
                     LocalAction::RemoveFolder(folder) => self.backend.remove_local_folder(folder),
                     LocalAction::RemoveFile(file) => self.backend.remove_local_file(file),
+                    LocalAction::HandoffDrag(song, ptr) => {
+                        self.song_drag.handoff_from_reorder(song, ptr, ui.time(), None);
+                    }
                     LocalAction::MultiSelect { songs, index, cmd, shift } => {
                         self.multi_select.handle_click("tab:local", None, &songs, index, cmd, shift);
                     }

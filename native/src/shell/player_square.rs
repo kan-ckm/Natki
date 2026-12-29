@@ -5,7 +5,7 @@ use super::player::{seek_line, time_row, transport_row, Stage, LYRICS_FROM};
 use super::settings_prefs::animations_enabled;
 use super::Shell;
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, surface, text_color};
+use crate::theme::{display, font, surface, text_color};
 use crate::ui::{col, id, sub, text, El, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -125,7 +125,7 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
                 .radius(12.0)
                 .bg(Color::WHITE.with_alpha(0.09 * lit))
                 .scale(press)
-                .child(text(title, bold(15.5, text_color()).tracking(-0.02).lines(1).align(Align::Center)).w_full())
+                .child(text(title, display(17.0, text_color()).lines(1).align(Align::Center)).w_full())
                 .child(text(from, font(14.0, Color::WHITE.with_alpha(0.68)).lines(1).align(Align::Center)).w_full()),
         )
         .child(transport)

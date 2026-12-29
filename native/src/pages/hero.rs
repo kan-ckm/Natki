@@ -306,6 +306,7 @@ impl Hero {
         }
     }
 
+    #[cfg(test)]
     pub fn greeting(&self) -> &str {
         &self.greeting
     }

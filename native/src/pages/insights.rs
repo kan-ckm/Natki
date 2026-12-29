@@ -4,7 +4,7 @@ use crate::gfx::{Align, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::shell::settings_prefs::animations_enabled;
 use crate::shell::Shell;
 use crate::theme::{
-    accent, accent_ink, bg, bold, border_glass, border_subtle, font, panel, panel_radius, pill_active, surface,
+    accent, accent_ink, bg, bold, border_glass, border_subtle, display, font, mono, panel, panel_radius, pill_active, surface,
     surface_hover, text_color, text_secondary, text_tertiary,
 };
 use crate::ui::{col, div, droplet, icon, id, id_at, image, paint, row, text, text_raw, DropletStyle, El, Painter, Spring, Ui};
@@ -210,7 +210,7 @@ fn rhythm_chart<'a>(hourly: [u32; 24], max_hour: u32, peak_hour: Option<u8>, hei
             }
             if matches!(h_idx, 0 | 6 | 12 | 18 | 23) {
                 let label = format!("{h_idx:02}");
-                let st = font(label_size, text_tertiary()).align(Align::Center).tabular().wrap(24.0);
+                let st = mono(label_size, text_tertiary()).align(Align::Center).wrap(24.0);
                 p.scene.text(p.text, &label, x + bw * 0.5 - 12.0, r.y + chart_h + 4.0, &st);
             }
         }
@@ -394,7 +394,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(text("Listening Insights", bold(16.5, text_color()).lines(1)))
+                        .child(text("Listening Insights", display(18.0, text_color()).lines(1)))
                         .child(text("Your listening habits, on this device", font(11.5, text_tertiary()).lines(1))),
                 ),
         )
@@ -539,7 +539,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                             .stroke(1.0, border_subtle())
                             .child(text("Coming soon", bold(11.5, text_secondary()))),
                     )
-                    .child(text("Story Recap", bold(20.0, text_color()).align(Align::Center)))
+                    .child(text("Story Recap", display(22.0, text_color()).align(Align::Center)))
                     .child(
                         text(
                             "Animated listening stories are on the way. Use Overview and Export PNG to share your stats today.",
@@ -561,8 +561,8 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                 .bg(bg().with_alpha(0.45))
                 .stroke(1.0, border_subtle())
                 .min_w(100.0)
-                .child(text_raw(value, bold(18.0, text_color()).tabular().lines(1)))
-                .child(text(label, font(11.0, text_secondary()).lines(1)))
+                .child(text_raw(value, mono(17.0, text_color()).lines(1)))
+                .child(text_raw(crate::i18n::tr_str(label).to_uppercase(), mono(9.5, text_tertiary()).lines(1)))
         };
 
         let hero_card = div()
@@ -613,8 +613,8 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                                     .gap(16.0)
                                     .align_end()
                                     .wrap()
-                                    .child(text_raw(format!("{} min", stats.minutes), bold(36.0, text_color()).tabular().tracking(-0.04).lines(1)))
-                                    .child(text_raw(format!("{} plays", stats.plays), bold(16.0, text_secondary()).tabular().lines(1)).margin(0.0, 0.0, 6.0, 0.0)),
+                                    .child(text_raw(format!("{} min", stats.minutes), display(38.0, text_color()).tabular().lines(1)))
+                                    .child(text_raw(format!("{} plays", stats.plays), mono(14.0, text_secondary()).lines(1)).margin(0.0, 0.0, 6.0, 0.0)),
                             )
                             .child(
                                 row()
@@ -656,8 +656,8 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                     .w_full()
                     .justify_between()
                     .align_center()
-                    .child(text("Listening rhythm", bold(14.0, text_color())))
-                    .child(text_raw(format!("{} skips", stats.skips), font(11.5, text_tertiary()).tabular())),
+                    .child(text("Listening rhythm", display(15.0, text_color())))
+                    .child(text_raw(format!("{} skips", stats.skips), mono(11.0, text_tertiary()))),
             )
             .child(rhythm_chart(hourly, max_hour, stats.peak_hour, 92.0, 5.0, 10.0));
 
@@ -671,7 +671,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
             .radius(16.0)
             .bg(surface())
             .stroke(1.0, border_subtle())
-            .child(text("Top songs", bold(14.0, text_color())));
+            .child(text("Top songs", display(15.0, text_color())));
         if stats.top_songs.is_empty() {
             songs_col = songs_col.child(text("No plays recorded yet in this period.", font(12.5, text_tertiary())).pad(8.0, 0.0, 8.0, 0.0));
         } else {
@@ -692,7 +692,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                         .bg(surface_hover().with_alpha(h_row))
                         .clip()
                         .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(frac).bg(accent().with_alpha(0.14)))
-                        .child(text_raw(format!("{}", i + 1), bold(12.0, text_tertiary()).tabular().align(Align::Center)).w(18.0).no_shrink())
+                        .child(text_raw(format!("{:02}", i + 1), mono(11.0, text_tertiary()).align(Align::Center)).w(20.0).no_shrink())
                         .child(match art {
                             Some(img) => image(img).size(34.0, 34.0).radius(7.0),
                             None => row().size(34.0, 34.0).radius(7.0).no_shrink().center().bg(panel()).child(icon("music", 13.0, text_tertiary())),
@@ -706,7 +706,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                                 .child(text_raw(entry.song.title.clone(), bold(12.5, text_color()).lines(1)))
                                 .child(text_raw(entry.song.artist_names(), font(11.0, text_secondary()).lines(1))),
                         )
-                        .child(text_raw(format!("{}", entry.plays), bold(12.0, text_secondary()).tabular()).no_shrink()),
+                        .child(text_raw(format!("{}", entry.plays), mono(11.5, text_secondary())).no_shrink()),
                 );
             }
         }
@@ -721,7 +721,7 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
             .radius(16.0)
             .bg(surface())
             .stroke(1.0, border_subtle())
-            .child(text("Top artists", bold(14.0, text_color())));
+            .child(text("Top artists", display(15.0, text_color())));
         if stats.top_artists.is_empty() {
             artists_col = artists_col.child(text("No artists recorded yet in this period.", font(12.5, text_tertiary())).pad(8.0, 0.0, 8.0, 0.0));
         } else {
@@ -745,13 +745,13 @@ pub fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut
                         .bg(surface_hover().with_alpha(h_row))
                         .clip()
                         .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(frac).bg(accent().with_alpha(0.14)))
-                        .child(text_raw(format!("{}", i + 1), bold(12.0, text_tertiary()).tabular().align(Align::Center)).w(18.0).no_shrink())
+                        .child(text_raw(format!("{:02}", i + 1), mono(11.0, text_tertiary()).align(Align::Center)).w(20.0).no_shrink())
                         .child(match art {
                             Some(img) => image(img).size(34.0, 34.0).radius(17.0),
                             None => row().size(34.0, 34.0).radius(17.0).no_shrink().center().bg(panel()).child(icon("artist", 13.0, text_tertiary())),
                         })
                         .child(text_raw(entry.name.clone(), bold(13.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
-                        .child(text_raw(format!("{}", entry.plays), bold(12.0, text_secondary()).tabular()).no_shrink()),
+                        .child(text_raw(format!("{}", entry.plays), mono(11.5, text_secondary())).no_shrink()),
                 );
             }
         }

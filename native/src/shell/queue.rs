@@ -2,7 +2,7 @@
 
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::{accent, accent_ink, bold, border_glass, font, HOVER, panel, surface, surface_hover, text_color};
+use crate::theme::{accent, accent_ink, bold, border_glass, border_subtle, font, HOVER, panel, pill_active, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, Curve, El, HoldReorderOpts, Id, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -83,7 +83,7 @@ pub(super) fn view<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, top: f32, bot
         .child(toggle(ui, id("fpq-repeat"), shell.repeat.icon(), shell.repeat.is_on()));
     list = list.child(heading("Playing next", Some(toggles)));
     if upcoming.is_empty() {
-        list = list.child(text("Nothing's queued after this song yet.", font(14.0, Color::WHITE.with_alpha(0.6))).margin(6.0, 0.0, 0.0, 6.0));
+        list = list.child(text("Nothing's queued after this song yet.", font(14.0, text_secondary())).margin(6.0, 0.0, 0.0, 6.0));
     }
     for (k, item) in upcoming.into_iter().enumerate() {
         let shift = ui.reorder_spring_shift(&drag, k, item.key, PITCH, POCKET_EXPAND * lift_t, animations);
@@ -138,7 +138,7 @@ fn song_row<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, item: Shown, alpha: 
         .min_w(0.0)
         .gap(2.0)
         .child(text(title, bold(14.0, text_color()).lines(1)).min_w(0.0))
-        .child(text(artist, font(12.5, Color::WHITE.with_alpha(0.6)).lines(1)).min_w(0.0));
+        .child(text(artist, font(12.5, text_secondary()).lines(1)).min_w(0.0));
     let mut r = row()
         .id(me)
         .gap(12.0)
@@ -146,7 +146,7 @@ fn song_row<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, item: Shown, alpha: 
         .radius(12.0)
         .align_center()
         .opacity(alpha + (1.0 - alpha) * lit)
-        .bg(Color::WHITE.with_alpha(0.08 * lit + if playing { 0.08 } else { 0.0 }))
+        .bg(if playing { surface().lerp(surface_hover(), lit) } else { surface_hover().with_alpha(lit) })
         .child(art)
         .child(words);
     let Some((shift, lifted, hold_p, drag_dx)) = upcoming else { return r };
@@ -180,7 +180,15 @@ fn song_row<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, item: Shown, alpha: 
 // a round icon button that fades in with its row
 pub(super) fn small_button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, shown: f32) -> El<'a> {
     let lit = hover(ui, me);
-    row().id(me).size(30.0, 30.0).no_shrink().radius(15.0).center().opacity(shown).bg(Color::WHITE.with_alpha(0.1 * lit)).child(icon(glyph, 14.0, Color::WHITE.with_alpha(0.7 + 0.3 * lit)))
+    row()
+        .id(me)
+        .size(30.0, 30.0)
+        .no_shrink()
+        .radius(15.0)
+        .center()
+        .opacity(shown)
+        .bg(surface_hover().with_alpha(lit))
+        .child(icon(glyph, 14.0, text_secondary().lerp(text_color(), lit)))
 }
 
 // a small pill beside the history heading that forgets what already played
@@ -188,10 +196,19 @@ fn clear_button<'a>(ui: &mut Ui) -> El<'a> {
     let me = id("fpq-clear");
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.04, 0.94);
-    row().id(me).h(30.0).px(14.0).radius(15.0).center().bg(Color::WHITE.with_alpha(0.1 + 0.08 * lit)).scale(press).child(text("Clear", bold(13.0, text_color())))
+    row()
+        .id(me)
+        .h(30.0)
+        .px(14.0)
+        .radius(15.0)
+        .center()
+        .bg(surface().lerp(surface_hover(), lit))
+        .stroke(1.0, border_subtle())
+        .scale(press)
+        .child(text("Clear", bold(13.0, text_color())))
 }
 
-// a small round toggle, filled white while it's on
+// a small round toggle, filled with accent while it's on
 fn toggle<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
     let lit = hover(ui, me);
     let on_t = ui.active_t(me, on);
@@ -201,7 +218,7 @@ fn toggle<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
         .size(32.0, 32.0)
         .radius(16.0)
         .center()
-        .bg(Color::WHITE.with_alpha(0.14 + 0.1 * lit).lerp(accent(), on_t))
+        .bg(pill_active().lerp(surface_hover(), lit).lerp(accent(), on_t))
         .scale(press)
         .child(icon(glyph, 14.0, text_color().lerp(accent_ink(), on_t)))
 }

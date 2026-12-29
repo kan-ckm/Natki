@@ -1063,10 +1063,24 @@ pub(crate) struct FxPreset {
     pub name: String,
     pub eq_enabled: bool,
     pub eq_preset_id: String,
+    pub eq_bands: Option<Vec<Band>>,
+    pub eq_preamp_db: Option<f32>,
+    pub eq_auto_preamp: Option<bool>,
+    pub eq_profile: Option<String>,
     pub spatial: crate::audio::spatial::SpatialParams,
     pub reverb: crate::audio::reverb::ReverbParams,
+    pub reverb_preset_id: Option<String>,
     pub eight_d: crate::audio::reverb::EightDParams,
     pub loudness: crate::audio::limiter::LoudnessParams,
+    pub transition_mode: Option<String>,
+    pub crossfade_secs: Option<f32>,
+    pub skip_silence: Option<bool>,
+    pub transport_enabled: Option<bool>,
+    pub transport_length_ms: Option<f32>,
+    pub transport_effect: Option<String>,
+    pub volume_curve: Option<crate::audio::VolumeCurveParams>,
+    pub normalize_volume: Option<bool>,
+    pub replay_gain_mode: Option<String>,
 }
 
 pub(crate) fn saved_fx_presets(s: &AppSettings) -> Vec<FxPreset> {
@@ -1081,13 +1095,60 @@ pub(crate) fn saved_fx_presets(s: &AppSettings) -> Vec<FxPreset> {
             let rv = v.get("reverb");
             let ed = v.get("eightD");
             let ld = v.get("loudness");
+            let eq = v.get("eq");
+            let tr = v.get("transition");
+            let tfx = v.get("transport");
+            let vc = v.get("volumeCurve");
             let b = |o: Option<&Value>, k: &str, d: bool| o.and_then(|x| x.get(k)).and_then(Value::as_bool).unwrap_or(d);
             let f = |o: Option<&Value>, k: &str, d: f32| o.and_then(|x| x.get(k)).and_then(Value::as_f64).map(|x| x as f32).unwrap_or(d);
+            let ob = |o: Option<&Value>, k: &str| o.and_then(|x| x.get(k)).and_then(Value::as_bool);
+            let of = |o: Option<&Value>, k: &str| o.and_then(|x| x.get(k)).and_then(Value::as_f64).map(|x| x as f32);
+            let os = |o: Option<&Value>, k: &str| o.and_then(|x| x.get(k)).and_then(Value::as_str).map(str::to_string);
+            let eq_bands = eq.and_then(|o| o.get("nodes")).and_then(Value::as_array).map(|nodes| {
+                nodes
+                    .iter()
+                    .take(crate::audio::eq::MAX_BANDS)
+                    .enumerate()
+                    .map(|(i, n)| Band {
+                        kind: n
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .map(BandKind::parse)
+                            .unwrap_or_else(|| BandKind::parse(EQ_TYPES.get(i).copied().unwrap_or("PK"))),
+                        freq: n
+                            .get("freq")
+                            .and_then(Value::as_f64)
+                            .map(|x| x as f32)
+                            .unwrap_or_else(|| EQ_FREQS.get(i).copied().unwrap_or(1000.0))
+                            .clamp(10.0, 24_000.0),
+                        gain_db: n.get("gain").and_then(Value::as_f64).map(|x| x as f32).unwrap_or(0.0).clamp(-24.0, 24.0),
+                        q: n
+                            .get("q")
+                            .and_then(Value::as_f64)
+                            .map(|x| x as f32)
+                            .unwrap_or(if i == 0 || i == 5 { 0.71 } else { 1.41 })
+                            .clamp(0.1, 20.0),
+                        enabled: n.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                    })
+                    .collect()
+            });
+            let volume_curve = vc.map(|o| {
+                crate::audio::VolumeCurveParams {
+                    enabled: o.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+                    exponent: o.get("exponent").and_then(Value::as_f64).map(|x| x as f32).unwrap_or(2.0),
+                    limit: o.get("limit").and_then(Value::as_f64).map(|x| x as f32).unwrap_or(1.0),
+                }
+                .clamped()
+            });
             Some(FxPreset {
                 id,
                 name,
                 eq_enabled: v.get("eqEnabled").and_then(Value::as_bool).unwrap_or(false),
                 eq_preset_id: v.get("eqPresetId").and_then(Value::as_str).unwrap_or("flat").to_string(),
+                eq_bands,
+                eq_preamp_db: of(eq, "preamp"),
+                eq_auto_preamp: ob(eq, "autoPreamp"),
+                eq_profile: os(eq, "profile"),
                 spatial: crate::audio::spatial::SpatialParams {
                     crossfeed_enabled: b(sp, "crossfeedEnabled", false),
                     crossfeed_cutoff_hz: f(sp, "crossfeedCutoff", 700.0),
@@ -1112,6 +1173,7 @@ pub(crate) fn saved_fx_presets(s: &AppSettings) -> Vec<FxPreset> {
                     pre_delay_ms: f(rv, "preDelayMs", 12.0),
                     low_cut_hz: f(rv, "lowCutHz", 180.0),
                 },
+                reverb_preset_id: os(rv, "presetId"),
                 eight_d: crate::audio::reverb::EightDParams {
                     enabled: b(ed, "enabled", false),
                     speed_hz: f(ed, "speedHz", 0.15),
@@ -1123,6 +1185,15 @@ pub(crate) fn saved_fx_presets(s: &AppSettings) -> Vec<FxPreset> {
                     boost_db: f(ld, "boostDb", 2.0),
                     compression: f(ld, "compression", 0.4),
                 },
+                transition_mode: os(tr, "mode"),
+                crossfade_secs: of(tr, "crossfadeSecs"),
+                skip_silence: ob(tr, "skipSilence"),
+                transport_enabled: ob(tfx, "enabled"),
+                transport_length_ms: of(tfx, "lengthMs"),
+                transport_effect: os(tfx, "effect"),
+                volume_curve,
+                normalize_volume: v.get("normalizeVolume").and_then(Value::as_bool),
+                replay_gain_mode: v.get("replayGainMode").and_then(Value::as_str).map(str::to_string),
             })
         })
         .collect()
@@ -1140,10 +1211,24 @@ pub(crate) fn save_fx_preset(s: &mut AppSettings, name: String) -> String {
         name,
         eq_enabled: pref_bool(s, &["audioLab", "eq", "enabled"], false),
         eq_preset_id: pref_str(s, &["audioLab", "eq", "presetId"], "flat").to_string(),
+        eq_bands: Some(eq_bands(s)),
+        eq_preamp_db: Some(pref_f32(s, &["audioLab", "eq", "preamp"], 0.0)),
+        eq_auto_preamp: Some(pref_bool(s, &["audioLab", "eq", "autoPreamp"], true)),
+        eq_profile: Some(eq_profile_name(s).to_string()),
         spatial: spatial_params(s),
         reverb: reverb_params(s),
+        reverb_preset_id: Some(reverb_preset_id(s).to_string()),
         eight_d: eight_d_params(s),
         loudness: loudness_params(s),
+        transition_mode: Some(pref_str(s, &["playback", "transition"], "gapless").to_string()),
+        crossfade_secs: Some(pref_f32(s, &["playback", "crossfadeSecs"], 6.0)),
+        skip_silence: Some(pref_bool(s, &["playback", "skipSilence"], false)),
+        transport_enabled: Some(transport_fade_enabled(s)),
+        transport_length_ms: Some(transport_fade_ms(s)),
+        transport_effect: Some(transport_effect(s).as_str().to_string()),
+        volume_curve: Some(volume_curve_params(s)),
+        normalize_volume: Some(s.normalize_volume),
+        replay_gain_mode: Some(pref_str(s, &["playback", "replayGainMode"], "track").to_string()),
     };
     list.push(preset);
     write_fx_presets(s, &list);
@@ -1175,6 +1260,17 @@ pub(crate) fn clear_fx_presets(s: &mut AppSettings) {
 
 pub(crate) fn apply_fx_preset(s: &mut AppSettings, p: &FxPreset) {
     set_pref(s, &["audioLab", "eq", "enabled"], json!(p.eq_enabled));
+    if let Some(bands) = &p.eq_bands {
+        set_eq_bands(s, bands, &p.eq_preset_id, p.eq_profile.as_deref());
+    } else {
+        set_pref(s, &["audioLab", "eq", "presetId"], json!(p.eq_preset_id));
+    }
+    if let Some(pre) = p.eq_preamp_db {
+        set_pref(s, &["audioLab", "eq", "preamp"], json!(pre));
+    }
+    if let Some(auto) = p.eq_auto_preamp {
+        set_pref(s, &["audioLab", "eq", "autoPreamp"], json!(auto));
+    }
     set_pref(s, &["audioLab", "spatial", "crossfeedEnabled"], json!(p.spatial.crossfeed_enabled));
     set_pref(s, &["audioLab", "spatial", "crossfeedCutoff"], json!(p.spatial.crossfeed_cutoff_hz));
     set_pref(s, &["audioLab", "spatial", "crossfeedFeed"], json!(p.spatial.crossfeed_feed_db));
@@ -1195,6 +1291,9 @@ pub(crate) fn apply_fx_preset(s: &mut AppSettings, p: &FxPreset) {
     set_pref(s, &["audioLab", "reverb", "width"], json!(p.reverb.width));
     set_pref(s, &["audioLab", "reverb", "preDelayMs"], json!(p.reverb.pre_delay_ms));
     set_pref(s, &["audioLab", "reverb", "lowCutHz"], json!(p.reverb.low_cut_hz));
+    if let Some(rv_id) = &p.reverb_preset_id {
+        set_pref(s, &["audioLab", "reverb", "presetId"], json!(rv_id));
+    }
     set_pref(s, &["audioLab", "eightD", "enabled"], json!(p.eight_d.enabled));
     set_pref(s, &["audioLab", "eightD", "speedHz"], json!(p.eight_d.speed_hz));
     set_pref(s, &["audioLab", "eightD", "depth"], json!(p.eight_d.depth));
@@ -1202,18 +1301,81 @@ pub(crate) fn apply_fx_preset(s: &mut AppSettings, p: &FxPreset) {
     set_pref(s, &["audioLab", "loudness", "enabled"], json!(p.loudness.enabled));
     set_pref(s, &["audioLab", "loudness", "boostDb"], json!(p.loudness.boost_db));
     set_pref(s, &["audioLab", "loudness", "compression"], json!(p.loudness.compression));
+    if let Some(mode) = &p.transition_mode {
+        set_pref(s, &["playback", "transition"], json!(mode));
+    }
+    if let Some(secs) = p.crossfade_secs {
+        set_pref(s, &["playback", "crossfadeSecs"], json!(secs));
+    }
+    if let Some(skip) = p.skip_silence {
+        set_pref(s, &["playback", "skipSilence"], json!(skip));
+    }
+    if let Some(en) = p.transport_enabled {
+        set_pref(s, &["audioLab", "transport", "enabled"], json!(en));
+    }
+    if let Some(ms) = p.transport_length_ms {
+        set_pref(s, &["audioLab", "transport", "lengthMs"], json!(ms));
+    }
+    if let Some(eff) = &p.transport_effect {
+        set_pref(s, &["audioLab", "transport", "effect"], json!(eff));
+    }
+    if let Some(vc) = p.volume_curve {
+        let vc = vc.clamped();
+        set_pref(s, &["audioLab", "volumeCurve", "enabled"], json!(vc.enabled));
+        set_pref(s, &["audioLab", "volumeCurve", "exponent"], json!(vc.exponent));
+        set_pref(s, &["audioLab", "volumeCurve", "limit"], json!(vc.limit));
+    }
+    if let Some(norm) = p.normalize_volume {
+        s.normalize_volume = norm;
+    }
+    if let Some(rg) = &p.replay_gain_mode {
+        set_pref(s, &["playback", "replayGainMode"], json!(rg));
+    }
 }
 
 fn write_fx_presets(s: &mut AppSettings, list: &[FxPreset]) {
     let vals: Vec<Value> = list
         .iter()
         .map(|p| {
-            json!({
-                "id": p.id,
-                "name": p.name,
-                "eqEnabled": p.eq_enabled,
-                "eqPresetId": p.eq_preset_id,
-                "spatial": {
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".into(), json!(p.id));
+            obj.insert("name".into(), json!(p.name));
+            obj.insert("eqEnabled".into(), json!(p.eq_enabled));
+            obj.insert("eqPresetId".into(), json!(p.eq_preset_id));
+            if p.eq_bands.is_some() || p.eq_preamp_db.is_some() || p.eq_auto_preamp.is_some() || p.eq_profile.is_some() {
+                let mut eq_obj = serde_json::Map::new();
+                if let Some(bands) = &p.eq_bands {
+                    let nodes: Vec<Value> = bands
+                        .iter()
+                        .take(crate::audio::eq::MAX_BANDS)
+                        .enumerate()
+                        .map(|(i, b)| {
+                            json!({
+                                "id": format!("b{i}"),
+                                "type": b.kind.as_str(),
+                                "freq": (b.freq * 10.0).round() / 10.0,
+                                "gain": (b.gain_db * 10.0).round() / 10.0,
+                                "q": (b.q * 100.0).round() / 100.0,
+                                "enabled": b.enabled,
+                            })
+                        })
+                        .collect();
+                    eq_obj.insert("nodes".into(), Value::Array(nodes));
+                }
+                if let Some(pre) = p.eq_preamp_db {
+                    eq_obj.insert("preamp".into(), json!(pre));
+                }
+                if let Some(auto) = p.eq_auto_preamp {
+                    eq_obj.insert("autoPreamp".into(), json!(auto));
+                }
+                if let Some(prof) = &p.eq_profile {
+                    eq_obj.insert("profile".into(), json!(prof));
+                }
+                obj.insert("eq".into(), Value::Object(eq_obj));
+            }
+            obj.insert(
+                "spatial".into(),
+                json!({
                     "crossfeedEnabled": p.spatial.crossfeed_enabled,
                     "crossfeedCutoff": p.spatial.crossfeed_cutoff_hz,
                     "crossfeedFeed": p.spatial.crossfeed_feed_db,
@@ -1225,30 +1387,77 @@ fn write_fx_presets(s: &mut AppSettings, list: &[FxPreset]) {
                     "swapChannels": p.spatial.swap_channels,
                     "invertLeft": p.spatial.invert_left,
                     "invertRight": p.spatial.invert_right,
-                },
-                "reverb": {
-                    "enabled": p.reverb.enabled,
-                    "mix": p.reverb.mix,
-                    "roomSize": p.reverb.room_size,
-                    "damping": p.reverb.damping,
-                    "wet": p.reverb.wet,
-                    "dry": p.reverb.dry,
-                    "width": p.reverb.width,
-                    "preDelayMs": p.reverb.pre_delay_ms,
-                    "lowCutHz": p.reverb.low_cut_hz,
-                },
-                "eightD": {
+                }),
+            );
+            let mut rv_obj = json!({
+                "enabled": p.reverb.enabled,
+                "mix": p.reverb.mix,
+                "roomSize": p.reverb.room_size,
+                "damping": p.reverb.damping,
+                "wet": p.reverb.wet,
+                "dry": p.reverb.dry,
+                "width": p.reverb.width,
+                "preDelayMs": p.reverb.pre_delay_ms,
+                "lowCutHz": p.reverb.low_cut_hz,
+            });
+            if let Some(rv_id) = &p.reverb_preset_id {
+                rv_obj["presetId"] = json!(rv_id);
+            }
+            obj.insert("reverb".into(), rv_obj);
+            obj.insert(
+                "eightD".into(),
+                json!({
                     "enabled": p.eight_d.enabled,
                     "speedHz": p.eight_d.speed_hz,
                     "depth": p.eight_d.depth,
                     "reverbLevel": p.eight_d.reverb_level,
-                },
-                "loudness": {
+                }),
+            );
+            obj.insert(
+                "loudness".into(),
+                json!({
                     "enabled": p.loudness.enabled,
                     "boostDb": p.loudness.boost_db,
                     "compression": p.loudness.compression,
-                },
-            })
+                }),
+            );
+            if p.transition_mode.is_some() || p.crossfade_secs.is_some() || p.skip_silence.is_some() {
+                obj.insert(
+                    "transition".into(),
+                    json!({
+                        "mode": p.transition_mode,
+                        "crossfadeSecs": p.crossfade_secs,
+                        "skipSilence": p.skip_silence,
+                    }),
+                );
+            }
+            if p.transport_enabled.is_some() || p.transport_length_ms.is_some() || p.transport_effect.is_some() {
+                obj.insert(
+                    "transport".into(),
+                    json!({
+                        "enabled": p.transport_enabled,
+                        "lengthMs": p.transport_length_ms,
+                        "effect": p.transport_effect,
+                    }),
+                );
+            }
+            if let Some(vc) = p.volume_curve {
+                obj.insert(
+                    "volumeCurve".into(),
+                    json!({
+                        "enabled": vc.enabled,
+                        "exponent": vc.exponent,
+                        "limit": vc.limit,
+                    }),
+                );
+            }
+            if let Some(norm) = p.normalize_volume {
+                obj.insert("normalizeVolume".into(), json!(norm));
+            }
+            if let Some(rg) = &p.replay_gain_mode {
+                obj.insert("replayGainMode".into(), json!(rg));
+            }
+            Value::Object(obj)
         })
         .collect();
     set_pref(s, &["audioLab", "fxPresets"], Value::Array(vals));
@@ -1280,6 +1489,73 @@ mod tests {
         let built = build_eq_settings(&s);
         assert!(built.enabled);
         assert!(built.preamp_db <= -5.5, "expected negative preamp headroom, got {}", built.preamp_db);
+    }
+
+    #[test]
+    fn fx_preset_roundtrips_full_audio_lab_state_and_reads_legacy() {
+        let mut s = AppSettings::default();
+        s.normalize_volume = true;
+        let custom_bands = vec![
+            Band { kind: BandKind::LowShelf, freq: 80.0, gain_db: 3.5, q: 0.8, enabled: true },
+            Band { kind: BandKind::Peak, freq: 1200.0, gain_db: -2.0, q: 1.8, enabled: true },
+        ];
+        set_eq_bands(&mut s, &custom_bands, "custom-1", Some("Studio"));
+        set_pref(&mut s, &["audioLab", "eq", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "eq", "preamp"], json!(-2.5));
+        set_pref(&mut s, &["audioLab", "eq", "autoPreamp"], json!(false));
+        set_pref(&mut s, &["audioLab", "spatial", "crossfeedEnabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "reverb", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "reverb", "presetId"], json!("hall"));
+        set_pref(&mut s, &["audioLab", "eightD", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "loudness", "enabled"], json!(true));
+        set_pref(&mut s, &["playback", "transition"], json!("crossfade"));
+        set_pref(&mut s, &["playback", "crossfadeSecs"], json!(8.0));
+        set_pref(&mut s, &["playback", "skipSilence"], json!(true));
+        set_pref(&mut s, &["audioLab", "transport", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "transport", "lengthMs"], json!(1500.0));
+        set_pref(&mut s, &["audioLab", "transport", "effect"], json!("tape_stop"));
+        set_pref(&mut s, &["audioLab", "volumeCurve", "enabled"], json!(true));
+        set_pref(&mut s, &["audioLab", "volumeCurve", "exponent"], json!(2.8));
+        set_pref(&mut s, &["audioLab", "volumeCurve", "limit"], json!(0.85));
+        set_pref(&mut s, &["playback", "replayGainMode"], json!("album"));
+
+        let pid = save_fx_preset(&mut s, "Full Lab".into());
+        reset_audio_lab_defaults(&mut s);
+        assert_eq!(pref_str(&s, &["playback", "transition"], "gapless"), "gapless");
+        assert!(!volume_curve_params(&s).enabled);
+        assert!(!transport_fade_enabled(&s));
+
+        let loaded = saved_fx_presets(&s).into_iter().find(|p| p.id == pid).unwrap();
+        apply_fx_preset(&mut s, &loaded);
+        assert!(pref_bool(&s, &["audioLab", "eq", "enabled"], false));
+        assert_eq!(eq_bands(&s).len(), 2);
+        assert_eq!(eq_bands(&s)[0].gain_db, 3.5);
+        assert_eq!(eq_profile_name(&s), "Studio");
+        assert_eq!(pref_f32(&s, &["audioLab", "eq", "preamp"], 0.0), -2.5);
+        assert!(!pref_bool(&s, &["audioLab", "eq", "autoPreamp"], true));
+        assert_eq!(reverb_preset_id(&s), "hall");
+        assert_eq!(pref_str(&s, &["playback", "transition"], "gapless"), "crossfade");
+        assert_eq!(pref_f32(&s, &["playback", "crossfadeSecs"], 6.0), 8.0);
+        assert!(pref_bool(&s, &["playback", "skipSilence"], false));
+        assert!(transport_fade_enabled(&s));
+        assert_eq!(transport_fade_ms(&s), 1500.0);
+        assert_eq!(transport_effect(&s).as_str(), "tape_stop");
+        let vc = volume_curve_params(&s);
+        assert!(vc.enabled && (vc.exponent - 2.8).abs() < 0.01 && (vc.limit - 0.85).abs() < 0.01);
+        assert!(s.normalize_volume);
+        assert_eq!(pref_str(&s, &["playback", "replayGainMode"], "track"), "album");
+
+        // legacy JSON without new fields still loads and preserves current transition/volume curve
+        set_pref(
+            &mut s,
+            &["audioLab", "fxPresets"],
+            json!([{ "id": "fx-old", "name": "Legacy", "eqEnabled": true, "eqPresetId": "warm" }]),
+        );
+        let legacy = saved_fx_presets(&s).into_iter().next().unwrap();
+        assert!(legacy.transition_mode.is_none() && legacy.volume_curve.is_none());
+        apply_fx_preset(&mut s, &legacy);
+        assert_eq!(pref_str(&s, &["playback", "transition"], "gapless"), "crossfade");
+        assert!(volume_curve_params(&s).enabled);
     }
 
     #[test]

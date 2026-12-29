@@ -3,17 +3,25 @@
 use super::playback::RepeatMode;
 use super::player::clock;
 use super::settings_prefs::{animations_enabled, blur_enabled};
-use super::{cover_fade, volume, Metrics, PaneTab, Shell};
+use super::{cover_fade, island, volume, Metrics, PaneTab, Shell};
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, mono, accent, accent_ink, border_glass, border_subtle, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, glass_tint, panel, panel_radius, pill_active, surface,
+    bold, font, mono, accent, accent_ink, border_glass, border_subtle, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, DOCK_H, glass_tint, panel, panel_radius, pill_active, surface,
     surface_hover, text_color, text_secondary, text_tertiary,
 };
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, icon, id, paint, row, text_raw, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover};
 
-pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, m: &Metrics) {
+pub(super) fn draw(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    scene: &mut Scene,
+    text_system: &mut TextSystem,
+    rect: Rect,
+    m: &Metrics,
+    island_frame: Option<island::IslandFrame>,
+) {
     let song = shell.current.clone();
     let has_song = song.is_some();
     let liked = shell.current_liked();
@@ -162,10 +170,19 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let left_actions = row().gap(4.0).align_center().no_shrink().child(like_btn).child(dl_btn);
     let tight = rect.w < 760.0;
+    let compact_right = m.compact || rect.w < 960.0;
+    let hide_volume = m.compact || rect.w < 700.0;
+    let side_min = if hide_volume {
+        136.0
+    } else if compact_right {
+        232.0
+    } else {
+        272.0
+    };
     let left = row()
-        .grow(3.0)
+        .grow(1.0)
         .w(0.0)
-        .min_w(if tight { 145.0 } else { 185.0 })
+        .min_w(if tight { 140.0 } else { side_min })
         .gap(8.0)
         .align_center()
         .child(chip)
@@ -183,7 +200,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let play_id = id("pill-play");
     let play_lit = hover(ui, play_id);
     let play_press = bounce(ui, play_id, 1.0, 0.92);
-    let play_sz = if floating { 36.0 } else { 34.0 };
+    let play_sz = if island_frame.is_some() { 34.0 } else if floating { 36.0 } else { 34.0 };
     track_tip(ui, play_id, if playing { "Pause" } else { "Play" }, play_lit);
     let mut play_btn = row()
         .id(play_id)
@@ -249,18 +266,16 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(text_raw(time_dur, time_style_l).w(time_w).no_shrink());
 
     let center = col()
-        .grow(4.0)
+        .grow(1.25)
         .w(0.0)
         .min_w(if tight { 180.0 } else { 220.0 })
-        .gap(2.0)
+        .gap(if island_frame.is_some() { 1.0 } else { 2.0 })
         .align_center()
         .justify_center()
         .child(transport)
         .child(seek_row);
 
     // right: lyrics, queue, compact volume, miniplayer, fullscreen expand
-    let compact_right = m.compact || rect.w < 960.0;
-    let hide_volume = m.compact || rect.w < 700.0;
     let pane_on = |tab: PaneTab| shell.pane == Some(tab);
     let lyrics_id = id("pill-lyrics");
     let lyrics_on = pane_on(PaneTab::Lyrics);
@@ -331,26 +346,62 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .opacity(if has_song { 1.0 } else { 0.35 })
         .child(icon("expand", 14.0, text_secondary().lerp(text_color(), expand_lit)));
 
+    let island_btn = island_frame.map(|_| {
+        let cid = id("island-chevron");
+        let c_lit = hover(ui, cid);
+        let c_on = shell.island.expanded;
+        let c_t = ui.active_t(cid, c_on);
+        let c_press = bounce(ui, cid, 1.0, 0.90);
+        track_tip(ui, cid, if c_on { "Collapse island" } else { "Expand island" }, c_lit);
+        let indicator = paint(move |p: &mut Painter<'_>, r: Rect| {
+            let fg = text_secondary().lerp(accent(), c_t).lerp(text_color(), c_lit * (1.0 - c_t));
+            // 3 compact layered dots/bar that open into a wide active pill when expanded
+            let bar_w = 10.0 + 4.0 * c_t;
+            let bx = r.x + (r.w - bar_w) * 0.5;
+            let by = r.y + r.h * 0.5 - 1.5;
+            p.scene.fill(Rect::new(bx, by + 2.5 * (1.0 - c_t) - 2.0 * c_t, bar_w, 2.2), 1.1, fg);
+            let sub_w = 6.0 + 2.0 * c_t;
+            let sx = r.x + (r.w - sub_w) * 0.5;
+            p.scene.fill(Rect::new(sx, by - 2.5 * (1.0 - c_t) + 2.2 * c_t, sub_w, 2.0), 1.0, fg.with_alpha(fg.a * (0.65 + 0.35 * c_t)));
+        })
+        .size(16.0, 14.0);
+        row()
+            .id(cid)
+            .size(28.0, 30.0)
+            .radius(8.0)
+            .center()
+            .no_shrink()
+            .bg(surface_hover().with_alpha(c_lit * (1.0 - c_t)).lerp(pill_active(), c_t))
+            .scale(c_press)
+            .child(indicator)
+    });
+
     let right = row()
-        .grow(3.0)
+        .grow(1.0)
         .w(0.0)
         .min_w(if hide_volume {
             136.0
-        } else if compact_right {
-            252.0
+        } else if tight {
+            196.0
         } else {
-            304.0
+            side_min
         })
         .gap(4.0)
         .align_center()
         .justify_end()
         .child(pane_group)
         .child_if(!hide_volume, || volume::mini(shell, ui))
+        .child_opt(island_btn)
         .child_if(!shell.phone, || mini_btn)
         .child(expand_btn);
 
     let glass_on = floating && blur_enabled(&shell.settings);
-    let bar_r = if floating { 24.0 } else { panel_radius() };
+    let draw_rect = island_frame.map_or(rect, |f| f.rect);
+    let bar_r = island_frame.map_or(if floating { 24.0 } else { panel_radius() }, |f| f.radius);
+    let bar_stroke = island_frame.map_or(
+        if floating { border_glass() } else { border_subtle() },
+        island::IslandFrame::border_color,
+    );
     let bar_bg = if floating {
         if glass_on {
             glass_tint().lerp(accent(), 0.06)
@@ -360,34 +411,89 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     } else {
         panel()
     };
-    let mut bar = row()
-        .id(id("pill-body"))
-        .w_full()
-        .h_full()
-        .px(if floating { 14.0 } else { 14.0 })
-        .gap(12.0)
-        .align_center()
-        .radius(bar_r)
-        .bg(bar_bg)
-        .stroke(1.0, if floating { border_glass() } else { border_subtle() })
-        .clip()
-        .child(left)
-        .child(center)
-        .child(right);
+
+    let transport_row = if island_frame.is_some() {
+        row()
+            .w_full()
+            .h(DOCK_H)
+            .no_shrink()
+            .pad(8.0, 14.0, 2.0, 14.0)
+            .gap(12.0)
+            .align_center()
+            .child(left)
+            .child(center)
+            .child(right)
+    } else {
+        row()
+            .w_full()
+            .h(draw_rect.h)
+            .no_shrink()
+            .px(14.0)
+            .gap(12.0)
+            .align_center()
+            .child(left)
+            .child(center)
+            .child(right)
+    };
+
+    let mut bar = if let Some(iframe) = island_frame {
+        let bay = island::build_bay(shell, ui, iframe, scale);
+        let bay_line = (iframe.bay_height > 1.0).then(|| {
+            div()
+                .w_full()
+                .h(1.0)
+                .no_shrink()
+                .bg(border_subtle().with_alpha(iframe.bay_alpha * 0.9))
+        });
+        let grab_id = id("island-toggle");
+        let grab_lit = hover(ui, grab_id);
+        let grab_w = 30.0 + 12.0 * grab_lit + if shell.island.expanded { 8.0 } else { 0.0 };
+        let grabber = row()
+            .id(grab_id)
+            .absolute(Some(2.0), Some(0.0), None, Some(0.0))
+            .h(8.0)
+            .justify_center()
+            .align_center()
+            .child(
+                div()
+                    .size(grab_w, 2.5)
+                    .radius(1.25)
+                    .bg(text_tertiary().lerp(text_color(), grab_lit * 0.7).with_alpha(0.26 + 0.50 * grab_lit)),
+            );
+        col()
+            .id(id("pill-body"))
+            .w_full()
+            .h_full()
+            .radius(bar_r)
+            .bg(bar_bg)
+            .stroke(1.0, bar_stroke)
+            .clip()
+            .child_opt(bay)
+            .child_opt(bay_line)
+            .child(transport_row)
+            .child(grabber)
+    } else {
+        transport_row
+            .id(id("pill-body"))
+            .radius(bar_r)
+            .bg(bar_bg)
+            .stroke(1.0, bar_stroke)
+            .clip()
+    };
     if floating {
         bar = bar.shadow(14.0, 38.0, Color::BLACK.with_alpha(0.56));
     }
     if glass_on {
         bar = bar.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 1.0);
     }
-    ui.render(scene, text_system, bar, rect);
+    ui.render(scene, text_system, bar, draw_rect);
 
     if !shell.settings_ui.open && !shell.sheet.is_open() && !shell.full_open {
         if let Some((tip_id, label, lit)) = hovered_tip {
             let alpha = if anim { lit } else { 1.0 };
             if alpha > 0.01 {
                 if let Some(anchor) = ui.rect(tip_id) {
-                    draw_tooltip(shell, ui, scene, text_system, rect, anchor, label, alpha);
+                    draw_tooltip(shell, ui, scene, text_system, draw_rect, anchor, label, alpha);
                 }
             }
         }
@@ -501,7 +607,7 @@ fn tooltip_rect(anchor: Rect, bar: Rect, tip_w: f32, tip_h: f32) -> Rect {
     Rect::new(x, y, tip_w, tip_h)
 }
 
-fn source_badge_label(source: Option<&str>) -> &'static str {
+pub(super) fn source_badge_label(source: Option<&str>) -> &'static str {
     match source {
         Some("local") => "LOCAL",
         Some(s) if s.contains("opensubsonic") || s.contains("subsonic") => "SUBSONIC",
@@ -578,7 +684,7 @@ fn waveform_seek<'a>(me: Id, seed: &str, progress: f32, lit: f32, bass: f32, pla
         }
     })
     .id(me)
-    .h(18.0)
+    .h(16.0)
 }
 
 fn draw_tooltip(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, bar: Rect, anchor: Rect, label: &'static str, alpha: f32) {

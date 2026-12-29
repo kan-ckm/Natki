@@ -619,6 +619,8 @@ impl ApplicationHandler for App {
                 } else {
                     r.unfocused_since = Some(Instant::now());
                     r.ui.input.focus_lost = true;
+                    // clear hover when compositor overlays steal focus without sending CursorLeft
+                    r.ui.input.left();
                     if r.ui.input.down {
                         r.ui.input.button(false);
                     }
@@ -1160,9 +1162,9 @@ impl Running {
             color_space,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            // double-buffered swapchain on macos/linux avoids holding a third full-resolution retina/vulkan drawable in ram
-            desired_maximum_frame_latency: if cfg!(any(target_os = "macos", target_os = "linux")) { 1 } else { 2 },
+            present_mode: pick_present_mode(&caps),
+            // avoid 2-image swapchain release contention on linux wayland/nvidia while keeping macos lean
+            desired_maximum_frame_latency: if cfg!(target_os = "macos") { 1 } else { 2 },
             alpha_mode,
             view_formats: vec![],
         };
@@ -1942,8 +1944,8 @@ impl Running {
             color_space,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: if cfg!(any(target_os = "macos", target_os = "linux")) { 1 } else { 2 },
+            present_mode: pick_present_mode(&caps),
+            desired_maximum_frame_latency: if cfg!(target_os = "macos") { 1 } else { 2 },
             alpha_mode,
             view_formats: vec![],
         };
@@ -2395,6 +2397,15 @@ fn os_trim_memory() {
 }
 
 // wraps surface reconfiguration in an autorelease pool on apple platforms so resize drawables release immediately
+fn pick_present_mode(caps: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
+    // mailbox eliminates fifo/autovsync wl_buffer.release stalls on wayland+nvidia with zero tearing and 0 idle gpu cost
+    if cfg!(target_os = "linux") && caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
+    } else {
+        wgpu::PresentMode::AutoVsync
+    }
+}
+
 fn configure_surface(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     objc2::rc::autoreleasepool(|_| surface.configure(device, config));

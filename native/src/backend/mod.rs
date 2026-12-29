@@ -559,6 +559,7 @@ enum Request {
     PickLocalFiles,
     ScanOsLocal,
     LocalTracks,
+    ReorderLocal { track_id: String, onto_id: String },
     RemoveLocalFolder(String),
     RemoveLocalFile(String),
     RescanLocal,
@@ -2198,6 +2199,12 @@ impl Backend {
                                     None
                                 }
                                 Request::LocalTracks => Some(Reply::LocalTracks { tracks: local.all().await, scanning: false }),
+                                Request::ReorderLocal { track_id, onto_id } => {
+                                    let tracks = local.reorder(&track_id, &onto_id).await;
+                                    let _ = outgoing.send(Reply::LocalTracks { tracks, scanning: false });
+                                    wake();
+                                    None
+                                }
                                 Request::RemoteList => Some(Reply::Remote(RemoteReply::List(remote_sources.list().await))),
                                 Request::RemoteSave { account, secret } => {
                                     let res = remote_sources.upsert(account, secret).await;
@@ -4059,6 +4066,10 @@ impl Backend {
 
     pub fn local_tracks(&self) {
         let _ = self.requests.send(Request::LocalTracks);
+    }
+
+    pub fn reorder_local(&self, track_id: String, onto_id: String) {
+        let _ = self.requests.send(Request::ReorderLocal { track_id, onto_id });
     }
 
     pub fn remote_list(&self) {

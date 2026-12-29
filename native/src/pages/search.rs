@@ -6,8 +6,8 @@ use super::shelves::Frame;
 use super::Covers;
 use crate::backend::{SearchOutcome, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Fill, Rect};
-use crate::theme::{bold, font, accent, accent_ink, border_subtle, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id, id_at, paint, row, sub, text, text_raw, Curve, El, Painter, Ui};
+use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, hover_droplet, icon, id, id_at, paint, row, sub, text, text_raw, Curve, DropletStyle, El, Painter, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollection, SavedCollectionKind};
 use natki_core::local::LocalTrack;
@@ -16,7 +16,6 @@ use natki_core::youtube::search::{fold_phrase, search_words};
 use std::collections::{HashMap, HashSet};
 
 pub const FIELD: &str = "search-field";
-const BADGE_BG: Color = Color::rgba(1.0, 1.0, 1.0, 0.14);
 
 // short settle delays so autocomplete feels instant while full search avoids wasted requests
 const SETTLE: f32 = 0.28;
@@ -306,7 +305,7 @@ impl SearchPage {
 
         let this: &'a Self = self;
         let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
-        let title = text("Search", bold(26.0, text_color()));
+        let title = text_raw(crate::i18n::tr_str("Search"), display(28.0, text_color()));
         let search_bar = div().w_full().max_w(560.0).child(field);
         let mut body = col().w_full().gap(16.0).child(title).child(search_bar);
         let mode_fade = fade_progress(ui, this.mode_at, 0.22);
@@ -450,9 +449,16 @@ impl SearchPage {
                 if let Some((_, sug)) = &self.suggestions {
                     if !sug.items.is_empty() {
                         list = list.child(text("Instant matches", bold(16.0, text_secondary())).margin(8.0, 0.0, 4.0, 2.0));
+                        let hovered = (0..sug.items.len().min(5)).find_map(|i| {
+                            let me = id_at("search-instant", i);
+                            (ui.hovered(me) || ui.hovered(id_at("search-instant-more", i)) || ui.hovered(sub(me, 9))).then_some(me)
+                        });
+                        let h_drop = hover_droplet(ui, id("search-instant-hover"), hovered, None, DropletStyle::hover(10.0));
+                        let mut group = col().w_full().gap(2.0).child(h_drop.layer);
                         for (i, item) in sug.items.iter().take(5).enumerate() {
-                            list = list.child(result_row(ui, covers, item, id_at("search-instant", i), id_at("search-instant-more", i), library, actions));
+                            group = group.child(result_row(ui, covers, item, id_at("search-instant", i), id_at("search-instant-more", i), library, actions, h_drop.active_drawn));
                         }
+                        list = list.child(group);
                     }
                 }
                 let pulse = 0.55 + 0.35 * (ui.time() * 3.2).sin().abs();
@@ -497,10 +503,18 @@ impl SearchPage {
                         .min_w(0.0)
                         .gap(2.0)
                         .child(section_header(ui, &songs_sec.title, songs_sec.items.len() > 4));
+                    let song_count = songs_sec.items.len().min(4);
+                    let hovered = (0..song_count).find_map(|k| {
+                        let me = id_at("search-row", index + k);
+                        (ui.hovered(me) || ui.hovered(id_at("search-more", index + k)) || ui.hovered(sub(me, 9))).then_some(me)
+                    });
+                    let h_drop = hover_droplet(ui, id("search-top-songs-hover"), hovered, None, DropletStyle::hover(10.0));
+                    let mut group = col().w_full().gap(2.0).child(h_drop.layer);
                     for item in songs_sec.items.iter().take(4) {
-                        right = right.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions));
+                        group = group.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions, h_drop.active_drawn));
                         index += 1;
                     }
+                    right = right.child(group);
                     list = list.child(row().w_full().gap(16.0).align_start().margin(0.0, 0.0, 10.0, 0.0).child(left).child(right));
                 } else if let Some(top) = &found.top {
                     list = list.child(top_card(ui, covers, top, library, actions).margin(0.0, 0.0, 10.0, 0.0));
@@ -514,14 +528,31 @@ impl SearchPage {
                         continue;
                     }
                     list = list.child(section_header(ui, &section.title, section.items.len() > SECTION_PREVIEW_LIMIT));
+                    let count = section.items.len().min(SECTION_PREVIEW_LIMIT);
+                    let hovered = (0..count).find_map(|k| {
+                        let me = id_at("search-row", index + k);
+                        (ui.hovered(me) || ui.hovered(id_at("search-more", index + k)) || ui.hovered(sub(me, 9))).then_some(me)
+                    });
+                    let h_drop = hover_droplet(ui, id_at("search-sec-hover", si), hovered, None, DropletStyle::hover(10.0));
+                    let mut group = col().w_full().gap(2.0).child(h_drop.layer);
                     for item in section.items.iter().take(SECTION_PREVIEW_LIMIT) {
-                        list = list.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions));
+                        group = group.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions, h_drop.active_drawn));
                         index += 1;
                     }
+                    list = list.child(group);
                 }
-                for item in &found.items {
-                    list = list.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions));
-                    index += 1;
+                if !found.items.is_empty() {
+                    let hovered = (0..found.items.len()).find_map(|k| {
+                        let me = id_at("search-row", index + k);
+                        (ui.hovered(me) || ui.hovered(id_at("search-more", index + k)) || ui.hovered(sub(me, 9))).then_some(me)
+                    });
+                    let h_drop = hover_droplet(ui, id("search-items-hover"), hovered, None, DropletStyle::hover(10.0));
+                    let mut group = col().w_full().gap(2.0).child(h_drop.layer);
+                    for item in &found.items {
+                        group = group.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions, h_drop.active_drawn));
+                        index += 1;
+                    }
+                    list = list.child(group);
                 }
                 if self.filter > 0 && found.continuation.is_some() {
                     list = list.child(load_more_button(ui, self.loading_more).margin(12.0, 0.0, 0.0, 0.0));
@@ -543,12 +574,12 @@ impl SearchPage {
         library: Option<&LibrarySnapshot>,
         actions: &mut Vec<SearchAction>,
     ) -> El<'a> {
-        let mut items = self
+        let items: Vec<&YTItem> = self
             .library_hits
             .iter()
             .filter(|item| skip_id != Some(item.id().as_str()))
-            .peekable();
-        if items.peek().is_none() {
+            .collect();
+        if items.is_empty() {
             return col();
         }
         let mut block = col().w_full().gap(4.0).child(
@@ -559,9 +590,16 @@ impl SearchPage {
                 .child(icon("library", 14.0, text_secondary()))
                 .child(text("From your library", bold(16.0, text_secondary()))),
         );
-        for (i, item) in items.enumerate() {
-            block = block.child(result_row(ui, covers, item, id_at("search-lib", i), id_at("search-lib-more", i), library, actions));
+        let hovered = (0..items.len()).find_map(|i| {
+            let me = id_at("search-lib", i);
+            (ui.hovered(me) || ui.hovered(id_at("search-lib-more", i)) || ui.hovered(sub(me, 9))).then_some(me)
+        });
+        let h_drop = hover_droplet(ui, id("search-lib-hover"), hovered, None, DropletStyle::hover(10.0));
+        let mut group = col().w_full().gap(2.0).child(h_drop.layer);
+        for (i, item) in items.into_iter().enumerate() {
+            group = group.child(result_row(ui, covers, item, id_at("search-lib", i), id_at("search-lib-more", i), library, actions, h_drop.active_drawn));
         }
+        block = block.child(group);
         block.margin(0.0, 0.0, 8.0, 0.0)
     }
 
@@ -635,7 +673,7 @@ impl SearchPage {
                                         p.scene.soft(back_rect.translate(0.0, 3.0), 10.0, 8.0, Color::BLACK.with_alpha(0.32 * back_fade));
                                         p.scene.image(tex, back_rect, 10.0, back_fade);
                                         p.scene.fill(back_rect, 10.0, Color::BLACK.with_alpha(0.15 * back_fade));
-                                        p.scene.stroke(back_rect, 10.0, 1.0, Color::WHITE.with_alpha(0.06 * back_fade));
+                                        p.scene.stroke(back_rect, 10.0, 1.0, border_glass().with_alpha(border_glass().a * back_fade));
                                     }
                                     if let Some(tex) = front_img.filter(|_| front_fade > 0.005) {
                                         let (sz, rx, ry) = if compact_card {
@@ -646,7 +684,7 @@ impl SearchPage {
                                         let front_rect = Rect::new(rx - 2.0 * lit, ry - 2.0 * lit, sz, sz);
                                         p.scene.soft(front_rect.translate(-2.0, 4.0), 10.0, 12.0, Color::BLACK.with_alpha(0.45 * front_fade));
                                         p.scene.image(tex, front_rect, 10.0, front_fade);
-                                        p.scene.stroke(front_rect, 10.0, 1.0, Color::WHITE.with_alpha(0.08 * front_fade));
+                                        p.scene.stroke(front_rect, 10.0, 1.0, border_glass().with_alpha(border_glass().a * front_fade));
                                     }
                                     p.scene.pop_clip();
                                 }
@@ -760,7 +798,7 @@ fn section_header<'a>(ui: &mut Ui, title: &str, has_more: bool) -> El<'a> {
                 .py(5.0)
                 .radius(999.0)
                 .align_center()
-                .bg(Color::WHITE.with_alpha(0.08 * lit))
+                .bg(surface_hover().with_alpha(lit))
                 .child(text(label, bold(12.5, text_secondary().lerp(text_color(), lit))))
                 .child(icon("chevron", 11.0, text_secondary().lerp(text_color(), lit))),
         );
@@ -789,7 +827,8 @@ fn correction_banner<'a>(ui: &mut Ui, query: &str, found: &SearchOutcome) -> Opt
                     .px(12.0)
                     .py(5.0)
                     .radius(999.0)
-                    .bg(Color::WHITE.with_alpha(0.1 + 0.08 * lit))
+                    .bg(surface().lerp(surface_hover(), lit))
+                    .stroke(1.0, border_subtle())
                     .child(text(target.to_string(), bold(13.5, text_color()))),
             ),
     )
@@ -986,6 +1025,7 @@ fn top_card<'a>(
     }
     let save_btn = save_info.map(|(kind, cid, title, subtitle, cover, saved)| {
         let s_lit = hover(ui, save_id);
+        let s_on = ui.active_t(sub(save_id, 1), saved);
         let s_press = bounce(ui, save_id, 1.0, 0.9);
         if ui.clicked(save_id) {
             actions.push(SearchAction::ToggleSaveCollection { id: cid, kind, title, subtitle, cover });
@@ -996,10 +1036,10 @@ fn top_card<'a>(
             .radius(17.0)
             .center()
             .no_shrink()
-            .bg(if saved { Color::WHITE.with_alpha(0.14 + 0.06 * s_lit) } else { surface_hover().with_alpha(s_lit) })
+            .bg(surface_hover().with_alpha(s_lit).lerp(pill_active(), s_on))
             .stroke(1.0, border_subtle())
             .scale(s_press)
-            .child(icon(if saved { "heartFilled" } else { "heart" }, 15.0, if saved { accent() } else { text_secondary().lerp(text_color(), s_lit) }))
+            .child(icon(if saved { "heartFilled" } else { "heart" }, 15.0, text_secondary().lerp(text_color(), s_lit).lerp(accent(), s_on)))
     });
     let round = matches!(item, YTItem::Artist(_));
     let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, 12.0), 88.0, 88.0);
@@ -1009,7 +1049,7 @@ fn top_card<'a>(
     let meta = row()
         .gap(6.0)
         .align_center()
-        .child(row().px(8.0).py(2.0).radius(999.0).no_shrink().bg(BADGE_BG).child(text(kind, bold(11.0, text_color()))))
+        .child(row().px(8.0).py(2.0).radius(999.0).no_shrink().bg(surface_hover()).stroke(1.0, border_subtle()).child(text(kind, mono(10.0, text_secondary()))))
         .child_if(explicit, explicit_badge)
         .child(text(sub_line, font(12.5, text_secondary()).lines(1)).min_w(0.0));
     let words = col()
@@ -1044,6 +1084,7 @@ fn top_card<'a>(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn result_row<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
@@ -1052,6 +1093,7 @@ fn result_row<'a>(
     more: crate::ui::Id,
     library: Option<&LibrarySnapshot>,
     actions: &mut Vec<SearchAction>,
+    hover_drawn: bool,
 ) -> El<'a> {
     let save_id = sub(me, 9);
     match item {
@@ -1107,10 +1149,11 @@ fn result_row<'a>(
         .gap(10.0)
         .radius(10.0)
         .align_center()
-        .bg(surface_hover().with_alpha(lit))
+        .bg(if hover_drawn { Color::TRANSPARENT } else { surface_hover().with_alpha(lit) })
+        .stroke(1.0, if hover_drawn { Color::TRANSPARENT } else { border_glass().with_alpha(border_glass().a * lit) })
         .child(art)
         .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(item_title(item), font(13.5, text_color()).lines(1))).child(sub_row))
-        .child_opt(duration.map(|d| text(d, font(11.0, text_tertiary()).lines(1)).no_shrink()))
+        .child_opt(duration.map(|d| text(d, mono(11.5, text_tertiary()).lines(1)).no_shrink()))
         .child_opt(save_btn)
         .child_if(lit > 0.01, || {
             row()
@@ -1131,8 +1174,9 @@ fn explicit_badge<'a>() -> El<'a> {
         .radius(4.0)
         .center()
         .no_shrink()
-        .bg(BADGE_BG)
-        .child(text("E", bold(10.0, text_secondary())))
+        .bg(surface_hover())
+        .stroke(1.0, border_subtle())
+        .child(text("E", mono(10.0, text_secondary())))
 }
 
 // a card in a category grid with cover on top and title underneath

@@ -13,7 +13,7 @@ mod layout;
 #[allow(unused_imports)]
 pub use anim::{damped_step, Curve, Spring};
 pub use drag::{HoldReorderOpts, Reorder};
-pub use droplet::{droplet, DropletStyle};
+pub use droplet::{droplet, hover_droplet, DropletStyle};
 pub use icons::Icons;
 pub use input::{Input, TextOp};
 #[allow(unused_imports)]
@@ -797,7 +797,7 @@ impl Ui {
     }
 
     pub fn anim(&mut self, id: Id, target: f32, duration: f32, curve: Curve) -> f32 {
-        let (value, moving) = self.anims.get(id, target, duration, curve, self.time);
+        let (value, moving) = self.anims.get_stepped(id, target, duration, curve, self.time, self.dt);
         self.moving |= moving;
         value
     }

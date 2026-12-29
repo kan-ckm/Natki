@@ -5,8 +5,8 @@ use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
-use crate::theme::{accent, accent_ink, bold, border_glass, font, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel as theme_panel, surface, surface_hover, text_color, text_secondary};
-use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
+use crate::theme::{accent, accent_ink, bold, border_glass, font, glass_tint, mono, panel as theme_panel, surface, surface_hover, text_color, text_secondary, text_tertiary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION};
+use crate::ui::{col, div, icon, id, id_at, row, sub, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::SavedCollectionKind;
 use natki_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
@@ -889,7 +889,7 @@ pub(super) fn panel<'a>(me: Id, open: f32, rise: f32, width: f32, ph: f32, pad: 
         .scale(0.94 + 0.06 * open)
         .offset(width * 0.03 * (1.0 - open), rise * ph * 0.04 * (1.0 - open));
     if glass {
-        el = el.glass(GLASS_BLUR, GLASS_SATURATION);
+        el = el.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.85);
     }
     el
 }
@@ -993,7 +993,7 @@ fn playlists<'a>(shell: &mut Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>
                     .gap(12.0)
                     .align_center()
                     .bg(surface_hover().with_alpha(lit))
-                    .child(icon("playlistAdd", 15.0, Color::WHITE.with_alpha(0.85)))
+                    .child(icon("playlistAdd", 15.0, text_secondary().lerp(text_color(), lit)))
                     .child(text(name, font(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0)),
             );
         }
@@ -1039,7 +1039,7 @@ fn folders_page<'a>(shell: &Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>>
                     .gap(12.0)
                     .align_center()
                     .bg(surface_hover().with_alpha(lit))
-                    .child(icon(if is_here { "folderFilled" } else { "folder" }, 15.0, if is_here { accent() } else { Color::WHITE.with_alpha(0.85) }))
+                    .child(icon(if is_here { "folderFilled" } else { "folder" }, 15.0, if is_here { accent() } else { text_secondary().lerp(text_color(), lit) }))
                     .child(text(name, font(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0))
                     .child_if(is_here, || icon("check", 14.0, accent())),
             );
@@ -1067,7 +1067,7 @@ pub(super) fn head<'a>(ui: &mut Ui, title: &'static str) -> El<'a> {
         .h(HEAD_H)
         .gap(10.0)
         .align_center()
-        .child(row().id(back).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon("arrowLeft", 14.0, text_color())))
+        .child(row().id(back).size(32.0, 32.0).radius(16.0).center().bg(surface().lerp(surface_hover(), lit)).child(icon("arrowLeft", 14.0, text_color())))
         .child(text(title, bold(14.5, text_color())))
 }
 
@@ -1075,7 +1075,7 @@ fn wide_button<'a>(ui: &mut Ui, me: Id, label: &'static str, ready: bool, danger
     let lit = if ready { hover(ui, me) } else { 0.0 };
     let press = bounce(ui, me, 1.0, 0.97);
     let (bg, fg) = match (ready, danger) {
-        (false, _) => (surface(), Color::WHITE.with_alpha(0.4)),
+        (false, _) => (surface(), text_tertiary()),
         (true, true) => (Color::rgba(1.0, 0.35, 0.35, 0.16 + 0.08 * lit), DANGER),
         (true, false) => (surface().lerp(surface_hover(), lit), text_color()),
     };
@@ -1126,14 +1126,15 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
         .child(icon(glyph, 16.0, tint.with_alpha(0.85)))
         .child(text(name, font(13.5, tint)).grow(1.0).min_w(0.0));
     if let Some((label, active)) = badge {
+        let act_t = ui.active_t(sub(me, 9), active);
         line = line.child(
             row()
                 .px(8.0)
                 .py(3.0)
                 .radius(999.0)
                 .no_shrink()
-                .bg(if active { accent() } else { surface_hover() })
-                .child(text(label, bold(11.0, if active { accent_ink() } else { text_secondary() }))),
+                .bg(surface_hover().lerp(accent(), act_t))
+                .child(text(label, mono(10.5, text_secondary().lerp(accent_ink(), act_t)))),
         );
     }
     line

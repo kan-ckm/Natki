@@ -8,7 +8,7 @@ use crate::audio::spectrum::BANDS;
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{
     accent, accent_ink, bold, border_glass, border_subtle, font, glass_tint, panel, surface, surface_hover, text_color,
-    text_secondary, text_tertiary, GLASS_BLUR, GLASS_SATURATION,
+    text_secondary, text_tertiary, display, mono, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION,
 };
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, droplet, icon, id, id_at, paint, row, text, text_raw, DropletStyle, Painter, Ui};
@@ -345,7 +345,7 @@ pub(super) fn draw(
         .bg(if glass_on { glass_tint() } else { panel().with_alpha(0.84) })
         .stroke(1.0, border_glass())
         .child(presets_bar)
-        .child(text_raw(shell.focus_timer.remaining_text(), bold(38.0, text_color()).tabular().tracking(-0.02).lines(1)))
+        .child(text_raw(shell.focus_timer.remaining_text(), display(40.0, text_color()).tabular().lines(1)))
         .child(
             div()
                 .w_full()
@@ -423,11 +423,11 @@ pub(super) fn draw(
                 )
                 .child(text_raw(
                     format!("{}: {}", crate::i18n::tr_str("Sessions"), shell.focus_timer.completed_sessions),
-                    font(11.0, text_tertiary()).tabular().lines(1),
+                    mono(10.5, text_tertiary()).lines(1),
                 )),
         );
     if glass_on {
-        focus_card = focus_card.glass(GLASS_BLUR, GLASS_SATURATION);
+        focus_card = focus_card.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.80);
     }
 
     // live spectrum strip between Pomodoro card and bottom dock
@@ -530,12 +530,12 @@ pub(super) fn draw(
                 .w_full()
                 .gap(8.0)
                 .align_center()
-                .child(text_raw(clock(position), font(10.5, text_tertiary()).tabular().lines(1)).no_shrink())
+                .child(text_raw(clock(position), mono(10.5, text_tertiary()).lines(1)).no_shrink())
                 .child(div().grow(1.0).min_w(0.0).child(seek_line(ui, progress, anim)))
-                .child(text_raw(clock(duration), font(10.5, text_tertiary()).tabular().lines(1)).no_shrink()),
+                .child(text_raw(clock(duration), mono(10.5, text_tertiary()).lines(1)).no_shrink()),
         );
     if glass_on {
-        dock = dock.glass(GLASS_BLUR, GLASS_SATURATION);
+        dock = dock.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.80);
     }
 
     let root = col()
@@ -549,7 +549,7 @@ pub(super) fn draw(
             col()
                 .align_center()
                 .gap(2.0)
-                .child(text_raw(clock_text, bold(clock_size, text_color()).tabular().tracking(-0.04).lines(1)))
+                .child(text_raw(clock_text, display(clock_size, text_color()).tabular().lines(1)))
                 .child(text_raw(date_label, font(14.0, text_secondary()).align(Align::Center).lines(1))),
         )
         .child(focus_card)

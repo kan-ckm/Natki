@@ -21,7 +21,7 @@ use crate::audio::eq::{Band, BandKind, MAX_BANDS};
 use crate::audio::reverb::{EightDParams, REVERB_PRESETS};
 use crate::audio::transport_fx::TransportEffect;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{accent, accent_ink, bold, border_glass, border_subtle, font, panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{accent, accent_ink, bold, border_glass, border_subtle, display, font, mono, panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, droplet, icon, id, id_at, row, sub, text, text_raw, DropletStyle, El, Id, Ui};
 
 const MAX_INLINE_PRESETS: usize = 3;
@@ -213,7 +213,7 @@ fn render_signal_path<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
                 .radius(999.0)
                 .bg(if is_fx { accent().with_alpha(0.16) } else { pill_active() })
                 .stroke(1.0, if is_fx { accent().with_alpha(0.35) } else { border_subtle() })
-                .child(text(label, bold(11.0, if is_fx { accent() } else { text_secondary() }).lines(1))),
+                .child(text(label, mono(10.5, if is_fx { accent() } else { text_secondary() }).lines(1))),
         );
     }
 
@@ -230,7 +230,7 @@ fn render_signal_path<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
                 .w_full()
                 .justify_between()
                 .align_center()
-                .child(text("Signal Path", bold(13.0, text_color())))
+                .child(text("Signal Path", display(14.0, text_color())))
                 .child(
                     row()
                         .gap(6.0)
@@ -323,6 +323,15 @@ fn fx_preset_summary(p: &FxPreset) -> String {
     }
     if p.loudness.enabled {
         parts.push("Comp");
+    }
+    if p.transition_mode.as_deref() == Some("crossfade") {
+        parts.push("Crossfade");
+    }
+    if p.transport_enabled == Some(true) {
+        parts.push("Transport FX");
+    }
+    if p.volume_curve.is_some_and(|vc| vc.enabled) {
+        parts.push("Vol Curve");
     }
     if parts.is_empty() {
         crate::i18n::tr_str("Clean").to_string()
@@ -1451,7 +1460,7 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                     .center()
                     .no_shrink()
                     .bg(surface_hover().with_alpha(0.85 + 0.15 * type_h))
-                    .child(text(b.kind.as_str(), bold(10.5, text_color()))),
+                    .child(text(b.kind.as_str(), mono(10.0, text_color()))),
             )
             .child(
                 row()
@@ -1463,10 +1472,10 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                     .align_center()
                     .no_shrink()
                     .bg(surface_hover().with_alpha(0.45 * sel_h).lerp(accent().with_alpha(0.18), ui.active_t(freq_btn_id, selected)))
-                    .child(text(format_freq(b.freq), bold(11.5, text_secondary().lerp(accent(), ui.active_t(freq_btn_id, selected))).lines(1))),
+                    .child(text(format_freq(b.freq), mono(11.0, text_secondary().lerp(accent(), ui.active_t(freq_btn_id, selected))).lines(1))),
             )
             .child(div().grow(1.0).min_w(0.0).opacity(if is_pass { 0.3 } else { 1.0 }).child(sl))
-            .child(text(readout, bold(11.5, text_color())).w(56.0).no_shrink())
+            .child(text(readout, mono(11.5, text_color())).w(56.0).no_shrink())
             .child_if(band_count > 1, || {
                 row()
                     .id(del_id)

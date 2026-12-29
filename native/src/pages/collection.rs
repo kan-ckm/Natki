@@ -5,8 +5,8 @@ use super::shelves::Frame;
 use super::{liked_heart_cover, play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive, sticky_expanding_height, sticky_glass_layers, sticky_progress, Covers, Opened, PagePlayback};
 use crate::backend::{Collection, CollectionId};
 use crate::gfx::{Color, Fill, Rect, Scene};
-use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, text_raw, El, HoldReorderOpts, Reorder, Spring, Ui};
+use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, glass_tint, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, hover_droplet, icon, id, id_at, image, row, sub, text, text_raw, DropletStyle, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::youtube::models::SongItem;
 use natki_core::youtube::search::fold_phrase;
@@ -172,14 +172,14 @@ impl CollectionPage {
         if let Some(u) = self.cover() {
             let _ = covers.get(u, THEME_SAMPLE, THEME_SAMPLE);
         }
-        let wash = Rect::new(area.x, area.y, area.w, area.h.min(240.0));
+        let wash = Rect::new(area.x, area.y, area.w, area.h.min(300.0));
         scene.fill(
             wash,
             0.0,
             Fill::Linear {
                 from: (wash.x, wash.y),
                 to: (wash.x, wash.bottom()),
-                start: theme.with_alpha(0.20),
+                start: theme.with_alpha(0.24),
                 end: Color::TRANSPARENT,
             },
         );
@@ -426,17 +426,28 @@ impl CollectionPage {
 
         let cover_img = self.cover().and_then(|u| covers.get(u, cover_size, cover_size));
         let cover_box = if is_liked {
-            liked_heart_cover(cover_size, 12.0)
+            div()
+                .size(cover_size, cover_size)
+                .no_shrink()
+                .radius(16.0)
+                .shadow(16.0, 42.0, Color::BLACK.with_alpha(0.50))
+                .child(liked_heart_cover(cover_size, 16.0))
         } else {
             match cover_img {
-                Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(12.0).stroke(1.0, border_subtle()),
+                Some(tex) => image(tex)
+                    .size(cover_size, cover_size)
+                    .no_shrink()
+                    .radius(16.0)
+                    .stroke(1.0, border_glass())
+                    .shadow(16.0, 42.0, Color::BLACK.with_alpha(0.50)),
                 None => row()
                     .size(cover_size, cover_size)
                     .no_shrink()
-                    .radius(12.0)
+                    .radius(16.0)
                     .center()
                     .bg(surface())
-                    .stroke(1.0, border_subtle())
+                    .stroke(1.0, border_glass())
+                    .shadow(16.0, 42.0, Color::BLACK.with_alpha(0.42))
                     .child(icon("music", 32.0, text_secondary())),
             }
         };
@@ -479,13 +490,20 @@ impl CollectionPage {
                 .child(text("Save as playlist", bold(13.0, text_color())))
         });
 
+        let meta_eyebrow = if is_smart {
+            "Smart playlist"
+        } else if is_liked {
+            "Liked songs"
+        } else {
+            eyebrow
+        };
         let meta_col = col()
             .grow(1.0)
             .min_w(0.0)
             .gap(6.0)
-            .child(text(eyebrow, font(12.0, text_secondary())))
-            .child(text_raw(title, bold(28.0, text_color()).line_height(1.1).lines(2)))
-            .child_if(!subtitle.is_empty(), || text_raw(subtitle, font(13.0, text_secondary()).lines(1)))
+            .child(text_raw(crate::i18n::tr_str(meta_eyebrow).to_uppercase(), mono(10.0, accent().with_alpha(0.88)).lines(1)))
+            .child(text_raw(title, display(32.0, text_color()).line_height(1.06).lines(2)))
+            .child_if(!subtitle.is_empty(), || text_raw(subtitle, mono(11.0, text_secondary()).lines(1)))
             .child(
                 row()
                     .gap(8.0)
@@ -753,16 +771,24 @@ impl CollectionPage {
                     None
                 };
 
-                let mut list = list;
+                let hovered_row = (!can_reorder || drag.dragging.is_none()).then(|| {
+                    visible_indices[start..end].iter().find_map(|&i| {
+                        let me = id_at("collection-row", i);
+                        let over_grip = can_reorder && ui.hovered(id_at("collection-grip", i));
+                        (ui.hovered(me) || ui.hovered(id_at("collection-more", i)) || over_grip).then_some(me)
+                    })
+                }).flatten();
+                let h_drop = hover_droplet(ui, id("collection-hover-drop"), hovered_row, None, DropletStyle::hover(10.0));
+                let mut rows_box = col().w_full().gap(2.0).child(h_drop.layer);
                 if start > 0 {
-                    list = list.child(div().h((start as f32 * stride - 2.0).max(0.0)).no_shrink());
+                    rows_box = rows_box.child(div().h((start as f32 * stride - 2.0).max(0.0)).no_shrink());
                 }
                 for (offset_idx, &i) in visible_indices[start..end].iter().enumerate() {
                     let vis_pos = start + offset_idx;
                     let song = &collection.songs[i];
                     if can_reorder && drag.lifts(i) {
                         let _ = ui.reorder_spring_shift(drag, i, id(&song.id), STRIDE, POCKET_EXPAND * lift_t, animations);
-                        list = list.child(div().w_full().h(row_h).no_shrink());
+                        rows_box = rows_box.child(div().w_full().h(row_h).no_shrink());
                         continue;
                     }
                     let me = id_at("collection-row", i);
@@ -821,13 +847,20 @@ impl CollectionPage {
                         surface_hover().with_alpha((0.55 + 0.35 * p).min(1.0))
                     } else if selected || current {
                         pill_active()
+                    } else if h_drop.active_drawn {
+                        Color::TRANSPARENT
                     } else {
                         surface_hover().with_alpha(lit)
+                    };
+                    let row_stroke = if hold_p.is_none() && !selected && !current && !h_drop.active_drawn {
+                        border_glass().with_alpha(border_glass().a * lit)
+                    } else {
+                        Color::TRANSPARENT
                     };
                     let idx_cell = if selected {
                         row().w(INDEX_W).no_shrink().justify_center().child(icon("check", 13.0, accent()))
                     } else {
-                        row().w(INDEX_W).no_shrink().justify_center().child(text((vis_pos + 1).to_string(), font(11.5, text_tertiary())))
+                        row().w(INDEX_W).no_shrink().justify_center().child(text_raw(format!("{:02}", vis_pos + 1), mono(11.0, text_tertiary().lerp(accent(), if current { 1.0 } else { lit })).lines(1)))
                     };
                     let mut line = row()
                         .id(me)
@@ -839,6 +872,7 @@ impl CollectionPage {
                         .radius(10.0)
                         .align_center()
                         .bg(row_bg)
+                        .stroke(1.0, row_stroke)
                         .child(idx_cell)
                         .child(art)
                         .child(
@@ -846,7 +880,14 @@ impl CollectionPage {
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .gap(2.0)
-                                .child(text_raw(song.title.as_str(), font(13.5, text_color()).lines(1)))
+                                .child(
+                                    row()
+                                        .gap(6.0)
+                                        .align_center()
+                                        .min_w(0.0)
+                                        .child_if(current, || div().size(5.0, 5.0).radius(2.5).no_shrink().bg(accent()))
+                                        .child(text_raw(song.title.as_str(), if current { bold(13.5, accent()) } else { font(13.5, text_color()) }.lines(1)).min_w(0.0)),
+                                )
                                 .child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))),
                         )
                         .child_if(show_album, || text(album_name.to_string(), font(12.0, text_secondary()).lines(1)).w(album_w).no_shrink())
@@ -865,7 +906,7 @@ impl CollectionPage {
                                     None
                                 }),
                         )
-                        .child(row().w(TIME_W).no_shrink().justify_end().child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, text_tertiary()).lines(1))))
+                        .child(row().w(TIME_W).no_shrink().justify_end().child(text_raw(song.duration.map(clock).unwrap_or_default(), mono(11.0, text_tertiary()).lines(1))))
                         .child(more_button);
                     if let Some(p) = hold_p {
                         line = line.stroke(1.0, border_glass().with_alpha(0.5 * p)).scale(1.0 - 0.012 * p);
@@ -889,11 +930,12 @@ impl CollectionPage {
                         }
                         line = line.offset(0.0, shift);
                     }
-                    list = list.child(line);
+                    rows_box = rows_box.child(line);
                 }
                 if end < count {
-                    list = list.child(div().h(((count - end) as f32 * stride - 2.0).max(0.0)).no_shrink());
+                    rows_box = rows_box.child(div().h(((count - end) as f32 * stride - 2.0).max(0.0)).no_shrink());
                 }
+                let list = list.child(rows_box);
 
                 if can_reorder {
                     if let (Some((from, _, _)), Some(ptr)) = (drag.dragging, drag.pointer) {
@@ -969,11 +1011,11 @@ impl CollectionPage {
                                         .justify_center()
                                         .child_opt(offline_ids.contains(&song.id).then(|| icon("check", 12.0, accent()))),
                                 )
-                                .child(row().w(TIME_W).no_shrink().justify_end().child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, text_tertiary()).lines(1))))
+                                .child(row().w(TIME_W).no_shrink().justify_end().child(text_raw(song.duration.map(clock).unwrap_or_default(), mono(11.0, text_tertiary()).lines(1))))
                                 .child(div().w(MORE_W).no_shrink())
                                 .child(row().w(GRIP_W).h(28.0).no_shrink().center().child(icon("list", 14.0, text_color())));
                             if glass {
-                                card = card.glass(GLASS_BLUR, GLASS_SATURATION);
+                                card = card.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.75);
                             }
 
                             let chip = drag.pointer.map(|(px, py)| {
@@ -997,7 +1039,7 @@ impl CollectionPage {
                                     .child(icon("music", 11.5, accent()))
                                     .child(text_raw(label, bold(12.0, text_color()).lines(1)));
                                 if glass {
-                                    pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);
+                                    pill = pill.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.75);
                                 }
                                 pill
                             });
@@ -1048,7 +1090,7 @@ impl CollectionPage {
 
 // column titles aligned with the full-width track table rows
 fn header<'a>(show_album: bool, album_w: f32, editable: bool) -> El<'a> {
-    let label = |words: &'static str| text(words, font(11.5, text_tertiary()).lines(1));
+    let label = |words: &'static str| text_raw(crate::i18n::tr_str(words).to_uppercase(), mono(10.0, text_tertiary()).lines(1));
     row()
         .h(30.0)
         .no_shrink()

@@ -6,7 +6,7 @@ use super::player_square::{self, Card};
 use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, player_visualizer_enabled, romanize_enabled, square_player};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, surface, surface_hover, text_color, text_secondary};
+use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, glass_tint, surface, surface_hover, text_color, text_secondary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, HOVER};
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, droplet, icon, id, paint, row, sub, text, text_raw, Curve, DropletStyle, El, Id, Painter, Ui};
 use crate::video::VideoEdgeColors;
@@ -389,7 +389,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
         .child(mode_pill(ui, std_id, "Standard", !shell.fp_focus_mode))
         .child(mode_pill(ui, foc_id, "Focus", shell.fp_focus_mode));
     if glass_on {
-        mode_capsule = mode_capsule.glass(GLASS_BLUR, GLASS_SATURATION);
+        mode_capsule = mode_capsule.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.80);
     }
     let _ = border_subtle();
     let can_fullscreen = !crate::system::MOBILE;
@@ -565,7 +565,7 @@ fn top_disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, active: bool, glass_on
         .scale(press)
         .child(icon(glyph, 15.0, fg));
     if glass_on && act_t < 0.99 {
-        disc = disc.glass(GLASS_BLUR, GLASS_SATURATION);
+        disc = disc.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.80);
     }
     disc
 }
@@ -586,6 +586,7 @@ fn draw_mirror(scene: &mut Scene, soft: ImageId, cw: f32, sq: f32, w: f32, h: f3
 // song title, progress bar with times, and auto-hiding modern transport ([Shuffle] [Prev] [Play] [Next] [Repeat])
 fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis: f32) -> El<'a> {
     let song = shell.current.clone();
+    let source_tag = song.as_ref().map(|s| super::pill::source_badge_label(s.source.as_deref()));
     let (title, from) = match &song {
         Some(s) => {
             let album = s.album.as_ref().map(|a| a.name.clone()).unwrap_or_default();
@@ -632,6 +633,17 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
                 .w_full()
                 .offset(0.0, idle_settle)
                 .child_opt(vis_strip)
+                .child_opt(source_tag.map(|tag| {
+                    row()
+                        .self_start()
+                        .px(8.0)
+                        .py(2.5)
+                        .margin(0.0, 0.0, 6.0, 0.0)
+                        .radius(999.0)
+                        .bg(Color::WHITE.with_alpha(0.10))
+                        .stroke(1.0, Color::WHITE.with_alpha(0.16))
+                        .child(text_raw(tag, mono(9.5, Color::WHITE.with_alpha(0.84)).lines(1)))
+                }))
                 .child(
                     row()
                         .id(info_id)
@@ -643,7 +655,7 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
                         .radius(12.0)
                         .bg(Color::WHITE.with_alpha(0.09 * info_lit))
                         .scale(info_press)
-                        .child(text(title, bold(title_size, text_color()).tracking(-0.045).lines(1)).min_w(0.0))
+                        .child(text(title, display(title_size, text_color()).lines(1)).min_w(0.0))
                         .child(text(from, font(14.0, Color::WHITE.with_alpha(0.65)).lines(1)).min_w(0.0).margin(0.0, 0.0, title_size * 0.14, 0.0)),
                 )
                 .child(line.margin(14.0, 0.0, 0.0, 0.0))
@@ -693,8 +705,8 @@ pub(super) fn seek_line<'a>(ui: &mut Ui, progress: f32, anim: bool) -> El<'a> {
 pub(super) fn time_row<'a>(position: f64, duration: f64) -> El<'a> {
     row()
         .justify_between()
-        .child(text_raw(clock(position), font(12.5, Color::WHITE.with_alpha(0.72)).lines(1).tabular()))
-        .child(text_raw(clock(duration), font(12.5, Color::WHITE.with_alpha(0.72)).lines(1).tabular()))
+        .child(text_raw(clock(position), mono(12.0, Color::WHITE.with_alpha(0.76)).lines(1)))
+        .child(text_raw(clock(duration), mono(12.0, Color::WHITE.with_alpha(0.76)).lines(1)))
 }
 
 // shuffle, previous, play, next and repeat in one row, the shell answers their clicks by id
@@ -718,18 +730,19 @@ pub(super) fn transport_row<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
 // shuffle and repeat beside prev and next, no disc at rest, a soft disc on hover and a bright icon with a dot when on
 pub(super) fn mode_pill_button<'a>(ui: &mut Ui, me: Id, name: &'static str, on: bool) -> El<'a> {
     let h = hover(ui, me);
+    let on_t = ui.active_t(me, on);
     let press = bounce(ui, me, 1.08, 0.88);
-    let fg = Color::WHITE.with_alpha(if on { 1.0 } else { 0.56 + 0.42 * h });
+    let fg = Color::WHITE.with_alpha(0.56 + 0.42 * h).lerp(accent(), on_t);
     row()
         .id(me)
         .size(38.0, 38.0)
         .radius(19.0)
         .center()
         .no_shrink()
-        .bg(Color::WHITE.with_alpha(if on { 0.14 + 0.08 * h } else { 0.11 * h }))
+        .bg(Color::WHITE.with_alpha(0.11 * h * (1.0 - on_t) + (0.14 + 0.08 * h) * on_t))
         .scale(press)
         .child(icon(name, 17.0, fg))
-        .child_if(on, || div().absolute(None, None, Some(3.0), Some(17.0)).size(4.0, 4.0).radius(2.0).bg(Color::WHITE))
+        .child(div().absolute(None, None, Some(3.0), Some(17.0)).size(4.0, 4.0).radius(2.0).bg(accent()).opacity(on_t))
 }
 
 // a transport glyph on a disc that lights under the pointer and gives under a press
@@ -765,7 +778,7 @@ fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>, glass
             .scale(press)
             .child(icon(name, 15.0, text_color().lerp(accent_ink(), on_t)));
         if glass_on && on_t < 0.99 {
-            el = el.glass(GLASS_BLUR, GLASS_SATURATION);
+            el = el.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.80);
         }
         el
     };

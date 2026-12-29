@@ -2025,5 +2025,12 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Click the cover to open Full Player with the audio-reactive visualizer or switch to Focus mode for a clock and Pomodoro timer. Shortcuts: Space, Ctrl+K, Ctrl+F, Ctrl+L, Ctrl+P, Ctrl++/Ctrl+-/Ctrl+0, Esc.", "Bấm ảnh bìa để mở Trình phát toàn màn hình kèm sóng âm phản ứng nhạc hoặc chế độ Tập trung (đồng hồ & Pomodoro). Phím tắt: Space, Ctrl+K, Ctrl+F, Ctrl+L, Ctrl+P, Ctrl++/Ctrl+-/Ctrl+0, Esc."),
     ("Self-hosted Media Servers", "Máy chủ nhạc tự lưu trữ"),
     ("Connect OpenSubsonic (Navidrome, Gonic, LMS, Ampache), Jellyfin, or Emby in Settings to browse and stream your personal server library with direct play and synced lyrics.", "Kết nối OpenSubsonic (Navidrome, Gonic, LMS, Ampache), Jellyfin hoặc Emby trong Cài đặt để duyệt và phát thư viện riêng với lời đồng bộ."),
+    // Dynamic Island
+    ("Quick audio", "Âm thanh nhanh"),
+    ("Expand island", "Mở rộng dock"),
+    ("Collapse island", "Thu gọn dock"),
+    ("No upcoming tracks", "Không có bài tiếp theo"),
+    ("15m", "15p"),
+    ("30m", "30p"),
 ];
 

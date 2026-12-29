@@ -7,9 +7,9 @@ use super::{
     STICKY_COMPACT_H, STICKY_HEADER_H, STICKY_SUB_PAD_BOTTOM, STICKY_SUB_PAD_TOP, STICKY_TAB_PAD_BOTTOM,
     STICKY_TAB_PAD_TOP,
 };
-use crate::gfx::Color;
-use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Ui};
+use crate::gfx::{Color, Rect};
+use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, hover_droplet, icon, id, id_at, image, row, sub, text, text_raw, DropletStyle, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
 use natki_core::local::LocalTrack;
 use natki_core::youtube::models::{SongItem, YTItem};
@@ -26,6 +26,21 @@ const TILE_GAP: f32 = 12.0;
 
 const MENU_W: f32 = 276.0;
 
+const LOCAL_ROW_H: f32 = 48.0;
+const LOCAL_STRIDE: f32 = 50.0;
+const LOCAL_GRIP_W: f32 = 28.0;
+const LOCAL_POCKET_EXPAND: f32 = 12.0;
+const POCKET_STIFFNESS: f32 = 520.0;
+const POCKET_DAMPING_RATIO: f32 = 0.86;
+const AUTO_SCROLL_EDGE: f32 = 76.0;
+const AUTO_SCROLL_SPEED: f32 = 520.0;
+
+#[derive(Clone, Copy, Default)]
+struct LocalPocketAnim {
+    spring: Spring,
+    was_dragging: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum LocalAction {
     None,
@@ -40,6 +55,7 @@ pub enum LocalAction {
     Rescan,
     RemoveFolder(String),
     RemoveFile(String),
+    HandoffDrag(SongItem, (f32, f32)),
     MultiSelect { songs: Vec<SongItem>, index: usize, cmd: bool, shift: bool },
 }
 
@@ -58,6 +74,8 @@ pub struct LocalPage {
 
 pub struct LocalViewArgs<'a> {
     pub frame: &'a Frame,
+    pub area: Rect,
+    pub drag: &'a Reorder,
     pub folders: &'a [String],
     pub files: &'a [String],
     pub playback: PagePlayback<'a>,
@@ -71,6 +89,8 @@ struct TrackListOpts<'a> {
     usable: f32,
     key: &'static str,
     more_key: &'static str,
+    reorder: Option<&'a Reorder>,
+    animations: bool,
 }
 
 struct DetailViewArgs<'a> {
@@ -132,13 +152,54 @@ impl LocalPage {
         }
     }
 
+    pub fn can_reorder(&self) -> bool {
+        self.filter == 0
+            && !self.menu_open
+            && self.selected_album.is_none()
+            && self.selected_artist.is_none()
+            && self.search.trim().is_empty()
+            && !self.tracks.is_empty()
+    }
+
+    // reads hold-or-grip drag for Local -> All songs and moves the track immediately on drop
+    pub fn reorder_songs(&mut self, ui: &mut Ui, animations: bool) -> (Reorder, Option<(String, String)>) {
+        if !self.can_reorder() {
+            return (Reorder::default(), None);
+        }
+        let count = self.tracks.len();
+        let list_id = id("local-page");
+        let opts = HoldReorderOpts { animations, ..HoldReorderOpts::default() };
+        let drag = ui.reorder_hold(list_id, count, LOCAL_STRIDE, opts, |i| id_at("local-song-grip", i), |i| id_at("local-song", i));
+        if drag.dragging.is_some() {
+            if let (Some(list_rect), Some((_, py))) = (ui.rect(list_id), drag.pointer) {
+                let dt = ui.dt();
+                let top_inset = if ui.scroll_offset(list_id) > 64.0 { 92.0 } else { 0.0 };
+                if py < list_rect.y + top_inset + AUTO_SCROLL_EDGE {
+                    let f = ((list_rect.y + top_inset + AUTO_SCROLL_EDGE - py) / AUTO_SCROLL_EDGE).clamp(0.0, 1.0);
+                    ui.nudge_scroll(list_id, -AUTO_SCROLL_SPEED * f * dt);
+                } else if py > list_rect.bottom() - AUTO_SCROLL_EDGE {
+                    let f = ((py - (list_rect.bottom() - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE).clamp(0.0, 1.0);
+                    ui.nudge_scroll(list_id, AUTO_SCROLL_SPEED * f * dt);
+                }
+            }
+        }
+        let Some((from, to, _)) = drag.dropped else { return (drag, None) };
+        if from >= self.tracks.len() || to >= self.tracks.len() || from == to {
+            return (drag, None);
+        }
+        let moved = (self.tracks[from].id.clone(), self.tracks[to].id.clone());
+        let track = self.tracks.remove(from);
+        self.tracks.insert(to, track);
+        (drag, Some(moved))
+    }
+
     pub fn view<'a>(
         &'a mut self,
         ui: &mut Ui,
         covers: &mut Covers<'_>,
         args: LocalViewArgs<'_>,
     ) -> (El<'a>, LocalAction) {
-        let LocalViewArgs { frame, folders, files, playback, animations, glass } = args;
+        let LocalViewArgs { frame, area, drag, folders, files, playback, animations, glass } = args;
         let playing_id = playback.playing_id;
         let mut action = LocalAction::None;
 
@@ -330,8 +391,8 @@ impl LocalPage {
             .h(STICKY_HEADER_H)
             .no_shrink()
             .gap(4.0)
-            .child(text("Local", bold(26.0, text_color())))
-            .child(text(subtitle.clone(), font(13.0, text_secondary().with_alpha(text_secondary().a * scan_pulse)).lines(1)));
+            .child(text_raw(crate::i18n::tr_str("Local"), display(28.0, text_color())))
+            .child(text_raw(subtitle.clone(), mono(11.0, text_tertiary().with_alpha(text_tertiary().a * scan_pulse)).lines(1)));
         let filter_bar = row()
             .w_full()
             .wrap()
@@ -421,6 +482,7 @@ impl LocalPage {
             );
         }
 
+        let reorder_here = filter == 0 && !menu_open && selected_album.is_none() && selected_artist.is_none() && query.is_empty();
         // body content
         let body = if filter == 3 {
             folders_view(ui, tracks, folders, files, &mut action)
@@ -434,7 +496,21 @@ impl LocalPage {
                             .margin(24.0, 0.0, 0.0, 4.0)
                             .child(text(format!("No local songs match \"{}\".", self.search.trim()), font(14.0, text_tertiary())))
                     } else {
-                        track_list(ui, covers, tracks, TrackListOpts { indices: &filtered_indices, playing_id, usable, key: "local-song", more_key: "local-song-more" }, &mut action)
+                        track_list(
+                            ui,
+                            covers,
+                            tracks,
+                            TrackListOpts {
+                                indices: &filtered_indices,
+                                playing_id,
+                                usable,
+                                key: "local-song",
+                                more_key: "local-song-more",
+                                reorder: reorder_here.then_some(drag),
+                                animations,
+                            },
+                            &mut action,
+                        )
                     }
                 }
                 1 => {
@@ -483,7 +559,15 @@ impl LocalPage {
             plus_menu(ui, right_x, top_y, menu_t, scanning)
         });
 
-        (div().w_full().h_full().child(page).child_opt(sticky_overlay).child_opt(overlay), action)
+        let drag_overlay = if reorder_here {
+            build_local_drag_overlay(ui, covers, tracks, frame, area, usable, drag, animations, glass)
+        } else {
+            let pocket = ui.memory::<LocalPocketAnim>(id("local-pocket-y"));
+            pocket.was_dragging = false;
+            None
+        };
+
+        (div().w_full().h_full().child(page).child_opt(sticky_overlay).child_opt(drag_overlay).child_opt(overlay), action)
     }
 }
 
@@ -631,19 +715,47 @@ fn track_list<'a>(
     opts: TrackListOpts<'_>,
     action: &mut LocalAction,
 ) -> El<'a> {
-    let TrackListOpts { indices, playing_id, usable, key, more_key } = opts;
+    let TrackListOpts { indices, playing_id, usable, key, more_key, reorder, animations } = opts;
     let show_album = usable >= 720.0;
     let album_w = (usable * 0.22).clamp(120.0, 210.0);
-    let mut list = col().w_full().gap(2.0);
-    let shown = indices.len().min(500);
-    for (pos, &idx) in indices.iter().take(shown).enumerate() {
+    let dragging_now = reorder.is_some_and(|d| d.dragging.is_some());
+    let suppress_click = reorder.is_some_and(|d| d.suppresses_click());
+    let lift_t = ui.flag(id("local-drag-lift"), dragging_now, if animations { 0.22 } else { 0.0 });
+    let list_sensor = sub(id(key), 77);
+    let (start, end, top_h, bot_h) = super::virtual_row_range(ui.rect(id("local-page")), ui.rect(list_sensor), indices.len(), LOCAL_ROW_H, 2.0, 8);
+    let hovered_row = (!dragging_now)
+        .then(|| {
+            (start..end).find_map(|pos| {
+                let me = id_at(key, pos);
+                let grip_hit = reorder.is_some() && ui.hovered(id_at("local-song-grip", pos));
+                (ui.hovered(me) || ui.hovered(id_at(more_key, pos)) || grip_hit).then_some(me)
+            })
+        })
+        .flatten();
+    let h_drop = hover_droplet(ui, sub(id(key), 78), hovered_row, None, DropletStyle::hover(10.0));
+    let mut list = col().sensor(list_sensor).w_full().gap(2.0).child(h_drop.layer);
+    if top_h > 0.0 {
+        list = list.child(div().w_full().h(top_h).no_shrink());
+    }
+    for (pos, &idx) in indices[start..end].iter().enumerate().map(|(k, idx)| (start + k, idx)) {
         let track = &tracks[idx];
+        if let Some(drag) = reorder {
+            if drag.lifts(pos) {
+                let _ = ui.reorder_spring_shift(drag, pos, id(&track.id), LOCAL_STRIDE, LOCAL_POCKET_EXPAND * lift_t, animations);
+                list = list.child(div().w_full().h(LOCAL_ROW_H).no_shrink());
+                continue;
+            }
+        }
         let me = id_at(key, pos);
         let more = id_at(more_key, pos);
-        let lit = hover(ui, me).max(hover(ui, more));
+        let grip = id_at("local-song-grip", pos);
+        let grip_lit = if reorder.is_some() { hover(ui, grip) } else { 0.0 };
+        let lit = hover(ui, me).max(hover(ui, more)).max(grip_lit);
         let m_lit = hover(ui, more);
-        ui.register_song_drag(me, &track.song());
-        if ui.clicked(me) {
+        if reorder.is_none() {
+            ui.register_song_drag(me, &track.song());
+        }
+        if ui.clicked(me) && !suppress_click {
             let queue: Vec<SongItem> = indices.iter().map(|&i| tracks[i].song()).collect();
             if ui.input.cmd || ui.input.shift {
                 *action = LocalAction::MultiSelect {
@@ -656,7 +768,7 @@ fn track_list<'a>(
                 *action = LocalAction::Play(queue, pos);
             }
         }
-        if ui.context_clicked(me) || ui.clicked(more) {
+        if (ui.context_clicked(me) || ui.clicked(more)) && !suppress_click {
             *action = LocalAction::Menu(YTItem::Song(track.song()));
         }
         let active = playing_id == Some(track.id.as_str());
@@ -694,66 +806,271 @@ fn track_list<'a>(
 
         let selected = ui.is_song_selected(&track.id);
         let act_t = ui.active_t(me, active);
+        let hold_p = reorder.and_then(|d| d.holding).and_then(|(h_idx, p)| (h_idx == pos).then_some(p));
         let idx_el = if selected {
             row().w(26.0).no_shrink().justify_center().child(icon("check", 13.0, accent()))
         } else {
-            row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, text_tertiary())))
+            row().w(26.0).no_shrink().justify_center().child(text(format!("{:02}", pos + 1), mono(11.0, text_tertiary())))
         };
-        list = list.child(
-            row()
-                .id(me)
-                .w_full()
-                .h(48.0)
-                .px(6.0)
-                .gap(10.0)
-                .radius(10.0)
-                .align_center()
-                .bg(if selected { pill_active() } else { surface_hover().with_alpha(lit).lerp(pill_active(), act_t) })
-                .child(idx_el)
-                .child(thumb)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(text(track.title.clone(), font(13.5, text_color()).lines(1)))
-                        .child(text(sub_text, font(12.0, text_secondary()).lines(1))),
-                )
-                .child_if(show_album, || text(track.album.clone(), font(12.0, text_secondary()).lines(1)).w(album_w).no_shrink())
-                .child(
-                    row()
-                        .px(7.0)
-                        .py(2.0)
-                        .radius(999.0)
-                        .no_shrink()
-                        .bg(surface())
-                        .stroke(1.0, border_subtle())
-                        .child(text(quality, font(10.5, text_secondary()).lines(1))),
-                )
-                .child(text(dur, font(11.0, text_tertiary()).lines(1)).no_shrink())
-                .child_if(lit > 0.01, || {
-                    row()
-                        .id(more)
-                        .size(28.0, 28.0)
-                        .radius(8.0)
-                        .center()
-                        .no_shrink()
-                        .opacity(lit)
-                        .bg(surface_hover().with_alpha(m_lit))
-                        .child(icon("more", 14.0, text_secondary().lerp(text_color(), m_lit)))
-                }),
-        );
-    }
-    if indices.len() > shown {
-        list = list.child(
-            text(
-                format!("Showing first {shown} of {} matching songs — use the filter bar to narrow down.", indices.len()),
-                font(12.5, text_tertiary()),
+        let mut line = row()
+            .id(me)
+            .w_full()
+            .h(LOCAL_ROW_H)
+            .no_shrink()
+            .px(6.0)
+            .gap(10.0)
+            .radius(10.0)
+            .align_center()
+            .bg(if let Some(p) = hold_p {
+                surface_hover().with_alpha((0.55 + 0.35 * p).min(1.0))
+            } else if selected {
+                pill_active()
+            } else if act_t > 0.01 {
+                pill_active().with_alpha(act_t)
+            } else if h_drop.active_drawn {
+                Color::TRANSPARENT
+            } else {
+                surface_hover().with_alpha(lit)
+            })
+            .stroke(
+                1.0,
+                if !selected && hold_p.is_none() && act_t <= 0.01 && !h_drop.active_drawn {
+                    border_glass().with_alpha(border_glass().a * lit)
+                } else {
+                    Color::TRANSPARENT
+                },
             )
-            .margin(14.0, 0.0, 0.0, 8.0),
-        );
+            .child(idx_el)
+            .child(thumb)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(track.title.clone(), font(13.5, text_color()).lines(1)))
+                    .child(text(sub_text, font(12.0, text_secondary()).lines(1))),
+            )
+            .child_if(show_album, || text(track.album.clone(), font(12.0, text_secondary()).lines(1)).w(album_w).no_shrink())
+            .child(
+                row()
+                    .px(7.0)
+                    .py(2.0)
+                    .radius(999.0)
+                    .no_shrink()
+                    .bg(surface())
+                    .stroke(1.0, border_subtle())
+                    .child(text(quality, mono(10.0, text_secondary()).lines(1))),
+            )
+            .child(text(dur, mono(11.5, text_tertiary()).lines(1)).no_shrink())
+            .child_if(lit > 0.01 || reorder.is_some(), || {
+                row()
+                    .id(more)
+                    .size(28.0, 28.0)
+                    .radius(8.0)
+                    .center()
+                    .no_shrink()
+                    .opacity(if lit > 0.01 { lit } else { 0.35 })
+                    .bg(surface_hover().with_alpha(m_lit))
+                    .child(icon("more", 14.0, text_secondary().lerp(text_color(), m_lit)))
+            })
+            .child_if(reorder.is_some(), || {
+                row()
+                    .id(grip)
+                    .w(LOCAL_GRIP_W)
+                    .h(28.0)
+                    .no_shrink()
+                    .radius(8.0)
+                    .center()
+                    .bg(surface_hover().with_alpha(grip_lit))
+                    .child(icon("list", 14.0, text_tertiary().lerp(text_color(), lit.max(grip_lit))))
+            });
+        if let Some(p) = hold_p {
+            line = line.stroke(1.0, border_glass().with_alpha(0.5 * p)).scale(1.0 - 0.012 * p);
+        }
+        if let Some(drag) = reorder {
+            let shift = ui.reorder_spring_shift(drag, pos, id(&track.id), LOCAL_STRIDE, LOCAL_POCKET_EXPAND * lift_t, animations);
+            if let Some((from, to, _)) = drag.dragging {
+                let vis = if from < to && pos > from && pos <= to {
+                    pos - 1
+                } else if from > to && pos >= to && pos < from {
+                    pos + 1
+                } else {
+                    pos
+                };
+                if vis.abs_diff(to) == 1 {
+                    line = line.scale(1.0 - 0.008 * lift_t).opacity(1.0 - 0.14 * lift_t);
+                }
+            }
+            line = line.offset(0.0, shift);
+        }
+        list = list.child(line);
+    }
+    if bot_h > 0.0 {
+        list = list.child(div().w_full().h(bot_h).no_shrink());
+    }
+    if let Some(drag) = reorder {
+        if let (Some((from, _, _)), Some(ptr)) = (drag.dragging, drag.pointer) {
+            if drag.drag_dx.abs() > 70.0 && !ui.pointer_in(id("local-page")) {
+                if let Some(&t_idx) = indices.get(from) {
+                    if let Some(track) = tracks.get(t_idx) {
+                        *action = LocalAction::HandoffDrag(track.song(), ptr);
+                    }
+                }
+            }
+        }
     }
     list
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_local_drag_overlay<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    tracks: &[LocalTrack],
+    frame: &Frame,
+    area: Rect,
+    width: f32,
+    drag: &Reorder,
+    animations: bool,
+    glass: bool,
+) -> Option<El<'a>> {
+    let Some((from, to, _)) = drag.dragging else {
+        let pocket = ui.memory::<LocalPocketAnim>(id("local-pocket-y"));
+        pocket.was_dragging = false;
+        return None;
+    };
+    let track = tracks.get(from)?;
+    let anchor_y = drag.grab_row_y.map(|y| y - area.y)?;
+    let target_y = anchor_y + (to as f32 - from as f32) * LOCAL_STRIDE - drag.scroll_delta;
+    let dt = ui.dt();
+    let mut pocket = *ui.memory::<LocalPocketAnim>(id("local-pocket-y"));
+    if !pocket.was_dragging || !animations {
+        pocket.spring = Spring::at(target_y);
+    } else {
+        pocket.spring.step(target_y, POCKET_STIFFNESS, POCKET_DAMPING_RATIO, dt);
+        if !pocket.spring.settled(target_y) {
+            ui.keep_moving();
+        }
+    }
+    pocket.was_dragging = true;
+    let py_slot = pocket.spring.x;
+    *ui.memory::<LocalPocketAnim>(id("local-pocket-y")) = pocket;
+
+    let lift_t = ui.flag(id("local-drag-lift"), true, if animations { 0.22 } else { 0.0 });
+    let row_x = frame.content_x;
+    let row_w = width.max(120.0);
+    let pocket_h = LOCAL_ROW_H + LOCAL_POCKET_EXPAND * lift_t;
+    let pocket_top = py_slot - LOCAL_POCKET_EXPAND * 0.5 * lift_t;
+    let rail_top = if to <= from { 0.0 } else { (pocket_h - 2.5).max(0.0) };
+    let rail = row()
+        .absolute(Some(rail_top), Some(0.0), None, Some(0.0))
+        .h(2.5)
+        .align_center()
+        .child(div().size(7.0, 7.0).no_shrink().radius(3.5).bg(accent().with_alpha(0.95 * lift_t)))
+        .child(div().grow(1.0).h(2.5).radius(1.25).bg(accent().with_alpha(0.95 * lift_t)));
+    let pocket_box = div()
+        .absolute(Some(pocket_top), None, None, Some(row_x))
+        .w(row_w)
+        .h(pocket_h)
+        .radius(12.0)
+        .bg(surface_hover().with_alpha(lift_t))
+        .stroke(1.0, border_glass().with_alpha(0.5 * lift_t))
+        .child(rail);
+
+    let show_album = width >= 720.0;
+    let album_w = (width * 0.22).clamp(120.0, 210.0);
+    let card_y = (anchor_y + drag.pointer_dy).clamp(0.0, (area.h - LOCAL_ROW_H).max(0.0));
+    let sway_x = (drag.drag_dx * 0.10).clamp(-10.0, 10.0);
+    let art = if track.has_art {
+        covers.get(&format!("local-art:{}", track.id), 40.0, 40.0)
+    } else {
+        None
+    };
+    let thumb = match art {
+        Some(img) => image(img).size(40.0, 40.0).radius(8.0).no_shrink(),
+        None => row()
+            .size(40.0, 40.0)
+            .radius(8.0)
+            .center()
+            .no_shrink()
+            .bg(surface())
+            .child(icon("music", 16.0, text_secondary())),
+    };
+    let artist_str = if track.artist.is_empty() { parent_folder_name(&track.path) } else { track.artist.clone() };
+    let quality = track.quality();
+    let dur = format_duration(track.duration);
+    let mut card = row()
+        .absolute(Some(card_y), None, None, Some(row_x + sway_x))
+        .w(row_w)
+        .h(LOCAL_ROW_H)
+        .px(6.0)
+        .gap(10.0)
+        .radius(12.0)
+        .align_center()
+        .bg(if glass { glass_tint() } else { panel() })
+        .stroke(1.0, border_glass())
+        .scale(1.0 + 0.015 * lift_t)
+        .shadow(14.0 * lift_t, 32.0 * lift_t, Color::BLACK.with_alpha(0.55 * lift_t))
+        .child(row().w(26.0).no_shrink().justify_center().child(text(format!("{:02}", to + 1), mono(11.0, accent()))))
+        .child(thumb)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(track.title.clone(), bold(13.5, text_color()).lines(1)))
+                .child(text(artist_str.clone(), font(12.0, text_secondary()).lines(1))),
+        )
+        .child_if(show_album, || text(track.album.clone(), font(12.0, text_secondary()).lines(1)).w(album_w).no_shrink())
+        .child(
+            row()
+                .px(7.0)
+                .py(2.0)
+                .radius(999.0)
+                .no_shrink()
+                .bg(surface())
+                .stroke(1.0, border_subtle())
+                .child(text(quality, mono(10.0, text_secondary()).lines(1))),
+        )
+        .child(text(dur, mono(11.5, text_tertiary()).lines(1)).no_shrink())
+        .child(div().size(28.0, 28.0).no_shrink())
+        .child(row().w(LOCAL_GRIP_W).h(28.0).no_shrink().center().child(icon("list", 14.0, text_color())));
+    if glass {
+        card = card.glass(GLASS_BLUR, GLASS_SATURATION);
+    }
+
+    let chip = drag.pointer.map(|(px, py)| {
+        let label = if artist_str.is_empty() { track.title.clone() } else { format!("{} • {}", track.title, artist_str) };
+        let chip_x = (px - area.x + 16.0).clamp(row_x, (area.w - 260.0).max(row_x));
+        let chip_y = (py - area.y - 38.0).clamp(8.0, (area.h - 36.0).max(8.0));
+        let mut pill = row()
+            .absolute(Some(chip_y), None, None, Some(chip_x))
+            .max_w(260.0)
+            .h(28.0)
+            .px(12.0)
+            .gap(6.0)
+            .radius(14.0)
+            .align_center()
+            .bg(if glass { glass_tint() } else { panel() })
+            .stroke(1.0, border_glass())
+            .shadow(8.0, 20.0, Color::BLACK.with_alpha(0.5 * lift_t))
+            .scale(0.92 + 0.08 * lift_t)
+            .opacity(lift_t)
+            .child(icon("music", 11.5, accent()))
+            .child(text_raw(label, bold(12.0, text_color()).lines(1)));
+        if glass {
+            pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);
+        }
+        pill
+    });
+
+    Some(
+        div()
+            .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .child(pocket_box)
+            .child(card)
+            .child_opt(chip),
+    )
 }
 
 fn albums_grid<'a>(
@@ -894,7 +1211,7 @@ fn album_detail<'a>(
                         .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
                 ),
         )
-        .child(track_list(ui, covers, tracks, TrackListOpts { indices: &members, playing_id: playback.playing_id, usable, key: "local-album-song", more_key: "local-album-more" }, action));
+        .child(track_list(ui, covers, tracks, TrackListOpts { indices: &members, playing_id: playback.playing_id, usable, key: "local-album-song", more_key: "local-album-more", reorder: None, animations: false }, action));
     (body, sticky)
 }
 
@@ -1007,7 +1324,7 @@ fn artist_detail<'a>(
                 .child(text(song_count(members.len()), font(13.0, text_secondary())))
                 .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
         )
-        .child(track_list(ui, covers, tracks, TrackListOpts { indices: &members, playing_id: playback.playing_id, usable, key: "local-artist-song", more_key: "local-artist-more" }, action));
+        .child(track_list(ui, covers, tracks, TrackListOpts { indices: &members, playing_id: playback.playing_id, usable, key: "local-artist-song", more_key: "local-artist-more", reorder: None, animations: false }, action));
     (body, sticky)
 }
 
@@ -1047,7 +1364,7 @@ fn folders_view<'a>(
                 *action = LocalAction::RemoveFolder(folder.clone());
             }
             if i > 0 {
-                folder_card = folder_card.child(div().w_full().h(1.0).bg(Color::WHITE.with_alpha(0.06)));
+                folder_card = folder_card.child(div().w_full().h(1.0).bg(border_subtle()));
             }
             let count = tracks.iter().filter(|t| Path::new(&t.path).starts_with(Path::new(folder))).count();
             let rm_lit = hover(ui, rm_id);
@@ -1064,7 +1381,7 @@ fn folders_view<'a>(
                             .radius(17.0)
                             .center()
                             .no_shrink()
-                            .bg(Color::WHITE.with_alpha(0.09))
+                            .bg(surface_hover())
                             .child(icon("folder", 15.0, text_color())),
                     )
                     .child(
@@ -1103,7 +1420,7 @@ fn folders_view<'a>(
                 .child(pill(ui, id("local-folders-scan"), "search", "Scan whole OS", false))
                 .child(pill(ui, id("local-folders-rescan"), "update", "Rescan", false)),
         )
-        .child(text("Watched folders", bold(17.0, Color::WHITE.with_alpha(0.75)).tracking(-0.03)).margin(6.0, 0.0, 0.0, 2.0))
+        .child(text("Watched folders", display(18.0, text_color()).tracking(-0.02)).margin(6.0, 0.0, 0.0, 2.0))
         .child(folder_card);
 
     if !files.is_empty() {
@@ -1114,7 +1431,7 @@ fn folders_view<'a>(
                 *action = LocalAction::RemoveFile(file.clone());
             }
             if i > 0 {
-                files_card = files_card.child(div().w_full().h(1.0).bg(Color::WHITE.with_alpha(0.06)));
+                files_card = files_card.child(div().w_full().h(1.0).bg(border_subtle()));
             }
             let rm_lit = hover(ui, rm_id);
             files_card = files_card.child(
@@ -1130,7 +1447,7 @@ fn folders_view<'a>(
                             .radius(17.0)
                             .center()
                             .no_shrink()
-                            .bg(Color::WHITE.with_alpha(0.09))
+                            .bg(surface_hover())
                             .child(icon("music", 15.0, text_color())),
                     )
                     .child(
@@ -1155,7 +1472,7 @@ fn folders_view<'a>(
             );
         }
         out = out
-            .child(text("Imported files", bold(17.0, Color::WHITE.with_alpha(0.75)).tracking(-0.03)).margin(10.0, 0.0, 0.0, 2.0))
+            .child(text("Imported files", display(18.0, text_color()).tracking(-0.02)).margin(10.0, 0.0, 0.0, 2.0))
             .child(files_card);
     }
 

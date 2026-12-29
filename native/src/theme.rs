@@ -30,7 +30,7 @@ impl Palette {
         bg: Color::hex(0x09090d),
         panel: Color::hex(0x111217),
         surface: Color::hex(0x191b22),
-        surface_hover: Color::hex(0x232630),
+        surface_hover: Color::hex(0x282c3a),
         pill_active: Color::hex(0x2a2e3d),
         switch_on: Color::hex(0x2a2e3d),
         border_subtle: Color::WHITE.with_alpha(0.07),
@@ -48,7 +48,7 @@ impl Palette {
         bg: Color::BLACK,
         panel: Color::hex(0x101012),
         surface: Color::hex(0x18181b),
-        surface_hover: Color::hex(0x222226),
+        surface_hover: Color::hex(0x28282e),
         pill_active: Color::hex(0x2e2e32),
         switch_on: Color::hex(0x2e2e32),
         border_subtle: Color::WHITE.with_alpha(0.06),
@@ -212,7 +212,7 @@ pub const CONTENT_X: f32 = 88.0;
 pub const CONTENT_X_RAIL_HIDDEN: f32 = 52.0;
 
 // the quick hover and colour fades
-pub const HOVER: f32 = 0.16;
+pub const HOVER: f32 = 0.18;
 
 // size-aware tracking keeps small Vietnamese diacritics legible while keeping display titles tight
 fn default_tracking(size: f32) -> f32 {

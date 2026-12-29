@@ -25,7 +25,7 @@ pub(crate) enum ToastTone {
 }
 
 impl ToastTone {
-    fn glyph_color(self) -> Color {
+    pub(crate) fn glyph_color(self) -> Color {
         match self {
             Self::Success | Self::Info => text_color().with_alpha(0.90),
             Self::Warn => SYS_ORANGE,
@@ -173,13 +173,12 @@ pub(crate) fn classify_toast(msg: &str) -> (ToastTone, &'static str, f32) {
     (ToastTone::Info, ic, INFO_SECS)
 }
 
-// foot is where whatever floats at the bottom of the page begins, and the toast sits just above it
-pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, main: Rect, foot: f32, now: f32) {
+// updates hover-pause countdown and close clicks for either the standalone capsule or the Dynamic Island bay
+pub(crate) fn tick_and_active(shell: &mut Shell, ui: &Ui, now: f32, hover_id: crate::ui::Id) -> Option<ToastItem> {
     if ui.clicked(id("toast-close")) {
         shell.toast = None;
     }
-    let hovered = ui.hovered(id("toast-pill"));
-    // pause countdown while hovering so users can finish reading; start the clock on the first drawn frame
+    let hovered = ui.hovered(hover_id);
     if let Some((item, shown)) = &mut shell.toast {
         if hovered {
             *shown = Some(now);
@@ -190,15 +189,21 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             }
         }
     }
+    if let Some((item, _)) = &shell.toast {
+        shell.toast_shown = Some(item.clone());
+    }
+    shell.toast.as_ref().map(|(item, _)| item.clone())
+}
+
+// foot is where whatever floats at the bottom of the page begins, and the toast sits just above it
+pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, main: Rect, foot: f32, now: f32) {
+    let _ = tick_and_active(shell, ui, now, id("toast-pill"));
     let on = ui.flag(id("toast"), shell.toast.is_some(), if shell.toast.is_some() { 0.32 } else { 0.22 });
     if on < 0.001 {
         if shell.toast.is_none() {
             shell.toast_shown = None;
         }
         return;
-    }
-    if let Some((item, _)) = &shell.toast {
-        shell.toast_shown = Some(item.clone());
     }
     let Some(item) = shell.toast_shown.clone() else { return };
 

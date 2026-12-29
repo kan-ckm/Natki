@@ -105,6 +105,34 @@ pub const STICKY_TAB_PAD_BOTTOM: f32 = 10.0;
 pub const STICKY_SUB_PAD_TOP: f32 = 0.0;
 pub const STICKY_SUB_PAD_BOTTOM: f32 = 10.0;
 
+// computes visible [start, end) slice and exact top/bottom spacer heights for a fixed-row-height list inside a scroll view
+pub fn virtual_row_range(
+    scroll_rect: Option<crate::gfx::Rect>,
+    list_rect: Option<crate::gfx::Rect>,
+    total: usize,
+    row_h: f32,
+    gap: f32,
+    overscan: usize,
+) -> (usize, usize, f32, f32) {
+    if total == 0 {
+        return (0, 0, 0.0, 0.0);
+    }
+    let stride = row_h + gap;
+    let (start, end) = match (scroll_rect, list_rect) {
+        (Some(sr), Some(lr)) if sr.h > 1.0 => {
+            let vis_top = sr.y - lr.y;
+            let vis_bot = sr.bottom() - lr.y;
+            let s = ((vis_top / stride).floor() as isize - overscan as isize).clamp(0, total as isize) as usize;
+            let e = ((vis_bot / stride).ceil() as isize + overscan as isize).clamp(s as isize, total as isize) as usize;
+            (s, e)
+        }
+        _ => (0, total.min(32)),
+    };
+    let top = if start > 0 { (start as f32 * stride - gap).max(0.0) } else { 0.0 };
+    let bot = if end < total { ((total - end) as f32 * stride - gap).max(0.0) } else { 0.0 };
+    (start, end, top, bot)
+}
+
 // scroll offsets where (1) the tab bar docks below compact header + top pad and (2) the secondary toolbar docks cleanly with 0px jump regardless of wrapping
 pub fn tab_sticky_thresholds(frame_top: f32) -> (f32, f32) {
     let tab = (frame_top + STICKY_HEADER_H + 16.0 - (STICKY_COMPACT_H + STICKY_TAB_PAD_TOP)).max(16.0);
@@ -201,6 +229,30 @@ mod tests {
         assert_eq!(sticky_expanding_height(44.0, &[(true, 50.0, 1.0), (true, 40.0, 0.999)]), None);
         assert_eq!(sticky_expanding_height(44.0, &[(true, 50.0, 0.5)]), Some(69.0));
         assert_eq!(sticky_expanding_height(44.0, &[(true, 50.0, 1.0), (true, 40.0, 0.25)]), Some(104.0));
+    }
+
+    #[test]
+    fn virtual_row_range_preserves_exact_total_height_across_boundaries() {
+        use super::virtual_row_range;
+        use crate::gfx::Rect;
+        assert_eq!(virtual_row_range(None, None, 0, 48.0, 2.0, 8), (0, 0, 0.0, 0.0));
+        let sr = Rect::new(0.0, 100.0, 800.0, 500.0);
+        let total = 360usize;
+        let row_h = 48.0;
+        let gap = 2.0;
+        let full_h = total as f32 * row_h + (total - 1) as f32 * gap;
+        for list_y in [100.0, -500.0, -9000.0, -17500.0] {
+            let lr = Rect::new(0.0, list_y, 800.0, full_h);
+            let (s, e, top, bot) = virtual_row_range(Some(sr), Some(lr), total, row_h, gap, 8);
+            assert!(s <= e && e <= total);
+            let mid_h = if e > s { (e - s) as f32 * row_h + (e - s - 1) as f32 * gap } else { 0.0 };
+            let sep = (if top > 0.0 && mid_h > 0.0 { gap } else { 0.0 })
+                + (if bot > 0.0 && (mid_h > 0.0 || top > 0.0) { gap } else { 0.0 });
+            assert!(((top + mid_h + bot + sep) - full_h).abs() < 0.01, "height mismatch at list_y={list_y}: s={s} e={e} top={top} mid={mid_h} bot={bot}");
+        }
+        let (s, e, top, bot) = virtual_row_range(None, None, 120, row_h, gap, 8);
+        assert_eq!((s, e, top), (0, 32, 0.0));
+        assert!(bot > 0.0);
     }
 }
 

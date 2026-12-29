@@ -95,12 +95,50 @@ impl LocalTrack {
 #[derive(Default, Serialize, Deserialize)]
 struct IndexFile {
     tracks: Vec<LocalTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    order: Vec<String>,
 }
 
 pub struct LocalMusic {
     path: PathBuf,
     tracks: RwLock<HashMap<String, LocalTrack>>,
+    order: RwLock<Vec<String>>,
     scanning: tokio::sync::Mutex<()>,
+}
+
+fn default_sort(list: &mut [LocalTrack]) {
+    list.sort_by(|a, b| {
+        (a.artist.to_lowercase(), a.album.to_lowercase(), a.track.unwrap_or(0), a.title.to_lowercase())
+            .cmp(&(b.artist.to_lowercase(), b.album.to_lowercase(), b.track.unwrap_or(0), b.title.to_lowercase()))
+    });
+}
+
+fn sanitize_order(order: Vec<String>, tracks: &HashMap<String, LocalTrack>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    order.into_iter().filter(|id| tracks.contains_key(id) && seen.insert(id.clone())).collect()
+}
+
+fn ordered_tracks(tracks: &HashMap<String, LocalTrack>, order: &[String]) -> Vec<LocalTrack> {
+    if order.is_empty() {
+        let mut list: Vec<LocalTrack> = tracks.values().cloned().collect();
+        default_sort(&mut list);
+        return list;
+    }
+    let mut seen = HashSet::with_capacity(order.len());
+    let mut out = Vec::with_capacity(tracks.len());
+    for id in order {
+        if let Some(t) = tracks.get(id) {
+            if seen.insert(id.as_str()) {
+                out.push(t.clone());
+            }
+        }
+    }
+    let mut rest: Vec<LocalTrack> = tracks.values().filter(|t| !seen.contains(t.id.as_str())).cloned().collect();
+    if !rest.is_empty() {
+        default_sort(&mut rest);
+        out.extend(rest);
+    }
+    out
 }
 
 // a stable id from the file's path, so a device that queued it yesterday still finds it
@@ -425,12 +463,31 @@ fn index_paths(files: Vec<PathBuf>, known: &HashMap<String, LocalTrack>) -> Hash
 impl LocalMusic {
     pub fn new(data_dir: &Path) -> Arc<Self> {
         let path = data_dir.join("LocalIndex.json");
-        let tracks = fs::read_to_string(&path)
+        let (tracks, order) = fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str::<IndexFile>(&s).ok())
-            .map(|f| f.tracks.into_iter().map(|t| (t.id.clone(), t)).collect())
+            .map(|f| {
+                let map: HashMap<String, LocalTrack> = f.tracks.into_iter().map(|t| (t.id.clone(), t)).collect();
+                let ord = sanitize_order(f.order, &map);
+                (map, ord)
+            })
             .unwrap_or_default();
-        Arc::new(Self { path, tracks: RwLock::new(tracks), scanning: tokio::sync::Mutex::new(()) })
+        Arc::new(Self {
+            path,
+            tracks: RwLock::new(tracks),
+            order: RwLock::new(order),
+            scanning: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    fn write_index(&self, tracks: &HashMap<String, LocalTrack>, order: &[String]) {
+        let index = IndexFile {
+            tracks: tracks.values().cloned().collect(),
+            order: order.to_vec(),
+        };
+        if let Ok(json) = serde_json::to_string(&index) {
+            let _ = fs::write(&self.path, json);
+        }
     }
 
     // walks watched folders and explicitly imported files in-place, reading tags only for files that are new or changed
@@ -453,11 +510,12 @@ impl LocalMusic {
         .await
         .unwrap_or_default();
         let count = scanned.len();
-        let index = IndexFile { tracks: scanned.values().cloned().collect() };
+        let pruned_order = sanitize_order(self.order.read().await.clone(), &scanned);
         *self.tracks.write().await = scanned;
-        if let Ok(json) = serde_json::to_string(&index) {
-            let _ = fs::write(&self.path, json);
-        }
+        *self.order.write().await = pruned_order;
+        let tracks_guard = self.tracks.read().await;
+        let order_guard = self.order.read().await;
+        self.write_index(&tracks_guard, &order_guard);
         count
     }
 
@@ -489,11 +547,12 @@ impl LocalMusic {
         .await
         .unwrap_or_default();
         let count = scanned.len();
-        let index = IndexFile { tracks: scanned.values().cloned().collect() };
+        let pruned_order = sanitize_order(self.order.read().await.clone(), &scanned);
         *self.tracks.write().await = scanned;
-        if let Ok(json) = serde_json::to_string(&index) {
-            let _ = fs::write(&self.path, json);
-        }
+        *self.order.write().await = pruned_order;
+        let tracks_guard = self.tracks.read().await;
+        let order_guard = self.order.read().await;
+        self.write_index(&tracks_guard, &order_guard);
         (discovered_folders, count)
     }
 
@@ -501,14 +560,30 @@ impl LocalMusic {
         self.tracks.read().await.get(id).cloned()
     }
 
-    // every track, by artist then album then track number, the way a folder of albums reads
+    // every track in custom order (if saved) or artist/album/track/title order, appending newly indexed files at the end
     pub async fn all(&self) -> Vec<LocalTrack> {
-        let mut list: Vec<LocalTrack> = self.tracks.read().await.values().cloned().collect();
-        list.sort_by(|a, b| {
-            (a.artist.to_lowercase(), a.album.to_lowercase(), a.track.unwrap_or(0), a.title.to_lowercase())
-                .cmp(&(b.artist.to_lowercase(), b.album.to_lowercase(), b.track.unwrap_or(0), b.title.to_lowercase()))
-        });
-        list
+        let tracks = self.tracks.read().await;
+        let order = self.order.read().await;
+        ordered_tracks(&tracks, &order)
+    }
+
+    // moves track_id to the slot of onto_id and persists the custom order in LocalIndex.json
+    pub async fn reorder(&self, track_id: &str, onto_id: &str) -> Vec<LocalTrack> {
+        let tracks = self.tracks.read().await;
+        let mut order_guard = self.order.write().await;
+        let mut current: Vec<String> = ordered_tracks(&tracks, &order_guard).into_iter().map(|t| t.id).collect();
+        if let (Some(from), Some(to)) = (
+            current.iter().position(|id| id == track_id),
+            current.iter().position(|id| id == onto_id),
+        ) {
+            if from != to {
+                let moved = current.remove(from);
+                current.insert(to, moved);
+                *order_guard = current;
+                self.write_index(&tracks, &order_guard);
+            }
+        }
+        ordered_tracks(&tracks, &order_guard)
     }
 
     pub async fn len(&self) -> usize {
@@ -571,5 +646,52 @@ mod tests {
             PathBuf::from("/Users/test/Downloads/track.m4a"),
         ];
         assert_eq!(summarize_folders(&files, &roots), vec!["/Users/test/Downloads", "/Users/test/Music"]);
+    }
+
+    #[tokio::test]
+    async fn reorder_persists_custom_order_across_reload() {
+        let dir = std::env::temp_dir().join(format!("natki-local-reorder-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mk = |id: &str, title: &str, artist: &str| LocalTrack {
+            id: id.into(),
+            path: format!("/Music/{title}.flac"),
+            title: title.into(),
+            artist: artist.into(),
+            album: "Alb".into(),
+            track: None,
+            duration: 180,
+            format: "FLAC".into(),
+            mime: "audio/flac".into(),
+            sample_rate: Some(44100),
+            bit_depth: Some(16),
+            bytes: 1000,
+            modified: 0,
+            has_art: false,
+            genre: None,
+            replay_gain: None,
+        };
+        let initial = IndexFile {
+            tracks: vec![mk("t1", "Alpha", "A"), mk("t2", "Beta", "B"), mk("t3", "Gamma", "C")],
+            order: Vec::new(),
+        };
+        fs::write(dir.join("LocalIndex.json"), serde_json::to_string(&initial).unwrap()).unwrap();
+
+        let music = LocalMusic::new(&dir);
+        let reordered = music.reorder("t3", "t1").await;
+        let ids: Vec<&str> = reordered.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["t3", "t1", "t2"]);
+
+        // reload from disk and verify order persists
+        let reloaded = LocalMusic::new(&dir);
+        let ids2: Vec<String> = reloaded.all().await.into_iter().map(|t| t.id).collect();
+        assert_eq!(ids2, vec!["t3", "t1", "t2"]);
+
+        // newly discovered track appends at the end in default order
+        reloaded.tracks.write().await.insert("t4".into(), mk("t4", "Delta", "D"));
+        let ids3: Vec<String> = reloaded.all().await.into_iter().map(|t| t.id).collect();
+        assert_eq!(ids3, vec!["t3", "t1", "t2", "t4"]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -6,7 +6,7 @@ use super::{play_pause_pill, play_pause_pill_interactive, shuffle_pill_interacti
 use crate::backend::ArtistData;
 use crate::canvas::{apple_art, apple_art_format, ArtistEditorial};
 use crate::gfx::{Color, Fill, ImageId, Rect};
-use crate::theme::{bold, font, accent, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary};
+use crate::theme::{bold, display, font, mono, accent, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, image, paint, row, sub, text, text_raw, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::youtube::models::{ArtistPage, SongItem, YTItem};
@@ -166,8 +166,8 @@ impl ArtistView {
         };
         let line = [subscribers, listeners].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let avatar = match photo {
-            Some(img) => image(img).size(88.0, 88.0).radius(44.0).stroke(1.5, border_subtle()),
-            None => row().size(88.0, 88.0).radius(44.0).center().bg(surface()).stroke(1.0, border_subtle()).child(icon("artist", 30.0, text_secondary())),
+            Some(img) => image(img).size(88.0, 88.0).radius(44.0).stroke(1.5, border_glass()).shadow(8.0, 24.0, Color::BLACK.with_alpha(0.42)),
+            None => row().size(88.0, 88.0).radius(44.0).center().bg(surface()).stroke(1.0, border_glass()).shadow(8.0, 24.0, Color::BLACK.with_alpha(0.32)).child(icon("artist", 30.0, text_secondary())),
         };
         let buttons = row()
             .gap(8.0)
@@ -179,15 +179,16 @@ impl ArtistView {
         let logo_fade = ui.flag(sub(id("artist-logo-fade"), id(&self.id)), logo.is_some(), 0.35);
         let heading = match logo {
             Some((img, lw, lh)) => image(img).size(lw, lh).no_shrink().opacity(logo_fade).margin(0.0, 0.0, 4.0, 0.0),
-            None => text_raw(self.name.as_str(), bold(36.0, text_color()).lines(2)),
+            None => text_raw(self.name.as_str(), display(38.0, text_color()).lines(2)),
         };
         let name_block = col()
             .grow(1.0)
             .min_w(0.0)
             .gap(4.0)
             .child(avatar.margin(0.0, 0.0, 8.0, 0.0))
+            .child(text_raw(crate::i18n::tr_str("Artist").to_uppercase(), mono(10.0, accent().with_alpha(0.85)).lines(1)))
             .child(heading)
-            .child_if(!line.is_empty(), || text(line, font(13.5, text_secondary()).lines(1)));
+            .child_if(!line.is_empty(), || text(line, mono(11.5, text_secondary()).lines(1)));
         let hero = div()
             .w_full()
             .h(hero_h)
@@ -281,7 +282,7 @@ impl ArtistView {
                         .offset(0.0, (1.0 - sticky_t) * 8.0)
                         .child(sback)
                         .child(mini_avatar)
-                        .child(text_raw(self.name.as_str(), bold(15.0, text_color()).lines(1)).grow(1.0).min_w(0.0))
+                        .child(text_raw(self.name.as_str(), display(15.5, text_color()).lines(1)).grow(1.0).min_w(0.0))
                         .child(splay)
                         .child(sfollow)
                         .child(sshuffle),
@@ -308,7 +309,7 @@ impl ArtistView {
             .bg(surface())
             .stroke(1.0, border_subtle())
             .clip()
-            .child(text("About", bold(16.0, text_color())))
+            .child(text("About", display(16.0, text_color())))
             .child(text(bio, font(13.0, text_secondary()).line_height(1.4).lines(3)));
 
         // youtube's newest album or single when it has one since that's what can open, and apple's details fill in the rest
@@ -345,10 +346,12 @@ impl ArtistView {
             .gap(10.0)
             .radius(14.0)
             .bg(surface().lerp(surface_hover(), lit))
-            .stroke(1.0, border_subtle())
+            .stroke(1.0, border_subtle().lerp(border_glass(), lit))
+            .shadow(10.0 * lit, 24.0 * lit, Color::BLACK.with_alpha(0.40 * lit))
             .scale(press)
-            .child(text("Latest Release", bold(16.0, text_color())))
-            .child(row().gap(12.0).align_center().child(art).child(col().grow(1.0).min_w(0.0).gap(3.0).child(text(name, font(14.0, text_color()).lines(2))).child(text(detail, font(12.0, text_secondary()).lines(1)))));
+            .offset(0.0, -2.0 * lit)
+            .child(text("Latest Release", display(16.0, text_color())))
+            .child(row().gap(12.0).align_center().child(art).child(col().grow(1.0).min_w(0.0).gap(3.0).child(text(name, font(14.0, text_color()).lines(2))).child(text(detail, mono(11.0, text_secondary()).lines(1)))));
         row().w_full().no_shrink().gap(16.0).pad(12.0, frame.gutter, 12.0, frame.content_x).child(about).child(latest)
     }
 }

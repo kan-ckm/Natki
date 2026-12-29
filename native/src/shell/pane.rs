@@ -4,10 +4,10 @@ use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabl
 use super::{cover_fade, lyrics, Metrics, PaneTab, Shell};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    bg, bold, font, border_glass, border_subtle, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, glass_tint, HOVER, OUTER_GAP, panel, panel_radius, pill_active,
-    surface, surface_hover, text_color, text_secondary,
+    bg, bold, border_glass, border_subtle, font, glass_tint, mono, panel, panel_radius, pill_active, surface, surface_hover, text_color,
+    text_secondary, text_tertiary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, HOVER, OUTER_GAP,
 };
-use crate::ui::{col, div, droplet, icon, id, id_at, image, row, sub, text, Curve, DropletStyle, El, HoldReorderOpts, Id, Ui};
+use crate::ui::{col, div, droplet, hover_droplet, icon, id, id_at, image, row, sub, text, Curve, DropletStyle, El, HoldReorderOpts, Id, Ui};
 use crate::widgets::{bounce, hover};
 
 // an up next row is its cover plus padding, which is what a drag in the pane counts in
@@ -95,7 +95,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .opacity(open)
         .offset(24.0 * (1.0 - open), 0.0)
         .child(header)
-        .child(div().h(1.0).w_full().no_shrink().bg(Color::WHITE.with_alpha(0.03)))
+        .child(div().h(1.0).w_full().no_shrink().bg(border_subtle()))
         .child(
             row()
                 .pad(10.0, 14.0, 6.0, 16.0)
@@ -233,8 +233,8 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
             .gap(11.0)
             .p(12.0)
             .radius(14.0)
-            .bg(Color::WHITE.with_alpha(0.05))
-            .stroke(0.75, Color::WHITE.with_alpha(0.04))
+            .bg(surface())
+            .stroke(0.75, border_subtle())
             .margin(0.0, 0.0, 10.0, 0.0)
             .child(art)
             .child(col().gap(2.0).min_w(0.0).grow(1.0).child(text(song.title.clone(), font(14.0, text_color()).lines(1))).child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))));
@@ -273,7 +273,7 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         // youtube's radio for the song fills this in a moment after it starts
         return list.child(text("Finding what plays next...", font(13.0, text_secondary())).margin(6.0, 2.0, 0.0, 2.0));
     }
-    list = list.child(text("Up next", bold(13.0, text_secondary())).margin(4.0, 2.0, 6.0, 2.0));
+    list = list.child(text(crate::i18n::tr_str("Up next").to_uppercase(), mono(10.0, text_tertiary())).margin(4.0, 2.0, 6.0, 2.0));
     let ext_bar = || {
         div()
             .w_full()
@@ -283,16 +283,24 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
             .no_shrink()
             .bg(crate::theme::accent())
     };
-    let mut lifted_card: Option<(El<'a>, f32)> = None;
+    let mut lifted_card: Option<El<'a>> = None;
+    let hovered_row = drag.dragging.is_none().then(|| {
+        upcoming.iter().find_map(|(i, _)| {
+            let me = id_at("queue-row", *i);
+            (ui.pointer_in(me) || ui.hovered(me)).then_some(me)
+        })
+    }).flatten();
+    let h_drop = hover_droplet(ui, id("pane-queue-hover-drop"), hovered_row, None, DropletStyle::hover(10.0));
+    let mut rows_box = col().w_full().child(h_drop.layer);
     for (k, (i, next)) in upcoming.iter().enumerate() {
         if ext_slot == Some(k) {
-            list = list.child(ext_bar());
+            rows_box = rows_box.child(ext_bar());
         }
         let i = *i;
         let me = id_at("queue-row", i);
         if !has_current && ui.clicked(me) && !drag.suppresses_click() {
             shell.play_queued(i);
-            return list;
+            return list.child(rows_box);
         }
         if ui.context_clicked(me) && !drag.suppresses_click() {
             super::sheet::open_queued(shell, next.clone(), i, me, ui.input.pointer);
@@ -310,8 +318,10 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         let shown = ui.anim(sub(me, 3), if ui.pointer_in(me) || lifted { 1.0 } else { 0.0 }, HOVER, Curve::Ease);
         let row_bg = if let Some(p) = hold_p {
             surface_hover().with_alpha((0.55 + 0.35 * p).min(1.0))
+        } else if h_drop.active_drawn {
+            Color::TRANSPARENT
         } else {
-            Color::WHITE.with_alpha(0.06 * h)
+            surface_hover().with_alpha(h)
         };
         let mut r = row()
             .id(me)
@@ -336,29 +346,44 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         }
         if lifted {
             let sway = (drag.drag_dx * 0.14).clamp(-10.0, 10.0);
-            let card = r
+            let mut card = r
                 .bg(surface_hover().lerp(panel(), 0.25))
                 .stroke(1.0, border_glass())
                 .shadow(10.0, 24.0, Color::BLACK.with_alpha(0.45))
                 .scale(1.02)
-                .offset(sway, shift);
-            lifted_card = Some((card, shift));
-            list = list.child(div().w_full().h(QUEUE_ROW_H).no_shrink());
+                .offset(sway, 0.0);
+            if blur_enabled(&shell.settings) {
+                card = card.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.75);
+            }
+            lifted_card = Some(card);
+            rows_box = rows_box.child(div().w_full().h(QUEUE_ROW_H).no_shrink());
         } else {
-            list = list.child(r.offset(0.0, shift));
+            rows_box = rows_box.child(r.offset(0.0, shift));
         }
     }
     if ext_slot == Some(upcoming.len()) {
-        list = list.child(ext_bar());
+        rows_box = rows_box.child(ext_bar());
     }
-    if let Some((card, _)) = lifted_card {
-        return div().grow(1.0).min_h(0.0).w_full().child(list).child(
+    list = list.child(rows_box);
+    if let Some(card) = lifted_card {
+        let card_y = lifted_card_y(drag.grab_row_y, ui.rect(list_id), ui.input.pointer.map(|(_, py)| py), drag.pointer_dy, QUEUE_ROW_H);
+        return div().grow(1.0).min_h(0.0).w_full().clip().child(list).child(
             div()
-                .absolute(Some(0.0), Some(14.0), None, Some(14.0))
+                .absolute(Some(card_y), Some(14.0), None, Some(14.0))
                 .child(card),
         );
     }
     list
+}
+
+fn lifted_card_y(grab_row_y: Option<f32>, list_rect: Option<Rect>, pointer_y: Option<f32>, pointer_dy: f32, row_h: f32) -> f32 {
+    let Some(lr) = list_rect else { return 0.0; };
+    let max_y = (lr.h - row_h).max(0.0);
+    let raw = match grab_row_y {
+        Some(ry) => (ry - lr.y) + pointer_dy,
+        None => pointer_y.map_or(0.0, |py| py - lr.y - row_h * 0.5),
+    };
+    raw.clamp(0.0, max_y)
 }
 
 // windows and linux place their window controls in the top-right corner, so keep the docked pane header well below them
@@ -374,5 +399,16 @@ mod tests {
     fn non_mac_pane_header_clears_window_controls() {
         assert_eq!(header_top(true), 14.0);
         assert!(OUTER_GAP + header_top(false) >= super::super::window_controls::BOTTOM + 24.0);
+    }
+
+    #[test]
+    fn lifted_card_y_tracks_grabbed_row_and_clamps_to_list() {
+        let lr = Rect::new(800.0, 120.0, 320.0, 400.0);
+        assert_eq!(lifted_card_y(Some(320.0), Some(lr), Some(340.0), 0.0, 52.0), 200.0);
+        assert_eq!(lifted_card_y(Some(320.0), Some(lr), Some(380.0), 40.0, 52.0), 240.0);
+        assert_eq!(lifted_card_y(Some(320.0), Some(lr), Some(100.0), -250.0, 52.0), 0.0);
+        assert_eq!(lifted_card_y(Some(320.0), Some(lr), Some(700.0), 300.0, 52.0), 348.0);
+        assert_eq!(lifted_card_y(None, Some(lr), Some(220.0), 0.0, 52.0), 74.0);
+        assert_eq!(lifted_card_y(Some(320.0), None, Some(340.0), 10.0, 52.0), 0.0);
     }
 }

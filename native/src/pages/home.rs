@@ -8,13 +8,14 @@ use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::{CollectionId, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene};
-use crate::theme::{bold, display, font, mono, accent, accent_ink, bg, border_glass, border_subtle, panel, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{bold, font, mono, accent, accent_ink, bg, border_glass, border_subtle, panel, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, id_pair, image, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollectionKind};
 use natki_core::local::LocalTrack;
 use natki_core::recommend::RowKind;
 use natki_core::youtube::models::{FeedSection, HomePage, PlaylistItem, SongItem, YTItem};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +60,15 @@ pub struct Home {
     offline_rows: Vec<Row>,
     ai_filter: bool,
     ai_artists: HashMap<String, String>,
+    // real laid-out heights cached from the previous frame so virtualized offscreen spacers never jump
+    measured: RefCell<MeasuredHome>,
+}
+
+#[derive(Default)]
+struct MeasuredHome {
+    width: f32,
+    top_h: Option<f32>,
+    shelves: Vec<Option<f32>>,
 }
 
 // home's recommendation rows by kind as they arrive, put in the phone's order, and the video rows from the artists played most
@@ -88,6 +98,7 @@ impl Home {
             offline_rows: Vec::new(),
             ai_filter: false,
             ai_artists: HashMap::new(),
+            measured: RefCell::new(MeasuredHome::default()),
         }
     }
 
@@ -264,6 +275,11 @@ impl Home {
     }
 
     fn rebuild_rows(&mut self) {
+        {
+            let mut m = self.measured.borrow_mut();
+            m.top_h = None;
+            m.shelves.clear();
+        }
         let Feed::Ready(page) = &self.feed else {
             self.rows.clear();
             self.rows_built = false;
@@ -469,34 +485,38 @@ impl Home {
     pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32, opts: HomeViewOpts) -> El<'a> {
         let scroll_y = ui.scroll_offset(id("home"));
         let page = col().scroll_y(id("home")).w_full().h_full().pad(0.0, 0.0, frame.bottom, 0.0);
-        let greeting_text = self.hero_greeting();
-        let desk_bar = personal_desk_bar(ui, frame, &greeting_text, self.library.as_ref());
         let tiles = if opts.show_bento { self.bento_tiles() } else { Vec::new() };
-        let bento = (!tiles.is_empty()).then(|| bento_grid(ui, covers, frame, &tiles));
+        let has_bento = !tiles.is_empty();
+        let bento = has_bento.then(|| bento_grid(ui, covers, frame, &tiles));
         let insights_strip = self
             .library
             .as_ref()
             .filter(|lib| lib.insights.month.plays > 0 || lib.insights.all_time.plays > 0)
             .map(|lib| mini_insights_strip(ui, frame, &lib.insights));
+        let has_insights = insights_strip.is_some();
+        let has_top_bar = has_bento || has_insights;
+        let top_bar = has_top_bar.then(|| {
+            col()
+                .w_full()
+                .pad(frame.top + 8.0, 0.0, 0.0, 0.0)
+                .child_opt(bento)
+                .child_opt(insights_strip)
+        });
 
         match &self.feed {
             Feed::Loading => {
                 let hero_h = Hero::height(viewport_h);
                 let base_bg = if crate::system::MOBILE { bg() } else { panel() };
-                page.child(desk_bar)
-                    .child_opt(bento)
-                    .child_opt(insights_strip)
+                page.child_opt(top_bar)
                     .child(div().w_full().h(hero_h).no_shrink().bg_vertical(surface(), base_bg))
                     .children((0..3).map(|i| skeleton_shelf(i, frame)))
             }
             Feed::Failed => {
                 if self.offline_songs.is_empty() && self.local_songs.is_empty() {
-                    page.child(desk_bar).child_opt(bento).child_opt(insights_strip).child(failed(ui, frame))
+                    page.child_opt(top_bar).child(failed(ui, frame))
                 } else {
                     let mut body = page
-                        .child(desk_bar)
-                        .child_opt(bento)
-                        .child_opt(insights_strip)
+                        .child_opt(top_bar)
                         .child(offline_banner(ui, frame, self.offline_songs.len(), self.smart_offline_ids.len(), self.local_songs.len()));
                     for (i, row) in self.offline_rows.iter().enumerate() {
                         body = body.child(shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref()));
@@ -505,22 +525,51 @@ impl Home {
                 }
             }
             Feed::Ready(home) => {
-                let top_est = frame.top
-                    + 58.0
-                    + if tiles.is_empty() { 0.0 } else { ((tiles.len().div_ceil(3) as f32) * 68.0) + 12.0 }
-                    + if insights_strip.is_some() { 52.0 } else { 0.0 };
+                let top_est = (if has_top_bar { frame.top + 8.0 } else { 0.0 })
+                    + if has_bento { ((tiles.len().div_ceil(3) as f32) * 68.0) + 12.0 } else { 0.0 }
+                    + if has_insights { 52.0 } else { 0.0 };
                 let hero_h = Hero::height(viewport_h);
                 let hero = self.hero.view(ui, covers, frame, viewport_h, scroll_y, current, playing, time);
-                // only build shelves overlapping the viewport plus a generous overscan, replacing far ones with exact-height spacers
-                let vis_top = scroll_y - 360.0;
-                let vis_bot = scroll_y + viewport_h + 360.0;
-                let mut y = top_est + hero_h;
+                let top_stack = col()
+                    .w_full()
+                    .sensor(id("home-top-stack"))
+                    .child_opt(top_bar)
+                    .child(hero);
+
+                let section_count = if self.rows_built { self.rows.len() } else { home.sections.len() };
+                let (top_h, cached_heights) = {
+                    let mut m = self.measured.borrow_mut();
+                    if (m.width - frame.width).abs() > 1.0 {
+                        m.width = frame.width;
+                        m.top_h = None;
+                        m.shelves.clear();
+                    }
+                    if let Some(r) = ui.rect(id("home-top-stack")) {
+                        if r.h > 1.0 {
+                            m.top_h = Some(r.h);
+                        }
+                    }
+                    m.shelves.resize(section_count, None);
+                    for i in 0..section_count {
+                        if let Some(r) = ui.rect(id_at("home-shelf-wrap", i)) {
+                            if r.h > 1.0 {
+                                m.shelves[i] = Some(r.h);
+                            }
+                        }
+                    }
+                    (m.top_h.unwrap_or(top_est + hero_h), m.shelves.clone())
+                };
+
+                // only build shelves overlapping the viewport plus a generous overscan, replacing far ones with measured spacers
+                let vis_top = scroll_y - 480.0;
+                let vis_bot = scroll_y + viewport_h + 480.0;
+                let mut y = top_h;
                 let mut body = col();
                 if self.rows_built {
                     for (i, row) in self.rows.iter().enumerate() {
-                        let h = shelves::shelf_height(&row.section, row.look);
+                        let h = cached_heights[i].unwrap_or_else(|| shelves::shelf_height(&row.section, row.look, i, frame));
                         if y + h >= vis_top && y <= vis_bot {
-                            body = body.child(shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref()));
+                            body = body.child(shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref()).sensor(id_at("home-shelf-wrap", i)));
                         } else {
                             body = body.child(div().w_full().h(h).no_shrink());
                         }
@@ -528,81 +577,24 @@ impl Home {
                     }
                 } else {
                     for (i, s) in home.sections.iter().enumerate() {
-                        let h = shelves::shelf_height(s, Look::Auto);
+                        let h = cached_heights[i].unwrap_or_else(|| shelves::shelf_height(s, Look::Auto, i, frame));
                         if y + h >= vis_top && y <= vis_bot {
-                            body = body.child(shelves::shelf(ui, covers, s, Look::Auto, i, frame, self.library.as_ref()));
+                            body = body.child(shelves::shelf(ui, covers, s, Look::Auto, i, frame, self.library.as_ref()).sensor(id_at("home-shelf-wrap", i)));
                         } else {
                             body = body.child(div().w_full().h(h).no_shrink());
                         }
                         y += h;
                     }
                 }
-                page.child(desk_bar)
-                    .child_opt(bento)
-                    .child_opt(insights_strip)
-                    .child(hero)
-                    .child(body)
+                page.child(top_stack).child(body)
             }
         }
     }
 
+    #[cfg(test)]
     fn hero_greeting(&self) -> String {
         self.hero.greeting().to_string()
     }
-}
-
-fn personal_desk_bar<'a>(ui: &mut Ui, frame: &Frame, greeting_text: &str, library: Option<&LibrarySnapshot>) -> El<'a> {
-    let subline = match library.map(|l| &l.insights) {
-        Some(ins) if ins.today_minutes > 0 && ins.streak_days > 0 => crate::i18n::tr(
-            format!("{} min today · {}d streak", ins.today_minutes, ins.streak_days).into(),
-        )
-        .into_owned(),
-        Some(ins) if ins.today_minutes > 0 => {
-            crate::i18n::tr(format!("{} min today", ins.today_minutes).into()).into_owned()
-        }
-        Some(ins) if ins.streak_days > 0 => {
-            crate::i18n::tr(format!("{}d streak", ins.streak_days).into()).into_owned()
-        }
-        _ => crate::i18n::tr_str("Your personal music desk").to_string(),
-    };
-
-    let recap_id = id("home-open-insights");
-    let recap_lit = hover(ui, recap_id);
-    let recap_press = bounce(ui, recap_id, 1.0, 0.94);
-    let recap_label = match library.map(|l| l.insights.week.minutes) {
-        Some(m) if m > 0 => format!("{m}m"),
-        _ => crate::i18n::tr_str("Recap").to_string(),
-    };
-
-    row()
-        .w_full()
-        .pad(frame.top + 10.0, frame.gutter.max(frame.sticky_right + 12.0), 10.0, frame.content_x)
-        .gap(12.0)
-        .align_center()
-        .justify_between()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(text_raw(subline.to_uppercase(), mono(10.0, accent().with_alpha(0.82)).lines(1)))
-                .child(text_raw(crate::i18n::tr(greeting_text.into()).into_owned(), display(26.0, text_color()).lines(1))),
-        )
-        .child(
-            row()
-                .id(recap_id)
-                .h(32.0)
-                .px(12.0)
-                .gap(6.0)
-                .radius(999.0)
-                .align_center()
-                .no_shrink()
-                .bg(surface().lerp(surface_hover(), recap_lit))
-                .stroke(1.0, border_glass())
-                .scale(recap_press)
-                .child(icon("chart", 13.0, accent()))
-                .child(text_raw(recap_label, mono(11.0, text_color()).lines(1))),
-        )
 }
 
 fn bento_grid<'a>(ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, tiles: &[BentoTile]) -> El<'a> {
@@ -641,20 +633,22 @@ fn bento_grid<'a>(ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, tiles: &[
                 .h(60.0)
                 .pad(8.0, 12.0, 8.0, 8.0)
                 .gap(10.0)
-                .radius(12.0)
+                .radius(14.0)
                 .align_center()
                 .bg(surface().lerp(surface_hover(), tile_hot))
                 .stroke(1.0, border_subtle().lerp(border_glass(), tile_hot))
+                .shadow(8.0 * tile_hot, 20.0 * tile_hot, Color::BLACK.with_alpha(0.38 * tile_hot))
                 .scale(press)
+                .offset(0.0, -2.0 * tile_hot)
                 .child(art)
                 .child(
                     col()
                         .grow(1.0)
                         .w(0.0)
                         .min_w(0.0)
-                        .gap(1.0)
-                        .child(text_raw(tile.title.clone(), bold(12.5, text_color()).lines(1)))
-                        .child(text_raw(tile.subtitle.clone(), font(11.0, text_secondary()).lines(1))),
+                        .gap(2.0)
+                        .child(text_raw(tile.title.clone(), bold(13.0, text_color()).lines(1)))
+                        .child(text_raw(tile.subtitle.clone(), mono(10.0, text_secondary()).lines(1))),
                 )
                 .child(
                     row()
@@ -671,7 +665,7 @@ fn bento_grid<'a>(ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, tiles: &[
                 ),
         );
     }
-    div().w_full().pad(2.0, frame.gutter, 10.0, frame.content_x).child(grid)
+    div().w_full().pad(6.0, frame.gutter, 12.0, frame.content_x).child(grid)
 }
 
 fn mini_insights_strip<'a>(ui: &mut Ui, frame: &Frame, ins: &natki_core::library::ListeningInsights) -> El<'a> {
@@ -688,10 +682,10 @@ fn mini_insights_strip<'a>(ui: &mut Ui, frame: &Frame, ins: &natki_core::library
 
     let chip = |label: &'static str, value: String| {
         row()
-            .gap(4.0)
+            .gap(5.0)
             .align_center()
-            .child(text(label, font(11.5, text_tertiary()).lines(1)))
-            .child(text_raw(value, bold(12.0, text_color()).tabular().lines(1)))
+            .child(text_raw(crate::i18n::tr_str(label).to_uppercase(), mono(9.5, text_tertiary()).lines(1)))
+            .child(text_raw(value, mono(11.5, text_color()).lines(1)))
     };
 
     div().w_full().pad(0.0, frame.gutter, 12.0, frame.content_x).child(
@@ -707,7 +701,7 @@ fn mini_insights_strip<'a>(ui: &mut Ui, frame: &Frame, ins: &natki_core::library
             .align_center()
             .justify_between()
             .bg(panel().lerp(surface(), h))
-            .stroke(1.0, border_subtle())
+            .stroke(1.0, border_subtle().lerp(border_glass(), h))
             .scale(press)
             .child(
                 row()
@@ -725,7 +719,7 @@ fn mini_insights_strip<'a>(ui: &mut Ui, frame: &Frame, ins: &natki_core::library
                     .gap(4.0)
                     .align_center()
                     .no_shrink()
-                    .child(text("View recap", bold(11.5, accent()).lines(1)))
+                    .child(text_raw(crate::i18n::tr_str("View recap").to_uppercase(), mono(10.0, accent()).lines(1)))
                     .child(icon("chevron", 10.0, accent())),
             ),
     )

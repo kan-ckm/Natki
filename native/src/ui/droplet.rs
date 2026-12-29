@@ -2,17 +2,45 @@
 
 use super::{div, paint, sub, El, Id, Ui};
 use crate::gfx::{Color, Fill, Rect};
-use crate::theme::{accent, border_glass, border_subtle, pill_active};
+use crate::theme::{accent, border_glass, border_subtle, pill_active, surface_hover};
 use crate::ui::Spring;
 
-const LEAD_STIFF: f32 = 460.0;
-const LEAD_RATIO: f32 = 0.80;
-const TRAIL_STIFF: f32 = 220.0;
-const TRAIL_RATIO: f32 = 0.85;
-const BASE_STIFF: f32 = 300.0;
-const BASE_RATIO: f32 = 0.85;
-const PRESENCE_STIFF: f32 = 360.0;
-const PRESENCE_RATIO: f32 = 0.88;
+#[derive(Clone, Copy)]
+struct SpringProfile {
+    lead_stiff: f32,
+    lead_ratio: f32,
+    trail_stiff: f32,
+    trail_ratio: f32,
+    base_stiff: f32,
+    base_ratio: f32,
+    presence_stiff: f32,
+    presence_ratio: f32,
+    bloom_on_first: bool,
+}
+
+const ACTIVE_PROFILE: SpringProfile = SpringProfile {
+    lead_stiff: 460.0,
+    lead_ratio: 0.80,
+    trail_stiff: 220.0,
+    trail_ratio: 0.85,
+    base_stiff: 300.0,
+    base_ratio: 0.85,
+    presence_stiff: 360.0,
+    presence_ratio: 0.88,
+    bloom_on_first: false,
+};
+
+const HOVER_PROFILE: SpringProfile = SpringProfile {
+    lead_stiff: 720.0,
+    lead_ratio: 0.88,
+    trail_stiff: 460.0,
+    trail_ratio: 0.88,
+    base_stiff: 540.0,
+    base_ratio: 0.88,
+    presence_stiff: 540.0,
+    presence_ratio: 0.90,
+    bloom_on_first: true,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct DropletStyle {
@@ -36,6 +64,11 @@ impl DropletStyle {
     // accent-filled droplet for theme/preset/segmented selectors
     pub fn accent(radius: f32) -> Self {
         Self { radius, fill: accent(), stroke: None, gloss: 1.0 }
+    }
+
+    // crisp subtle highlight that glides smoothly between hovered track rows
+    pub fn hover(radius: f32) -> Self {
+        Self { radius, fill: surface_hover(), stroke: Some(border_glass()), gloss: 0.35 }
     }
 }
 
@@ -67,12 +100,13 @@ fn edge_settled(s: &Spring, target: f32) -> bool {
     (s.x - target).abs() < 0.25 && s.v.abs() < 1.0
 }
 
-fn step_droplet(
+fn step_droplet_with(
     state: &mut DropletState,
     target: Option<(f32, f32, f32, f32)>,
     active_changed: bool,
     dt: f32,
     anim: bool,
+    p: SpringProfile,
 ) -> (Option<Rect>, f32, f32, bool) {
     let mut moving = false;
     match target {
@@ -88,9 +122,17 @@ fn step_droplet(
                 state.top = Spring::at(tt);
                 state.right = Spring::at(tr);
                 state.bottom = Spring::at(tb);
-                state.presence = Spring::at(1.0);
                 state.initialized = true;
                 state.gliding = false;
+                if anim && p.bloom_on_first {
+                    state.presence = Spring::at(0.0);
+                    state.presence.step(1.0, p.presence_stiff, p.presence_ratio, dt);
+                    if !state.presence.settled(1.0) {
+                        moving = true;
+                    }
+                } else {
+                    state.presence = Spring::at(1.0);
+                }
             } else if state.presence.x <= 0.01 && active_changed {
                 // re-appearing from None: snap edges to new item and bloom presence smoothly
                 state.left = Spring::at(tl);
@@ -98,7 +140,7 @@ fn step_droplet(
                 state.right = Spring::at(tr);
                 state.bottom = Spring::at(tb);
                 state.gliding = false;
-                state.presence.step(1.0, PRESENCE_STIFF, PRESENCE_RATIO, dt);
+                state.presence.step(1.0, p.presence_stiff, p.presence_ratio, dt);
                 if !state.presence.settled(1.0) {
                     moving = true;
                 }
@@ -108,7 +150,7 @@ fn step_droplet(
                 state.top = Spring::at(tt);
                 state.right = Spring::at(tr);
                 state.bottom = Spring::at(tb);
-                state.presence.step(1.0, PRESENCE_STIFF, PRESENCE_RATIO, dt);
+                state.presence.step(1.0, p.presence_stiff, p.presence_ratio, dt);
                 if !state.presence.settled(1.0) {
                     moving = true;
                 }
@@ -116,25 +158,25 @@ fn step_droplet(
                 state.gliding = true;
                 let dx = (tl + tr) * 0.5 - (state.left.x + state.right.x) * 0.5;
                 let (l_k, l_r, r_k, r_r) = if dx > 0.5 {
-                    (TRAIL_STIFF, TRAIL_RATIO, LEAD_STIFF, LEAD_RATIO)
+                    (p.trail_stiff, p.trail_ratio, p.lead_stiff, p.lead_ratio)
                 } else if dx < -0.5 {
-                    (LEAD_STIFF, LEAD_RATIO, TRAIL_STIFF, TRAIL_RATIO)
+                    (p.lead_stiff, p.lead_ratio, p.trail_stiff, p.trail_ratio)
                 } else {
-                    (BASE_STIFF, BASE_RATIO, BASE_STIFF, BASE_RATIO)
+                    (p.base_stiff, p.base_ratio, p.base_stiff, p.base_ratio)
                 };
                 let dy = (tt + tb) * 0.5 - (state.top.x + state.bottom.x) * 0.5;
                 let (t_k, t_r, b_k, b_r) = if dy > 0.5 {
-                    (TRAIL_STIFF, TRAIL_RATIO, LEAD_STIFF, LEAD_RATIO)
+                    (p.trail_stiff, p.trail_ratio, p.lead_stiff, p.lead_ratio)
                 } else if dy < -0.5 {
-                    (LEAD_STIFF, LEAD_RATIO, TRAIL_STIFF, TRAIL_RATIO)
+                    (p.lead_stiff, p.lead_ratio, p.trail_stiff, p.trail_ratio)
                 } else {
-                    (BASE_STIFF, BASE_RATIO, BASE_STIFF, BASE_RATIO)
+                    (p.base_stiff, p.base_ratio, p.base_stiff, p.base_ratio)
                 };
                 state.left.step(tl, l_k, l_r, dt);
                 state.right.step(tr, r_k, r_r, dt);
                 state.top.step(tt, t_k, t_r, dt);
                 state.bottom.step(tb, b_k, b_r, dt);
-                state.presence.step(1.0, PRESENCE_STIFF, PRESENCE_RATIO, dt);
+                state.presence.step(1.0, p.presence_stiff, p.presence_ratio, dt);
 
                 if edge_settled(&state.left, tl)
                     && edge_settled(&state.right, tr)
@@ -186,7 +228,7 @@ fn step_droplet(
             if !state.initialized {
                 return (None, 0.0, 0.0, false);
             }
-            state.presence.step(0.0, PRESENCE_STIFF, PRESENCE_RATIO, dt);
+            state.presence.step(0.0, p.presence_stiff, p.presence_ratio, dt);
             let alpha = state.presence.x.clamp(0.0, 1.0);
             if state.presence.settled(0.0) || alpha <= 0.01 {
                 state.presence = Spring::at(0.0);
@@ -203,7 +245,27 @@ fn step_droplet(
     }
 }
 
+#[cfg(test)]
+fn step_droplet(
+    state: &mut DropletState,
+    target: Option<(f32, f32, f32, f32)>,
+    active_changed: bool,
+    dt: f32,
+    anim: bool,
+) -> (Option<Rect>, f32, f32, bool) {
+    step_droplet_with(state, target, active_changed, dt, anim, ACTIVE_PROFILE)
+}
+
 pub fn droplet(ui: &mut Ui, group_id: Id, active: Option<Id>, scroll_id: Option<Id>, style: DropletStyle) -> Droplet {
+    droplet_inner(ui, group_id, active, scroll_id, style, ACTIVE_PROFILE)
+}
+
+// spring-driven gliding hover pill for vertical song lists, sharing the active droplet's spring engine
+pub fn hover_droplet(ui: &mut Ui, group_id: Id, hovered: Option<Id>, scroll_id: Option<Id>, style: DropletStyle) -> Droplet {
+    droplet_inner(ui, group_id, hovered, scroll_id, style, HOVER_PROFILE)
+}
+
+fn droplet_inner(ui: &mut Ui, group_id: Id, active: Option<Id>, scroll_id: Option<Id>, style: DropletStyle, profile: SpringProfile) -> Droplet {
     let origin_id = sub(group_id, 0xD208);
     let mem_id = sub(group_id, 0xD209);
     let cur_scroll = scroll_id.map_or(0.0, |sid| ui.scroll_offset(sid));
@@ -236,7 +298,7 @@ pub fn droplet(ui: &mut Ui, group_id: Id, active: Option<Id>, scroll_id: Option<
 
     state.prev_scroll_y = cur_scroll;
     state.last_active = active;
-    let (drawn_local, alpha, flow, moving) = step_droplet(&mut state, target, active_changed, dt, anim);
+    let (drawn_local, alpha, flow, moving) = step_droplet_with(&mut state, target, active_changed, dt, anim, profile);
     *ui.memory::<DropletState>(mem_id) = state;
     if moving {
         ui.keep_moving();
@@ -329,6 +391,25 @@ mod tests {
         let end = end.unwrap();
         assert!((end.y - 160.0).abs() < 0.3 && (end.h - 36.0).abs() < 0.3);
         assert!(!moving);
+    }
+
+    #[test]
+    fn hover_droplet_blooms_in_place_glides_and_settles() {
+        let mut s = DropletState::default();
+        let (r0, a0, _, m0) = step_droplet_with(&mut s, Some((0.0, 200.0, 500.0, 48.0)), true, 1.0 / 60.0, true, HOVER_PROFILE);
+        let first = r0.unwrap();
+        assert!((first.y + first.h * 0.5 - 224.0).abs() < 0.5, "should bloom centered on hovered row, got {first:?}");
+        assert!(a0 > 0.0 && a0 < 1.0 && m0);
+
+        let (mid, _, _, m_mid) = step_droplet_with(&mut s, Some((0.0, 300.0, 500.0, 48.0)), true, 1.0 / 60.0, true, HOVER_PROFILE);
+        let mid_r = mid.unwrap();
+        assert!(mid_r.y > 200.0 && mid_r.y < 300.0 && m_mid, "should glide smoothly toward new row, got {mid_r:?}");
+
+        for _ in 0..80 {
+            step_droplet_with(&mut s, None, false, 1.0 / 60.0, true, HOVER_PROFILE);
+        }
+        let (gone, a_gone, _, m_gone) = step_droplet_with(&mut s, None, false, 1.0 / 60.0, true, HOVER_PROFILE);
+        assert!(gone.is_none() && a_gone == 0.0 && !m_gone);
     }
 
     #[test]

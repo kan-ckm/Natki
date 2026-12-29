@@ -1,7 +1,7 @@
 // the small pieces every screen shares, like button feel, icon buttons, toggle switches, sliders and text fields
 
 use crate::gfx::{Color, Rect};
-use crate::theme::{accent, accent_ink, bold, border_subtle, font, panel, pill_active, surface_hover, text_color, text_secondary, HOVER};
+use crate::theme::{accent, accent_ink, bold, border_glass, border_subtle, font, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary, HOVER};
 use crate::ui::{div, droplet, icon, id, id_at, paint, row, sub, text, x_for_cursor, Curve, DropletStyle, El, Id, Ui};
 
 // buttons grow a little under the pointer and shrink a little while held
@@ -19,7 +19,8 @@ pub fn bounce(ui: &mut Ui, me: Id, hover: f32, press: f32) -> f32 {
 // 0 to 1 as the pointer comes onto the box, over a quick hover fade
 pub fn hover(ui: &mut Ui, me: Id) -> f32 {
     let on = ui.hovered(me);
-    ui.anim(sub(me, 2), if on { 1.0 } else { 0.0 }, HOVER, Curve::Ease)
+    let dur = if ui.animations { HOVER } else { 0.0 };
+    ui.anim(sub(me, 2), if on { 1.0 } else { 0.0 }, dur, Curve::Ease)
 }
 
 // a round icon button, dim at rest and white under the pointer with a faint disc behind it
@@ -32,9 +33,9 @@ pub fn icon_button<'a>(ui: &mut Ui, me: Id, name: &'static str, glyph: (f32, f32
         .radius(size * 0.5)
         .center()
         .no_shrink()
-        .bg(Color::WHITE.with_alpha(0.11 * h))
+        .bg(surface_hover().with_alpha(h))
         .scale(press)
-        .child(icon(name, glyph.0, Color::WHITE.with_alpha(rest + (1.0 - rest) * h)).size(glyph.0, glyph.1))
+        .child(icon(name, glyph.0, text_color().with_alpha(rest + (1.0 - rest) * h)).size(glyph.0, glyph.1))
 }
 
 // an ios style pill switch, 44 by 26, themed to the active palette accent when enabled
@@ -175,7 +176,7 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
             (c.b + 0.04 * focus_t + 0.02 * h * (1.0 - focus_t)).min(1.0),
             (c.a + 0.05 * focus_t + 0.025 * h * (1.0 - focus_t)).min(1.0),
         ),
-        None => Color::WHITE.with_alpha(0.10 + 0.03 * h * (1.0 - focus_t) + 0.05 * focus_t),
+        None => surface().lerp(surface_hover(), (0.45 * h * (1.0 - focus_t) + 0.75 * focus_t).min(1.0)),
     };
     let caret_on = focused && preedit.is_empty() && (((ui.text_blink_since(me) * 2.0) as i32) % 2 == 0);
     let has_preedit = !preedit.is_empty();
@@ -193,7 +194,7 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
     };
     let fg = text_color();
     let sel_bg = accent().with_alpha(0.32);
-    let placeholder_fg = Color::WHITE.with_alpha(0.42 + 0.08 * focus_t);
+    let placeholder_fg = text_tertiary().lerp(text_secondary(), focus_t);
     let font_size = opts.font_size;
     let tracking = opts.tracking;
 
@@ -315,10 +316,10 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         .align_center()
         .bg(bg);
     if opts.border {
-        field = field.stroke(1.0, Color::WHITE.with_alpha(0.22 * focus_t));
+        field = field.stroke(1.0, border_subtle().lerp(border_glass(), focus_t));
     }
     if let Some(ic) = opts.icon {
-        field = field.child(icon(ic, opts.icon_size, Color::WHITE.with_alpha(0.52 + 0.22 * focus_t)));
+        field = field.child(icon(ic, opts.icon_size, text_tertiary().lerp(text_color(), 0.45 * focus_t)));
     }
     field = field.child(content);
     if opts.clearable && (!value.is_empty() || has_preedit) {

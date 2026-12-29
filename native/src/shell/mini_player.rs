@@ -5,7 +5,7 @@ use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabl
 use super::{cover_fade, lyrics, Shell};
 use crate::gfx::{Align, Color, Fill, Rect, Scene, TextSystem};
 use crate::theme::{
-    bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, panel_radius, surface,
+    bold, font, mono, accent, accent_ink, border_glass, border_subtle, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, glass_tint, panel, panel_radius, surface,
     surface_hover, text_color, text_secondary,
 };
 use crate::transport::{play_glyph, skip_glyph};
@@ -517,7 +517,7 @@ fn draw_square(
                 if liked { accent() } else { Color::WHITE.with_alpha(0.84 + 0.16 * like_lit) },
             ));
         if glass_on {
-            like_btn = like_btn.glass(GLASS_BLUR, GLASS_SATURATION);
+            like_btn = like_btn.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.78);
         }
 
         // share the exact 46px header centerline with the top-right capsule while hovering the cover
@@ -561,8 +561,8 @@ fn draw_square(
                 row()
                     .w_full()
                     .justify_between()
-                    .child(text_raw(time_pos.clone(), font(11.0, Color::WHITE.with_alpha(0.74)).lines(1).align(Align::Left).tabular()))
-                    .child(text_raw(time_dur.clone(), font(11.0, Color::WHITE.with_alpha(0.74)).lines(1).align(Align::Right).tabular())),
+                    .child(text_raw(time_pos.clone(), mono(10.5, Color::WHITE.with_alpha(0.74)).lines(1).align(Align::Left)))
+                    .child(text_raw(time_dur.clone(), mono(10.5, Color::WHITE.with_alpha(0.74)).lines(1).align(Align::Right))),
             );
 
         let cover_hud = col().w_full().h_full().opacity(cover_hud_alpha).offset(0.0, 14.0 * lyr_t).child(top_left).child(center).child(bottom);
@@ -823,7 +823,7 @@ fn draw_square(
             .child(utility_button(ui, id("mini-pin"), "pin", btn_size, shell.mini_pinned, icon_fg, Color::WHITE))
             .child(utility_button(ui, id("mini-expand"), "expand", btn_size, false, icon_fg, Color::WHITE));
         if glass_on {
-            capsule = capsule.glass(GLASS_BLUR, GLASS_SATURATION);
+            capsule = capsule.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.78);
         }
         // wrap in a full-height column so ui.render doesn't stretch the row and center it vertically
         let capsule_overlay = col().w_full().h_full().child(
@@ -869,9 +869,9 @@ fn draw_volume_hud(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         .shadow(6.0, 16.0, Color::BLACK.with_alpha(0.38 * vis))
         .opacity(vis)
         .child(icon(speaker, 14.0, text_color()))
-        .child(text_raw(label, bold(12.5, text_color()).lines(1).tabular()));
+        .child(text_raw(label, mono(12.0, text_color()).lines(1)));
     if glass_on {
-        chip = chip.glass(GLASS_BLUR, GLASS_SATURATION);
+        chip = chip.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.78);
     }
     ui.render(scene, text_system, chip, rect);
 }

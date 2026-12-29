@@ -11,8 +11,8 @@ use super::{
 };
 use crate::backend::{Backend, CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect};
-use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, droplet, icon, id, id_at, image, row, sub, text, text_raw, Curve, DropletStyle, El, HoldReorderOpts, Reorder, Spring, Ui};
+use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, HOVER, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::ui::{col, div, droplet, hover_droplet, icon, id, id_at, image, row, sub, text, text_raw, Curve, DropletStyle, El, HoldReorderOpts, Reorder, Spring, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
 use natki_core::library::{ArtistRelease, FollowedArtist, LibrarySnapshot, PlaylistSource, PlaylistSummary, SavedCollection, SavedCollectionKind};
 use natki_core::sources::{RemoteAccountSummary, RemoteBrowseResult};
@@ -1041,8 +1041,8 @@ impl LibraryPage {
             .h(STICKY_HEADER_H)
             .no_shrink()
             .gap(4.0)
-            .child(text("Library", bold(26.0, text_color())))
-            .child(text(subtitle.clone(), font(13.0, text_secondary()).lines(1)));
+            .child(text_raw(crate::i18n::tr_str("Library"), display(28.0, text_color())))
+            .child(text_raw(subtitle.clone(), mono(11.0, text_tertiary()).lines(1)));
         let new_btn = row()
             .id(new_h_id)
             .h(38.0)
@@ -1210,31 +1210,40 @@ impl LibraryPage {
                             smart_row = smart_row.child(
                                 row()
                                     .id(me)
-                                    .w(218.0)
-                                    .h(62.0)
+                                    .w(228.0)
+                                    .h(64.0)
                                     .no_shrink()
                                     .px(12.0)
                                     .gap(10.0)
-                                    .radius(12.0)
+                                    .radius(14.0)
                                     .align_center()
                                     .bg(surface().lerp(surface_hover(), h))
-                                    .stroke(1.0, border_subtle())
+                                    .stroke(1.0, border_subtle().lerp(border_glass(), h))
+                                    .shadow(8.0 * h, 20.0 * h, Color::BLACK.with_alpha(0.38 * h))
                                     .scale(press)
+                                    .offset(0.0, -2.5 * h)
                                     .child(
                                         row()
                                             .size(36.0, 36.0)
-                                            .radius(9.0)
+                                            .radius(10.0)
                                             .center()
                                             .no_shrink()
-                                            .bg(surface_hover())
-                                            .child(icon(kind.icon(), 16.0, text_color())),
+                                            .bg(surface_hover().lerp(accent().with_alpha(0.18), h))
+                                            .child(icon(kind.icon(), 16.0, text_color().lerp(accent(), h))),
                                     )
                                     .child(
                                         col()
                                             .grow(1.0)
                                             .min_w(0.0)
                                             .gap(2.0)
-                                            .child(text(kind.title(), bold(12.5, text_color()).lines(1)))
+                                            .child(
+                                                row()
+                                                    .gap(6.0)
+                                                    .align_center()
+                                                    .min_w(0.0)
+                                                    .child(text(kind.title(), bold(12.5, text_color()).lines(1)).min_w(0.0))
+                                                    .child(text_raw(crate::i18n::tr_str("Auto").to_uppercase(), mono(8.5, accent().with_alpha(0.85)).lines(1)).no_shrink()),
+                                            )
                                             .child(text(kind.subtitle(), font(10.5, text_secondary()).lines(1))),
                                     ),
                             );
@@ -2435,8 +2444,21 @@ fn liked_song_list<'a>(
     let show_album = width >= 720.0;
     let album_w = (width * 0.24).clamp(130.0, 220.0);
     let lift_t = ui.flag(id("lib-liked-drag-lift"), drag.dragging.is_some(), if animations { 0.22 } else { 0.0 });
-    let mut list = col().w_full().gap(2.0);
-    for (i, song) in songs.iter().enumerate().take(max) {
+    let total = songs.len().min(max);
+    let list_sensor = id("lib-liked-list-box");
+    let (start, end, top_h, bot_h) = super::virtual_row_range(ui.rect(id("library")), ui.rect(list_sensor), total, LIKED_ROW_H, 2.0, 8);
+    let hovered_row = (drag.dragging.is_none()).then(|| {
+        (start..end).find_map(|i| {
+            let me = id_at("lib-liked-row", i);
+            (ui.hovered(me) || ui.hovered(id_at("lib-liked-more", i)) || ui.hovered(id_at("lib-liked-grip", i))).then_some(me)
+        })
+    }).flatten();
+    let h_drop = hover_droplet(ui, id("lib-liked-hover-drop"), hovered_row, None, DropletStyle::hover(10.0));
+    let mut list = col().sensor(list_sensor).w_full().gap(2.0).child(h_drop.layer);
+    if top_h > 0.0 {
+        list = list.child(div().w_full().h(top_h).no_shrink());
+    }
+    for (i, song) in songs[start..end].iter().enumerate().map(|(k, s)| (start + k, s)) {
         if drag.lifts(i) {
             let _ = ui.reorder_spring_shift(drag, i, id(&song.id), LIKED_STRIDE, LIKED_POCKET_EXPAND * lift_t, animations);
             list = list.child(div().w_full().h(LIKED_ROW_H).no_shrink());
@@ -2445,7 +2467,7 @@ fn liked_song_list<'a>(
         let me = id_at("lib-liked-row", i);
         let more = id_at("lib-liked-more", i);
         let grip = id_at("lib-liked-grip", i);
-        let lit = hover(ui, me).max(hover(ui, more));
+        let lit = hover(ui, me).max(hover(ui, more)).max(hover(ui, grip));
         let m_lit = hover(ui, more);
         let grip_lit = hover(ui, grip);
         if ui.clicked(me) && !drag.suppresses_click() {
@@ -2475,13 +2497,20 @@ fn liked_song_list<'a>(
             surface_hover().with_alpha((0.55 + 0.35 * p).min(1.0))
         } else if selected {
             pill_active()
+        } else if h_drop.active_drawn {
+            Color::TRANSPARENT
         } else {
             surface_hover().with_alpha(lit)
+        };
+        let row_stroke = if !selected && hold_p.is_none() && !h_drop.active_drawn {
+            border_glass().with_alpha(border_glass().a * lit)
+        } else {
+            Color::TRANSPARENT
         };
         let idx_el = if selected {
             row().w(26.0).no_shrink().justify_center().child(icon("check", 13.0, accent()))
         } else {
-            row().w(26.0).no_shrink().justify_center().child(text((i + 1).to_string(), font(11.5, text_tertiary())))
+            row().w(26.0).no_shrink().justify_center().child(text(format!("{:02}", i + 1), mono(11.0, text_tertiary())))
         };
         let mut line = row()
             .id(me)
@@ -2493,6 +2522,7 @@ fn liked_song_list<'a>(
             .radius(10.0)
             .align_center()
             .bg(row_bg)
+            .stroke(1.0, row_stroke)
             .child(idx_el)
             .child(art)
             .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(song.title.as_str(), font(13.5, text_color()).lines(1))).child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))))
@@ -2509,7 +2539,7 @@ fn liked_song_list<'a>(
                     .w(44.0)
                     .no_shrink()
                     .justify_end()
-                    .child_opt(dur.map(|d| text(d, font(11.0, text_tertiary()).lines(1)).no_shrink())),
+                    .child_opt(dur.map(|d| text(d, mono(11.5, text_tertiary()).lines(1)).no_shrink())),
             )
             .child(
                 row()
@@ -2550,6 +2580,9 @@ fn liked_song_list<'a>(
             }
         }
         list = list.child(line.offset(0.0, shift));
+    }
+    if bot_h > 0.0 {
+        list = list.child(div().w_full().h(bot_h).no_shrink());
     }
     if let (Some((from, _, _)), Some(ptr)) = (drag.dragging, drag.pointer) {
         if drag.drag_dx.abs() > 70.0 && !ui.pointer_in(id("library")) {
@@ -2607,7 +2640,7 @@ fn build_liked_drag_overlay<'a>(
         .w(row_w)
         .h(pocket_h)
         .radius(12.0)
-        .bg(Color::WHITE.with_alpha(0.04 * lift_t))
+        .bg(surface_hover().with_alpha(lift_t))
         .stroke(1.0, border_glass().with_alpha(0.5 * lift_t))
         .child(rail);
 
@@ -2703,8 +2736,19 @@ fn song_list_indexed<'a>(
     let SongListOpts { max, width, key, more_key, smart_ids } = opts;
     let show_album = width >= 720.0;
     let album_w = (width * 0.24).clamp(130.0, 220.0);
-    let mut list = col().w_full().gap(2.0);
-    for (pos, &orig_idx) in indices.iter().enumerate().take(max) {
+    let total = indices.len().min(max);
+    let list_sensor = sub(id(key), 77);
+    let (start, end, top_h, bot_h) = super::virtual_row_range(ui.rect(id("library")), ui.rect(list_sensor), total, 48.0, 2.0, 8);
+    let hovered_row = (start..end).find_map(|pos| {
+        let me = id_at(key, pos);
+        (ui.hovered(me) || ui.hovered(id_at(more_key, pos))).then_some(me)
+    });
+    let h_drop = hover_droplet(ui, sub(id(key), 78), hovered_row, None, DropletStyle::hover(10.0));
+    let mut list = col().sensor(list_sensor).w_full().gap(2.0).child(h_drop.layer);
+    if top_h > 0.0 {
+        list = list.child(div().w_full().h(top_h).no_shrink());
+    }
+    for (pos, &orig_idx) in indices[start..end].iter().enumerate().map(|(k, idx)| (start + k, idx)) {
         let song = &songs[orig_idx];
         let me = id_at(key, pos);
         let more = id_at(more_key, pos);
@@ -2737,7 +2781,7 @@ fn song_list_indexed<'a>(
         let idx_el = if selected {
             row().w(26.0).no_shrink().justify_center().child(icon("check", 13.0, accent()))
         } else {
-            row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, text_tertiary())))
+            row().w(26.0).no_shrink().justify_center().child(text(format!("{:02}", pos + 1), mono(11.0, text_tertiary())))
         };
         list = list.child(
             row()
@@ -2749,7 +2793,14 @@ fn song_list_indexed<'a>(
                 .gap(10.0)
                 .radius(10.0)
                 .align_center()
-                .bg(if selected { pill_active() } else { surface_hover().with_alpha(lit) })
+                .bg(if selected {
+                    pill_active()
+                } else if h_drop.active_drawn {
+                    Color::TRANSPARENT
+                } else {
+                    surface_hover().with_alpha(lit)
+                })
+                .stroke(1.0, if !selected && !h_drop.active_drawn { border_glass().with_alpha(border_glass().a * lit) } else { Color::TRANSPARENT })
                 .child(idx_el)
                 .child(art)
                 .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(song.title.as_str(), font(13.5, text_color()).lines(1))).child(text(song.artist_names(), font(12.0, text_secondary()).lines(1))))
@@ -2777,7 +2828,7 @@ fn song_list_indexed<'a>(
                         .w(44.0)
                         .no_shrink()
                         .justify_end()
-                        .child_opt(dur.map(|d| text(d, font(11.0, text_tertiary()).lines(1)).no_shrink())),
+                        .child_opt(dur.map(|d| text(d, mono(11.5, text_tertiary()).lines(1)).no_shrink())),
                 )
                 .child(
                     row()
@@ -2791,6 +2842,9 @@ fn song_list_indexed<'a>(
                         .child(icon("more", 14.0, text_secondary().lerp(text_color(), m_lit))),
                 ),
         );
+    }
+    if bot_h > 0.0 {
+        list = list.child(div().w_full().h(bot_h).no_shrink());
     }
     list
 }
@@ -2934,7 +2988,7 @@ fn saved_tile<'a>(
         .radius(15.0)
         .center()
         .bg(Color::BLACK.with_alpha(0.56 + 0.24 * more_h))
-        .stroke(0.75, Color::WHITE.with_alpha(0.14))
+        .stroke(0.75, border_glass())
         .opacity(if picker_here { 1.0 } else { h })
         .scale(more_press)
         .child(icon("more", 15.0, text_color()));
@@ -2976,11 +3030,16 @@ fn saved_tile<'a>(
         .w(TILE_W)
         .no_shrink()
         .p(TILE_PAD)
-        .radius(12.0)
-        .bg(if reorder_here { pill_active() } else { surface_hover().with_alpha(h) })
-        .scale(if reorder_here { 1.02 } else { press })
+        .radius(13.0)
+        .bg(if reorder_here { pill_active() } else { surface_hover().with_alpha(h * 0.92) })
+        .stroke(1.0, border_glass().with_alpha(border_glass().a * (0.28 + 1.8 * h)))
+        .scale(if reorder_here { 1.02 } else { press * (1.0 + 0.015 * h) })
+        .offset(0.0, -3.0 * h)
         .child(art)
-        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(saved.title.as_str(), font(13.0, text_color()).lines(1))).child(sub_row));
+        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(saved.title.as_str(), bold(13.0, text_color()).lines(1))).child(sub_row));
+    if h > 0.01 && !reorder_here {
+        tile = tile.shadow(8.0 * h, 22.0 * h, Color::BLACK.with_alpha(0.42 * h));
+    }
     if reorder_here {
         tile = tile.stroke(2.0, accent());
     }
@@ -3032,7 +3091,7 @@ fn playlist_tile<'a>(
         .radius(15.0)
         .center()
         .bg(Color::BLACK.with_alpha(0.56 + 0.24 * more_h))
-        .stroke(0.75, Color::WHITE.with_alpha(0.14))
+        .stroke(0.75, border_glass())
         .opacity(if picker_here { 1.0 } else { h })
         .scale(more_press)
         .child(icon("more", 15.0, text_color()));
@@ -3069,11 +3128,16 @@ fn playlist_tile<'a>(
         .w(TILE_W)
         .no_shrink()
         .p(TILE_PAD)
-        .radius(12.0)
-        .bg(if drop_here { pill_active() } else { surface_hover().with_alpha(h) })
-        .scale(if drop_here { 1.03 } else { press })
+        .radius(13.0)
+        .bg(if drop_here { pill_active() } else { surface_hover().with_alpha(h * 0.92) })
+        .stroke(1.0, border_glass().with_alpha(border_glass().a * (0.28 + 1.8 * h)))
+        .scale(if drop_here { 1.03 } else { press * (1.0 + 0.015 * h) })
+        .offset(0.0, -3.0 * h)
         .child(art)
-        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(playlist.name.as_str(), font(13.0, text_color()).lines(1))).child(sub_row));
+        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(playlist.name.as_str(), bold(13.0, text_color()).lines(1))).child(sub_row));
+    if h > 0.01 && !drop_here {
+        tile = tile.shadow(8.0 * h, 22.0 * h, Color::BLACK.with_alpha(0.42 * h));
+    }
     if drop_here {
         tile = tile.stroke(2.0, accent());
     }
@@ -3108,15 +3172,18 @@ fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistS
         .w(TILE_W)
         .no_shrink()
         .p(TILE_PAD)
-        .radius(12.0)
-        .bg(surface_hover().with_alpha(h))
-        .scale(press)
+        .radius(13.0)
+        .bg(surface_hover().with_alpha(h * 0.92))
+        .stroke(1.0, border_glass().with_alpha(border_glass().a * (0.28 + 1.8 * h)))
+        .shadow(8.0 * h, 22.0 * h, Color::BLACK.with_alpha(0.42 * h))
+        .scale(press * (1.0 + 0.015 * h))
+        .offset(0.0, -3.0 * h)
         .child(art)
         .child(
             col()
                 .margin(8.0, 0.0, 0.0, 0.0)
                 .min_w(0.0)
-                .child(text_raw(playlist.name.as_str(), font(13.0, text_color()).lines(1)))
+                .child(text_raw(playlist.name.as_str(), bold(13.0, text_color()).lines(1)))
                 .child(text(detail, font(11.5, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
         )
 }
@@ -3188,8 +3255,8 @@ fn cover_picker<'a>(
                 .size(28.0, 28.0)
                 .radius(14.0)
                 .center()
-                .bg(Color::WHITE.with_alpha(0.08 + 0.1 * close_h))
-                .child(icon("close", 12.0, Color::WHITE.with_alpha(0.85))),
+                .bg(surface().lerp(surface_hover(), close_h))
+                .child(icon("close", 12.0, text_secondary().lerp(text_color(), close_h))),
         );
 
     let mut grid = row().wrap().gap(PREVIEW_GAP);
@@ -3232,11 +3299,11 @@ fn cover_picker<'a>(
         .bg(surface())
         .clip()
         .child(picker_row(ui, pick_picture, "album", "Choose a picture…", using_picked))
-        .child(div().h(1.0).w_full().bg(Color::WHITE.with_alpha(0.06)))
+        .child(div().h(1.0).w_full().bg(border_subtle()))
         .child(picker_row(ui, clear_cover, "music", default_label, using_default))
-        .child(div().h(1.0).w_full().bg(Color::WHITE.with_alpha(0.06)))
+        .child(div().h(1.0).w_full().bg(border_subtle()))
         .child(picker_row(ui, pin, "pin", if item.is_pinned { "Unpin" } else { "Pin to the top" }, false))
-        .child(div().h(1.0).w_full().bg(Color::WHITE.with_alpha(0.06)))
+        .child(div().h(1.0).w_full().bg(border_subtle()))
         .child(picker_row(ui, delete, "close", remove_label, delete_armed));
 
     let panel = col()
@@ -3454,7 +3521,7 @@ fn artist_tile<'a>(
         .radius(14.0)
         .center()
         .bg(Color::BLACK.with_alpha(0.56 + 0.24 * more_h))
-        .stroke(0.75, Color::WHITE.with_alpha(0.14))
+        .stroke(0.75, border_glass())
         .opacity(h)
         .scale(more_press)
         .child(icon("more", 14.0, text_color()));

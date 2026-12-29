@@ -111,6 +111,18 @@ impl Anims {
         (tween.value(now), now < tween.start + tween.duration)
     }
 
+    // advances a newly flipped tween by one frame immediately to eliminate dead input-to-visual latency
+    pub fn get_stepped(&mut self, id: Id, target: f32, duration: f32, curve: Curve, now: f32, dt: f32) -> (f32, bool) {
+        let tween = self.tweens.entry(id).or_insert(Tween { from: target, to: target, start: now, duration, curve, seen: true });
+        if tween.to != target {
+            let current = tween.value(now);
+            let lead = if duration > 0.0 { dt.clamp(0.0, (duration * 0.25).min(1.0 / 30.0)) } else { 0.0 };
+            *tween = Tween { from: current, to: target, start: now - lead, duration, curve, seen: true };
+        }
+        tween.seen = true;
+        (tween.value(now), now < tween.start + tween.duration)
+    }
+
     // anything nobody asked about this frame is gone from screen, so it starts fresh if it comes back
     pub fn end_frame(&mut self) {
         self.tweens.retain(|_, t| std::mem::take(&mut t.seen));
@@ -167,5 +179,13 @@ mod tests {
         assert!((mid - 0.5).abs() < 1e-4 && moving);
         let (back, _) = a.get(1, 0.0, 1.0, Curve::Linear, 0.5);
         assert!((back - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stepped_tween_advances_on_first_frame() {
+        let mut a = Anims::default();
+        assert_eq!(a.get_stepped(7, 0.0, 0.2, Curve::Linear, 0.0, 1.0 / 60.0).0, 0.0);
+        let (first, moving) = a.get_stepped(7, 1.0, 0.2, Curve::Linear, 0.0, 1.0 / 60.0);
+        assert!(first > 0.0 && first < 0.2 && moving, "expected immediate advance on first frame, got {first}");
     }
 }

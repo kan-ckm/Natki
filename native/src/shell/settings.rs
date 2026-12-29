@@ -13,7 +13,7 @@ use super::Shell;
 use crate::backend::format_bytes;
 use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::theme::{
-    accent, accent_ink, bold, border_glass, border_subtle, font, panel, pill_active, surface, surface_hover,
+    accent, accent_ink, bg, bold, border_glass, border_subtle, display, font, mono, panel, pill_active, surface, surface_hover,
     text_color, text_secondary, text_tertiary,
 };
 use crate::ui::{col, div, droplet, icon, id, id_at, paint, row, text, text_raw, DropletStyle, El, Id, Painter, Ui};
@@ -342,7 +342,7 @@ fn draw_phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
         build_sidebar(shell, ui, w, (top + 6.0, 18.0, 0.0, 18.0))
     };
     apply_changes(shell, ui, dirty, reset);
-    let page = col().id(id("sp-card")).w_full().h_full().bg(Color::BLACK).opacity(open).offset(0.0, 24.0 * (1.0 - open)).child(body);
+    let page = col().id(id("sp-card")).w_full().h_full().bg(bg()).opacity(open).offset(0.0, 24.0 * (1.0 - open)).child(body);
     ui.render(scene, text_system, page, Rect::new(0.0, 0.0, w, h));
     if super::settings_audiolab::draw_presets_modal(shell, ui, scene, text_system, w, h) {
         apply_changes(shell, ui, true, false);
@@ -457,7 +457,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
         .no_shrink()
         .pad(pad.0, pad.1, pad.2, pad.3)
         .bg(panel())
-        .child(text("Settings", bold(28.0, text_color()).tracking(-0.03)).margin(0.0, 0.0, 12.0, 6.0))
+        .child(text("Settings", display(28.0, text_color())).margin(0.0, 0.0, 12.0, 6.0))
         .child(search_el)
         .child(list_wrap)
 }
@@ -507,7 +507,7 @@ pub(super) fn section_title<'a>(label: &'static str) -> El<'a> {
 }
 
 pub(super) fn page_title<'a>(label: &'static str) -> El<'a> {
-    text(label, bold(26.0, text_color()).tracking(-0.025)).margin(0.0, 0.0, 14.0, 4.0)
+    text(label, display(26.0, text_color())).margin(0.0, 0.0, 14.0, 4.0)
 }
 
 pub(super) fn card_group<'a>() -> El<'a> {
@@ -705,7 +705,8 @@ pub(super) fn slider_row<'a>(
                 .py(3.0)
                 .radius(999.0)
                 .bg(surface_hover())
-                .child(text(val_label, bold(12.0, text_color()))),
+                .stroke(1.0, border_subtle())
+                .child(text(val_label, mono(11.5, text_color()))),
         );
     let block = col().w_full().px(14.0).py(10.0).gap(6.0).child(head).child(sl);
     (block, changed)

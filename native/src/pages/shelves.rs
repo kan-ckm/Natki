@@ -6,7 +6,7 @@ use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
 use crate::gfx::Color;
 use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id_at, id_pair, image, row, text, text_raw, El, Ui};
+use crate::ui::{col, div, hover_droplet, icon, id_at, id_pair, image, row, text, text_raw, DropletStyle, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary};
 use natki_core::youtube::models::{FeedSection, SongItem, YTItem};
@@ -91,20 +91,30 @@ pub struct Frame {
     pub bottom: f32,
 }
 
-// exact vertical height of a shelf, used to skip building shelves far outside the viewport with zero scroll jump
-pub fn shelf_height(section: &FeedSection, look: Look) -> f32 {
-    let has_label = section.label.as_deref().is_some_and(|l| !l.is_empty());
-    let header_h = 8.0 + 8.0 + (19.0f32 * 1.2).ceil() + if has_label { (11.0f32 * 1.25).ceil() } else { 0.0 };
+// exact vertical height of a shelf, used as a fallback spacer before the real laid-out height is measured
+pub fn shelf_height(section: &FeedSection, look: Look, index: usize, frame: &Frame) -> f32 {
+    let header_h = 8.0 + 8.0 + (9.5f32 * 1.25).ceil() + 1.0 + (20.5f32 * 1.14).ceil();
+    let usable = (frame.width - frame.content_x - frame.gutter).max(1.0);
     let body_h = match resolve_kind(section, look) {
-        Kind::Videos(_) => 8.0 + VIDEO_H,
-        Kind::Collections => 8.0 + COLLECTION_H,
-        Kind::Covers => 8.0 + COVER_ART + COVER_PAD * 2.0 + 8.0 + (13.0f32 * 1.25).ceil() + 2.0 + (11.5f32 * 1.25).ceil(),
+        Kind::Videos(_) => 24.0 + VIDEO_H,
+        Kind::Collections => 24.0 + COLLECTION_H,
+        Kind::Covers => {
+            if is_editorial_showcase(index, usable, section.items.len()) {
+                24.0 + 224.0
+            } else {
+                24.0 + COVER_ART + COVER_PAD * 2.0 + 8.0 + (13.0f32 * 1.25).ceil() + 2.0 + (11.5f32 * 1.25).ceil()
+            }
+        }
         Kind::Tracks(songs) | Kind::Ranked(songs) => {
             let rows = songs.len().clamp(1, GRID_ROWS) as f32;
-            10.0 + rows * TRACK_ROW + (rows - 1.0) * 6.0
+            18.0 + rows * TRACK_ROW + (rows - 1.0) * 6.0
         }
     };
     28.0 + header_h + body_h
+}
+
+fn is_editorial_showcase(index: usize, usable: f32, item_count: usize) -> bool {
+    index == 0 && !crate::system::MOBILE && usable >= 720.0 && item_count >= 4
 }
 
 // visible slice of fixed-width items in a horizontal shelf plus exact left/right spacers so offscreen cards cost nothing
@@ -187,6 +197,12 @@ pub fn shelf<'a>(
             (el, content_width(section.items.len(), COLLECTION_W, 16.0))
         }
         Kind::Covers => {
+            if is_editorial_showcase(index, usable, section.items.len()) {
+                return col()
+                    .pad(12.0, 0.0, 16.0, 0.0)
+                    .child(header(ui, covers, section, index, frame, 0.0, 0.0))
+                    .child(editorial_showcase(ui, covers, section, index, frame, library));
+            }
             let (start, end, left, right) = visible_window(scroll_x, frame.width, frame.content_x, COVER_CARD, 16.0, section.items.len());
             let cards = section.items[start..end].iter().enumerate().map(|(k, item)| cover_card(ui, covers, item, index, start + k, library));
             let el = shelf_row(index, frame)
@@ -212,8 +228,9 @@ pub fn shelf<'a>(
 }
 
 // a row that scrolls sideways, starting at the page's left edge and running off the window's right
+// extra vertical padding keeps 2.5D hover-lifted cards (-3px offset + scale + shadow) clear of the scroll clip box
 fn shelf_row<'a>(index: usize, frame: &Frame) -> El<'a> {
-    row().align_start().scroll_x(id_at("shelf", index)).pad(2.0, frame.gutter, 6.0, frame.content_x)
+    row().align_start().scroll_x(id_at("shelf", index)).pad(10.0, frame.gutter, 14.0, frame.content_x)
 }
 
 // the label and title with a chevron as one pill shaped line that lights up under the pointer when it opens more, and optional desktop arrows on the right
@@ -335,6 +352,190 @@ fn playlist_drag_meta<'a>(playlist_id: &str, thumbnail: Option<&'a str>, library
         }
     }
     (thumbnail, false)
+}
+
+// asymmetric editorial showcase for the first cover shelf: one large featured artwork on the left + compact 2x3 numbered list on the right
+fn editorial_showcase<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    section: &'a FeedSection,
+    shelf: usize,
+    frame: &Frame,
+    library: Option<&'a LibrarySnapshot>,
+) -> El<'a> {
+    let featured = &section.items[0];
+    let feat_id = id_pair("cover", shelf, 0);
+    let mut feat_reorderable = false;
+    match featured {
+        YTItem::Song(song) => ui.register_song_drag(feat_id, song),
+        YTItem::Playlist(p) => {
+            let (cover, reorderable) = playlist_drag_meta(&p.id, p.thumbnail.as_deref(), library);
+            feat_reorderable = reorderable;
+            ui.register_playlist_drag(feat_id, &p.id, &p.title, cover, reorderable);
+        }
+        _ => {}
+    }
+    let fh = hover(ui, feat_id);
+    let fpress = bounce(ui, feat_id, 1.0, 0.985);
+    if ui.clicked(feat_id) {
+        covers.activate(featured);
+    }
+    if ui.context_clicked(feat_id) {
+        covers.menu = Some(featured.clone());
+    }
+    let feat_w = 320.0f32;
+    let feat_h = 224.0f32;
+    let feat_art = artwork::artwork(covers, card_art(featured, library), artwork::Shape::Rounded(18.0), feat_w, feat_h);
+    let feat_playable = matches!(featured, YTItem::Song(_) | YTItem::Album(_) | YTItem::Playlist(_));
+    let feat_reorder = feat_reorderable && ui.is_playlist_drag_active() && ui.pointer_in(feat_id);
+    let feat_card = div()
+        .id(feat_id)
+        .size(feat_w, feat_h)
+        .no_shrink()
+        .radius(18.0)
+        .bg(surface())
+        .stroke(
+            if feat_reorder { 2.0 } else { 1.0 },
+            if feat_reorder {
+                accent()
+            } else {
+                border_glass().with_alpha(border_glass().a * (0.7 + 1.5 * fh))
+            },
+        )
+        .shadow(12.0 * fh, 28.0 * fh, Color::BLACK.with_alpha(0.48 * fh))
+        .scale(if feat_reorder { 1.015 } else { fpress * (1.0 + 0.012 * fh) })
+        .offset(0.0, -3.0 * fh)
+        .clip()
+        .child(feat_art)
+        .child(
+            div()
+                .absolute(None, Some(0.0), Some(0.0), Some(0.0))
+                .h(feat_h * 0.68)
+                .bg_vertical(Color::TRANSPARENT, Color::BLACK.with_alpha(0.90)),
+        )
+        .child(
+            row()
+                .absolute(Some(12.0), None, None, Some(12.0))
+                .px(8.0)
+                .py(3.5)
+                .radius(999.0)
+                .bg(Color::BLACK.with_alpha(0.56))
+                .stroke(1.0, border_glass())
+                .child(text_raw(
+                    format!("01 · {}", crate::i18n::tr_str("Featured").to_uppercase()),
+                    mono(9.5, accent()).lines(1),
+                )),
+        )
+        .child(
+            row()
+                .absolute(None, Some(14.0), Some(14.0), Some(14.0))
+                .align_end()
+                .gap(10.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(text_raw(featured.title(), display(20.5, text_color()).line_height(1.12).lines(2)))
+                        .child(text(subtitle(featured), font(12.0, text_secondary()).lines(1))),
+                )
+                .child_if(feat_playable && fh > 0.01, || {
+                    row()
+                        .size(36.0, 36.0)
+                        .radius(18.0)
+                        .no_shrink()
+                        .center()
+                        .bg(accent())
+                        .opacity(fh)
+                        .offset(0.0, 4.0 * (1.0 - fh))
+                        .child(icon("play", 12.0, accent_ink()).size(12.0, 14.0).margin(0.0, 0.0, 0.0, 2.0))
+                }),
+        );
+
+    let rest = &section.items[1..section.items.len().min(7)];
+    let usable = (frame.width - frame.content_x - frame.gutter).max(720.0);
+    let two_cols = usable >= 900.0 && rest.len() >= 4;
+    let right_tile = |ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, idx: usize| {
+        let me = id_pair("cover", shelf, idx);
+        let mut is_reorderable = false;
+        match item {
+            YTItem::Song(song) => ui.register_song_drag(me, song),
+            YTItem::Playlist(p) => {
+                let (cover, reorderable) = playlist_drag_meta(&p.id, p.thumbnail.as_deref(), library);
+                is_reorderable = reorderable;
+                ui.register_playlist_drag(me, &p.id, &p.title, cover, reorderable);
+            }
+            _ => {}
+        }
+        let h = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.985);
+        if ui.clicked(me) {
+            covers.activate(item);
+        }
+        if ui.context_clicked(me) {
+            covers.menu = Some(item.clone());
+        }
+        let art = artwork::artwork(covers, card_art(item, library), artwork::shape(item, 10.0), 48.0, 48.0);
+        let reorder_here = is_reorderable && ui.is_playlist_drag_active() && ui.pointer_in(me);
+        let mut card = row()
+            .id(me)
+            .w_full()
+            .h(68.0)
+            .no_shrink()
+            .px(10.0)
+            .gap(10.0)
+            .radius(14.0)
+            .align_center()
+            .bg(if reorder_here { pill_active() } else { surface().lerp(surface_hover(), h) })
+            .stroke(
+                if reorder_here { 2.0 } else { 1.0 },
+                if reorder_here { accent() } else { border_subtle().lerp(border_glass(), h) },
+            )
+            .scale(if reorder_here { 1.015 } else { press })
+            .offset(0.0, -2.0 * h)
+            .child(text_raw(format!("{:02}", idx + 1), mono(10.5, text_tertiary().lerp(accent(), h)).lines(1)).w(20.0).no_shrink())
+            .child(art)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text_raw(item.title(), bold(13.0, text_color()).lines(1)))
+                    .child(text(subtitle(item), font(11.5, text_secondary()).lines(1))),
+            );
+        if h > 0.01 && !reorder_here {
+            card = card.shadow(6.0 * h, 18.0 * h, Color::BLACK.with_alpha(0.36 * h));
+        }
+        card
+    };
+
+    let mut right = col().grow(1.0).min_w(0.0).gap(10.0);
+    if two_cols {
+        for chunk in rest.chunks(2).enumerate() {
+            let (r_idx, pair) = chunk;
+            let mut r = row().w_full().gap(10.0);
+            for (c_idx, item) in pair.iter().enumerate() {
+                let idx = 1 + r_idx * 2 + c_idx;
+                r = r.child(right_tile(ui, covers, item, idx).w(0.0).grow(1.0));
+            }
+            if pair.len() == 1 {
+                r = r.child(div().w(0.0).grow(1.0));
+            }
+            right = right.child(r);
+        }
+    } else {
+        for (k, item) in rest.iter().take(3).enumerate() {
+            right = right.child(right_tile(ui, covers, item, 1 + k));
+        }
+    }
+
+    row()
+        .w_full()
+        .align_start()
+        .gap(16.0)
+        .pad(10.0, frame.gutter, 14.0, frame.content_x)
+        .child(feat_card)
+        .child(right)
 }
 
 // a square cover with two lines under it, artists get a circle and centred words, songs and albums a play button on hover
@@ -507,12 +708,17 @@ fn track_grid<'a>(ui: &mut Ui, covers: &mut Covers<'_>, songs: Vec<&'a SongItem>
     let (column_w, col_gap) = track_grid_metrics(frame);
     let cols = songs.len().div_ceil(GRID_ROWS);
     let (start, end, left, right) = visible_window(scroll_x, frame.width, frame.content_x, column_w, col_gap, cols);
-    let mut grid = row()
-        .align_start()
-        .scroll_x(id_at("shelf", shelf))
-        .gap(col_gap)
-        .pad(4.0, frame.gutter, 6.0, frame.content_x)
-        .child_if(left > 0.0, || div().w(left).h(1.0).no_shrink());
+    let hovered_row = (start..end).find_map(|c| {
+        let from = c * GRID_ROWS;
+        let to = (from + GRID_ROWS).min(songs.len());
+        (from..to).find_map(|idx| {
+            let me = id_pair("track", shelf, idx);
+            let more = id_pair("track-more", shelf, idx);
+            (ui.hovered(me) || ui.hovered(more)).then_some(me)
+        })
+    });
+    let h_drop = hover_droplet(ui, id_at("shelf-track-hover", shelf), hovered_row, None, DropletStyle::hover(10.0));
+    let mut cols_wrap = row().align_start().gap(col_gap).child(h_drop.layer);
     for c in start..end {
         let from = c * GRID_ROWS;
         let to = (from + GRID_ROWS).min(songs.len());
@@ -520,14 +726,21 @@ fn track_grid<'a>(ui: &mut Ui, covers: &mut Covers<'_>, songs: Vec<&'a SongItem>
         for (r, song) in songs[from..to].iter().enumerate() {
             let idx = from + r;
             let rank = ranked.then_some(idx + 1);
-            rows = rows.child(track_row(ui, covers, song, shelf, idx, rank));
+            rows = rows.child(track_row(ui, covers, song, shelf, idx, rank, h_drop.active_drawn));
         }
-        grid = grid.child(rows);
+        cols_wrap = cols_wrap.child(rows);
     }
-    grid.child_if(right > 0.0, || div().w(right).h(1.0).no_shrink())
+    row()
+        .align_start()
+        .scroll_x(id_at("shelf", shelf))
+        .gap(col_gap)
+        .pad(4.0, frame.gutter, 6.0, frame.content_x)
+        .child_if(left > 0.0, || div().w(left).h(1.0).no_shrink())
+        .child(cols_wrap)
+        .child_if(right > 0.0, || div().w(right).h(1.0).no_shrink())
 }
 
-fn track_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shelf: usize, index: usize, rank: Option<usize>) -> El<'a> {
+fn track_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shelf: usize, index: usize, rank: Option<usize>, hover_drawn: bool) -> El<'a> {
     let me = id_pair("track", shelf, index);
     ui.register_song_drag(me, song);
     let more = id_pair("track-more", shelf, index);
@@ -546,7 +759,8 @@ fn track_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &'a SongItem, shelf
         .gap(10.0)
         .radius(10.0)
         .align_center()
-        .bg(surface_hover().with_alpha(h))
+        .bg(if hover_drawn { Color::TRANSPARENT } else { surface_hover().with_alpha(h) })
+        .stroke(1.0, if hover_drawn { Color::TRANSPARENT } else { border_glass().with_alpha(border_glass().a * h) })
         .child_opt(rank.map(|n| row().w(RANK_W).no_shrink().justify_center().child(text_raw(format!("{n:02}"), mono(12.0, text_tertiary().lerp(accent(), h)).lines(1)))))
         .child(artwork::artwork(covers, artwork::song_art(song), artwork::Shape::Rounded(8.0), 40.0, 40.0))
         .child(
@@ -603,7 +817,8 @@ fn subtitle(item: &YTItem) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_width, video_title};
+    use super::{content_width, shelf_height, video_title, Frame, Look};
+    use natki_core::youtube::models::{AlbumItem, FeedSection, YTItem};
 
     #[test]
     fn video_tags_come_off_titles() {
@@ -618,5 +833,31 @@ mod tests {
         assert_eq!(content_width(0, 138.0, 16.0), 0.0);
         assert_eq!(content_width(1, 138.0, 16.0), 138.0);
         assert_eq!(content_width(3, 138.0, 16.0), 446.0);
+    }
+
+    #[test]
+    fn shelf_height_distinguishes_editorial_showcase_from_regular_cover_shelf() {
+        let items = (0..4)
+            .map(|i| {
+                YTItem::Album(AlbumItem {
+                    browse_id: format!("a{i}"),
+                    playlist_id: None,
+                    title: format!("Album {i}"),
+                    artists: vec![],
+                    year: Some(2025),
+                    thumbnail: String::new(),
+                    explicit: false,
+                })
+            })
+            .collect();
+        let section = FeedSection { title: "Fresh".into(), label: None, thumbnail: None, more_browse_id: None, more_params: None, items };
+        let frame = Frame { content_x: 32.0, gutter: 32.0, sticky_right: 0.0, width: 1200.0, top: 0.0, bottom: 0.0 };
+        let first = shelf_height(&section, Look::Covers, 0, &frame);
+        let later = shelf_height(&section, Look::Covers, 1, &frame);
+        if !crate::system::MOBILE {
+            assert!(first > later, "editorial showcase ({first}) should be taller than regular cover shelf ({later})");
+        } else {
+            assert_eq!(first, later);
+        }
     }
 }
