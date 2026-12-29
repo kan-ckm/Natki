@@ -38,7 +38,7 @@ pub fn platform_words() -> &'static [&'static str] {
         if cfg!(target_arch = "x86") {
             &["windows-x86"]
         } else {
-            &["windows-x64"]
+            &["win64-setup.exe", "windows-x64"]
         }
     } else if cfg!(target_os = "ios") {
         // an iphone can't swap its own app, so an update there only points at the release page
@@ -136,8 +136,17 @@ pub async fn download(http: &reqwest::Client, release: &Release, progress: impl 
     Ok(Prepared { version, path })
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_setup_installer(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+    name.ends_with(".exe") && name.contains("setup")
+}
+
 fn unpack(file: &Path, into: &Path) -> Result<PathBuf, String> {
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    if cfg!(target_os = "windows") && name.ends_with(".exe") {
+        return Ok(file.to_path_buf());
+    }
     let ok = if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         Command::new("tar").arg("-xzf").arg(file).arg("-C").arg(into).status().is_ok_and(|s| s.success())
     } else if cfg!(target_os = "macos") {
@@ -210,6 +219,13 @@ pub fn install(prepared: &Prepared) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
+        if is_windows_setup_installer(&prepared.path) {
+            Command::new(&prepared.path)
+                .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+                .spawn()
+                .map_err(|_| "Couldn't launch the Natki installer.".to_string())?;
+            return Ok(());
+        }
         // a running program can be renamed but not overwritten, so the old one steps aside first
         let old = exe.with_extension("old.exe");
         let _ = std::fs::remove_file(&old);
@@ -332,6 +348,14 @@ mod tests {
         let usr_bin = is_package_managed_path(Path::new("/usr/bin/natki"));
         assert_eq!(usr_bin, cfg!(all(unix, not(target_os = "macos"))));
         assert!(!is_package_managed_path(Path::new("/home/user/.local/bin/natki")));
+    }
+
+    #[test]
+    fn detects_windows_setup_installer_filenames() {
+        assert!(is_windows_setup_installer(Path::new("Natki-2.10.0-win64-setup.exe")));
+        assert!(is_windows_setup_installer(Path::new("C:\\tmp\\natki-setup.EXE")));
+        assert!(!is_windows_setup_installer(Path::new("Natki-2.10.0-win64.exe")));
+        assert!(!is_windows_setup_installer(Path::new("Natki-2.10.0-windows-x64.zip")));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

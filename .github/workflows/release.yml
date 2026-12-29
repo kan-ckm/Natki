@@ -80,15 +80,13 @@ jobs:
           DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
         run: cargo build --release --target ${{ matrix.target }}
 
-      # the zip is what the in-app updater looks for (windows-x64), and the bare exe is for people running it portable
-      - name: Package Windows zip and exe
+      # stage Natki.exe for the per-user Inno Setup installer (Natki-<ver>-win64-setup.exe)
+      - name: Stage Windows binary
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exe = "native/target/${{ matrix.target }}/release/natki-native.exe"
           Copy-Item -Path $exe -Destination dist/Natki.exe -Force
-          Compress-Archive -Path dist/Natki.exe -DestinationPath "dist/Natki-$($env:VERSION)-windows-${{ matrix.word }}.zip" -Force
-          Copy-Item -Path $exe -Destination "dist/Natki-$($env:VERSION)-${{ matrix.short }}.exe" -Force
 
       # per-user Inno Setup installer (Natki-<ver>-win64-setup.exe) so Start Menu / Windows Search finds Natki
       - name: Build Windows installer
@@ -160,8 +158,6 @@ jobs:
         with:
           name: windows-${{ matrix.word }}
           path: |
-            dist/Natki-*-windows-${{ matrix.word }}.zip
-            dist/Natki-*-${{ matrix.short }}.exe
             dist/Natki-*-${{ matrix.short }}-setup.exe
           if-no-files-found: error
 
@@ -390,7 +386,7 @@ jobs:
           ls -lh release-assets
           test -n "$(ls -A release-assets)"
           if [ "${{ github.ref_type }}" = "tag" ] || [ "${{ inputs.platforms }}" = "all" ]; then
-            for pattern in '*windows-x64.zip' '*win64.exe' '*win64-setup.exe' '*linux-x64.tar.gz' '*.deb' '*.rpm' '*.pkg.tar.zst'; do
+            for pattern in '*win64-setup.exe' '*linux-x64.tar.gz' '*.deb' '*.rpm' '*.pkg.tar.zst'; do
               if ! compgen -G "release-assets/${pattern}" > /dev/null; then
                 echo "Missing expected release asset matching ${pattern}" >&2
                 exit 1

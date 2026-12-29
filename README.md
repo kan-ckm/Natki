@@ -37,6 +37,11 @@
 
 Natki is a lightweight desktop music player rendered directly on the GPU — no Electron, no bundled browser UI. All libraries, caches, and settings stay local on your machine (`~/.local/share/Natki` on Linux, `%APPDATA%\Natki` on Windows), with no central server or telemetry.
 
+> [!WARNING]
+> The use of Natki to access YouTube Music may violate YouTube's Terms of Service.
+>
+> YouTube Music is region-restricted. If the service is unavailable in your region, you need a VPN or proxy in a supported region to use the app. Changing your DNS can bypass some blocks.
+
 <p align="center">
   <img src="native/assets/img_readme/natki-collage.png" width="100%" alt="Natki — Home, Full Player with synced lyrics, Focus timer, and Audio Lab"/>
 </p>
@@ -59,13 +64,13 @@ Download from [kan-ckm/Natki/releases/latest](https://github.com/kan-ckm/Natki/r
 
 | Platform | Package |
 |---|---|
-| **Windows 10 / 11 (x64)** | `Natki-<version>-win64-setup.exe`, `Natki-<version>-win64.exe` *(portable)*, or `windows-x64.zip` |
+| **Windows 10 / 11 (x64)** | `Natki-<version>-win64-setup.exe` |
 | **Debian / Ubuntu** | `natki_<version>_amd64.deb` |
 | **Fedora / Nobara** | `natki-<version>-1.x86_64.rpm` |
 | **Arch / Manjaro / CachyOS** | `natki-<version>-1-x86_64.pkg.tar.zst` |
 | **Other Linux (x64)** | `Natki-<version>-linux-x64.tar.gz` |
 
-Standalone archives update via **Settings → Advanced → Updates**. Distro packages show package-manager guidance instead of overwriting `/usr/bin`. Optional animated covers use `ffmpeg`.
+Windows installer and Linux tarball update via **Settings → Advanced → Updates**. Distro packages show package-manager guidance instead of overwriting `/usr/bin`. Optional animated covers use `ffmpeg`.
 
 ---
 
