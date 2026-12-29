@@ -8,7 +8,7 @@ use super::lyrics_anim::{
 };
 use super::LyricsState;
 use crate::gfx::{Align, Color, GlyphAt, GlyphLook, Layer, Rect, RuntimeShader};
-use crate::theme::{bold, font, text_secondary};
+use crate::theme::{bold, font, mono, text_secondary};
 use crate::ui::{col, damped_step, div, paint, sub, text, text_raw, text_paint, Curve, El, Id, Painter, Ui};
 use natki_core::lyrics::models::{LyricLine, LyricWord, Lyrics, Ruby};
 use std::borrow::Cow;
@@ -244,18 +244,18 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         if let Some(rd) = readings_for(&parts[i], size, look.romanize) {
             return read_line(shown, roomy(words(), &rd).align(side), rd);
         }
-        let base = text(shown, words().align(side));
-        let mut cell = col().w_full().child(base);
+        let base = text(shown, words().align(side)).w_full().min_w(0.0);
+        let mut cell = col().w_full().min_w(0.0).child(base);
         if let Some(r) = roman_text(line) {
-            cell = cell.child(text_raw(r, font(r_size, Color::WHITE.with_alpha(0.56)).line_height(1.28).tracking(-0.01).align(side)).margin(4.0, 0.0, 0.0, 0.0));
+            cell = cell.child(text_raw(r, font(r_size, Color::WHITE.with_alpha(0.66)).line_height(1.28).tracking(-0.01).align(side)).w_full().min_w(0.0).margin(6.0, 0.0, 0.0, 0.0));
         }
         cell
     };
-    let list = col().scroll_y(look.view).no_scrollbar().grow(1.0).min_h(0.0).gap(look.gap).pad(t, r, b, l);
+    let list = col().scroll_y(look.view).no_scrollbar().w_full().min_w(0.0).grow(1.0).min_h(0.0).gap(look.gap).pad(t, r, b, l);
 
     // untimed lyrics have no sung line, so they all sit plainly
     let Some(sung) = sung else {
-        let rows = lines.iter().enumerate().map(|(i, line)| div().id(line_id(look, i)).w_full().child(plain_line(i, line)).opacity(0.82));
+        let rows = lines.iter().enumerate().map(|(i, line)| col().id(line_id(look, i)).w_full().min_w(0.0).child(plain_line(i, line)).opacity(0.82));
         return list.children(rows).child(credit(found.provider_name.as_str()));
     };
 
@@ -275,7 +275,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
 
     // lines past the blur's reach share one layer at the furthest blur on each side
     let make_far = |alpha: f32| {
-        let c = col().gap(look.gap);
+        let c = col().w_full().min_w(0.0).gap(look.gap);
         if far_blur > 0.05 {
             c.layer(Layer::new(Rect::default()).blur(far_blur).opacity(alpha))
         } else {
@@ -296,7 +296,25 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         let waiting = if d > 0 { drop } else { 0.0 };
         let interlude = interlude_after(ui, look, &lines, i, now);
         let edge = edge_alpha(ui, look, me, d.abs() <= NEAR);
-        let resting = |scale: f32, dy: f32| div().id(me).w_full().scale(scale).pivot(pivot_x, 0.5).offset(0.0, dy).opacity(edge).child(plain_line(i, line));
+        let is_hovered = !look.compact && ui.hovered(me);
+        let resting = |scale: f32, dy: f32| {
+            let h_boost = if is_hovered { 0.25 } else { 0.0 };
+            let tag = is_hovered.then(|| {
+                let s = line.time.max(0.0) as u64;
+                text_raw(format!("{}:{:02}", s / 60, s % 60), mono(10.5, Color::WHITE.with_alpha(0.72)).lines(1))
+                    .absolute(Some(4.0), Some(0.0), None, None)
+            });
+            col()
+                .id(me)
+                .w_full()
+                .min_w(0.0)
+                .scale(scale)
+                .pivot(pivot_x, 0.5)
+                .offset(0.0, dy)
+                .opacity((edge + h_boost).min(1.0))
+                .child(plain_line(i, line))
+                .child_opt(tag)
+        };
         if d < -NEAR {
             before = before.child(resting(past_scale, lag(i)));
             any_before = true;
@@ -352,11 +370,11 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
             }
             let rd = readings_for(part, size, look.romanize);
             let style = rd.as_ref().map_or_else(words, |rd| roomy(words(), rd));
-            sung_words(lead_text, side, style, frame, scale, bloom_shader.clone(), look.high_bloom, !look.compact, rd)
+            sung_words(lead_text, side, style, frame, scale, bloom_shader.clone(), look.high_bloom, !look.compact, rd).w_full().min_w(0.0)
         } else if let Some(rd) = readings_for(part, size, look.romanize) {
-            read_line(lead_text, roomy(words(), &rd).align(side), rd)
+            read_line(lead_text, roomy(words(), &rd).align(side), rd).w_full().min_w(0.0)
         } else {
-            text(lead_text, words().align(side))
+            text(lead_text, words().align(side)).w_full().min_w(0.0)
         };
 
         // the backing vocal sits smaller underneath, grows open from nothing as it starts, sweeps like the main line and folds away after
@@ -388,15 +406,29 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
                 if mem.busy {
                     ui.keep_moving();
                 }
-                sung_words(Cow::Borrowed(r), side, roman_style(), frame, scale, None, false, false, None).margin(5.0, 0.0, 0.0, 0.0).opacity(0.72 + 0.2 * wave_amp)
+                sung_words(Cow::Borrowed(r), side, roman_style(), frame, scale, None, false, false, None).margin(6.0, 0.0, 0.0, 0.0).opacity(0.76 + 0.20 * wave_amp)
             } else {
-                text_raw(r, font(r_size, Color::WHITE.with_alpha(0.6)).line_height(1.28).tracking(-0.01).align(side)).margin(5.0, 0.0, 0.0, 0.0)
+                text_raw(r, font(r_size, Color::WHITE.with_alpha(0.66)).line_height(1.28).tracking(-0.01).align(side)).margin(6.0, 0.0, 0.0, 0.0)
             }
         });
         // every line fills the column, so a long line wraps at its edge and a side alignment has room to work
-        let content = col().w_full().child(main_body).child_opt(sub_reading).child_opt(backing_el);
+        let content = col().w_full().min_w(0.0).child(main_body).child_opt(sub_reading).child_opt(backing_el);
+        let h_boost = if is_hovered { 0.22 } else { 0.0 };
         let edge = effective_edge_alpha(edge, wave_amp, hold_sharp);
-        let mut row = div().id(me).w_full().scale(scale).pivot(pivot_x, 0.5).offset(0.0, y_shift).opacity(alpha * edge).child(content);
+        let mut row = col()
+            .id(me)
+            .w_full()
+            .min_w(0.0)
+            .scale(scale)
+            .pivot(pivot_x, 0.5)
+            .offset(0.0, y_shift)
+            .opacity((alpha * edge + h_boost).min(1.0))
+            .child(content)
+            .child_opt((is_hovered && d != 0).then(|| {
+                let s = line.time.max(0.0) as u64;
+                text_raw(format!("{}:{:02}", s / 60, s % 60), mono(10.5, Color::WHITE.with_alpha(0.78)).lines(1))
+                    .absolute(Some(4.0), Some(0.0), None, None)
+            }));
         if blur > 0.05 {
             row = row.layer(Layer::new(Rect::default()).blur(blur));
         }

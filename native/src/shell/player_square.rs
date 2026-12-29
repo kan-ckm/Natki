@@ -1,12 +1,12 @@
 // the full player's square look, the cover as a rounded card in the middle of its side with the seek bar and song under it, and nothing dissolving or reflected
 
 use super::cover_fade;
-use super::player::{seek_line, time_row, transport_row, Stage, LYRICS_FROM};
-use super::settings_prefs::animations_enabled;
+use super::player::{action_discs, seek_line_with_dur, time_row, transport_row, Stage, LYRICS_FROM};
+use super::settings_prefs::{animations_enabled, blur_enabled};
 use super::Shell;
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{display, font, surface, text_color};
-use crate::ui::{col, id, sub, text, El, Ui};
+use crate::ui::{col, div, id, row, sub, text, El, Ui};
 use crate::widgets::{bounce, hover};
 
 // the card's rounded corners, its share of the room left of the lyrics, and how much of the window's height it may take
@@ -82,19 +82,23 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
 // the times over the seek bar, the title and who sang it centred under that, and the transport when it's awake
 fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<'a> {
-    let (title, from) = match &shell.current {
+    let (title, from, linked_artist) = match &shell.current {
         Some(s) => {
             let album = s.album.as_ref().map(|a| a.name.clone()).unwrap_or_default();
             let artists = s.artist_names();
-            (s.title.clone(), if album.is_empty() { artists } else { format!("{artists} — {album}") })
+            let linked = s.artists.iter().any(|a| a.id.is_some());
+            (s.title.clone(), if album.is_empty() { artists } else { format!("{artists} — {album}") }, linked)
         }
-        None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string()),
+        None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string(), false),
     };
     let (position, duration) = (shell.shown_position(), shell.duration());
     let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     let info_id = id("fp-song-info");
+    let artist_id = id("fp-artist-link");
     let lit = if shell.current.is_some() { hover(ui, info_id) } else { 0.0 };
+    let artist_lit = if linked_artist { hover(ui, artist_id) } else { 0.0 };
     let press = if shell.current.is_some() { bounce(ui, info_id, 1.0, 0.985) } else { 1.0 };
+    let glass_on = blur_enabled(&shell.settings);
     let transport = transport_row(shell, ui).margin(10.0, 0.0, 0.0, 0.0).opacity(controls_vis * controls_vis).offset(0.0, 10.0 * (1.0 - controls_vis));
     let inset = (side * 0.04).clamp(6.0, 18.0);
     let vis_bars = shell.visualizer.bars;
@@ -114,19 +118,39 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
     col()
         .w_full()
         .child_opt(vis_strip)
-        .child(col().w_full().px(inset).child(time_row(position, duration)).child(seek_line(ui, progress, animations_enabled(&shell.settings)).margin(4.0, 0.0, 0.0, 0.0)))
+        .child(col().w_full().px(inset).child(time_row(position, duration)).child(seek_line_with_dur(ui, progress, duration, animations_enabled(&shell.settings)).margin(4.0, 0.0, 0.0, 0.0)))
         .child(
-            col()
-                .id(info_id)
+            row()
                 .w_full()
-                .gap(3.0)
-                .pad(5.0, 10.0, 5.0, 10.0)
+                .px(inset)
                 .margin(8.0, 0.0, 0.0, 0.0)
-                .radius(12.0)
-                .bg(Color::WHITE.with_alpha(0.09 * lit))
-                .scale(press)
-                .child(text(title, display(17.0, text_color()).lines(1).align(Align::Center)).w_full())
-                .child(text(from, font(14.0, Color::WHITE.with_alpha(0.68)).lines(1).align(Align::Center)).w_full()),
+                .gap(8.0)
+                .align_center()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            div()
+                                .id(info_id)
+                                .w_full()
+                                .pad(3.0, 8.0, 2.0, 8.0)
+                                .margin(0.0, -8.0, 0.0, -8.0)
+                                .radius(10.0)
+                                .bg(Color::WHITE.with_alpha(0.09 * lit))
+                                .scale(press)
+                                .child(text(title, display(17.5, text_color()).lines(1).align(Align::Left)).w_full()),
+                        )
+                        .child(
+                            div()
+                                .id(artist_id)
+                                .w_full()
+                                .min_w(0.0)
+                                .child(text(from, font(13.5, Color::WHITE.with_alpha(0.68 + 0.28 * artist_lit)).lines(1)).w_full()),
+                        ),
+                )
+                .child(action_discs(shell, ui, glass_on)),
         )
         .child(transport)
 }

@@ -879,4 +879,23 @@ mod tests {
             assert!(stops.last().unwrap().1 >= total - 0.5, "last stop should reach measured width for {sample:?}");
         }
     }
+
+    #[test]
+    fn right_aligned_wrapping_stays_within_max_width() {
+        let mut ts = TextSystem::new();
+        let line = "Xin lỗi vì những lời hứa, xin lỗi vì em chẳng yêu được nữa";
+        let style = TextStyle::new(36.0, Weight::Bold, Color::WHITE)
+            .line_height(1.24)
+            .tracking(-0.01)
+            .align(Align::Right)
+            .wrap(400.0);
+        let laid = ts.layout(line, &style, 1.0);
+        assert!(!laid.glyphs.is_empty());
+        let lines = laid.glyphs.iter().map(|g| g.line).max().unwrap_or(0) + 1;
+        assert!(lines >= 2, "long duet line should wrap onto multiple lines");
+        for g in &laid.glyphs {
+            assert!(g.left >= -1.0, "glyph at byte {} overflowed left edge: {}", g.start, g.left);
+            assert!(g.left + g.advance <= 402.0, "glyph at byte {} overflowed right edge: {}", g.start, g.left + g.advance);
+        }
+    }
 }

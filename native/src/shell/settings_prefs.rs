@@ -315,6 +315,55 @@ pub(crate) fn eq_profile_name(settings: &AppSettings) -> &str {
     pref_str(settings, &["audioLab", "eq", "profileName"], "")
 }
 
+pub(crate) fn active_eq_preset_label(settings: &AppSettings) -> String {
+    let pid = pref_str(settings, &["audioLab", "eq", "presetId"], "flat");
+    if let Some(p) = EQ_PRESETS.iter().find(|p| p.id == pid) {
+        return p.name.to_string();
+    }
+    if let Some(p) = saved_eq_presets(settings).into_iter().find(|p| p.id == pid) {
+        return p.name;
+    }
+    let prof = eq_profile_name(settings).trim();
+    if !prof.is_empty() {
+        prof.to_string()
+    } else {
+        "Custom".to_string()
+    }
+}
+
+// cycles built-in and saved EQ presets in order, turns EQ on, and returns the newly selected label
+pub(crate) fn cycle_eq_preset(settings: &mut AppSettings) -> String {
+    let saved = saved_eq_presets(settings);
+    let total = EQ_PRESETS.len() + saved.len();
+    let cur_id = pref_str(settings, &["audioLab", "eq", "presetId"], "flat");
+    let cur_idx = EQ_PRESETS
+        .iter()
+        .position(|p| p.id == cur_id)
+        .or_else(|| saved.iter().position(|p| p.id == cur_id).map(|i| EQ_PRESETS.len() + i))
+        .unwrap_or(0);
+    let next_idx = (cur_idx + 1) % total;
+    set_pref(settings, &["audioLab", "eq", "enabled"], json!(true));
+    if next_idx < EQ_PRESETS.len() {
+        let p = EQ_PRESETS[next_idx];
+        let bands: Vec<Band> = (0..6)
+            .map(|i| Band {
+                kind: BandKind::parse(EQ_TYPES[i]),
+                freq: EQ_FREQS[i],
+                gain_db: p.gains[i],
+                q: if i == 0 || i == 5 { 0.71 } else { 1.41 },
+                enabled: true,
+            })
+            .collect();
+        set_eq_bands(settings, &bands, p.id, Some(""));
+        p.name.to_string()
+    } else {
+        let p = &saved[next_idx - EQ_PRESETS.len()];
+        set_pref(settings, &["audioLab", "eq", "preamp"], json!(p.preamp_db));
+        set_eq_bands(settings, &p.bands, &p.id, Some(&p.name));
+        p.name.clone()
+    }
+}
+
 pub(crate) fn saved_eq_presets(settings: &AppSettings) -> Vec<SavedEqPreset> {
     let Some(arr) = dig(&settings.prefs, &["audioLab", "eq", "savedPresets"]).and_then(Value::as_array) else {
         return Vec::new();

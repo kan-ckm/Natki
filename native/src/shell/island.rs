@@ -279,6 +279,18 @@ pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui, now: f32) {
             shell.backend.update_settings(shell.settings.clone());
             return;
         }
+        if ui.clicked(id("island-eq-cycle")) {
+            let label = settings_prefs::cycle_eq_preset(&mut shell.settings);
+            let ov = shell
+                .current
+                .as_ref()
+                .and_then(|s| shell.song_tunings.get(&s.id))
+                .and_then(|t| t.eq_preset_id.as_deref());
+            shell.player.set_eq(settings_prefs::build_eq_settings_for(&shell.settings, ov));
+            shell.backend.update_settings(shell.settings.clone());
+            shell.toast(format!("EQ: {label}"));
+            return;
+        }
         if ui.clicked(id("island-sleep-15")) {
             shell.sleep_timer.start_minutes(15);
             return;
@@ -426,9 +438,35 @@ fn build_expanded_bay<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> 
     let spatial_on = pref_bool(&shell.settings, &["audioLab", "spatial", "crossfeedEnabled"], false);
     let reverb_on = pref_bool(&shell.settings, &["audioLab", "reverb", "enabled"], false);
     let eight_d_on = pref_bool(&shell.settings, &["audioLab", "eightD", "enabled"], false);
+    let eq_preset = settings_prefs::active_eq_preset_label(&shell.settings);
     let sleep_badge = shell.sleep_timer.badge();
     let sleep_active = shell.sleep_timer.is_active();
     let sleep_eos = shell.sleep_timer.is_end_of_song();
+
+    let cyc_id = id("island-eq-cycle");
+    let cyc_h = hover(ui, cyc_id);
+    let cyc_press = bounce(ui, cyc_id, 1.0, 0.94);
+    let audio_header = row()
+        .w_full()
+        .justify_between()
+        .align_center()
+        .px(2.0)
+        .gap(6.0)
+        .child(text("Quick audio", mono(10.0, text_tertiary()).lines(1)).no_shrink())
+        .child(
+            row()
+                .id(cyc_id)
+                .h(18.0)
+                .px(6.0)
+                .gap(4.0)
+                .radius(999.0)
+                .align_center()
+                .bg(surface().lerp(surface_hover(), cyc_h))
+                .stroke(1.0, if eq_on { accent().with_alpha(0.45) } else { border_subtle() })
+                .scale(cyc_press)
+                .child(icon("swap", 9.5, if eq_on { accent() } else { text_tertiary() }))
+                .child(text_raw(eq_preset, mono(9.5, if eq_on { accent() } else { text_secondary() }).lines(1))),
+        );
 
     let dsp_row = row()
         .w_full()
@@ -463,7 +501,7 @@ fn build_expanded_bay<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> 
         .h_full()
         .gap(6.0)
         .justify_center()
-        .child(text("Quick audio", mono(10.0, text_tertiary()).lines(1)).px(2.0))
+        .child(audio_header)
         .child(dsp_row)
         .child(div().h(2.0).no_shrink())
         .child(sleep_header)

@@ -2661,7 +2661,13 @@ impl Shell {
             ("left", true, false) => self.previous(),
             ("right", false, false) if self.home_hero_accepts_arrows() => self.home.hero.step(1, self.clock_at),
             ("left", false, false) if self.home_hero_accepts_arrows() => self.home.hero.step(-1, self.clock_at),
-            ("p", true, false) => self.full_open = !self.full_open && self.current.is_some(),
+            ("p", true, false) => {
+                let next = !self.full_open && self.current.is_some();
+                if next {
+                    self.island.expanded = false;
+                }
+                self.full_open = next;
+            }
             ("k", true, false) => {
                 if !self.phone {
                     self.palette_ui.toggle();
@@ -2812,6 +2818,7 @@ impl Shell {
         // the song chip opens the full player, and with nothing playing it just starts playback
         if ui.clicked(id("pill-chip")) {
             if self.current.is_some() {
+                self.island.expanded = false;
                 self.full_open = true;
             } else {
                 self.toggle_play();
@@ -2835,6 +2842,30 @@ impl Shell {
             let next = !settings_prefs::player_visualizer_enabled(&self.settings);
             settings_prefs::set_pref(&mut self.settings, &["nowPlaying", "visualizer"], serde_json::json!(next));
             self.backend.update_settings(self.settings.clone());
+        }
+        if ui.clicked(id("fp-like")) {
+            self.toggle_like();
+        }
+        if ui.clicked(id("fp-download")) && self.steer.is_none() {
+            self.download_current_song();
+        }
+        if ui.clicked(id("fp-artist-link")) {
+            if let Some(artist) = self.current.as_ref().and_then(|s| s.artists.iter().find(|a| a.id.is_some())).cloned() {
+                if let Some(aid) = artist.id {
+                    self.full_open = false;
+                    self.open_artist(aid, artist.name, None);
+                }
+            }
+        }
+        if ui.clicked(id("fp-idle-island")) {
+            if self.sleep_timer.is_active() {
+                sheet::open_sleep_timer(self, id("fp-idle-island"));
+            } else {
+                self.queue_open = true;
+            }
+        }
+        if ui.clicked(id("fp-upnext-peek")) && self.index + 1 < self.queue.len() {
+            self.play_queued(self.index + 1);
         }
         player_focus::clicks(self, ui, ui.time());
         crate::pages::insights::clicks(self, ui);
@@ -2905,33 +2936,13 @@ impl Shell {
             self.toggle_like();
         }
         if ui.clicked(id("pill-download")) && self.steer.is_none() {
-            if let Some(song) = self.current.clone() {
-                match song.source.as_deref() {
-                    Some("local") => self.toast("Already stored on this computer.".into()),
-                    Some(s) if s.starts_with("link:") => {
-                        self.backend.save_from_device(song);
-                        self.toast("Copying from the phone...".into());
-                    }
-                    _ if natki_core::sources::is_live_remote_song(&song) => {
-                        self.toast("Live radio streams can't be downloaded.".into());
-                    }
-                    _ if self.offline_active.contains_key(&song.id) => {
-                        self.backend.cancel_download(song.id);
-                    }
-                    _ if self.offline_ids.contains(&song.id) && !self.offline_broken.contains(&song.id) => {
-                        self.toast("Already saved for offline listening.".into());
-                    }
-                    _ => {
-                        let hq = settings_prefs::high_quality_stream(&self.settings);
-                        self.backend.download_song(song, hq);
-                    }
-                }
-            }
+            self.download_current_song();
         }
         if ui.clicked(id("pill-mini")) && !self.phone {
             self.toggle_mini_player(false);
         }
         if ui.clicked(id("pill-expand")) && self.current.is_some() {
+            self.island.expanded = false;
             self.full_open = true;
         }
         if ui.clicked(id("pill-play")) {
@@ -2998,6 +3009,31 @@ impl Shell {
                     }
                 }
                 break;
+            }
+        }
+    }
+
+    fn download_current_song(&mut self) {
+        if let Some(song) = self.current.clone() {
+            match song.source.as_deref() {
+                Some("local") => self.toast("Already stored on this computer.".into()),
+                Some(s) if s.starts_with("link:") => {
+                    self.backend.save_from_device(song);
+                    self.toast("Copying from the phone...".into());
+                }
+                _ if natki_core::sources::is_live_remote_song(&song) => {
+                    self.toast("Live radio streams can't be downloaded.".into());
+                }
+                _ if self.offline_active.contains_key(&song.id) => {
+                    self.backend.cancel_download(song.id);
+                }
+                _ if self.offline_ids.contains(&song.id) && !self.offline_broken.contains(&song.id) => {
+                    self.toast("Already saved for offline listening.".into());
+                }
+                _ => {
+                    let hq = settings_prefs::high_quality_stream(&self.settings);
+                    self.backend.download_song(song, hq);
+                }
             }
         }
     }

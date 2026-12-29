@@ -7,7 +7,7 @@ use super::{lyrics, sheet, Shell};
 use crate::audio::spectrum::BANDS;
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{
-    accent, accent_ink, bold, border_glass, border_subtle, font, glass_tint, panel, surface, surface_hover, text_color,
+    accent, accent_ink, bold, border_glass, border_subtle, font, glass_tint, panel, panel_radius, surface, surface_hover, text_color,
     text_secondary, text_tertiary, display, mono, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION,
 };
 use crate::transport::{play_glyph, skip_glyph};
@@ -340,7 +340,7 @@ pub(super) fn draw(
         .w(card_w)
         .p(18.0)
         .gap(12.0)
-        .radius(22.0)
+        .radius((panel_radius() + 6.0).clamp(6.0, 26.0))
         .align_center()
         .bg(if glass_on { glass_tint() } else { panel().with_alpha(0.84) })
         .stroke(1.0, border_glass())
@@ -472,7 +472,7 @@ pub(super) fn draw(
         .w(dock_w)
         .pad(10.0, 14.0, 8.0, 14.0)
         .gap(4.0)
-        .radius(18.0)
+        .radius((panel_radius() + 4.0).clamp(6.0, 22.0))
         .bg(if glass_on { glass_tint() } else { panel().with_alpha(0.84) })
         .stroke(1.0, border_glass())
         .child(
