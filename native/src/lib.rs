@@ -4,6 +4,7 @@ mod audio;
 mod backend;
 mod canvas;
 pub mod ctl;
+pub(crate) mod external_drag;
 mod firewall;
 mod gfx;
 mod i18n;
@@ -405,6 +406,8 @@ struct Running {
     mini: Option<MiniWindow>,
     pending_mini_open: Option<PendingMiniOpen>,
     pending_mini_close: Option<bool>,
+    external_drag_tx: std::sync::mpsc::Sender<(external_drag::ExternalDragPayload, external_drag::ExternalDragOutcome)>,
+    external_drag_rx: std::sync::mpsc::Receiver<(external_drag::ExternalDragPayload, external_drag::ExternalDragOutcome)>,
     // the finger on the glass on a touch screen, how fast a flicked list is still gliding, and whether the pointer goes once the finger's gone
     finger: Option<Finger>,
     fling: Option<(f32, f32)>,
@@ -1193,6 +1196,7 @@ impl Running {
             shell.start_smtc(window_hwnd(&window));
             shell
         };
+        let (external_drag_tx, external_drag_rx) = std::sync::mpsc::channel();
         Ok(Self {
             window: Some(window),
             surface: Some(surface),
@@ -1229,6 +1233,8 @@ impl Running {
             mini: None,
             pending_mini_open: None,
             pending_mini_close: None,
+            external_drag_tx,
+            external_drag_rx,
             finger: None,
             fling: None,
             lift_pointer: false,
@@ -1587,6 +1593,11 @@ impl Running {
         self.glide(dt);
         self.scene.begin(lw, lh, scale);
         self.ui.begin(time, dt);
+        while let Ok((payload, outcome)) = self.external_drag_rx.try_recv() {
+            self.ui.input.button(false);
+            self.ui.input.pointer_outside = false;
+            self.shell.finish_external_drag(payload, outcome);
+        }
         self.shell.frame(&mut self.ui, &mut self.scene, &mut self.text, time);
         let ui_moving = self.ui.end() || self.fling.is_some();
         if system::MOBILE {
@@ -1608,6 +1619,10 @@ impl Running {
             }
         }
         self.shell.end_frame(&mut self.renderer);
+        if let Some(payload) = self.shell.take_pending_external_drag() {
+            let wake = self.shell.wake.clone();
+            external_drag::schedule_text_drag(payload, self.external_drag_tx.clone(), wake);
+        }
         if let Some(period) = self.shell.take_pending_recap_export() {
             let mut export_scene = gfx::Scene::new();
             pages::insights::render_export_card(&mut self.shell, &mut export_scene, &mut self.text);
@@ -2293,6 +2308,10 @@ impl Running {
             configure_surface(&mini.surface, &self.gpu.device, &mini.config);
         }
         self.shell.end_frame(&mut self.renderer);
+        if let Some(payload) = self.shell.take_pending_external_drag() {
+            let wake = self.shell.wake.clone();
+            external_drag::schedule_text_drag(payload, self.external_drag_tx.clone(), wake);
+        }
         let _ = self.gpu.device.poll(wgpu::PollType::Poll);
         self.post_frame_poll = Some(Instant::now() + POST_FRAME_POLL_DELAY);
 

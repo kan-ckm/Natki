@@ -235,6 +235,7 @@ pub struct Shell {
     pub(crate) insights_ui: crate::pages::insights::InsightsUi,
     pub(crate) backup_ui: backup_sheet::BackupSheetUi,
     pub(crate) pending_recap_export: bool,
+    pub(crate) pending_external_drag: Option<crate::external_drag::ExternalDragPayload>,
     pub(crate) fp_focus_mode: bool,
     pub(crate) focus_timer: player_focus::FocusTimer,
     pub(crate) visualizer: player_focus::VisualizerState,
@@ -289,7 +290,7 @@ pub struct Shell {
     yt_ambient: player::VideoAmbient,
     col_canvas: Option<crate::canvas::CanvasPlayer>,
     col_canvas_image: Option<crate::gfx::ImageId>,
-    wake: Wake,
+    pub(crate) wake: Wake,
     // the full player's controls hide after a while of no movement during playback and come back on hover or move
     pub(crate) fp_last_pointer: Option<(f32, f32)>,
     pub(crate) fp_controls_at: f32,
@@ -501,6 +502,7 @@ impl Shell {
             insights_ui: crate::pages::insights::InsightsUi::default(),
             backup_ui: backup_sheet::BackupSheetUi::default(),
             pending_recap_export: false,
+            pending_external_drag: None,
             fp_focus_mode: false,
             focus_timer: player_focus::FocusTimer::default(),
             visualizer: player_focus::VisualizerState::default(),
@@ -1912,6 +1914,54 @@ impl Shell {
             Some(self.insights_ui.period)
         } else {
             None
+        }
+    }
+
+    pub(crate) fn request_external_drag(&mut self, payload: crate::external_drag::ExternalDragPayload) {
+        self.pending_external_drag = Some(payload);
+    }
+
+    pub(crate) fn take_pending_external_drag(&mut self) -> Option<crate::external_drag::ExternalDragPayload> {
+        self.pending_external_drag.take()
+    }
+
+    pub(crate) fn finish_external_drag(
+        &mut self,
+        payload: crate::external_drag::ExternalDragPayload,
+        outcome: crate::external_drag::ExternalDragOutcome,
+    ) {
+        use crate::external_drag::ExternalDragOutcome;
+        match outcome {
+            #[cfg(windows)]
+            ExternalDragOutcome::Dropped => {
+                if payload.is_batch {
+                    self.multi_select.clear();
+                }
+                let msg = if payload.is_playlist {
+                    "Playlist link dropped."
+                } else if payload.is_batch {
+                    "Song links dropped."
+                } else {
+                    "Song link dropped."
+                };
+                self.toast(msg.into());
+            }
+            ExternalDragOutcome::FallbackCopy => {
+                let _ = crate::system::copy_text(payload.text);
+                if payload.is_batch {
+                    self.multi_select.clear();
+                }
+                let msg = if payload.is_playlist {
+                    "Playlist link copied — paste in any app."
+                } else if payload.is_batch {
+                    "Song links copied — paste in any app."
+                } else {
+                    "Song link copied — paste in any app."
+                };
+                self.toast(msg.into());
+            }
+            #[cfg(windows)]
+            ExternalDragOutcome::Cancelled => {}
         }
     }
 

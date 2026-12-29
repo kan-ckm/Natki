@@ -105,6 +105,7 @@ pub(crate) fn classify_toast(msg: &str) -> (ToastTone, &'static str, f32) {
 
     if has_any(&[
         "copied",
+        "dropped",
         "connected",
         "paired",
         "imported",
@@ -138,7 +139,7 @@ pub(crate) fn classify_toast(msg: &str) -> (ToastTone, &'static str, f32) {
         "playing again",
         "will play",
     ]) {
-        let ic = if has_any(&["copied", "link"]) {
+        let ic = if has_any(&["copied", "dropped", "link"]) {
             "link"
         } else if has_any(&["lyrics"]) {
             "lyrics"

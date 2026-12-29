@@ -106,10 +106,45 @@ pub(crate) fn playlist_share_link(playlist_id: &str, name: &str) -> String {
     }
 }
 
-fn item_share_link(item: &DragItem) -> Option<String> {
+pub(crate) fn build_external_payload(
+    item: &DragItem,
+    extra_songs: &[SongItem],
+) -> Option<crate::external_drag::ExternalDragPayload> {
     match item {
-        DragItem::Song(song) => Some(song_share_link(song)),
-        DragItem::Playlist { id, name, .. } => Some(playlist_share_link(id, name)),
+        DragItem::Song(song) => {
+            if extra_songs.is_empty() {
+                let text = song_share_link(song);
+                let url = text.starts_with("http").then(|| text.clone());
+                Some(crate::external_drag::ExternalDragPayload {
+                    text,
+                    url,
+                    is_playlist: false,
+                    is_batch: false,
+                })
+            } else {
+                let mut links = Vec::with_capacity(1 + extra_songs.len());
+                links.push(song_share_link(song));
+                for s in extra_songs {
+                    links.push(song_share_link(s));
+                }
+                Some(crate::external_drag::ExternalDragPayload {
+                    text: links.join("\n"),
+                    url: None,
+                    is_playlist: false,
+                    is_batch: true,
+                })
+            }
+        }
+        DragItem::Playlist { id, name, .. } => {
+            let text = playlist_share_link(id, name);
+            let url = text.starts_with("http").then(|| text.clone());
+            Some(crate::external_drag::ExternalDragPayload {
+                text,
+                url,
+                is_playlist: true,
+                is_batch: false,
+            })
+        }
         DragItem::Folder { .. } => None,
     }
 }
@@ -363,6 +398,21 @@ pub(super) fn finish_frame(
     let is_song = shell.song_drag.is_song_active();
     let is_folder = shell.song_drag.is_folder_active();
     let outside = !is_folder && (ui.input.pointer_outside || ui.input.pointer.is_none());
+    let outside_far = !is_folder
+        && (ui.input.pointer.is_none()
+            || ui.input.pointer.is_some_and(|(px, py)| px < -8.0 || py < -8.0 || px > width + 8.0 || py > height + 8.0));
+    if crate::external_drag::NATIVE_EXTERNAL_DRAG && outside_far {
+        if let Some(drag) = shell.song_drag.active.take() {
+            ui.suppress_clicks();
+            ui.set_song_drag_active(false);
+            ui.set_playlist_drag_active(false);
+            ui.set_folder_drag_active(false);
+            if let Some(payload) = build_external_payload(&drag.item, &drag.extra_songs) {
+                shell.request_external_drag(payload);
+            }
+            return;
+        }
+    }
     let ptr = ui.input.pointer;
     let resolved = if outside {
         Some(DropTarget::OutsideWindow)
@@ -390,9 +440,9 @@ pub(super) fn finish_frame(
     if let Some(a) = shell.song_drag.active.as_mut() {
         a.target = resolved.clone();
         if matches!(resolved, Some(DropTarget::OutsideWindow)) && !a.copied_outside {
-            if let Some(link) = item_share_link(&a.item) {
+            if let Some(payload) = build_external_payload(&a.item, &a.extra_songs) {
                 a.copied_outside = true;
-                copy_now = Some(link);
+                copy_now = Some(payload.text);
             }
         }
 
@@ -555,7 +605,12 @@ fn execute_drop(shell: &mut Shell, dropped: ActiveDrag) {
                         };
                         let _ = crate::system::copy_text(text);
                     }
-                    shell.toast("Song link copied — paste in any app.".into());
+                    if is_batch {
+                        shell.multi_select.clear();
+                        shell.toast("Song links copied — paste in any app.".into());
+                    } else {
+                        shell.toast("Song link copied — paste in any app.".into());
+                    }
                 }
                 DropTarget::RailNavLibrary
                 | DropTarget::ReorderPlaylist { .. }
