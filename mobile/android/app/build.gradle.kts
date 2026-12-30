@@ -70,6 +70,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Installs next to the signed app, whose library must survive testing on a real phone
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = false
             signingConfig = if (hasReleaseSigning) {

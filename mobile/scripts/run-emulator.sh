@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ANDROID_DIR="$ROOT_DIR/android"
 APK_PATH="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
-APP_ID="app.natki.mobile"
-MAIN_ACTIVITY="${APP_ID}/.MainActivity"
+APP_ID="app.natki.mobile.debug"
+MAIN_ACTIVITY="${APP_ID}/app.natki.mobile.MainActivity"
 
 AVD="natki_pixel"
 GPU_MODE="host"
