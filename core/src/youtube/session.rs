@@ -1,9 +1,9 @@
 // YouTube session state: system locale, optional account auth, network/proxy settings,
 // and persistent guest visitorData cache (YouTubeSession.json).
 
-use crate::integrations::atomic_write_json;
-use crate::integrations::youtube_music::extract_sapisid;
+use crate::storage::{self, WriteOptions};
 use crate::youtube::innertube::IpFamily;
+use ring::digest;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -12,6 +12,75 @@ use std::path::Path;
 pub const SESSION_STORE_FILE: &str = "YouTubeSession.json";
 pub const SESSION_TTL_SECS: i64 = 7 * 24 * 3600;
 pub const POTOKEN_TTL_SECS: i64 = 3600;
+
+pub fn extract_sapisid(cookie_header: &str) -> Option<String> {
+    let mut secure_3p = None;
+    let mut plain = None;
+    let mut secure_1p = None;
+    for part in cookie_header.split(';') {
+        let Some((name, val)) = part.trim().split_once('=') else { continue };
+        let name = name.trim();
+        let val = val.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match name {
+            "__Secure-3PAPISID" => secure_3p = Some(val.to_string()),
+            "SAPISID" => plain = Some(val.to_string()),
+            "__Secure-1PAPISID" => secure_1p = Some(val.to_string()),
+            _ => {}
+        }
+    }
+    secure_3p.or(plain).or(secure_1p)
+}
+
+fn sapisidhash_scheme(scheme: &str, sapisid: &str, unix_secs: u64, origin: &str) -> String {
+    let input = format!("{unix_secs} {sapisid} {origin}");
+    let sum = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, input.as_bytes());
+    let mut hex = String::with_capacity(sum.as_ref().len() * 2);
+    for b in sum.as_ref() {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    format!("{scheme} {unix_secs}_{hex}")
+}
+
+/// Builds a full `Authorization` header carrying `SAPISIDHASH`, `SAPISID1PHASH`,
+/// and `SAPISID3PHASH` for whichever SAPISID cookies are present.
+pub fn sapisidhash_authorization_for_cookie(
+    cookie_header: &str,
+    unix_secs: u64,
+    origin: &str,
+) -> Option<String> {
+    let mut plain = None;
+    let mut secure_1p = None;
+    let mut secure_3p = None;
+    for part in cookie_header.split(';') {
+        let Some((name, val)) = part.trim().split_once('=') else { continue };
+        let name = name.trim();
+        let val = val.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match name {
+            "SAPISID" => plain = Some(val),
+            "__Secure-1PAPISID" => secure_1p = Some(val),
+            "__Secure-3PAPISID" => secure_3p = Some(val),
+            _ => {}
+        }
+    }
+    let mut parts = Vec::with_capacity(3);
+    if let Some(v) = plain.or(secure_3p).or(secure_1p) {
+        parts.push(sapisidhash_scheme("SAPISIDHASH", v, unix_secs, origin));
+    }
+    if let Some(v) = secure_1p {
+        parts.push(sapisidhash_scheme("SAPISID1PHASH", v, unix_secs, origin));
+    }
+    if let Some(v) = secure_3p {
+        parts.push(sapisidhash_scheme("SAPISID3PHASH", v, unix_secs, origin));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedPoToken {
@@ -288,7 +357,7 @@ pub fn load_persisted_session(path: &Path, now_unix: i64) -> Option<PersistedYou
 }
 
 pub fn save_persisted_session(path: &Path, session: &PersistedYouTubeSession) -> bool {
-    atomic_write_json(path, session)
+    storage::write_json(path, session, WriteOptions::PRIVATE_BACKED_UP).is_ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -407,10 +476,12 @@ pub fn classify_stream_error_kind(raw: &str) -> StreamErrorKind {
     if lower.contains("sign in") || lower.contains("age") || lower.contains("login_required") || lower.contains("premium") {
         return StreamErrorKind::PremiumOrAgeRestricted;
     }
-    if lower.contains("network error") || lower.contains("dns") || lower.contains("timed out") || lower.contains("took too long") {
+    if lower.contains("network error") || lower.contains("dns") || lower.contains("timed out") || lower.contains("took too long")
+        || lower.contains("unable to resolve host") || lower.contains("connection")
+    {
         return StreamErrorKind::Network;
     }
-    if lower.contains("not available") || lower.contains("unplayable") {
+    if lower.contains("not available") || lower.contains("unplayable") || lower.contains("unavailable") {
         return StreamErrorKind::GeoOrUnavailable;
     }
     if lower.contains("only serves the start") {
@@ -419,9 +490,91 @@ pub fn classify_stream_error_kind(raw: &str) -> StreamErrorKind {
     StreamErrorKind::Other
 }
 
+fn format_transport_error(label: &str, leaf: Option<&str>) -> String {
+    let Some(raw) = leaf else {
+        return label.to_string();
+    };
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || collapsed.eq_ignore_ascii_case(label) {
+        return label.to_string();
+    }
+    let trimmed = if collapsed.chars().count() > 120 {
+        collapsed.chars().take(120).collect::<String>()
+    } else {
+        collapsed
+    };
+    format!("{label}: {trimmed}")
+}
+
+/// Formats a `reqwest::Error` into a concise single-line label plus deepest useful cause.
+pub fn describe_reqwest_error(err: &reqwest::Error) -> String {
+    let status_label;
+    let label = if err.is_timeout() {
+        "timed out"
+    } else if err.is_connect() {
+        "connect failed"
+    } else if err.is_status() {
+        status_label = format!("HTTP {}", err.status().map(|s| s.as_u16()).unwrap_or(0));
+        status_label.as_str()
+    } else if err.is_body() {
+        "body read failed"
+    } else if err.is_decode() {
+        "decode failed"
+    } else if err.is_request() {
+        "request failed"
+    } else {
+        "transport error"
+    };
+
+    let mut leaf: Option<String> = None;
+    let mut cur = std::error::Error::source(err);
+    while let Some(src) = cur {
+        let msg = src.to_string();
+        if !msg.trim().is_empty()
+            && !msg
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("error sending request for url")
+        {
+            leaf = Some(msg);
+        }
+        cur = src.source();
+    }
+    format_transport_error(label, leaf.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_sapisid_and_computes_sapisidhash() {
+        const ORIGIN: &str = "https://music.youtube.com";
+        let cookie = "VISITOR_INFO1_LIVE=xyz; SAPISID=abc/123; __Secure-3PAPISID=pref/456";
+        assert_eq!(extract_sapisid(cookie).as_deref(), Some("pref/456"));
+        assert_eq!(extract_sapisid("SAPISID=only_plain; SID=s1").as_deref(), Some("only_plain"));
+        assert_eq!(extract_sapisid("__Secure-1PAPISID=one_p").as_deref(), Some("one_p"));
+        assert_eq!(extract_sapisid("SID=s1; HSID=h1"), None);
+
+        // SHA-1("1700000000 abc/123 https://music.youtube.com")
+        let hdr = sapisidhash_scheme("SAPISIDHASH", "abc/123", 1_700_000_000, ORIGIN);
+        assert!(hdr.starts_with("SAPISIDHASH 1700000000_"));
+        assert_eq!(hdr.len(), "SAPISIDHASH 1700000000_".len() + 40);
+        // Deterministic for identical inputs
+        assert_eq!(hdr, sapisidhash_scheme("SAPISIDHASH", "abc/123", 1_700_000_000, ORIGIN));
+
+        let multi = "SAPISID=plain_v; __Secure-1PAPISID=one_v; __Secure-3PAPISID=three_v";
+        let full_auth = sapisidhash_authorization_for_cookie(multi, 1_700_000_000, ORIGIN).unwrap();
+        let pieces: Vec<&str> = full_auth.split(' ').collect();
+        assert_eq!(pieces.len(), 6);
+        assert_eq!(pieces[0], "SAPISIDHASH");
+        assert_eq!(pieces[2], "SAPISID1PHASH");
+        assert_eq!(pieces[4], "SAPISID3PHASH");
+        assert_eq!(format!("{} {}", pieces[0], pieces[1]), sapisidhash_scheme("SAPISIDHASH", "plain_v", 1_700_000_000, ORIGIN));
+        assert_eq!(format!("{} {}", pieces[2], pieces[3]), sapisidhash_scheme("SAPISID1PHASH", "one_v", 1_700_000_000, ORIGIN));
+        assert_eq!(format!("{} {}", pieces[4], pieces[5]), sapisidhash_scheme("SAPISID3PHASH", "three_v", 1_700_000_000, ORIGIN));
+        assert_eq!(sapisidhash_authorization_for_cookie("SID=only", 1_700_000_000, ORIGIN), None);
+    }
 
     #[test]
     fn locale_parse_handles_posix_and_regions() {
@@ -541,5 +694,30 @@ mod tests {
         assert!(parse_potoken_endpoint("127.0.0.1:4416").is_err());
         assert!(parse_potoken_endpoint("ftp://127.0.0.1:4416").is_err());
         assert!(parse_potoken_endpoint("   ").is_err());
+    }
+
+    #[test]
+    fn format_transport_error_normalizes_dedupes_and_truncates_utf8() {
+        assert_eq!(format_transport_error("timed out", None), "timed out");
+        assert_eq!(format_transport_error("timed out", Some("   ")), "timed out");
+        assert_eq!(format_transport_error("timed out", Some("Timed Out")), "timed out");
+        assert_eq!(
+            format_transport_error("connect failed", Some("  connection\n  refused\tby peer ")),
+            "connect failed: connection refused by peer"
+        );
+        let long_utf8 = "é".repeat(140);
+        let formatted = format_transport_error("transport error", Some(&long_utf8));
+        let suffix = formatted.strip_prefix("transport error: ").unwrap();
+        assert_eq!(suffix.chars().count(), 120);
+        assert!(suffix.chars().all(|c| c == 'é'));
+
+        assert_eq!(
+            classify_stream_error_kind("Network error: timed out"),
+            StreamErrorKind::Network
+        );
+        assert_eq!(
+            classify_stream_error_kind("Network error: connect failed: connection refused"),
+            StreamErrorKind::Network
+        );
     }
 }

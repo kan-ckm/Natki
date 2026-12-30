@@ -209,16 +209,7 @@ impl McpHost {
             let cache = cache.clone();
             let limiters = limiters.clone();
             Box::pin(async move {
-                handle_mcp_call(
-                    &innertube,
-                    &library,
-                    &cmd_tx,
-                    &wake,
-                    &cache,
-                    &limiters,
-                    &name,
-                    &args,
-                )
+                handle_mcp_call(McpServices { innertube: &innertube, library: &library, cmd_tx: &cmd_tx, wake: &wake, cache: &cache, limiters: &limiters }, &name, &args)
                 .await
             })
         });
@@ -484,17 +475,18 @@ fn req_f64(v: &Value, key: &str) -> Result<f64, String> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_mcp_call(
-    innertube: &InnerTube,
-    library: &Library,
-    cmd_tx: &mpsc::Sender<McpCommand>,
-    wake: &Wake,
-    cache: &Arc<Mutex<SearchCache>>,
-    limiters: &Arc<Mutex<Limiters>>,
-    name: &str,
-    args: &Value,
-) -> Result<Value, String> {
+// what a tool call can reach
+struct McpServices<'s> {
+    innertube: &'s InnerTube,
+    library: &'s Library,
+    cmd_tx: &'s mpsc::Sender<McpCommand>,
+    wake: &'s Wake,
+    cache: &'s Arc<Mutex<SearchCache>>,
+    limiters: &'s Arc<Mutex<Limiters>>,
+}
+
+async fn handle_mcp_call(services: McpServices<'_>, name: &str, args: &Value) -> Result<Value, String> {
+    let McpServices { innertube, library, cmd_tx, wake, cache, limiters } = services;
     let obj: Value = decode_args(name, args)?;
     match name {
         "now_playing" => send_ui(cmd_tx, wake, |reply| McpCommand::NowPlaying { reply }).await,

@@ -48,6 +48,15 @@ fn unix_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+// the song playing right now and how far in it is
+#[derive(Clone, Copy)]
+pub struct Heard<'s> {
+    pub song: Option<&'s SongItem>,
+    pub position: f64,
+    pub duration: f64,
+    pub playing: bool,
+}
+
 impl Integrations {
     // the song that just ended, when it was started and how long it was really heard
     pub fn take_listen(&mut self) -> Option<(SongItem, i64, i64)> {
@@ -72,8 +81,8 @@ impl Integrations {
         self.presence = None;
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, backend: &Backend, settings: &AppSettings, song: Option<&SongItem>, position: f64, duration: f64, playing: bool, now: f32) {
+    pub fn tick(&mut self, backend: &Backend, settings: &AppSettings, heard: Heard<'_>, now: f32) {
+        let Heard { song, position, duration, playing } = heard;
         let dt = (now - self.last_tick).clamp(0.0, 1.0) as f64;
         self.last_tick = now;
         if playing {
@@ -89,7 +98,7 @@ impl Integrations {
         if let Some(song) = song.filter(|s| self.song_id.as_deref() == Some(s.id.as_str())) {
             self.scrobble(backend, settings, song, position, duration, playing);
         }
-        self.presence(backend, settings, song, position, duration, playing, now);
+        self.presence(backend, settings, Heard { song, position, duration, playing }, now);
     }
 
     fn scrobble(&mut self, backend: &Backend, settings: &AppSettings, song: &SongItem, position: f64, duration: f64, playing: bool) {
@@ -110,8 +119,8 @@ impl Integrations {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn presence(&mut self, backend: &Backend, settings: &AppSettings, song: Option<&SongItem>, position: f64, duration: f64, playing: bool, now: f32) {
+    fn presence(&mut self, backend: &Backend, settings: &AppSettings, heard: Heard<'_>, now: f32) {
+        let Heard { song, position, duration, playing } = heard;
         let on = pref_bool(settings, &["integrations", "discord", "enabled"], true);
         let clear_on_pause = pref_bool(settings, &["integrations", "discord", "clearOnPause"], false);
         let wanted = song.filter(|_| on && (playing || !clear_on_pause));

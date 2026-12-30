@@ -185,6 +185,11 @@ mod tests {
         assert_eq!(tr_vi("Upgraded to FLAC (+45ms aligned)."), "Đã nâng lên FLAC (khớp +45ms).");
         assert_eq!(tr_vi("Upgraded to FLAC."), "Đã nâng lên FLAC.");
         assert_eq!(tr_vi("Applied EQ: Sony WH-1000XM5"), "Đã áp dụng EQ: Sony WH-1000XM5");
+        assert_eq!(tr_vi("Applied FX: Night drive"), "Đã áp dụng hiệu ứng: Night drive");
+        assert_eq!(tr_vi("Cleared 12 downloads (1.2 GB freed)."), "Đã xóa 12 bài đã tải (giải phóng 1.2 GB).");
+        assert_eq!(tr_vi("Cleared 3 smart downloads (40 MB freed)."), "Đã xóa 3 bài tải thông minh (giải phóng 40 MB).");
+        assert_eq!(tr_vi("YouTube Music connected as Lan."), "Đã kết nối YouTube Music với Lan.");
+        assert_eq!(tr_vi("Removed downloaded file."), "Đã xóa tệp đã tải.");
         assert_eq!(tr_vi("Could not match lyrics to vocals."), "Không thể khớp lời với giọng hát.");
         assert_eq!(tr_vi("Backup exported."), "Đã xuất bản sao lưu.");
         assert_eq!(tr_vi("Found 12 local songs."), "Tìm thấy 12 bài nhạc trên máy.");

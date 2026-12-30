@@ -1,6 +1,7 @@
 // Spotify sync: atomic local store (SpotifySync.json), OAuth 2.0 PKCE, Web API client (/tracks -> /items fallback),
 // public link importer, Exportify CSV/JSON importer, and 5-tier TrackMatcher adapted from realidkroo/Mochy-Music.
 
+use crate::storage::{self, WriteOptions};
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::models::SongItem;
 use crate::youtube::search::fold_phrase;
@@ -266,37 +267,10 @@ pub struct SpotifyStore {
     data: Arc<Mutex<SpotifyStoreData>>,
 }
 
-fn recover_spotify_store(val: &Value) -> SpotifyStoreData {
-    let opt_str = |k: &str| val.get(k).and_then(Value::as_str).map(str::to_string);
-    let config = serde_json::from_value::<SpotifyConfig>(val.clone()).unwrap_or_default();
-    SpotifyStoreData {
-        config,
-        refresh_token: opt_str("refreshToken"),
-        access_token: opt_str("accessToken"),
-        sp_dc: opt_str("spDc"),
-        client_token: opt_str("clientToken"),
-        web_client_id: opt_str("webClientId"),
-        client_version: opt_str("clientVersion"),
-        app_platform: opt_str("appPlatform"),
-        app_version: opt_str("appVersion"),
-        pathfinder_queries: super::recover_map(val, "pathfinderQueries"),
-        expires_at_unix: val.get("expiresAtUnix").and_then(Value::as_i64).unwrap_or(0),
-        user_id: opt_str("userId"),
-        display_name: opt_str("displayName"),
-        last_synced_at: val.get("lastSyncedAt").and_then(Value::as_i64),
-        needs_reconnect: val.get("needsReconnect").and_then(Value::as_bool).unwrap_or(false),
-        track_map: super::recover_map(val, "trackMap"),
-        playlist_map: super::recover_map(val, "playlistMap"),
-        last_undo: val.get("lastUndo").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        unmatched: super::recover_vec(val, "unmatched"),
-        cached_playlists: super::recover_vec(val, "cachedPlaylists"),
-    }
-}
-
 impl SpotifyStore {
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(STORE_FILE);
-        let data = super::load_store_resilient(&path, recover_spotify_store);
+        let data = storage::load_json(&path, storage::salvage).0;
         Self { path, data: Arc::new(Mutex::new(data)) }
     }
 
@@ -305,7 +279,7 @@ impl SpotifyStore {
     }
 
     fn save_locked(&self, data: &SpotifyStoreData) {
-        let _ = super::atomic_write_json(&self.path, data);
+        let _ = storage::write_json(&self.path, data, WriteOptions::PRIVATE_BACKED_UP);
     }
 
     fn has_session(data: &SpotifyStoreData) -> bool {
@@ -2759,7 +2733,8 @@ spotify:track:2222222222222222222222,Đom Đóm,Jack,Single,245000,\r\n";
         fs::write(&path, "{truncated json").unwrap();
         let from_bak = SpotifyStore::open(&dir);
         assert!(from_bak.snapshot().connected);
-        assert!(path.with_extension("json.corrupt").exists());
+        let kept = fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".corrupt-"));
+        assert!(kept, "the damaged file is kept");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -99,6 +99,22 @@ pub enum SearchAction {
     },
 }
 
+// everything the search page draws from besides itself
+pub struct SearchViewArgs<'s, 'a> {
+    pub frame: &'s Frame,
+    pub history: &'a [String],
+    pub library: Option<&'s LibrarySnapshot>,
+    pub local_tracks: &'s [LocalTrack],
+    pub hide_explicit: bool,
+}
+
+// the results as they are asked for and faded in
+struct ResultsLook<'s> {
+    width: f32,
+    query: &'s str,
+    mode_fade: f32,
+}
+
 impl SearchPage {
     pub fn accept(&mut self, query: String, filter: Option<String>, result: Result<SearchOutcome, String>) {
         let index = FILTERS.iter().position(|(_, f)| f.map(str::to_string) == filter).unwrap_or(0);
@@ -186,17 +202,8 @@ impl SearchPage {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn view<'a>(
-        &'a mut self,
-        ui: &mut Ui,
-        covers: &mut Covers<'_>,
-        frame: &Frame,
-        history: &'a [String],
-        library: Option<&LibrarySnapshot>,
-        local_tracks: &[LocalTrack],
-        hide_explicit: bool,
-    ) -> (El<'a>, Vec<SearchAction>) {
+    pub fn view<'a>(&'a mut self, ui: &mut Ui, covers: &mut Covers<'_>, args: SearchViewArgs<'_, 'a>) -> (El<'a>, Vec<SearchAction>) {
+        let SearchViewArgs { frame, history, library, local_tracks, hide_explicit } = args;
         let mut actions = Vec::new();
         if !self.moods_asked {
             self.moods_asked = true;
@@ -322,7 +329,7 @@ impl SearchPage {
             }
             body = body
                 .child(filter_capsule(ui, "search-chip", &FILTER_LABELS, this.filter).opacity(mode_fade))
-                .child(this.results_view(ui, covers, usable, &query, mode_fade, library, &mut actions));
+                .child(this.results_view(ui, covers, ResultsLook { width: usable, query: &query, mode_fade }, library, &mut actions));
         }
         let page = col().scroll_y(id("search")).w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x).child(body);
         (page, actions)
@@ -420,17 +427,8 @@ impl SearchPage {
         self.library_key = Some(key);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn results_view<'a>(
-        &'a self,
-        ui: &mut Ui,
-        covers: &mut Covers<'_>,
-        width: f32,
-        query: &str,
-        mode_fade: f32,
-        library: Option<&LibrarySnapshot>,
-        actions: &mut Vec<SearchAction>,
-    ) -> El<'a> {
+    fn results_view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, look: ResultsLook<'_>, library: Option<&LibrarySnapshot>, actions: &mut Vec<SearchAction>) -> El<'a> {
+        let ResultsLook { width, query, mode_fade } = look;
         let mut list = col().w(width).gap(4.0);
         let loading_dim = ui.flag(id("search-loading-dim"), self.loading, 0.22);
         let arrive = fade_progress(ui, self.results_at, 0.24);
@@ -456,7 +454,13 @@ impl SearchPage {
                         let h_drop = hover_droplet(ui, id("search-instant-hover"), hovered, None, DropletStyle::hover(10.0));
                         let mut group = col().w_full().gap(2.0).child(h_drop.layer);
                         for (i, item) in sug.items.iter().take(5).enumerate() {
-                            group = group.child(result_row(ui, covers, item, id_at("search-instant", i), id_at("search-instant-more", i), library, actions, h_drop.active_drawn));
+                            group = group.child(result_row(ui, covers, ResultRow {
+                                    item,
+                                    me: id_at("search-instant", i),
+                                    more: id_at("search-instant-more", i),
+                                    library,
+                                    hover_drawn: h_drop.active_drawn,
+                                }, actions));
                         }
                         list = list.child(group);
                     }
@@ -511,7 +515,7 @@ impl SearchPage {
                     let h_drop = hover_droplet(ui, id("search-top-songs-hover"), hovered, None, DropletStyle::hover(10.0));
                     let mut group = col().w_full().gap(2.0).child(h_drop.layer);
                     for item in songs_sec.items.iter().take(4) {
-                        group = group.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions, h_drop.active_drawn));
+                        group = group.child(result_row(ui, covers, ResultRow { item, me: id_at("search-row", index), more: id_at("search-more", index), library, hover_drawn: h_drop.active_drawn }, actions));
                         index += 1;
                     }
                     right = right.child(group);
@@ -536,7 +540,7 @@ impl SearchPage {
                     let h_drop = hover_droplet(ui, id_at("search-sec-hover", si), hovered, None, DropletStyle::hover(10.0));
                     let mut group = col().w_full().gap(2.0).child(h_drop.layer);
                     for item in section.items.iter().take(SECTION_PREVIEW_LIMIT) {
-                        group = group.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions, h_drop.active_drawn));
+                        group = group.child(result_row(ui, covers, ResultRow { item, me: id_at("search-row", index), more: id_at("search-more", index), library, hover_drawn: h_drop.active_drawn }, actions));
                         index += 1;
                     }
                     list = list.child(group);
@@ -549,7 +553,7 @@ impl SearchPage {
                     let h_drop = hover_droplet(ui, id("search-items-hover"), hovered, None, DropletStyle::hover(10.0));
                     let mut group = col().w_full().gap(2.0).child(h_drop.layer);
                     for item in &found.items {
-                        group = group.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index), library, actions, h_drop.active_drawn));
+                        group = group.child(result_row(ui, covers, ResultRow { item, me: id_at("search-row", index), more: id_at("search-more", index), library, hover_drawn: h_drop.active_drawn }, actions));
                         index += 1;
                     }
                     list = list.child(group);
@@ -597,7 +601,7 @@ impl SearchPage {
         let h_drop = hover_droplet(ui, id("search-lib-hover"), hovered, None, DropletStyle::hover(10.0));
         let mut group = col().w_full().gap(2.0).child(h_drop.layer);
         for (i, item) in items.into_iter().enumerate() {
-            group = group.child(result_row(ui, covers, item, id_at("search-lib", i), id_at("search-lib-more", i), library, actions, h_drop.active_drawn));
+            group = group.child(result_row(ui, covers, ResultRow { item, me: id_at("search-lib", i), more: id_at("search-lib-more", i), library, hover_drawn: h_drop.active_drawn }, actions));
         }
         block = block.child(group);
         block.margin(0.0, 0.0, 8.0, 0.0)
@@ -1084,17 +1088,17 @@ fn top_card<'a>(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn result_row<'a>(
-    ui: &mut Ui,
-    covers: &mut Covers<'_>,
+// one result, with the ids its row and its menu button go by
+struct ResultRow<'s, 'a> {
     item: &'a YTItem,
     me: crate::ui::Id,
     more: crate::ui::Id,
-    library: Option<&LibrarySnapshot>,
-    actions: &mut Vec<SearchAction>,
+    library: Option<&'s LibrarySnapshot>,
     hover_drawn: bool,
-) -> El<'a> {
+}
+
+fn result_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, found: ResultRow<'_, 'a>, actions: &mut Vec<SearchAction>) -> El<'a> {
+    let ResultRow { item, me, more, library, hover_drawn } = found;
     let save_id = sub(me, 9);
     match item {
         YTItem::Song(song) => ui.register_song_drag(me, song),

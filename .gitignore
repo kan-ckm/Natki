@@ -47,3 +47,7 @@ docs/
 
 # graphify generated outputs & caches (rebuild locally with `graphify update .`)
 graphify-out/
+
+# source folders, not macos Library folders, which many global gitignores hide
+!core/src/library/
+!native/src/pages/library/

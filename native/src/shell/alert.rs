@@ -71,11 +71,6 @@ impl Alert {
     ) -> Self {
         Self { tone, icon, title: title.into(), message: message.into(), actions }
     }
-
-    #[allow(dead_code)]
-    pub fn problem(title: impl Into<String>, message: impl Into<String>, actions: Vec<AlertAction>) -> Self {
-        Self::styled(AlertTone::Error, "info", title, message, actions)
-    }
 }
 
 // which button was pressed this frame if any, and a click on the dim around the card counts as dismiss

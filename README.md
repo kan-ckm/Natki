@@ -70,6 +70,8 @@ Download from [kan-ckm/Natki/releases/latest](https://github.com/kan-ckm/Natki/r
 | **Arch / Manjaro / CachyOS** | `natki-<version>-1-x86_64.pkg.tar.zst` |
 | **Other Linux (x64)** | `Natki-<version>-linux-x64.tar.gz` |
 
+**Android** is in beta and lives in [`mobile/`](./mobile/README.md), sharing its core with the desktop app.
+
 Windows installer and Linux tarball update via **Settings → Advanced → Updates**. Distro packages show package-manager guidance instead of overwriting `/usr/bin`. Optional animated covers use `ffmpeg`.
 
 ---
@@ -118,4 +120,4 @@ Natki is open source (**GPL-3.0**), non-commercial, and provided *as is* without
 Licensed under **GPL-3.0** — see [LICENSE](./LICENSE).
 
 - **Original codebase:** [ryukeicii/Mochy-Desktop](https://github.com/ryukeicii/Mochy-Desktop) and [Mochy Music](https://github.com/realidkroo/mochy-music).
-- **Core stack:** [wgpu](https://github.com/gfx-rs/wgpu), [winit](https://github.com/rust-windowing/winit), [wry](https://github.com/tauri-apps/wry), [tao](https://github.com/tauri-apps/tao), [cosmic-text](https://github.com/pop-os/cosmic-text), [taffy](https://github.com/DioxusLabs/taffy), [Symphonia](https://github.com/pdeljanov/Symphonia), [cpal](https://github.com/RustAudio/cpal), [Tokio](https://github.com/tokio-rs/tokio), [reqwest](https://github.com/seanmonstar/reqwest), [boa_engine](https://github.com/boa-dev/boa), [resvg](https://github.com/linebender/resvg), [lofty](https://github.com/Serial-ATA/lofty-rs), [Lindera](https://github.com/lindera/lindera), [rusqlite](https://github.com/rusqlite/rusqlite), [mdns-sd](https://github.com/keepsimple1/mdns-sd), [ring](https://github.com/briansmith/ring), [AutoEq](https://github.com/jaakkopasanen/AutoEq), [Inter](https://github.com/rsms/inter).
+- **Core stack:** [wgpu](https://github.com/gfx-rs/wgpu), [winit](https://github.com/rust-windowing/winit), [wry](https://github.com/tauri-apps/wry), [tao](https://github.com/tauri-apps/tao), [cosmic-text](https://github.com/pop-os/cosmic-text), [taffy](https://github.com/DioxusLabs/taffy), [Symphonia](https://github.com/pdeljanov/Symphonia), [cpal](https://github.com/RustAudio/cpal), [Tokio](https://github.com/tokio-rs/tokio), [reqwest](https://github.com/seanmonstar/reqwest), [boa_engine](https://github.com/boa-dev/boa), [resvg](https://github.com/linebender/resvg), [lofty](https://github.com/Serial-ATA/lofty-rs), [Lindera](https://github.com/lindera/lindera), [rusqlite](https://github.com/rusqlite/rusqlite), [mdns-sd](https://github.com/keepsimple1/mdns-sd), [ring](https://github.com/briansmith/ring), [UniFFI](https://github.com/mozilla/uniffi-rs), [AutoEq](https://github.com/jaakkopasanen/AutoEq), [Inter](https://github.com/rsms/inter).

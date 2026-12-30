@@ -1,7 +1,6 @@
 // home's rows in the order the phone deals them (HomeScreen.kt's homeSections), worked out once when the feed or the library changes, never per frame
 
 // the home page picks these up as its rows get ported, so some sit unused for now
-#![allow(dead_code)]
 
 use natki_core::youtube::models::{AlbumItem, FeedSection, PlaylistItem, SongItem, YTItem};
 use std::collections::HashSet;

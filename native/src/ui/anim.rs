@@ -9,7 +9,6 @@ pub enum Curve {
     Ios,
     // css ease, for colour and hover fades
     Ease,
-    Linear,
     // compose's FastOutSlowInEasing, used by the phone's lyrics for scale, alpha, blur and wave linger
     FastOutSlowIn,
     // the phone's lyric recenter (LyricsSmoothRecenterEasing), eases off its line then settles long and soft
@@ -22,7 +21,6 @@ impl Curve {
         match self {
             Curve::Ios => cubic_bezier(0.32, 0.72, 0.0, 1.0, t),
             Curve::Ease => cubic_bezier(0.25, 0.1, 0.25, 1.0, t),
-            Curve::Linear => t,
             Curve::FastOutSlowIn => cubic_bezier(0.4, 0.0, 0.2, 1.0, t),
             Curve::Recenter => cubic_bezier(0.42, 0.0, 0.16, 1.0, t),
         }
@@ -100,17 +98,6 @@ pub(crate) struct Anims {
 }
 
 impl Anims {
-    // the value for id this frame, and whether it's still on its way
-    pub fn get(&mut self, id: Id, target: f32, duration: f32, curve: Curve, now: f32) -> (f32, bool) {
-        let tween = self.tweens.entry(id).or_insert(Tween { from: target, to: target, start: now, duration, curve, seen: true });
-        if tween.to != target {
-            let current = tween.value(now);
-            *tween = Tween { from: current, to: target, start: now, duration, curve, seen: true };
-        }
-        tween.seen = true;
-        (tween.value(now), now < tween.start + tween.duration)
-    }
-
     // advances a newly flipped tween by one frame immediately to eliminate dead input-to-visual latency
     pub fn get_stepped(&mut self, id: Id, target: f32, duration: f32, curve: Curve, now: f32, dt: f32) -> (f32, bool) {
         let tween = self.tweens.entry(id).or_insert(Tween { from: target, to: target, start: now, duration, curve, seen: true });
@@ -162,7 +149,7 @@ mod tests {
 
     #[test]
     fn curves_start_and_end_in_place() {
-        for c in [Curve::Ios, Curve::Ease, Curve::Linear] {
+        for c in [Curve::Ios, Curve::Ease] {
             assert!(c.at(0.0).abs() < 1e-4);
             assert!((c.at(1.0) - 1.0).abs() < 1e-4);
         }
@@ -173,19 +160,19 @@ mod tests {
     #[test]
     fn a_new_target_starts_from_where_it_is() {
         let mut a = Anims::default();
-        assert_eq!(a.get(1, 0.0, 1.0, Curve::Linear, 0.0).0, 0.0);
-        assert_eq!(a.get(1, 1.0, 1.0, Curve::Linear, 0.0).0, 0.0);
-        let (mid, moving) = a.get(1, 1.0, 1.0, Curve::Linear, 0.5);
-        assert!((mid - 0.5).abs() < 1e-4 && moving);
-        let (back, _) = a.get(1, 0.0, 1.0, Curve::Linear, 0.5);
-        assert!((back - 0.5).abs() < 1e-4);
+        assert_eq!(a.get_stepped(1, 0.0, 1.0, Curve::Ease, 0.0, 0.0).0, 0.0);
+        assert_eq!(a.get_stepped(1, 1.0, 1.0, Curve::Ease, 0.0, 0.0).0, 0.0);
+        let (mid, moving) = a.get_stepped(1, 1.0, 1.0, Curve::Ease, 0.5, 0.0);
+        assert!(mid > 0.0 && mid < 1.0 && moving);
+        let (back, _) = a.get_stepped(1, 0.0, 1.0, Curve::Ease, 0.5, 0.0);
+        assert!((back - mid).abs() < 1e-4);
     }
 
     #[test]
     fn stepped_tween_advances_on_first_frame() {
         let mut a = Anims::default();
-        assert_eq!(a.get_stepped(7, 0.0, 0.2, Curve::Linear, 0.0, 1.0 / 60.0).0, 0.0);
-        let (first, moving) = a.get_stepped(7, 1.0, 0.2, Curve::Linear, 0.0, 1.0 / 60.0);
-        assert!(first > 0.0 && first < 0.2 && moving, "expected immediate advance on first frame, got {first}");
+        assert_eq!(a.get_stepped(7, 0.0, 0.2, Curve::Ease, 0.0, 1.0 / 60.0).0, 0.0);
+        let (first, moving) = a.get_stepped(7, 1.0, 0.2, Curve::Ease, 0.0, 1.0 / 60.0);
+        assert!(first > 0.0 && first < 0.4 && moving, "expected immediate advance on first frame, got {first}");
     }
 }

@@ -603,16 +603,14 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let rv_card = hub_card(ui, id("alab-open-reverb"), rv_on, BentoMotif::Pills, MOTIF_PLUM, "music", if rv_on { "Active" } else { "Off" }, "Reverb & 8D", rv_sub, rv_stage);
     let tr_card = hub_card(ui, id("alab-open-transition"), t_cross || tfx_on, BentoMotif::Arcs, MOTIF_SAGE, "shuffle", if t_cross || tfx_on { "Active" } else { "Gapless" }, "Transition", t_sub, tr_stage);
 
-    let (norm_card, flip_norm) = bento_toggle_card(
-        ui,
-        id("alab-norm-toggle"),
-        "volume",
-        "Even out songs",
-        if shell.settings.normalize_volume { "ReplayGain / Loudness" } else { "Original dynamics" },
-        shell.settings.normalize_volume,
-        BentoMotif::Pills,
-        MOTIF_PLUM,
-    );
+    let (norm_card, flip_norm) = bento_toggle_card(ui, id("alab-norm-toggle"), super::settings::BentoToggle {
+            icon_name: "volume",
+            title: "Even out songs",
+            subtitle: if shell.settings.normalize_volume { "ReplayGain / Loudness" } else { "Original dynamics" },
+            on: shell.settings.normalize_volume,
+            motif: BentoMotif::Pills,
+            tint: MOTIF_PLUM,
+        });
     if flip_norm {
         shell.settings.normalize_volume = !shell.settings.normalize_volume;
         *dirty = true;

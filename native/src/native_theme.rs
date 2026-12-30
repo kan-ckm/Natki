@@ -47,7 +47,6 @@ pub(crate) fn parse_colors_json(json: &str) -> Option<Palette> {
         surface,
         surface_hover,
         pill_active,
-        switch_on: pill_active,
         border_subtle: outline_var.map_or(base.border_subtle, |c| c.with_alpha(0.35)),
         border_glass: outline_var.map_or(base.border_glass, |c| c.with_alpha(0.48)),
         text: pick("on_surface").unwrap_or(base.text),

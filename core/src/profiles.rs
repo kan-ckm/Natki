@@ -1,5 +1,6 @@
 // several people on one computer, each with their own library, settings and logins, kept in one shared list like the phone's profiles
 
+use crate::storage::{self, WriteOptions};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroU32;
@@ -91,7 +92,7 @@ fn now_ms() -> i64 {
 
 // the list, with the profile from before profiles existed as its first entry
 pub fn load() -> Registry {
-    let mut reg: Registry = fs::read_to_string(registry_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let mut reg: Registry = storage::load_json(&registry_path(), storage::salvage).0;
     if !reg.profiles.iter().any(|p| p.id == PRIMARY) {
         let name = whoami::realname().ok().and_then(|n| n.split_whitespace().next().map(str::to_string)).filter(|n| !n.is_empty()).unwrap_or_else(|| "You".into());
         reg.profiles.insert(0, Profile { id: PRIMARY.into(), name, created_at: now_ms(), tint: 0, passcode: None, failed_tries: 0, locked_until: 0 });
@@ -103,13 +104,7 @@ pub fn load() -> Registry {
 }
 
 pub fn save(reg: &Registry) -> Result<(), String> {
-    let path = registry_path();
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|_| "Couldn't save the profiles.".to_string())?;
-    }
-    let json = serde_json::to_string_pretty(reg).map_err(|_| "Couldn't save the profiles.".to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).and_then(|_| fs::rename(&tmp, &path)).map_err(|_| "Couldn't save the profiles.".to_string())
+    storage::write_json(&registry_path(), reg, WriteOptions::BACKED_UP).map_err(|_| "Couldn't save the profiles.".to_string())
 }
 
 // the folder the library opens, the active profile's

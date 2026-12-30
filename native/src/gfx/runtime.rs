@@ -1,7 +1,6 @@
 // agsl shaders compiled once and shared like android's RuntimeShader, with uniforms set by name and used as paint or as a layer effect
 
 use super::agsl::{self, BUILTIN_BYTES, MAX_INPUTS};
-use super::geom::Color;
 use super::pipelines::Pipelines;
 use super::renderer::ImageId;
 use super::Gpu;
@@ -60,10 +59,6 @@ impl RuntimeShader {
     pub fn effect(self: &Rc<Self>) -> ShaderEffect {
         ShaderEffect { shader: self.clone(), data: vec![0; self.block_size as usize], images: [None; MAX_INPUTS], stretched: [false; MAX_INPUTS] }
     }
-
-    pub fn has_uniform(&self, name: &str) -> bool {
-        self.uniforms.contains_key(name)
-    }
 }
 
 // a shader plus the values it runs with, and names it doesn't declare are skipped the way module shaders expect
@@ -83,31 +78,6 @@ impl ShaderEffect {
 
     pub fn float2(self, name: &str, x: f32, y: f32) -> Self {
         self.floats(name, &[x, y])
-    }
-
-    pub fn float3(self, name: &str, x: f32, y: f32, z: f32) -> Self {
-        self.floats(name, &[x, y, z])
-    }
-
-    pub fn float4(self, name: &str, x: f32, y: f32, z: f32, w: f32) -> Self {
-        self.floats(name, &[x, y, z, w])
-    }
-
-    // a colour for a layout(color) uniform, straight alpha the way skia hands those over
-    pub fn color(self, name: &str, c: Color) -> Self {
-        self.floats(name, &[c.r, c.g, c.b, c.a])
-    }
-
-    pub fn int(mut self, name: &str, v: i32) -> Self {
-        if let Some(slot) = self.shader.uniforms.get(name).copied() {
-            let bytes = match slot.scalar {
-                Scalar::Float => (v as f32).to_le_bytes(),
-                Scalar::Int => v.to_le_bytes(),
-                Scalar::Uint => (v.max(0) as u32).to_le_bytes(),
-            };
-            self.write(slot.offset as usize, &bytes);
-        }
-        self
     }
 
     // fills a uniform or an array of them in order, a float4 list of 16 takes 64 numbers like setFloatUniform
@@ -133,13 +103,6 @@ impl ShaderEffect {
         if let Some(i) = self.shader.inputs.iter().position(|n| n == name) {
             self.images[i] = Some(image);
             self.stretched[i] = true;
-        }
-        self
-    }
-
-    pub fn image(mut self, name: &str, image: ImageId) -> Self {
-        if let Some(i) = self.shader.inputs.iter().position(|n| n == name) {
-            self.images[i] = Some(image);
         }
         self
     }

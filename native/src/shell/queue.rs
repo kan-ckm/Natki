@@ -47,7 +47,7 @@ pub(super) fn view<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, top: f32, bot
     let animations = super::settings_prefs::animations_enabled(&shell.settings);
     let can_reorder = shell.steer.is_none() && !shell.song_drag.is_active();
     let drag = if can_reorder {
-        let opts = HoldReorderOpts { hold_secs: 0.18, hold_slop: 8.0, drag_slop: 4.0, animations };
+        let opts = HoldReorderOpts { hold_secs: 0.18, hold_slop: 8.0, drag_slop: 4.0 };
         ui.reorder_hold(list_id, ahead, PITCH, opts, |k| id_at("fpq-grip", after + k), |k| id_at("fpq-row", after + k))
     } else {
         crate::ui::Reorder::default()

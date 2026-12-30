@@ -165,7 +165,7 @@ pub fn build_potoken_http_client(
     proxy: Option<&ProxyConfig>,
 ) -> Result<Client, String> {
     let mut builder = Client::builder()
-        .connect_timeout(Duration::from_secs(8))
+        .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(12));
     if let Some(p) = proxy.and_then(|cfg| cfg.to_reqwest_proxy().transpose()).transpose()? {
         builder = builder.proxy(p);

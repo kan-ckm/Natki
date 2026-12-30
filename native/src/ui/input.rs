@@ -104,10 +104,6 @@ impl Input {
         }
     }
 
-    pub fn push_backspace(&mut self) {
-        self.text_ops.push(TextOp::Backspace { word: false });
-    }
-
     pub fn push_op(&mut self, op: TextOp) {
         self.text_ops.push(op);
     }

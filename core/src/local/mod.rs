@@ -485,9 +485,7 @@ impl LocalMusic {
             tracks: tracks.values().cloned().collect(),
             order: order.to_vec(),
         };
-        if let Ok(json) = serde_json::to_string(&index) {
-            let _ = fs::write(&self.path, json);
-        }
+        let _ = crate::storage::write_json(&self.path, &index, crate::storage::WriteOptions::PLAIN);
     }
 
     // walks watched folders and explicitly imported files in-place, reading tags only for files that are new or changed

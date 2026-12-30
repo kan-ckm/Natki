@@ -186,6 +186,16 @@ pub fn sticky_progress(scroll_y: f32, start: f32, span: f32, animations: bool) -
     t * t * (3.0 - 2.0 * t)
 }
 
+// a song lifted out of a list while it moves
+pub(crate) struct DragOverlayArgs<'a> {
+    pub(crate) frame: &'a shelves::Frame,
+    pub(crate) area: crate::gfx::Rect,
+    pub(crate) width: f32,
+    pub(crate) drag: &'a crate::ui::Reorder,
+    pub(crate) animations: bool,
+    pub(crate) glass: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

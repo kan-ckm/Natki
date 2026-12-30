@@ -90,7 +90,7 @@ impl Pipelines {
         });
 
         let make = |module: &wgpu::ShaderModule, fs: &str, blend: Option<wgpu::BlendState>, buffers: &[Option<wgpu::VertexBufferLayout>]| {
-            pipeline(gpu, &standard_layout, module, "vs", module, fs, LAYER_FORMAT, blend, buffers)
+            pipeline(gpu, &standard_layout, Stages { vs_module: module, vs: "vs", fs_module: module, fs }, LAYER_FORMAT, blend, buffers)
         };
         let quad = make(&quad_module, "fs", over, &quad_buffers);
         let down = make(&blur_module, "fs_down", None, &[]);
@@ -119,11 +119,11 @@ impl Pipelines {
 
     // the last copy of a frame into the window, using the fast passthrough fragment entry
     pub fn present_pipeline(&self, gpu: &Gpu, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-        pipeline(gpu, &self.standard_layout, &self.composite_module, "vs", &self.composite_module, "fs_present", format, None, &[])
+        pipeline(gpu, &self.standard_layout, Stages { vs_module: &self.composite_module, vs: "vs", fs_module: &self.composite_module, fs: "fs_present" }, format, None, &[])
     }
 
     pub fn runtime_pipeline(&self, gpu: &Gpu, fragment: &wgpu::ShaderModule, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
-        pipeline(gpu, &self.runtime_layout, &self.runtime_vs, "vs", fragment, "main", LAYER_FORMAT, blend, &[])
+        pipeline(gpu, &self.runtime_layout, Stages { vs_module: &self.runtime_vs, vs: "vs", fs_module: fragment, fs: "main" }, LAYER_FORMAT, blend, &[])
     }
 }
 
@@ -153,18 +153,16 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pipeline(
-    gpu: &Gpu,
-    layout: &wgpu::PipelineLayout,
-    vs_module: &wgpu::ShaderModule,
-    vs: &str,
-    fs_module: &wgpu::ShaderModule,
-    fs: &str,
-    format: wgpu::TextureFormat,
-    blend: Option<wgpu::BlendState>,
-    buffers: &[Option<wgpu::VertexBufferLayout>],
-) -> wgpu::RenderPipeline {
+// the two shaders of a pipeline and where each starts
+struct Stages<'s> {
+    vs_module: &'s wgpu::ShaderModule,
+    vs: &'s str,
+    fs_module: &'s wgpu::ShaderModule,
+    fs: &'s str,
+}
+
+fn pipeline(gpu: &Gpu, layout: &wgpu::PipelineLayout, stages: Stages<'_>, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, buffers: &[Option<wgpu::VertexBufferLayout>]) -> wgpu::RenderPipeline {
+    let Stages { vs_module, vs, fs_module, fs } = stages;
     gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fs),
         layout: Some(layout),

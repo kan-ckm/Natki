@@ -1,8 +1,5 @@
 // runtime palette, colours and measurements in one place, so every screen uses the same numbers
 
-// the whole palette is here even where nothing native uses a colour yet
-#![allow(dead_code)]
-
 use crate::gfx::{Color, TextStyle, Weight};
 use std::cell::Cell;
 
@@ -13,7 +10,6 @@ pub struct Palette {
     pub surface: Color,
     pub surface_hover: Color,
     pub pill_active: Color,
-    pub switch_on: Color,
     pub border_subtle: Color,
     pub border_glass: Color,
     pub text: Color,
@@ -32,7 +28,6 @@ impl Palette {
         surface: Color::hex(0x191b22),
         surface_hover: Color::hex(0x282c3a),
         pill_active: Color::hex(0x2a2e3d),
-        switch_on: Color::hex(0x2a2e3d),
         border_subtle: Color::WHITE.with_alpha(0.07),
         border_glass: Color::WHITE.with_alpha(0.11),
         text: Color::hex(0xf4f5f8),
@@ -50,7 +45,6 @@ impl Palette {
         surface: Color::hex(0x18181b),
         surface_hover: Color::hex(0x28282e),
         pill_active: Color::hex(0x2e2e32),
-        switch_on: Color::hex(0x2e2e32),
         border_subtle: Color::WHITE.with_alpha(0.06),
         border_glass: Color::WHITE.with_alpha(0.08),
         text: Color::WHITE,
@@ -71,7 +65,6 @@ impl Palette {
             surface: self.surface.lerp(other.surface, t),
             surface_hover: self.surface_hover.lerp(other.surface_hover, t),
             pill_active: self.pill_active.lerp(other.pill_active, t),
-            switch_on: self.switch_on.lerp(other.switch_on, t),
             border_subtle: self.border_subtle.lerp(other.border_subtle, t),
             border_glass: self.border_glass.lerp(other.border_glass, t),
             text: self.text.lerp(other.text, t),
@@ -95,7 +88,6 @@ impl Palette {
             accent,
             accent_ink: Color::hex(0x0c0e16),
             pill_active,
-            switch_on: pill_active,
             ..self
         }
     }
@@ -168,8 +160,6 @@ pub fn surface_hover() -> Color { palette().surface_hover }
 #[inline]
 pub fn pill_active() -> Color { palette().pill_active }
 #[inline]
-pub fn switch_on() -> Color { palette().switch_on }
-#[inline]
 pub fn border_subtle() -> Color { palette().border_subtle }
 #[inline]
 pub fn border_glass() -> Color { palette().border_glass }
@@ -204,12 +194,6 @@ pub const DOCK_H: f32 = 74.0;
 pub const RIGHT_PANE_W: f32 = 328.0;
 pub const PAGE_PAD_X: f32 = 24.0;
 pub const PAGE_PAD_TOP: f32 = 20.0;
-pub const GUTTER: f32 = PAGE_PAD_X;
-
-pub const RAIL_X: f32 = 10.0;
-pub const RAIL_W: f32 = 52.0;
-pub const CONTENT_X: f32 = 88.0;
-pub const CONTENT_X_RAIL_HIDDEN: f32 = 52.0;
 
 // the quick hover and colour fades
 pub const HOVER: f32 = 0.18;

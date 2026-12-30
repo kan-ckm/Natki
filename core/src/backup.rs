@@ -266,7 +266,6 @@ pub fn list_auto_backups(data_dir: &Path) -> Vec<AutoBackupEntry> {
 
 pub fn write_auto_backup(data_dir: &Path, reason: &str, json: &str) -> Result<AutoBackupEntry, String> {
     let dir = auto_backups_dir(data_dir);
-    fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create auto-backup folder: {e}"))?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let slug: String = reason
         .chars()
@@ -276,9 +275,7 @@ pub fn write_auto_backup(data_dir: &Path, reason: &str, json: &str) -> Result<Au
     let slug = if slug.is_empty() { "snapshot" } else { slug };
     let file_name = format!("auto-backup-{now_ms}-{slug}.json");
     let dest = dir.join(&file_name);
-    let tmp = dir.join(format!("{file_name}.tmp"));
-    fs::write(&tmp, json).map_err(|e| format!("Couldn't write auto-backup: {e}"))?;
-    fs::rename(&tmp, &dest).map_err(|e| format!("Couldn't finalize auto-backup: {e}"))?;
+    crate::storage::write_atomic(&dest, json.as_bytes(), crate::storage::WriteOptions::PLAIN).map_err(|e| format!("Couldn't write auto-backup: {e}"))?;
 
     let all = list_auto_backups(data_dir);
     for old in all.into_iter().skip(MAX_AUTO_BACKUPS) {

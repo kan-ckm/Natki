@@ -1,7 +1,5 @@
-// the drawing engine, a gpu canvas with layers, backdrop glass, blur, progressive blur, glow and agsl shaders
+// the drawing engine, a gpu canvas with layers, backdrop glass, blur, progressive blur and agsl shaders
 
-// the screens only reach part of the engine so far, so unused warnings stay quiet until the rest is used
-#![allow(dead_code)]
 
 mod agsl;
 mod arena;
@@ -17,18 +15,13 @@ mod schedule;
 mod text;
 
 pub use blur::BlurQuality;
-#[allow(unused_imports)]
 pub use geom::{Color, Rect};
-#[allow(unused_imports)]
 pub use renderer::{ImageId, Renderer};
 #[cfg(test)]
 pub(crate) use renderer::present_needs_linear;
-#[allow(unused_imports)]
-pub use runtime::{RuntimeShader, ShaderEffect};
-#[allow(unused_imports)]
-pub use scene::{Backdrop, BackdropBlur, Edge, Fill, Glow, GlowMode, GlyphAt, GlyphLook, Layer, Mask, Scene};
-#[allow(unused_imports)]
-pub use text::{Align, FontRole, TextStyle, TextSystem, Weight};
+pub use runtime::{RuntimeShader};
+pub use scene::{Backdrop, Edge, Fill, GlyphAt, GlyphLook, Layer, Mask, Scene};
+pub use text::{Align, TextStyle, TextSystem, Weight};
 pub(crate) use text::Laid;
 
 #[cfg(test)]

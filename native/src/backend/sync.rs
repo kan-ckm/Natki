@@ -18,42 +18,40 @@ pub(super) fn sync_pacing_delay(step: usize) -> Duration {
     Duration::from_millis(SYNC_MATCH_PACING_BASE_MS + (mix % SYNC_MATCH_PACING_JITTER_MS))
 }
 
+// opens a service's own sign-in page in a window of its own and hands back the session it caught
+async fn sign_in_window(service: &str, flag: &str) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Natki executable ({e})."))?;
+    let handoff = std::env::temp_dir().join(format!("natki-login-{}.json", spotify::new_playlist_id()));
+    let _ = tokio::fs::remove_file(&handoff).await;
+
+    // kill_on_drop ensures cancelling the sign-in task closes the child WebView window immediately
+    let mut child = tokio::process::Command::new(exe)
+        .arg(flag)
+        .arg(&handoff)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Couldn't open {service} sign-in window ({e})."))?;
+    let status = child.wait().await.map_err(|e| format!("{service} sign-in window failed ({e})."))?;
+
+    let raw = tokio::fs::read_to_string(&handoff).await.ok();
+    let _ = tokio::fs::remove_file(&handoff).await;
+    raw.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+        if status.success() {
+            format!("{service} sign-in closed before finishing.")
+        } else {
+            format!("{service} sign-in window exited unexpectedly.")
+        }
+    })
+}
+
 pub(super) async fn spotify_webview_connect(
     http: &reqwest::Client,
     store: &SpotifyStore,
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Natki executable ({e})."))?;
-    let handoff = std::env::temp_dir().join(format!("natki-sp-login-{}.json", spotify::new_playlist_id()));
-    let _ = tokio::fs::remove_file(&handoff).await;
-
-    // kill_on_drop ensures cancelling the sign-in task closes the child WebView window immediately
-    let mut child = tokio::process::Command::new(exe)
-        .arg(crate::spotify_webview::LOGIN_FLAG)
-        .arg(&handoff)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("Couldn't open Spotify sign-in window ({e})."))?;
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("Spotify sign-in window failed ({e})."))?;
-
-    let raw = tokio::fs::read_to_string(&handoff).await.ok();
-    let _ = tokio::fs::remove_file(&handoff).await;
-
-    let Some(json) = raw.filter(|s| !s.trim().is_empty()) else {
-        return Err(if status.success() {
-            "Spotify sign-in closed before finishing.".into()
-        } else {
-            "Spotify sign-in window exited unexpectedly.".into()
-        });
-    };
-
-    let capture: spotify::WebSessionCapture =
-        serde_json::from_str(&json).map_err(|_| "Couldn't read captured Spotify session.".to_string())?;
+    let json = sign_in_window("Spotify", crate::spotify_webview::LOGIN_FLAG).await?;
+    let capture: spotify::WebSessionCapture = serde_json::from_str(&json).map_err(|_| "Couldn't read captured Spotify session.".to_string())?;
     if capture.sp_dc.is_none() && capture.access_token.is_none() {
         return Err("No Spotify session was captured. Please try signing in again.".into());
     }
@@ -99,6 +97,77 @@ pub(super) enum SyncStore {
 }
 
 impl SyncStore {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Spotify(_) => "Spotify",
+            Self::AppleMusic(_) => "Apple Music",
+        }
+    }
+
+    // the folder its sign-in window keeps cookies in
+    pub(super) fn session_key(&self) -> &'static str {
+        match self {
+            Self::Spotify(_) => "spotify",
+            Self::AppleMusic(_) => "apple_music",
+        }
+    }
+
+    pub(super) fn busy_message(&self) -> &'static str {
+        match self {
+            Self::Spotify(_) => "A Spotify sync is already running.",
+            Self::AppleMusic(_) => "An Apple Music sync is already running.",
+        }
+    }
+
+    pub(super) fn disconnect(&self) {
+        match self {
+            Self::Spotify(s) => s.disconnect(),
+            Self::AppleMusic(s) => s.disconnect(),
+        }
+    }
+
+    pub(super) fn clear_unmatched(&self) {
+        match self {
+            Self::Spotify(s) => s.clear_unmatched(),
+            Self::AppleMusic(s) => s.clear_unmatched(),
+        }
+    }
+
+    pub(super) fn take_undo(&self) -> Option<UndoBatch> {
+        match self {
+            Self::Spotify(s) => s.take_undo(),
+            Self::AppleMusic(s) => s.take_undo(),
+        }
+    }
+
+    pub(super) fn pin_match(&self, source_id: String, song: SongItem) {
+        match self {
+            Self::Spotify(s) => s.pin_match(source_id, song),
+            Self::AppleMusic(s) => s.pin_match(source_id, song),
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Reply {
+        match self {
+            Self::Spotify(s) => Reply::Spotify(SpotifyNews::Snapshot(s.snapshot())),
+            Self::AppleMusic(s) => Reply::AppleMusic(AppleMusicNews::Snapshot(s.snapshot())),
+        }
+    }
+
+    pub(super) fn connecting(&self, on: bool) -> Reply {
+        match self {
+            Self::Spotify(_) => Reply::Spotify(SpotifyNews::Connecting(on)),
+            Self::AppleMusic(_) => Reply::AppleMusic(AppleMusicNews::Connecting(on)),
+        }
+    }
+
+    pub(super) fn finished(&self, ok: bool, message: String) -> Reply {
+        match self {
+            Self::Spotify(_) => Reply::Spotify(SpotifyNews::Finished { ok, message }),
+            Self::AppleMusic(_) => Reply::AppleMusic(AppleMusicNews::Finished { ok, message }),
+        }
+    }
+
     pub(super) fn log_label(&self) -> &'static str {
         match self {
             Self::Spotify(_) => "spotify",
@@ -193,19 +262,11 @@ impl SyncStore {
     }
 
     pub(super) fn emit_snapshot(&self, svc: &SyncServices) {
-        let reply = match self {
-            Self::Spotify(s) => Reply::Spotify(SpotifyNews::Snapshot(s.snapshot())),
-            Self::AppleMusic(s) => Reply::AppleMusic(AppleMusicNews::Snapshot(s.snapshot())),
-        };
-        let _ = svc.outgoing.send(reply);
+        let _ = svc.outgoing.send(self.snapshot());
     }
 
     pub(super) fn emit_finished(&self, svc: &SyncServices, ok: bool, message: String) {
-        let reply = match self {
-            Self::Spotify(_) => Reply::Spotify(SpotifyNews::Finished { ok, message }),
-            Self::AppleMusic(_) => Reply::AppleMusic(AppleMusicNews::Finished { ok, message }),
-        };
-        let _ = svc.outgoing.send(reply);
+        let _ = svc.outgoing.send(self.finished(ok, message));
         (svc.wake)();
     }
 
@@ -737,35 +798,8 @@ pub(super) async fn apple_webview_connect(
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Natki executable ({e})."))?;
-    let handoff = std::env::temp_dir().join(format!("natki-am-login-{}.json", apple_music::new_playlist_id()));
-    let _ = tokio::fs::remove_file(&handoff).await;
-
-    let mut child = tokio::process::Command::new(exe)
-        .arg(crate::apple_music_webview::LOGIN_FLAG)
-        .arg(&handoff)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("Couldn't open Apple Music sign-in window ({e})."))?;
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("Apple Music sign-in window failed ({e})."))?;
-
-    let raw = tokio::fs::read_to_string(&handoff).await.ok();
-    let _ = tokio::fs::remove_file(&handoff).await;
-
-    let Some(json) = raw.filter(|s| !s.trim().is_empty()) else {
-        return Err(if status.success() {
-            "Apple Music sign-in closed before finishing.".into()
-        } else {
-            "Apple Music sign-in window exited unexpectedly.".into()
-        });
-    };
-
-    let capture: apple_music::AppleSessionCapture =
-        serde_json::from_str(&json).map_err(|_| "Couldn't read captured Apple Music session.".to_string())?;
+    let json = sign_in_window("Apple Music", crate::apple_music_webview::LOGIN_FLAG).await?;
+    let capture: apple_music::AppleSessionCapture = serde_json::from_str(&json).map_err(|_| "Couldn't read captured Apple Music session.".to_string())?;
     if capture.music_user_token.as_deref().is_none_or(|t| t.trim().len() < 16) {
         return Err("No Apple Music session was captured. Please try signing in again.".into());
     }
@@ -959,35 +993,8 @@ pub(super) async fn ytmusic_webview_connect(
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Natki executable ({e})."))?;
-    let handoff = std::env::temp_dir().join(format!("natki-ytm-login-{}.json", youtube_music::new_playlist_id()));
-    let _ = tokio::fs::remove_file(&handoff).await;
-
-    let mut child = tokio::process::Command::new(exe)
-        .arg(crate::ytmusic_webview::LOGIN_FLAG)
-        .arg(&handoff)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("Couldn't open YouTube Music sign-in window ({e})."))?;
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("YouTube Music sign-in window failed ({e})."))?;
-
-    let raw = tokio::fs::read_to_string(&handoff).await.ok();
-    let _ = tokio::fs::remove_file(&handoff).await;
-
-    let Some(json) = raw.filter(|s| !s.trim().is_empty()) else {
-        return Err(if status.success() {
-            "YouTube Music sign-in closed before finishing.".into()
-        } else {
-            "YouTube Music sign-in window exited unexpectedly.".into()
-        });
-    };
-
-    let capture: youtube_music::YtMusicSessionCapture =
-        serde_json::from_str(&json).map_err(|_| "Couldn't read captured YouTube Music session.".to_string())?;
+    let json = sign_in_window("YouTube Music", crate::ytmusic_webview::LOGIN_FLAG).await?;
+    let capture: youtube_music::YtMusicSessionCapture = serde_json::from_str(&json).map_err(|_| "Couldn't read captured YouTube Music session.".to_string())?;
     if capture.cookie.as_deref().is_none_or(|c| youtube_music::extract_sapisid(c).is_none()) {
         return Err("No YouTube Music session was captured. Please try signing in again.".into());
     }
@@ -1302,16 +1309,9 @@ fn release_pacing_delay(step: usize) -> Duration {
     Duration::from_millis(RELEASE_PACING_BASE_MS + (mix % RELEASE_PACING_JITTER_MS))
 }
 
-pub(super) async fn run_release_radar_pass(
-    manual: bool,
-    lock: &Arc<tokio::sync::Mutex<()>>,
-    innertube: &Arc<InnerTube>,
-    library: &Arc<Library>,
-    outgoing: &mpsc::Sender<Reply>,
-    lib_outgoing: &mpsc::Sender<LibraryReply>,
-    wake: &Wake,
-) {
-    let Ok(_guard) = lock.try_lock() else {
+pub(super) async fn run_release_radar_pass(manual: bool, ctx: &Ctx) {
+    let Ctx { innertube, library, release_check_lock, outgoing, lib_outgoing, wake, .. } = ctx;
+    let Ok(_guard) = release_check_lock.try_lock() else {
         return;
     };
     if innertube.bot_cooldown_remaining().is_some() {

@@ -1,6 +1,6 @@
 // an album or playlist detail view with a light theme top wash, compact 1:1 cover header, and unified full-width track table
 
-use super::filter_bar::{self, SongSort, SortMenuSpec};
+use super::filter_bar::{self, ListSort, SongSort, SortMenuPlace};
 use super::shelves::Frame;
 use super::{liked_heart_cover, play_pause_pill, play_pause_pill_interactive, shuffle_pill, shuffle_pill_interactive, sticky_expanding_height, sticky_glass_layers, sticky_progress, Covers, Opened, PagePlayback};
 use crate::backend::{Collection, CollectionId};
@@ -74,9 +74,7 @@ pub struct CollectionPage {
     // compact live search filter inside this playlist or album
     pub filter: String,
     pub song_filter: SongFilter,
-    pub sort: SongSort,
-    pub sort_desc: bool,
-    pub sort_menu_open: bool,
+    pub sort: ListSort<SongSort>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -100,6 +98,43 @@ pub enum Action {
     MultiSelect { visible: Vec<SongItem>, index: usize, cmd: bool, shift: bool },
 }
 
+// everything the collection page draws from besides itself
+pub struct CollectionViewArgs<'s> {
+    pub frame: &'s Frame,
+    pub area: Rect,
+    pub playback: PagePlayback<'s>,
+    pub drag: &'s Reorder,
+    pub liked_ids: &'s HashSet<String>,
+    pub offline_ids: &'s HashSet<String>,
+    pub offline_broken: &'s HashSet<String>,
+    pub offline_active: &'s HashMap<String, f32>,
+    pub save_state: Option<bool>,
+    pub animations: bool,
+    pub glass: bool,
+}
+
+// the parts of the page already drawn, and what its rows need
+struct RowsArgs<'s, 'a> {
+    frame: &'s Frame,
+    area: Rect,
+    hero_block: El<'a>,
+    filter_bar: Option<El<'a>>,
+    table_header: El<'a>,
+    sticky_overlay: Option<El<'a>>,
+    head_h: f32,
+    show_album: bool,
+    album_w: f32,
+    playing: Option<&'s str>,
+    drag: &'s Reorder,
+    visible_indices: Vec<usize>,
+    is_filtered_or_sorted: bool,
+    offline_ids: &'s HashSet<String>,
+    offline_broken: &'s HashSet<String>,
+    offline_active: &'s HashMap<String, f32>,
+    animations: bool,
+    glass: bool,
+}
+
 impl CollectionPage {
     pub fn new(opened: Opened) -> Self {
         Self {
@@ -108,24 +143,22 @@ impl CollectionPage {
             editable: false,
             filter: String::new(),
             song_filter: SongFilter::All,
-            sort: SongSort::Custom,
-            sort_desc: false,
-            sort_menu_open: false,
+            sort: ListSort::default(),
         }
     }
 
     pub fn is_filtered_or_sorted(&self) -> bool {
-        !self.filter.trim().is_empty() || self.song_filter != SongFilter::All || self.sort != SongSort::Custom || self.sort_desc
+        !self.filter.trim().is_empty() || self.song_filter != SongFilter::All || !self.sort.is_default()
     }
 
     // reads a hold-or-grip drag on your own playlist's rows, auto-scrolls near viewport edges, and moves the song immediately on drop
-    pub fn reorder(&mut self, ui: &mut Ui, animations: bool) -> (Reorder, Option<(String, String)>) {
+    pub fn reorder(&mut self, ui: &mut Ui) -> (Reorder, Option<(String, String)>) {
         let count = self.collection().map_or(0, |c| c.songs.len());
-        if !self.editable || count == 0 || self.is_filtered_or_sorted() || self.sort_menu_open {
+        if !self.editable || count == 0 || self.is_filtered_or_sorted() || self.sort.menu_open {
             return (Reorder::default(), None);
         }
         let list_id = id("collection-rows");
-        let opts = HoldReorderOpts { animations, ..HoldReorderOpts::default() };
+        let opts = HoldReorderOpts::default();
         let drag = ui.reorder_hold(list_id, count, STRIDE, opts, |i| id_at("collection-grip", i), |i| id_at("collection-row", i));
         if drag.dragging.is_some() {
             if let (Some(list_rect), Some((_, py))) = (ui.rect(list_id), drag.pointer) {
@@ -186,23 +219,8 @@ impl CollectionPage {
     }
 
     // playback carries the live queue state so the hero and sticky pills reflect play/pause and shuffle accurately
-    #[allow(clippy::too_many_arguments)]
-    pub fn view<'a>(
-        &'a mut self,
-        ui: &mut Ui,
-        covers: &mut Covers<'_>,
-        frame: &Frame,
-        area: Rect,
-        playback: PagePlayback<'_>,
-        drag: &Reorder,
-        liked_ids: &HashSet<String>,
-        offline_ids: &HashSet<String>,
-        offline_broken: &HashSet<String>,
-        offline_active: &HashMap<String, f32>,
-        save_state: Option<bool>,
-        animations: bool,
-        glass: bool,
-    ) -> (El<'a>, Action) {
+    pub fn view<'a>(&'a mut self, ui: &mut Ui, covers: &mut Covers<'_>, args: CollectionViewArgs<'_>) -> (El<'a>, Action) {
+        let CollectionViewArgs { frame, area, playback, drag, liked_ids, offline_ids, offline_broken, offline_active, save_state, animations, glass } = args;
         let mut action = Action::None;
         if ui.clicked(id("collection-back")) || ui.clicked(id("collection-sticky-back")) {
             action = Action::Back;
@@ -216,30 +234,9 @@ impl CollectionPage {
         if ui.clicked(id("collection-empty-reset")) {
             self.filter.clear();
             self.song_filter = SongFilter::All;
-            self.sort = SongSort::Custom;
-            self.sort_desc = false;
-            self.sort_menu_open = false;
+            self.sort = ListSort::default();
         }
-        if ui.clicked(id("collection-sort")) {
-            self.sort_menu_open = !self.sort_menu_open;
-        } else if self.sort_menu_open {
-            if ui.clicked(id("collection-sort-asc")) {
-                self.sort_desc = false;
-            } else if ui.clicked(id("collection-sort-desc")) {
-                self.sort_desc = true;
-            } else if let Some(k) = (0..SongSort::ALL.len()).find(|&k| ui.clicked(id_at("collection-sort-opt", k))) {
-                let picked = SongSort::ALL[k];
-                if picked == self.sort {
-                    self.sort_desc = !self.sort_desc;
-                } else {
-                    self.sort = picked;
-                    self.sort_desc = false;
-                    self.sort_menu_open = false;
-                }
-            } else if ui.input.escape || (ui.input.pressed && !ui.pointer_in(id("collection-sort-menu")) && !ui.pointer_in(id("collection-sort"))) {
-                self.sort_menu_open = false;
-            }
-        }
+        self.sort.listen(ui, id("collection-sort"), &SongSort::ALL);
 
         let (downloadable_count, done_count, active_count, all_downloaded, has_local, song_count) = {
             let songs = self.songs();
@@ -302,7 +299,7 @@ impl CollectionPage {
         let query_folded = fold_phrase(&self.filter);
         let is_filtered_or_sorted = self.is_filtered_or_sorted();
         let total_count = songs.len();
-        let visible_indices = visible_song_indices(songs, &query_folded, self.song_filter, self.sort, self.sort_desc, liked_ids, offline_ids);
+        let visible_indices = visible_song_indices(songs, &query_folded, self.song_filter, self.sort.by, self.sort.desc, liked_ids, offline_ids);
         let shown_count = visible_indices.len();
         let visible_mine = playback.playing_id.is_some_and(|pid| visible_indices.iter().any(|&idx| songs[idx].id == pid));
 
@@ -318,14 +315,7 @@ impl CollectionPage {
             let active_chip = filter_options.iter().position(|&opt| opt == self.song_filter);
             let chips = filter_bar::filter_chips(ui, id("col-filter-drop"), "collection-filter-chip", &chip_labels, active_chip);
             let count = filter_bar::count_badge(ui, id("col-filter-count"), shown_count, total_count);
-            let sort_pill = filter_bar::sort_pill(
-                ui,
-                id("collection-sort"),
-                self.sort.label(),
-                self.sort != SongSort::Custom || self.sort_desc,
-                self.sort_desc,
-                self.sort_menu_open,
-            );
+            let sort_pill = self.sort.pill(ui, id("collection-sort"), self.sort.by.label());
             row()
                 .w_full()
                 .h(FILTER_BAR_H)
@@ -629,57 +619,31 @@ impl CollectionPage {
 
         let filter_bar_extra = if has_filter_bar { FILTER_BAR_H + 2.0 } else { 0.0 };
         let head_h = frame.top + hero_block_h + 2.0 + filter_bar_extra + 30.0 + 2.0;
-        let view = self.rows(
-            ui,
-            covers,
-            frame,
-            area,
-            hero_block,
-            list_filter_bar,
-            list_header,
-            sticky_overlay,
-            head_h,
-            show_album,
-            album_w,
-            playback.playing_id,
-            drag,
-            visible_indices,
-            is_filtered_or_sorted,
-            offline_ids,
-            offline_broken,
-            offline_active,
-            animations,
-            glass,
-            &mut action,
-        );
+        let view = self.rows(ui, covers, RowsArgs {
+                frame,
+                area,
+                hero_block,
+                filter_bar: list_filter_bar,
+                table_header: list_header,
+                sticky_overlay,
+                head_h,
+                show_album,
+                album_w,
+                playing: playback.playing_id,
+                drag,
+                visible_indices,
+                is_filtered_or_sorted,
+                offline_ids,
+                offline_broken,
+                offline_active,
+                animations,
+                glass,
+            }, &mut action);
         (view, action)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn rows<'a>(
-        &'a self,
-        ui: &mut Ui,
-        covers: &mut Covers<'_>,
-        frame: &Frame,
-        area: Rect,
-        hero_block: El<'a>,
-        filter_bar: Option<El<'a>>,
-        table_header: El<'a>,
-        sticky_overlay: Option<El<'a>>,
-        head_h: f32,
-        show_album: bool,
-        album_w: f32,
-        playing: Option<&str>,
-        drag: &Reorder,
-        visible_indices: Vec<usize>,
-        is_filtered_or_sorted: bool,
-        offline_ids: &HashSet<String>,
-        offline_broken: &HashSet<String>,
-        offline_active: &HashMap<String, f32>,
-        animations: bool,
-        glass: bool,
-        action: &mut Action,
-    ) -> El<'a> {
+    fn rows<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, args: RowsArgs<'_, 'a>, action: &mut Action) -> El<'a> {
+        let RowsArgs { frame, area, hero_block, filter_bar, table_header, sticky_overlay, head_h, show_album, album_w, playing, drag, visible_indices, is_filtered_or_sorted, offline_ids, offline_broken, offline_active, animations, glass } = args;
         let list_id = id("collection-rows");
         let can_reorder = self.editable && !is_filtered_or_sorted;
         let list = col()
@@ -1057,30 +1021,15 @@ impl CollectionPage {
                     None
                 };
 
-                let sort_labels: Vec<&'static str> = SongSort::ALL.iter().map(|o| o.label()).collect();
-                let active_sort_idx = SongSort::ALL.iter().position(|&o| o == self.sort).unwrap_or(0);
-                let sort_menu = filter_bar::sort_popover(
-                    ui,
-                    SortMenuSpec {
-                        menu_id: id("collection-sort-menu"),
-                        trigger_id: id("collection-sort"),
-                        open_flag_id: id("collection-sort-menu-open"),
-                        drop_id: id("collection-sort-drop"),
-                        dir_drop_id: id("collection-sort-dir-drop"),
-                        opt_prefix: "collection-sort-opt",
-                        asc_id: id("collection-sort-asc"),
-                        desc_id: id("collection-sort-desc"),
-                        options: &sort_labels,
-                        active_idx: active_sort_idx,
-                        desc: self.sort_desc,
-                        open: self.sort_menu_open,
-                        width: SORT_MENU_W,
-                        area,
-                        fallback_pos: (frame.top + 80.0, (area.w - frame.gutter - SORT_MENU_W).max(8.0)),
-                        animations,
-                        glass,
-                    },
-                );
+                let place = SortMenuPlace {
+                    shown: true,
+                    width: SORT_MENU_W,
+                    area,
+                    fallback_pos: (frame.top + 80.0, (area.w - frame.gutter - SORT_MENU_W).max(8.0)),
+                    animations,
+                    glass,
+                };
+                let sort_menu = self.sort.menu(ui, id("collection-sort"), &SongSort::ALL, SongSort::label, place);
 
                 div().w_full().h_full().clip().child(list).child_opt(sticky_overlay).child_opt(drag_overlay).child_opt(sort_menu)
             }

@@ -21,11 +21,6 @@ const MAX_META_ENTRIES: usize = 512;
 const SOFT_PX: u32 = 48;
 const SOFT_BLUR: f32 = 2.5;
 
-// the hero's blurred copy, small and blurred once on the cpu, then stretched and faded over the sharp cover instead of blurring it live every frame
-#[allow(dead_code)]
-const HAZE_W: u32 = 192;
-#[allow(dead_code)]
-const HAZE_H: u32 = 108;
 const HAZE_BLUR: f32 = 3.0;
 
 // the theme colour comes from the cover's bottom, the part that meets the page (CoverThemeColor.kt samples from 62% down)
@@ -196,15 +191,6 @@ impl Images {
             return None;
         }
         self.lookup(backend, url, SOFT_PX, SOFT_PX, Copy::Soft).map(|(id, _, _)| id)
-    }
-
-    // the cover small and blurred at 16 by 9, for the hero to fade over itself where it softens
-    #[allow(dead_code)]
-    pub fn haze(&mut self, backend: &Backend, url: &str) -> Option<ImageId> {
-        if url.is_empty() {
-            return None;
-        }
-        self.lookup(backend, url, HAZE_W, HAZE_H, Copy::Haze).map(|(id, _, _)| id)
     }
 
     fn lookup(&mut self, backend: &Backend, url: &str, pw: u32, ph: u32, kind: Copy) -> Option<(ImageId, u32, u32)> {

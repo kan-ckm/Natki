@@ -3,6 +3,7 @@
 use crate::link::cloud::zip_entries;
 use crate::lyrics::models::{Lyrics, LyricsProvider};
 use crate::lyrics::parser::LyricsParser;
+use crate::storage::{self, WriteOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -123,13 +124,12 @@ fn modules_dir(dir: &Path) -> PathBuf {
 }
 
 pub fn load(dir: &Path) -> Vec<Module> {
-    std::fs::read_to_string(store_path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let one_by_one = |raw: &serde_json::Value| Some(raw.as_array()?.iter().filter_map(|m| serde_json::from_value(m.clone()).ok()).collect());
+    storage::load_json(&store_path(dir), one_by_one).0
 }
 
 pub fn save(dir: &Path, modules: &[Module]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(modules).map_err(|_| "Couldn't save the modules.".to_string())?;
-    let tmp = store_path(dir).with_extension("json.tmp");
-    std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, store_path(dir))).map_err(|_| "Couldn't save the modules.".to_string())
+    storage::write_json(&store_path(dir), modules, WriteOptions::BACKED_UP).map_err(|_| "Couldn't save the modules.".to_string())
 }
 
 // cleans up extracted zip files when a module is removed or replaced

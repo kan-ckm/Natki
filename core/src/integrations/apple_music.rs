@@ -2,6 +2,7 @@
 // public link importer, Apple/iTunes XML plist & CSV/JSON importer, reusing Spotify's 5-tier TrackMatcher.
 
 use super::spotify::{self, MatchedTrack, SpotifyTrack, UndoBatch, UnmatchedTrack, BROWSER_UA};
+use crate::storage::{self, WriteOptions};
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::models::SongItem;
 use crate::youtube::search::fold_phrase;
@@ -188,30 +189,10 @@ pub struct AppleMusicStore {
     data: Arc<Mutex<AppleMusicStoreData>>,
 }
 
-fn recover_apple_store(val: &Value) -> AppleMusicStoreData {
-    let opt_str = |k: &str| val.get(k).and_then(Value::as_str).map(str::to_string);
-    let config = serde_json::from_value::<AppleMusicConfig>(val.clone()).unwrap_or_default();
-    AppleMusicStoreData {
-        config,
-        music_user_token: opt_str("musicUserToken"),
-        developer_token: opt_str("developerToken"),
-        dev_token_expires_at: val.get("devTokenExpiresAt").and_then(Value::as_u64).unwrap_or(0),
-        storefront: opt_str("storefront"),
-        display_name: opt_str("displayName"),
-        last_synced_at: val.get("lastSyncedAt").and_then(Value::as_i64),
-        needs_reconnect: val.get("needsReconnect").and_then(Value::as_bool).unwrap_or(false),
-        track_map: super::recover_map(val, "trackMap"),
-        playlist_map: super::recover_map(val, "playlistMap"),
-        last_undo: val.get("lastUndo").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        unmatched: super::recover_vec(val, "unmatched"),
-        cached_playlists: super::recover_vec(val, "cachedPlaylists"),
-    }
-}
-
 impl AppleMusicStore {
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(STORE_FILE);
-        let data = super::load_store_resilient(&path, recover_apple_store);
+        let data = storage::load_json(&path, storage::salvage).0;
         Self { path, data: Arc::new(Mutex::new(data)) }
     }
 
@@ -220,7 +201,7 @@ impl AppleMusicStore {
     }
 
     fn save_locked(&self, data: &AppleMusicStoreData) {
-        let _ = super::atomic_write_json(&self.path, data);
+        let _ = storage::write_json(&self.path, data, WriteOptions::PRIVATE_BACKED_UP);
     }
 
     fn has_session(data: &AppleMusicStoreData) -> bool {

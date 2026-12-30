@@ -5,6 +5,7 @@ use super::{
     MatchedTrack, SpotifyTrack,
 };
 use crate::romanize::transliterate_for_matching;
+use crate::storage::{self, WriteOptions};
 use crate::youtube::models::SongItem;
 use crate::youtube::search::fold_phrase;
 use serde::{Deserialize, Serialize};
@@ -138,6 +139,6 @@ impl SharedMatchCache {
 
     pub fn flush(&self) {
         let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = super::super::atomic_write_json(&self.path, &*data);
+        let _ = storage::write_json(&self.path, &*data, WriteOptions::PRIVATE_BACKED_UP);
     }
 }
