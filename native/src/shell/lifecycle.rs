@@ -230,7 +230,9 @@ impl Shell {
             return None;
         }
         let closing_page = self.route_progress.is_none() && (self.closing_route.is_some() || (self.closing_artist.is_some() && self.route.is_none()));
-        if self.island.is_animating() || self.onboarding.active() || self.tour.is_animating() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
+        // the full player covers the island, which then stops stepping and would never report itself settled
+        let island_moving = self.island.is_animating() && !self.full_open;
+        if island_moving || self.onboarding.active() || self.tour.is_animating() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
             return Some(Duration::ZERO);
         }
         if self.buffering() {
