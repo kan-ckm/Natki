@@ -79,6 +79,9 @@ const FRAME_STALL: Duration = Duration::from_millis(250);
 // an unfocused window, or one drawn on the cpu by a software renderer, keeps animating at 30 fps instead of the screen's full rate
 const CAPPED_FRAME: Duration = Duration::from_millis(33);
 
+// a window scrolled or pointed at without focus still moves at the screen's full rate for this long after the last touch
+const HANDS_ON: Duration = Duration::from_secs(1);
+
 // smooth rise-from-bottom entrance and return-to-corner exit for the floating miniplayer
 const MINI_OPEN_SECS: f32 = 0.38;
 const MINI_CLOSE_SECS: f32 = 0.30;
@@ -285,6 +288,8 @@ struct Running {
     unfocused_since: Option<Instant>,
     bg_trimmed: bool,
     unfocused_trimmed: bool,
+    // when the pointer or wheel last did something over either window
+    touched_at: Instant,
     // set when input or backend replies land, or when animations want another frame right away
     dirty: bool,
     next_wake: Option<Instant>,
@@ -446,6 +451,9 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.running else { return };
+        if matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::Touch(_)) {
+            r.touched_at = Instant::now();
+        }
         if r.mini.as_ref().is_some_and(|m| m.window.id() == id) {
             r.mini_window_event(event_loop, event);
             return;
@@ -1104,6 +1112,7 @@ impl Running {
             unfocused_since: None,
             bg_trimmed: false,
             unfocused_trimmed: false,
+            touched_at: Instant::now(),
             dirty: true,
             next_wake: None,
             next_background: None,
@@ -1526,7 +1535,7 @@ impl Running {
 
     // how often live motion may draw when it shouldn't run at the screen's full rate, none when it can
     fn frame_cap(&self) -> Option<Duration> {
-        (self.software || self.shell.is_restricted()).then_some(CAPPED_FRAME)
+        frame_cap(self.software, self.any_focused(), self.touched_at.elapsed())
     }
 
     // carries out what the shell asked of the window, from a button, a shortcut, the tray or mpris
@@ -2088,6 +2097,30 @@ fn pick_mini_alpha_mode(caps: &wgpu::SurfaceCapabilities) -> wgpu::CompositeAlph
         wgpu::CompositeAlphaMode::PreMultiplied
     } else {
         pick_alpha_mode(caps)
+    }
+}
+
+// the background restriction setting has no say here, nobody can tell 30 fps from 120 in a window they aren't using
+fn frame_cap(software: bool, focused: bool, since_touch: Duration) -> Option<Duration> {
+    (software || (!focused && since_touch >= HANDS_ON)).then_some(CAPPED_FRAME)
+}
+
+#[cfg(test)]
+mod frame_cap_tests {
+    use super::*;
+
+    #[test]
+    fn caps_unfocused_windows_until_they_are_touched() {
+        let idle = Duration::from_secs(60);
+        assert_eq!(frame_cap(false, true, idle), None);
+        assert_eq!(frame_cap(false, false, idle), Some(CAPPED_FRAME));
+        assert_eq!(frame_cap(false, false, Duration::from_millis(200)), None);
+    }
+
+    #[test]
+    fn software_rendering_is_always_capped() {
+        assert_eq!(frame_cap(true, true, Duration::ZERO), Some(CAPPED_FRAME));
+        assert_eq!(frame_cap(true, false, Duration::ZERO), Some(CAPPED_FRAME));
     }
 }
 

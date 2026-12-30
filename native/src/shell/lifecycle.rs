@@ -208,11 +208,21 @@ impl Shell {
         soonest
     }
 
+    // synced lyrics are on screen in the main window and moving with the song
+    fn lyrics_flowing(&self) -> bool {
+        let shown = if self.full_open { !self.queue_open } else { self.pane == Some(PaneTab::Lyrics) };
+        shown && self.playing() && matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced)
+    }
+
     pub fn next_wakeup(&self, ui: &Ui, viewport_h: f32, time: f32) -> Option<Duration> {
         if self.pending_transport.is_some() {
             return Some(Duration::from_millis(8));
         }
         if self.restricted {
+            // lyrics on a second screen are still being read, so they keep flowing at the capped rate, focus mode only shows one still line
+            if self.lyrics_flowing() && !(self.full_open && self.fp_focus_mode) {
+                return Some(Duration::ZERO);
+            }
             // while unfocused with background restriction on, skip decorative animations and tick slowly only when playing
             if self.playing() || self.sleep_timer.is_running() || self.toast.is_some() || self.download_bar.done_at.is_some() {
                 return Some(Duration::from_secs(1));
@@ -226,12 +236,7 @@ impl Shell {
         if self.buffering() {
             return Some(Duration::ZERO);
         }
-        let synced_lyrics = matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced);
-        if self.full_open {
-            if (self.playing() && !self.queue_open && synced_lyrics) || self.yt_ambient.is_fading(time) {
-                return Some(Duration::ZERO);
-            }
-        } else if self.playing() && self.pane == Some(PaneTab::Lyrics) && synced_lyrics {
+        if self.lyrics_flowing() || (self.full_open && self.yt_ambient.is_fading(time)) {
             return Some(Duration::ZERO);
         }
         let mut soonest: Option<Duration> = None;

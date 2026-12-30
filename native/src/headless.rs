@@ -2,7 +2,7 @@
 
 use super::*;
 
-// --snapshot out.png saves a frame, --bench n times n, and both take --scale --time --size --scroll --filter (library tab) --open-playlist id --scroll-collection --sidebar --pane --tab --pick --open --full --full-at --queue --pointer x,y
+// --snapshot out.png saves a frame, --bench n times n, and both take --scale --time --size --scroll --filter (library tab) --open-playlist id --scroll-collection --sidebar --pane --tab --pick --open --full --full-at --queue --pointer x,y, and --fps holds --bench to that rate so its power draw matches real use
 pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
     let number = |name: &str, default: f32| value(name).and_then(|v| v.parse().ok()).unwrap_or(default);
@@ -213,6 +213,8 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
         text.shape_misses = 0;
         text.layout_hits = 0;
         let (start, mut cpu, mut ui_s, mut ren_s) = (Instant::now(), 0.0, 0.0, 0.0);
+        let beat = value("--fps").and_then(|v| v.parse::<f64>().ok()).filter(|f| *f > 0.0).map(|f| Duration::from_secs_f64(1.0 / f));
+        let mut rested = Duration::ZERO;
         let (mut plan_us, mut encode_us, mut submit_us) = (0u64, 0u64, 0u64);
         for i in 0..n {
             let mut step = || {
@@ -239,10 +241,20 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
             objc2::rc::autoreleasepool(|_| step());
             #[cfg(not(target_os = "macos"))]
             step();
+            // beats are counted from the start, so one late frame doesn't slow the whole run down
+            if let Some(left) = beat.and_then(|b| (b * (i + 1)).checked_sub(start.elapsed())) {
+                let slept = Instant::now();
+                std::thread::sleep(left);
+                rested += slept.elapsed();
+            }
         }
+        let wall = start.elapsed();
         let per = |secs: f64| secs * 1000.0 / n.max(1) as f64;
-        let (total, cpu) = (per(start.elapsed().as_secs_f64()), per(cpu));
+        let (total, cpu) = (per((wall - rested).as_secs_f64()), per(cpu));
         println!("{n} frames at {pw}x{ph}: {total:.2} ms each, {cpu:.2} ms of it building and submitting, the rest waiting on the gpu");
+        if beat.is_some() {
+            println!("held to {:.1} frames a second", n as f64 / wall.as_secs_f64());
+        }
         if profile {
             let s = renderer.last_stats;
             let nf = n.max(1) as f64;
