@@ -60,9 +60,12 @@ import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.playback.PlaybackController
 import app.natki.mobile.playback.PlaybackUiState
 import app.natki.mobile.playback.SleepTimerOption
+import app.natki.mobile.ui.components.Backdrop
 import app.natki.mobile.ui.components.DropletStyle
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.NatkiToastHost
+import app.natki.mobile.ui.components.backdropSource
+import app.natki.mobile.ui.components.rememberBackdrop
 import app.natki.mobile.ui.components.ToastTone
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.update.ApkInstaller
@@ -132,6 +135,10 @@ private fun NatkiAppContent(
 
     LaunchedEffect(playback.queue) {
         viewModel.protectQueueFromEviction(playback.queue.mapTo(HashSet()) { it.id })
+    }
+
+    LaunchedEffect(ui.openCollection?.songs) {
+        ui.openCollection?.let { playbackController.addLateSongs(it.id, it.songs) }
     }
 
     LaunchedEffect(ui.highQualityAudio) {
@@ -208,6 +215,7 @@ private fun NatkiAppContent(
         viewModel.postToast(strings.addedToQueue)
     }
 
+    val backdrop = rememberBackdrop()
     Scaffold(
         containerColor = colors.canvas,
     ) { padding ->
@@ -218,97 +226,102 @@ private fun NatkiAppContent(
         ) {
             val currentTrackId = playback.currentTrack?.id
             val openCol = ui.openCollection
-            if (openCol != null) {
-                CollectionDetailScreen(
-                    detail = openCol,
-                    isLoading = ui.isLoadingCollection,
-                    error = ui.collectionError,
-                    currentTrackId = currentTrackId,
-                    likedIds = ui.likedIds,
-                    onBack = viewModel::closeCollection,
-                    onRetry = {
-                        viewModel.openCollection(openCol.id, openCol.kind, openCol.title, openCol.thumbnail)
-                    },
-                    onPlayQueue = { songs, startIdx, shuffle ->
-                        if (shuffle && !playback.shuffleEnabled) {
-                            playbackController.toggleShuffle()
-                        } else if (!shuffle && playback.shuffleEnabled) {
-                            playbackController.toggleShuffle()
-                        }
-                        playbackController.playFromQueue(songs, startIdx)
-                    },
-                    onToggleLike = viewModel::toggleLike,
-                    onAddToPlaylist = { playlistPickerTrack = it },
-                    onPlayNext = onPlayNext,
-                    onAddToQueue = onAddToQueue,
-                    onRenamePlaylist = viewModel::renamePlaylist,
-                    onTogglePin = viewModel::togglePinPlaylist,
-                    onDeletePlaylist = viewModel::deletePlaylist,
-                    onRemoveSong = viewModel::removeTrackFromPlaylist,
-                    onMoveSong = viewModel::moveTrackInPlaylist,
-                )
-            } else {
-                when (ui.selectedTab) {
-                    AppTab.HOME -> HomeScreen(
-                        state = ui,
+            Box(modifier = Modifier.fillMaxSize().backdropSource(backdrop, colors.canvas)) {
+                if (openCol != null) {
+                    CollectionDetailScreen(
+                        detail = openCol,
+                        isLoading = ui.isLoadingCollection,
+                        isLoadingMore = ui.isLoadingMoreSongs,
+                        error = ui.collectionError,
                         currentTrackId = currentTrackId,
-                        onSetZenMode = viewModel::setHomeZenMode,
-                        onPlayQueue = playbackController::playFromQueue,
-                        onOpenLiked = viewModel::openLikedCollection,
-                        onOpenUserPlaylist = viewModel::openUserPlaylist,
-                        onOpenCollection = viewModel::openCollection,
-                        onToggleLike = viewModel::toggleLike,
-                        onAddToPlaylist = { playlistPickerTrack = it },
-                        onPlayNext = onPlayNext,
-                        onAddToQueue = onAddToQueue,
-                        onRefresh = viewModel::refreshAll,
-                    )
-                    AppTab.SEARCH -> SearchScreen(
-                        state = ui,
-                        currentTrackId = currentTrackId,
-                        onQueryChange = viewModel::onSearchQueryChange,
-                        onScopeChange = viewModel::setSearchScope,
-                        onSubmitSearch = viewModel::submitSearch,
-                        onRemoveRecentSearch = viewModel::removeRecentSearch,
-                        onClearRecentSearches = viewModel::clearRecentSearches,
-                        onPlayQueue = playbackController::playFromQueue,
-                        onOpenCollection = viewModel::openCollection,
-                        onToggleLike = viewModel::toggleLike,
-                        onAddToPlaylist = { playlistPickerTrack = it },
-                        onPlayNext = onPlayNext,
-                        onAddToQueue = onAddToQueue,
-                    )
-                    AppTab.LIBRARY -> LibraryScreen(
-                        state = ui,
-                        currentTrackId = currentTrackId,
-                        onPlayQueue = playbackController::playFromQueue,
-                        onOpenLiked = viewModel::openLikedCollection,
-                        onOpenPlaylist = viewModel::openUserPlaylist,
-                        onToggleLike = viewModel::toggleLike,
-                        onAddToPlaylist = { playlistPickerTrack = it },
-                        onPlayNext = onPlayNext,
-                        onAddToQueue = onAddToQueue,
-                        onCreatePlaylist = viewModel::createPlaylist,
-                        onDeletePlaylist = viewModel::deletePlaylist,
-                    )
-                    AppTab.SETTINGS -> SettingsScreen(
-                        state = ui,
-                        onHighQualityChange = viewModel::setHighQualityAudio,
-                        onLanguageChange = viewModel::setLanguage,
-                        onCoverAccentChange = { enabled ->
-                            viewModel.setCoverAccentEnabled(enabled, playback.currentTrack)
+                        likedIds = ui.likedIds,
+                        onBack = viewModel::closeCollection,
+                        onRetry = {
+                            viewModel.openCollection(openCol.id, openCol.kind, openCol.title, openCol.thumbnail)
                         },
-                        onReduceMotionChange = viewModel::setReduceMotion,
-                        onIpFamilyChange = { mode -> viewModel.setIpFamily(mode, notify = true) },
-                        onResetYouTubeSession = viewModel::resetYouTubeSession,
-                        onDownloadWifiOnlyChange = viewModel::setDownloadWifiOnly,
-                        onSmartDownloadsChange = viewModel::setSmartDownloads,
-                        onClearSmartDownloads = viewModel::clearSmartDownloads,
-                        onIncludeBetaChange = viewModel::setIncludeBetaUpdates,
-                        onCheckForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
-                        onOpenUpdateDialog = viewModel::reopenUpdateDialog,
-                        onOpenDiagnostics = { showDiagnostics = true },
+                        onRetryMore = viewModel::retryRemainingSongs,
+                        onPlayQueue = { songs, startIdx, shuffle ->
+                            if (shuffle && !playback.shuffleEnabled) {
+                                playbackController.toggleShuffle()
+                            } else if (!shuffle && playback.shuffleEnabled) {
+                                playbackController.toggleShuffle()
+                            }
+                            // A filtered or sorted list is the user's own pick, later songs don't belong in it
+                            playbackController.playFromQueue(songs, startIdx, openCol.id.takeIf { songs == openCol.songs })
+                        },
+                        onToggleLike = viewModel::toggleLike,
+                        onAddToPlaylist = { playlistPickerTrack = it },
+                        onPlayNext = onPlayNext,
+                        onAddToQueue = onAddToQueue,
+                        onRenamePlaylist = viewModel::renamePlaylist,
+                        onTogglePin = viewModel::togglePinPlaylist,
+                        onDeletePlaylist = viewModel::deletePlaylist,
+                        onRemoveSong = viewModel::removeTrackFromPlaylist,
+                        onMoveSong = viewModel::moveTrackInPlaylist,
                     )
+                } else {
+                    when (ui.selectedTab) {
+                        AppTab.HOME -> HomeScreen(
+                            state = ui,
+                            currentTrackId = currentTrackId,
+                            onSetZenMode = viewModel::setHomeZenMode,
+                            onPlayQueue = { songs, index -> playbackController.playFromQueue(songs, index) },
+                            onOpenLiked = viewModel::openLikedCollection,
+                            onOpenUserPlaylist = viewModel::openUserPlaylist,
+                            onOpenCollection = viewModel::openCollection,
+                            onToggleLike = viewModel::toggleLike,
+                            onAddToPlaylist = { playlistPickerTrack = it },
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            onRefresh = viewModel::refreshAll,
+                        )
+                        AppTab.SEARCH -> SearchScreen(
+                            state = ui,
+                            currentTrackId = currentTrackId,
+                            onQueryChange = viewModel::onSearchQueryChange,
+                            onScopeChange = viewModel::setSearchScope,
+                            onSubmitSearch = viewModel::submitSearch,
+                            onRemoveRecentSearch = viewModel::removeRecentSearch,
+                            onClearRecentSearches = viewModel::clearRecentSearches,
+                            onPlayQueue = { songs, index -> playbackController.playFromQueue(songs, index) },
+                            onOpenCollection = viewModel::openCollection,
+                            onToggleLike = viewModel::toggleLike,
+                            onAddToPlaylist = { playlistPickerTrack = it },
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                        )
+                        AppTab.LIBRARY -> LibraryScreen(
+                            state = ui,
+                            currentTrackId = currentTrackId,
+                            onPlayQueue = { songs, index -> playbackController.playFromQueue(songs, index) },
+                            onOpenLiked = viewModel::openLikedCollection,
+                            onOpenPlaylist = viewModel::openUserPlaylist,
+                            onToggleLike = viewModel::toggleLike,
+                            onAddToPlaylist = { playlistPickerTrack = it },
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            onCreatePlaylist = viewModel::createPlaylist,
+                            onDeletePlaylist = viewModel::deletePlaylist,
+                        )
+                        AppTab.SETTINGS -> SettingsScreen(
+                            state = ui,
+                            onHighQualityChange = viewModel::setHighQualityAudio,
+                            onLanguageChange = viewModel::setLanguage,
+                            onCoverAccentChange = { enabled ->
+                                viewModel.setCoverAccentEnabled(enabled, playback.currentTrack)
+                            },
+                            onReduceMotionChange = viewModel::setReduceMotion,
+                            onIpFamilyChange = { mode -> viewModel.setIpFamily(mode, notify = true) },
+                            onResetYouTubeSession = viewModel::resetYouTubeSession,
+                            onDownloadWifiOnlyChange = viewModel::setDownloadWifiOnly,
+                            onSmartDownloadsChange = viewModel::setSmartDownloads,
+                            onClearSmartDownloads = viewModel::clearSmartDownloads,
+                            onIncludeBetaChange = viewModel::setIncludeBetaUpdates,
+                            onCheckForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
+                            onOpenUpdateDialog = viewModel::reopenUpdateDialog,
+                            onOpenDiagnostics = { showDiagnostics = true },
+                        )
+                    }
                 }
             }
 
@@ -326,6 +339,7 @@ private fun NatkiAppContent(
                     onDismiss = viewModel::dismissToast,
                 )
                 UnifiedFloatingDock(
+                    backdrop = backdrop,
                     selectedTab = ui.selectedTab,
                     onSelectTab = { tab ->
                         if (ui.openCollection != null) viewModel.closeCollection()
@@ -575,6 +589,7 @@ private fun NatkiAppContent(
 
 @Composable
 private fun UnifiedFloatingDock(
+    backdrop: Backdrop?,
     selectedTab: AppTab,
     onSelectTab: (AppTab) -> Unit,
     playback: PlaybackUiState,
@@ -590,6 +605,7 @@ private fun UnifiedFloatingDock(
         modifier = modifier.fillMaxWidth(),
         cornerRadius = 22.dp,
         elevated = true,
+        backdrop = backdrop,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             playback.currentTrack?.let { current ->

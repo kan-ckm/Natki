@@ -17,6 +17,8 @@ import androidx.media3.session.SessionToken
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.attempt
+import app.natki.mobile.core.db.QueueStore
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import com.google.common.util.concurrent.ListenableFuture
@@ -28,9 +30,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class RepeatUiMode {
     OFF,
@@ -64,6 +70,7 @@ data class PlaybackUiState(
 class PlaybackController(
     private val context: Context,
     private val core: NatkiCoreClient,
+    private val queueStore: QueueStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -72,9 +79,15 @@ class PlaybackController(
     private var sleepTimerJob: Job? = null
     private var focusTimerJob: Job? = null
     private var resolveJob: Job? = null
+    private var placeJob: Job? = null
     private var highQuality = true
     private var appInForeground = true
     private var unshuffledQueue: List<Track> = emptyList()
+    /** The collection the queue was started from, whose songs may still be loading. */
+    private var queueSource: String? = null
+    private var savedSongs: List<Track>? = null
+    /** One write at a time and in order, so an older place never lands on top of a newer one. */
+    private val saveOrder = Dispatchers.IO.limitedParallelism(1)
     private var sleepDeadlineElapsedMs: Long? = null
     private var focusDeadlineElapsedMs: Long? = null
 
@@ -88,6 +101,7 @@ class PlaybackController(
             _state.update { it.copy(isPlaying = isPlaying) }
             listenTracker.setPlaying(isPlaying)
             if (isPlaying && appInForeground) startProgressPolling() else stopProgressPolling()
+            if (isPlaying) startSavingPlace() else stopSavingPlace()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -131,6 +145,87 @@ class PlaybackController(
 
     init {
         connect()
+        scope.launch {
+            attempt { withContext(saveOrder) { queueStore.load() } }
+                .onSuccess { saved -> if (saved != null) restore(saved) }
+                .onFailure { NatkiLog.warn(LogCategory.PLAYBACK, "The last queue could not be read", throwable = it) }
+            keepQueueSaved()
+        }
+    }
+
+    /** Brings the last queue back paused; a song started in the meantime wins. */
+    private fun restore(saved: SavedQueue) {
+        if (_state.value.queue.isNotEmpty()) return
+        val current = saved.queue[saved.currentIndex]
+        unshuffledQueue = saved.unshuffled
+        savedSongs = saved.queue
+        _state.update {
+            it.copy(
+                queue = saved.queue,
+                currentIndex = saved.currentIndex,
+                currentTrack = current,
+                positionMs = saved.startMs(),
+                durationMs = (current.durationSecs ?: 0L) * 1000L,
+                shuffleEnabled = saved.shuffle,
+                repeatMode = saved.repeatMode,
+            )
+        }
+        NatkiLog.info(LogCategory.PLAYBACK, "Last queue restored", "songs=${saved.queue.size}, at=${saved.currentIndex}")
+    }
+
+    private suspend fun keepQueueSaved() {
+        _state
+            .map { listOf(it.queue, it.currentIndex, it.shuffleEnabled, it.repeatMode) }
+            .distinctUntilChanged()
+            .collectLatest {
+                // Skipping through songs or dragging one down the queue is saved once, where it ends
+                delay(SAVE_DELAY_MS)
+                saveQueue()
+            }
+    }
+
+    private suspend fun saveQueue() {
+        val snapshot = _state.value
+        if (snapshot.currentTrack == null || snapshot.currentIndex !in snapshot.queue.indices) return
+        val saved = SavedQueue(
+            queue = snapshot.queue,
+            unshuffled = if (snapshot.shuffleEnabled) unshuffledQueue else emptyList(),
+            currentIndex = snapshot.currentIndex,
+            positionMs = currentPosition(),
+            shuffle = snapshot.shuffleEnabled,
+            repeatMode = snapshot.repeatMode,
+        )
+        val sameSongs = savedSongs === saved.queue
+        attempt { withContext(saveOrder) { if (sameSongs) queueStore.savePlace(saved) else queueStore.save(saved) } }
+            .onSuccess { savedSongs = saved.queue }
+            .onFailure { NatkiLog.warn(LogCategory.PLAYBACK, "The queue could not be saved", throwable = it) }
+    }
+
+    /** The player still holds the song before while the next one is being looked up. */
+    private fun currentPosition(): Long {
+        val controller = mediaController
+        val snapshot = _state.value
+        return if (controller != null && controller.currentMediaItem?.mediaId == snapshot.currentTrack?.id) {
+            controller.currentPosition.coerceAtLeast(0L)
+        } else {
+            snapshot.positionMs
+        }
+    }
+
+    private fun startSavingPlace() {
+        if (placeJob?.isActive == true) return
+        placeJob = scope.launch {
+            while (isActive) {
+                delay(PLACE_EVERY_MS)
+                saveQueue()
+            }
+        }
+    }
+
+    private fun stopSavingPlace() {
+        placeJob?.cancel()
+        placeJob = null
+        scope.launch { saveQueue() }
     }
 
     private fun connect() {
@@ -179,11 +274,13 @@ class PlaybackController(
             }
         } else {
             stopProgressPolling()
+            scope.launch { saveQueue() }
         }
     }
 
-    fun playFromQueue(queue: List<Track>, startIndex: Int) {
+    fun playFromQueue(queue: List<Track>, startIndex: Int, source: String? = null) {
         if (queue.isEmpty()) return
+        queueSource = source
         val index = startIndex.coerceIn(queue.indices)
         val selectedTrack = queue[index]
         val finalQueue: List<Track>
@@ -212,9 +309,19 @@ class PlaybackController(
         resolveAndPlay(selectedTrack)
     }
 
+    /** A long playlist can be played before all of it has loaded; the rest joins the queue as it arrives. */
+    fun addLateSongs(source: String, whole: List<Track>) {
+        if (source != queueSource) return
+        val snapshot = _state.value
+        val late = QueueLogic.lateSongs(if (snapshot.shuffleEnabled) unshuffledQueue else snapshot.queue, whole) ?: return
+        if (snapshot.shuffleEnabled) unshuffledQueue = whole
+        _state.update { it.copy(queue = it.queue + if (it.shuffleEnabled) late.shuffled() else late) }
+    }
+
     fun retryCurrentTrack() {
-        val current = _state.value.currentTrack ?: return
-        resolveAndPlay(current)
+        val snapshot = _state.value
+        val current = snapshot.currentTrack ?: return
+        resolveAndPlay(current, snapshot.positionMs)
     }
 
     fun togglePlayPause() {
@@ -224,14 +331,15 @@ class PlaybackController(
         } else if (controller.mediaItemCount > 0) {
             controller.play()
         } else {
-            _state.value.currentTrack?.let { resolveAndPlay(it) }
+            val snapshot = _state.value
+            snapshot.currentTrack?.let { resolveAndPlay(it, snapshot.positionMs) }
         }
     }
 
     fun seekTo(positionMs: Long) {
-        val controller = mediaController ?: return
         val target = positionMs.coerceAtLeast(0L)
-        controller.seekTo(target)
+        // With nothing loaded yet, a restored song starts from here once it is played
+        mediaController?.takeIf { it.mediaItemCount > 0 }?.seekTo(target)
         _state.update { it.copy(positionMs = target) }
     }
 
@@ -536,7 +644,7 @@ class PlaybackController(
         }
     }
 
-    private fun resolveAndPlay(track: Track) {
+    private fun resolveAndPlay(track: Track, startMs: Long = 0L) {
         resolveJob?.cancel()
         finishListen()
         resolveJob = scope.launch {
@@ -592,7 +700,7 @@ class PlaybackController(
                     }
                     .build()
 
-                controller.setMediaItem(mediaItem)
+                controller.setMediaItem(mediaItem, startMs)
                 controller.repeatMode = if (_state.value.repeatMode == RepeatUiMode.ONE) {
                     Player.REPEAT_MODE_ONE
                 } else {
@@ -648,6 +756,8 @@ class PlaybackController(
 
     private fun syncFromPlayer() {
         val controller = mediaController ?: return
+        // An empty player knows nothing about the song that was restored or that it lost
+        if (controller.mediaItemCount == 0) return
         _state.update {
             it.copy(
                 isPlaying = controller.isPlaying,
@@ -655,5 +765,10 @@ class PlaybackController(
                 durationMs = controller.duration.takeIf { d -> d > 0L } ?: it.durationMs,
             )
         }
+    }
+
+    private companion object {
+        const val SAVE_DELAY_MS = 500L
+        const val PLACE_EVERY_MS = 20_000L
     }
 }

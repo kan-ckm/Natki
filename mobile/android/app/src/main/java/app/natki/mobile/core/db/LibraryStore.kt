@@ -2,7 +2,6 @@ package app.natki.mobile.core.db
 
 import android.content.ContentValues
 import android.content.Context
-import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import app.natki.mobile.core.Track
@@ -124,11 +123,13 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         )
         upgradeToV2(db)
         importOldLibrary(context, db)
+        upgradeToV4(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) upgradeToV2(db)
         if (oldVersion < 3) importOldLibrary(context, db)
+        if (oldVersion < 4) upgradeToV4(db)
     }
 
     /** beta-0.9: real listening time, skips, and the offline index. */
@@ -169,9 +170,51 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         )
     }
 
+    /** The queue that comes back after the system closes the app, and lyrics kept with downloaded songs. */
+    private fun upgradeToV4(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE queue_songs (
+                -- 0 the queue as it plays, 1 the order it had before shuffling
+                original INTEGER NOT NULL,
+                position INTEGER NOT NULL,
+                song_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL DEFAULT '',
+                duration_secs INTEGER,
+                thumbnail TEXT NOT NULL DEFAULT '',
+                explicit INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (original, position)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE queue_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                current_index INTEGER NOT NULL,
+                position_ms INTEGER NOT NULL,
+                shuffle INTEGER NOT NULL,
+                repeat_mode TEXT NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE offline_lyrics (
+                song_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                is_synced INTEGER NOT NULL,
+                body TEXT NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
+
     companion object {
         private const val DB_NAME = "natki_mobile.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         @Volatile
         private var instance: NatkiDatabaseHelper? = null
@@ -196,13 +239,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
                 "liked_songs",
                 null,
                 ContentValues().apply {
-                    put("id", track.id)
-                    put("title", track.title)
-                    put("artist", track.artist)
-                    put("album", track.album)
-                    if (track.durationSecs != null) put("duration_secs", track.durationSecs) else putNull("duration_secs")
-                    put("thumbnail", track.thumbnail)
-                    put("explicit", if (track.explicit) 1 else 0)
+                    putSong(track, idColumn = "id")
                     put("liked_at", System.currentTimeMillis())
                 },
                 SQLiteDatabase.CONFLICT_REPLACE,
@@ -221,10 +258,10 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
     override fun likedSongs(): List<Track> {
         val out = mutableListOf<Track>()
         helper.readableDatabase.rawQuery(
-            "SELECT id, title, artist, album, duration_secs, thumbnail, explicit FROM liked_songs ORDER BY liked_at DESC",
+            "SELECT id, $SONG_COLUMNS FROM liked_songs ORDER BY liked_at DESC",
             null,
         ).use { c ->
-            while (c.moveToNext()) out.add(c.readTrack(0))
+            while (c.moveToNext()) out.add(c.readSong())
         }
         return out
     }
@@ -235,13 +272,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
             "play_events",
             null,
             ContentValues().apply {
-                put("song_id", track.id)
-                put("title", track.title)
-                put("artist", track.artist)
-                put("album", track.album)
-                if (track.durationSecs != null) put("duration_secs", track.durationSecs) else putNull("duration_secs")
-                put("thumbnail", track.thumbnail)
-                put("explicit", if (track.explicit) 1 else 0)
+                putSong(track)
                 put("played_at", startedAt)
             },
         )
@@ -275,11 +306,11 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
         val db = helper.readableDatabase
         val plays = mutableListOf<PlayRecord>()
         db.rawQuery(
-            "SELECT song_id, title, artist, album, duration_secs, thumbnail, explicit, played_at " +
+            "SELECT song_id, $SONG_COLUMNS, played_at " +
                 "FROM play_events ORDER BY played_at DESC LIMIT $MAX_SNAPSHOT_PLAYS",
             null,
         ).use { c ->
-            while (c.moveToNext()) plays += PlayRecord(c.readTrack(0), c.getLong(7))
+            while (c.moveToNext()) plays += PlayRecord(c.readSong(), c.getLong(7))
         }
         val skips = HashMap<String, Long>()
         db.rawQuery("SELECT song_id, MAX(skipped_at) FROM skips GROUP BY song_id", null).use { c ->
@@ -292,11 +323,11 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
         val seen = linkedSetOf<String>()
         val out = mutableListOf<Track>()
         helper.readableDatabase.rawQuery(
-            "SELECT song_id, title, artist, album, duration_secs, thumbnail, explicit FROM play_events ORDER BY played_at DESC LIMIT ?",
+            "SELECT song_id, $SONG_COLUMNS FROM play_events ORDER BY played_at DESC LIMIT ?",
             arrayOf((limit * 4).coerceAtLeast(30).toString()),
         ).use { c ->
             while (c.moveToNext()) {
-                val track = c.readTrack(0)
+                val track = c.readSong()
                 if (seen.add(track.id)) {
                     out.add(track)
                     if (out.size >= limit) break
@@ -327,10 +358,10 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
     private fun loadPlaylistSongs(db: SQLiteDatabase, playlistId: String): List<Track> {
         val songs = mutableListOf<Track>()
         db.rawQuery(
-            "SELECT song_id, title, artist, album, duration_secs, thumbnail, explicit FROM playlist_songs WHERE playlist_id = ? ORDER BY position ASC",
+            "SELECT song_id, $SONG_COLUMNS FROM playlist_songs WHERE playlist_id = ? ORDER BY position ASC",
             arrayOf(playlistId),
         ).use { c ->
-            while (c.moveToNext()) songs.add(c.readTrack(0))
+            while (c.moveToNext()) songs.add(c.readSong())
         }
         return songs
     }
@@ -414,13 +445,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
                     ContentValues().apply {
                         put("playlist_id", playlistId)
                         put("position", nextPos)
-                        put("song_id", track.id)
-                        put("title", track.title)
-                        put("artist", track.artist)
-                        put("album", track.album)
-                        if (track.durationSecs != null) put("duration_secs", track.durationSecs) else putNull("duration_secs")
-                        put("thumbnail", track.thumbnail)
-                        put("explicit", if (track.explicit) 1 else 0)
+                        putSong(track)
                     },
                     SQLiteDatabase.CONFLICT_IGNORE,
                 )
@@ -550,16 +575,6 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
     override fun deleteCustomLyrics(songId: String) {
         helper.writableDatabase.delete("custom_lyrics", "song_id = ?", arrayOf(songId))
     }
-
-    private fun Cursor.readTrack(startCol: Int): Track = Track(
-        id = getString(startCol),
-        title = getString(startCol + 1),
-        artist = getString(startCol + 2),
-        album = getString(startCol + 3),
-        durationSecs = if (isNull(startCol + 4)) null else getLong(startCol + 4),
-        thumbnail = getString(startCol + 5),
-        explicit = getInt(startCol + 6) != 0,
-    )
 
     private companion object {
         const val MAX_SKIPS = 200

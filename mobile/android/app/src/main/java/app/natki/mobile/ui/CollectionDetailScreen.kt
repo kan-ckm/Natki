@@ -74,11 +74,13 @@ private enum class TrackSort {
 fun CollectionDetailScreen(
     detail: CollectionDetail,
     isLoading: Boolean,
+    isLoadingMore: Boolean,
     error: String?,
     currentTrackId: String?,
     likedIds: Set<String>,
     onBack: () -> Unit,
     onRetry: () -> Unit,
+    onRetryMore: () -> Unit,
     onPlayQueue: (List<Track>, Int, Boolean) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
@@ -227,21 +229,19 @@ fun CollectionDetailScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         val meta = buildString {
-                            if (detail.subtitle.isNotBlank()) {
-                                append(detail.subtitle)
-                                if (detail.songs.isNotEmpty()) append(" · ")
-                            }
-                            if (detail.songs.isNotEmpty() || !isLoading) {
+                            append(detail.subtitle)
+                            // Counted once every song is here, a number that grows says nothing
+                            if (!isLoading && !isLoadingMore) {
+                                if (isNotEmpty()) append(" · ")
                                 append(strings.songsCount(detail.songs.size))
                             }
                         }
-                        if (meta.isNotBlank()) {
-                            Text(
-                                text = meta,
-                                color = colors.textSecondary,
-                                fontSize = 13.sp,
-                            )
-                        }
+                        // Always takes its line, or the buttons below would move from under the finger
+                        Text(
+                            text = meta,
+                            color = colors.textSecondary,
+                            fontSize = 13.sp,
+                        )
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -465,6 +465,24 @@ fun CollectionDetailScreen(
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(strings.removeFromPlaylist, color = colors.textTertiary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (detail.more != null) {
+                    item(key = "more-songs") {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                            if (isLoadingMore) {
+                                CircularProgressIndicator(
+                                    color = colors.accent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            } else {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(strings.moreSongsError, color = colors.textSecondary, fontSize = 13.sp)
+                                    TextButton(onClick = onRetryMore) { Text(strings.retry, color = colors.accent) }
                                 }
                             }
                         }

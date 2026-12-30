@@ -9,9 +9,11 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.hls.offline.HlsDownloader
 import androidx.media3.exoplayer.offline.Downloader
 import androidx.media3.exoplayer.offline.ProgressiveDownloader
+import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.ResolvedStream
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.db.OfflineStore
+import app.natki.mobile.core.lyrics.KeptLyrics
 import app.natki.mobile.core.offline.DownloadOrigin
 import app.natki.mobile.core.offline.OfflineManager
 import app.natki.mobile.core.offline.OfflineSong
@@ -48,7 +50,7 @@ class OfflineRepository(
     private val store: OfflineStore,
     val cache: OfflineCache,
     private val scope: CoroutineScope,
-) : OfflineManager {
+) : OfflineManager, KeptLyrics {
     private val appContext = context.applicationContext
     private val dismissed by lazy { appContext.getSharedPreferences("natki_offline_dismissed", Context.MODE_PRIVATE) }
     private val indexLock = Mutex()
@@ -191,6 +193,20 @@ class OfflineRepository(
             headers = emptyMap(),
             cacheKey = if (song.isHls) null else song.cacheKeys.first(),
         )
+    }
+
+    override suspend fun lyricsFor(songId: String): LyricsData? {
+        awaitLoaded()
+        if (find(songId)?.status != OfflineStatus.READY) return null
+        return withContext(Dispatchers.IO) { store.lyrics(songId) }
+    }
+
+    override suspend fun keepLyrics(songId: String, lyrics: LyricsData) {
+        awaitLoaded()
+        withContext(Dispatchers.IO) {
+            // Under the lock, so a song removed meanwhile can't leave its lyrics behind
+            indexLock.withLock { if (find(songId)?.status == OfflineStatus.READY) store.saveLyrics(songId, lyrics) }
+        }
     }
 
     suspend fun nextQueued(): OfflineSong? {

@@ -8,6 +8,7 @@ import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.LyricsData
+import app.natki.mobile.core.MoreSongs
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
 import app.natki.mobile.core.ResolvedStream
@@ -26,6 +27,7 @@ import app.natki.mobile.ui.NatkiViewModel
 import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,6 +108,30 @@ class NatkiViewModelTest {
         vm.removeDownload("t1")
         advanceUntilIdle()
         assertTrue(vm.state.value.offlineSongs.isEmpty())
+    }
+
+    @Test
+    fun longPlaylistFillsInAndAsksAgainOnlyForWhatIsMissing() = runTest {
+        fun songs(ids: IntRange) = ids.map { Track(id = "s$it", title = "Song $it", artist = "Artist") }
+        val fake = FakeNatkiCoreClient()
+        fake.collection = CollectionDetail(
+            "PL1", "Long", "Natki", "", CollectionKind.YT_PLAYLIST, songs(1..2), more = "p2",
+        )
+        fake.morePages["p2"] = MoreSongs(songs(1..4), "p3")
+        val vm = NatkiViewModel(fake)
+        advanceUntilIdle()
+
+        vm.openCollection("PL1", CollectionKind.YT_PLAYLIST)
+        advanceUntilIdle()
+        assertEquals(songs(1..4), vm.state.value.openCollection?.songs)
+        assertEquals("p3", vm.state.value.openCollection?.more)
+        assertFalse(vm.state.value.isLoadingMoreSongs)
+
+        fake.morePages["p3"] = MoreSongs(songs(5..5), null)
+        vm.retryRemainingSongs()
+        advanceUntilIdle()
+        assertEquals(songs(1..5), vm.state.value.openCollection?.songs)
+        assertEquals(null, vm.state.value.openCollection?.more)
     }
 
     @Test
@@ -258,6 +284,8 @@ class NatkiViewModelTest {
     private class FakeNatkiCoreClient(
         private val searchPool: List<Track> = emptyList(),
     ) : NatkiCoreClient {
+        var collection: CollectionDetail? = null
+        val morePages = mutableMapOf<String, MoreSongs>()
         private val liked = linkedMapOf<String, Track>()
         private val recent = mutableListOf<Track>()
         private val storedPlaylists = linkedMapOf<String, UserPlaylist>()
@@ -291,7 +319,10 @@ class NatkiViewModelTest {
             Result.success(searchPool.filter { it.title.contains(query, ignoreCase = true) })
 
         override suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail> =
-            Result.success(CollectionDetail(id, "Test", "", "", kind, emptyList()))
+            Result.success(collection ?: CollectionDetail(id, "Test", "", "", kind, emptyList()))
+
+        override suspend fun moreSongs(token: String): Result<MoreSongs> =
+            morePages[token]?.let { Result.success(it) } ?: Result.failure(IOException("offline"))
 
         override suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream> =
             Result.failure(UnsupportedOperationException("Not needed in JVM unit test"))

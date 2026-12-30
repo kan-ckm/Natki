@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.core.Track
+import app.natki.mobile.ui.components.Backdrop
+import app.natki.mobile.ui.components.blurredBackdrop
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.formatDurationMs
@@ -120,15 +122,19 @@ fun SurfaceCard(
     }
 }
 
+private val GLASS_BLUR = 24.dp
+
 /**
  * Translucent functional-layer surface reserved strictly for floating chrome
  * (unified bottom dock, sticky bars, capsule toasts). Never stack inside another GlassSurface.
+ * With a [backdrop] it blurs what is behind it, which lets the tint be thinner.
  */
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 20.dp,
     elevated: Boolean = true,
+    backdrop: Backdrop? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = NatkiTheme.colors
@@ -136,7 +142,8 @@ fun GlassSurface(
     Box(
         modifier = modifier
             .clip(shape)
-            .background(if (elevated) colors.glassElevated else colors.glassTint)
+            .then(if (backdrop != null) Modifier.blurredBackdrop(backdrop, GLASS_BLUR) else Modifier)
+            .background(if (elevated && backdrop == null) colors.glassElevated else colors.glassTint)
             .border(1.dp, colors.borderGlass, shape),
     ) {
         content()

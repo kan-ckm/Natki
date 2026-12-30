@@ -89,6 +89,15 @@ object QueueLogic {
         return QueueSnapshot(queue = queue + track, currentIndex = currentIndex.coerceIn(queue.indices))
     }
 
+    /**
+     * Adds what a long playlist loaded after it began playing. Null when [playing] is no longer the
+     * start of [whole], because the user has changed the queue since and it is theirs now.
+     */
+    fun lateSongs(playing: List<Track>, whole: List<Track>): List<Track>? {
+        if (playing.isEmpty() || whole.size <= playing.size) return null
+        return whole.drop(playing.size).takeIf { whole.subList(0, playing.size) == playing }
+    }
+
     fun removeAt(
         queue: List<Track>,
         currentIndex: Int,

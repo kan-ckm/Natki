@@ -166,7 +166,8 @@ impl From<AlbumItem> for Collection {
 impl From<PlaylistItem> for Collection {
     fn from(playlist: PlaylistItem) -> Self {
         Self {
-            subtitle: joined([playlist.author, playlist.song_count_text]),
+            // with one thing to say, youtube's answer reads as both the author and the count
+            subtitle: joined([playlist.song_count_text.filter(|c| playlist.author.as_ref() != Some(c)), playlist.author].into_iter().rev()),
             id: playlist.id.strip_prefix("VL").unwrap_or(&playlist.id).to_string(),
             title: playlist.title,
             thumbnail: playlist.thumbnail.unwrap_or_default(),
@@ -218,17 +219,33 @@ pub struct CollectionPage {
     pub subtitle: String,
     pub thumbnail: String,
     pub songs: Vec<Song>,
+    // asks for the songs after these, a long playlist comes a hundred at a time
+    pub more: Option<String>,
 }
 
 impl CollectionPage {
     fn new(about: Collection, songs: Vec<SongItem>) -> Self {
-        Self { title: about.title, subtitle: about.subtitle, thumbnail: about.thumbnail, songs: songs.into_iter().map(Song::from).collect() }
+        Self {
+            title: about.title,
+            subtitle: about.subtitle,
+            thumbnail: about.thumbnail,
+            songs: songs.into_iter().map(Song::from).collect(),
+            more: None,
+        }
     }
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MoreSongs {
+    pub songs: Vec<Song>,
+    pub more: Option<String>,
+}
+
 impl From<PlaylistPage> for CollectionPage {
-    fn from(page: PlaylistPage) -> Self {
-        Self::new(page.playlist.into(), page.songs)
+    fn from(mut page: PlaylistPage) -> Self {
+        // the app counts the songs it has, and for some playlists youtube puts the views here instead
+        page.playlist.song_count_text = None;
+        Self { more: page.continuation, ..Self::new(page.playlist.into(), page.songs) }
     }
 }
 

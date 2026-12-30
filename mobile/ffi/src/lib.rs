@@ -4,7 +4,7 @@
 mod convert;
 mod http;
 
-use convert::{CollectionPage, HomeShelf, IpChoice, Item, LyricsSheet, SearchKind, Song, Stream, StreamError};
+use convert::{CollectionPage, HomeShelf, IpChoice, Item, LyricsSheet, MoreSongs, SearchKind, Song, Stream, StreamError};
 use http::HttpSender;
 use natki_core::lyrics::models::{LyricsProvider, LyricsQuery, IMPORTED_LYRICS_NAME};
 use natki_core::lyrics::parser::LyricsParser;
@@ -147,6 +147,15 @@ impl NatkiCore {
         cancellable(async move { Ok(innertube.playlist(&id).await?.into()) }).await?
     }
 
+    pub async fn playlist_more(&self, token: String) -> Result<MoreSongs, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move {
+            let (songs, more) = innertube.playlist_continuation(&token).await?;
+            Ok(MoreSongs { songs: songs.into_iter().map(Song::from).collect(), more })
+        })
+        .await?
+    }
+
     pub async fn album(&self, id: String) -> Result<CollectionPage, CoreError> {
         let innertube = self.innertube.clone();
         cancellable(async move { Ok(innertube.album(&id).await?.into()) }).await?
@@ -239,6 +248,38 @@ mod tests {
         assert_eq!(kind("Unable to resolve host \"music.youtube.com\""), ErrorKind::Network);
         assert_eq!(kind("Video unavailable"), ErrorKind::GeoOrUnavailable);
         assert_eq!(kind("something else"), ErrorKind::Other);
+    }
+
+    // youtube hands out a hundred songs at a time, the count it gives has to be reached
+    #[test]
+    #[ignore = "talks to YouTube"]
+    fn live_long_playlist_loads_to_the_end() {
+        let core = core("long");
+        RUNTIME.block_on(async {
+            let mut long = None;
+            for item in core.search("top 500 songs of all time".into(), SearchKind::Playlists).await.unwrap().into_iter().take(6) {
+                let Item::Group { collection } = item else { continue };
+                let page = core.playlist(collection.id).await.unwrap();
+                if page.more.is_some() {
+                    long = Some(page);
+                    break;
+                }
+            }
+            let page = long.expect("a playlist of more than a hundred songs");
+            println!("{} | {} | first {}", page.title, page.subtitle, page.songs.len());
+            // the second page can start over from the first song, so what matters is how many are new
+            let mut seen: std::collections::HashSet<String> = page.songs.into_iter().map(|s| s.id).collect();
+            let first = seen.len();
+            let mut more = page.more;
+            while let Some(token) = more {
+                let next = core.playlist_more(token).await.unwrap();
+                let (got, before) = (next.songs.len(), seen.len());
+                seen.extend(next.songs.into_iter().map(|s| s.id));
+                println!("  +{got}, {} new", seen.len() - before);
+                more = next.more;
+            }
+            assert!(seen.len() > first);
+        });
     }
 
     // the whole way a song takes on the phone, against the real youtube

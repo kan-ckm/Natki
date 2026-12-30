@@ -86,7 +86,11 @@ data class CollectionDetail(
     val kind: CollectionKind,
     val songs: List<Track>,
     val isPinned: Boolean = false,
+    /** Asks for the songs after these; null once every song is here. */
+    val more: String? = null,
 )
+
+data class MoreSongs(val songs: List<Track>, val more: String?)
 
 data class ResolvedStream(
     val url: String,
@@ -132,6 +136,7 @@ interface NatkiCoreClient {
     suspend fun search(query: String, scope: SearchScope): Result<List<HomeItem>>
     suspend fun searchSongs(query: String): Result<List<Track>>
     suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail>
+    suspend fun moreSongs(token: String): Result<MoreSongs>
     suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream>
     suspend fun getLyrics(track: Track, preferredProvider: String? = null): Result<LyricsData?>
     /** Names the user can pick a source by, the user's own lyrics last. */

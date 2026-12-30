@@ -73,6 +73,7 @@ data class NatkiUiState(
     val openCollection: CollectionDetail? = null,
     val isLoadingCollection: Boolean = false,
     val collectionError: String? = null,
+    val isLoadingMoreSongs: Boolean = false,
     val lyricsTrackId: String? = null,
     val lyricsPreferredProvider: String? = null,
     val isLoadingLyrics: Boolean = false,
@@ -90,6 +91,9 @@ data class NatkiUiState(
     val update: UpdateUiState = UpdateUiState(),
     val toast: ToastEvent? = null,
 )
+
+/** Far beyond any real playlist, so an answer that keeps pointing at itself can't load forever. */
+private const val MAX_COLLECTION_PAGES = 100
 
 class NatkiViewModel(
     private val core: NatkiCoreClient,
@@ -365,6 +369,7 @@ class NatkiViewModel(
             _state.update {
                 it.copy(
                     isLoadingCollection = true,
+                    isLoadingMoreSongs = false,
                     collectionError = null,
                     openCollection = CollectionDetail(
                         id = id,
@@ -392,6 +397,7 @@ class NatkiViewModel(
                             collectionError = null,
                         )
                     }
+                    loadRemainingSongs()
                 }
                 .onFailure { err ->
                     _state.update {
@@ -404,13 +410,48 @@ class NatkiViewModel(
         }
     }
 
+    /** YouTube hands out a long playlist a hundred songs at a time; the first ones show while the rest arrive. */
+    private suspend fun loadRemainingSongs() {
+        repeat(MAX_COLLECTION_PAGES) {
+            val token = _state.value.openCollection?.more ?: return
+            _state.update { it.copy(isLoadingMoreSongs = true) }
+            val page = core.moreSongs(token).getOrNull()
+            _state.update { prev ->
+                val open = prev.openCollection
+                if (page == null || open?.more != token) {
+                    prev.copy(isLoadingMoreSongs = false)
+                } else {
+                    // YouTube's second page can start over from the first song
+                    val have = open.songs.mapTo(HashSet()) { it.id }
+                    prev.copy(
+                        isLoadingMoreSongs = page.more != null,
+                        openCollection = open.copy(
+                            songs = open.songs + page.songs.filter { have.add(it.id) },
+                            more = page.more,
+                        ),
+                    )
+                }
+            }
+            if (page == null) return
+        }
+        _state.update { it.copy(isLoadingMoreSongs = false) }
+    }
+
+    fun retryRemainingSongs() {
+        if (_state.value.isLoadingMoreSongs) return
+        collectionJob?.cancel()
+        collectionJob = viewModelScope.launch { loadRemainingSongs() }
+    }
+
     fun openLikedCollection() {
         openCollection("liked", CollectionKind.LIKED_SONGS, seedTitle = currentStrings().filterLiked)
     }
 
     fun openUserPlaylist(playlist: UserPlaylist) {
+        collectionJob?.cancel()
         _state.update {
             it.copy(
+                isLoadingMoreSongs = false,
                 isLoadingCollection = false,
                 collectionError = null,
                 openCollection = CollectionDetail(
@@ -432,6 +473,7 @@ class NatkiViewModel(
             it.copy(
                 openCollection = null,
                 isLoadingCollection = false,
+                isLoadingMoreSongs = false,
                 collectionError = null,
             )
         }

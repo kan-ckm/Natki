@@ -3,16 +3,24 @@ package app.natki.mobile.core.lyrics
 import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.SharedCore
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.attempt
 import app.natki.mobile.core.db.LibraryStore
 import app.natki.mobile.core.net.NatkiHttp
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import okhttp3.Request
 
-/** The user's own lyrics first, then whatever the shared core finds. */
+/** Lyrics stored with downloaded songs; songs that aren't downloaded have none and keep none. */
+interface KeptLyrics {
+    suspend fun lyricsFor(songId: String): LyricsData?
+    suspend fun keepLyrics(songId: String, lyrics: LyricsData)
+}
+
+/** The user's own lyrics first, then the ones kept with a download, then whatever the shared core finds. */
 class LyricsLoader(
     private val store: LibraryStore,
     private val core: SharedCore,
+    private val kept: KeptLyrics,
 ) {
     suspend fun load(track: Track, source: String?): LyricsData? {
         val custom = store.getCustomLyrics(track.id)
@@ -23,7 +31,21 @@ class LyricsLoader(
             }
             if (source == SOURCE_CUSTOM) return null
         }
-        return core.lyrics(track, source)?.copy(offsetMs = offsetMs)
+        val found = if (source == null) automatic(track) else core.lyrics(track, source)
+        return found?.copy(offsetMs = offsetMs)
+    }
+
+    private suspend fun automatic(track: Track): LyricsData? {
+        val saved = kept.lyricsFor(track.id)
+        if (saved?.isSynced == true) return saved
+        // Untimed ones are worth another look, a source may have timed them since
+        val online = attempt { core.lyrics(track, null) }
+        val better = online.getOrNull()?.takeIf { saved == null || it.isSynced }
+        if (better != null) {
+            kept.keepLyrics(track.id, better)
+            return better
+        }
+        return saved ?: online.getOrThrow()
     }
 
     fun download(url: String): String {

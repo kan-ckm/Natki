@@ -33,7 +33,7 @@ class MobileCoreClient(
 
     private val appContext = context.applicationContext
     private val shared = SharedCore(appContext.noBackupFilesDir.resolve("core"))
-    private val lyricsLoader = LyricsLoader(store, shared)
+    private val lyricsLoader = LyricsLoader(store, shared, offline)
     private val paletteCache = object : LruCache<String, CoverPalette>(64) {}
 
     init {
@@ -189,6 +189,11 @@ class MobileCoreClient(
             }
         }
 
+    override suspend fun moreSongs(token: String): Result<MoreSongs> = withContext(Dispatchers.IO) {
+        attempt { shared.moreSongs(token) }
+            .onFailure { err -> NatkiLog.warn(LogCategory.CORE, "The rest of a playlist failed to load", throwable = err) }
+    }
+
     override suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream> =
         withContext(Dispatchers.IO) {
             offline.streamFor(videoId)?.let { return@withContext Result.success(it) }
@@ -263,6 +268,12 @@ class MobileCoreClient(
         store.listeningSnapshot()
     }
 
+    /** Finds lyrics for a song that was just downloaded, so they are there without a network too. */
+    suspend fun keepLyrics(track: Track) = withContext(Dispatchers.IO) {
+        attempt { lyricsLoader.load(track, source = null) }
+            .onFailure { err -> NatkiLog.warn(LogCategory.CORE, "No lyrics kept for ${track.id}", throwable = err) }
+    }
+
     /** Puts a cover into Coil's disk cache so a downloaded song still shows it without a network. */
     suspend fun warmCover(url: String) {
         if (url.isBlank()) return
@@ -327,13 +338,4 @@ class MobileCoreClient(
     override suspend fun clearSearches() = withContext(Dispatchers.IO) {
         store.clearSearches()
     }
-}
-
-/** Like runCatching, but a cancelled load stays cancelled instead of reporting a failure over the next one. */
-private inline fun <T> attempt(block: () -> T): Result<T> = try {
-    Result.success(block())
-} catch (e: CancellationException) {
-    throw e
-} catch (e: Throwable) {
-    Result.failure(e)
 }

@@ -2,6 +2,8 @@ package app.natki.mobile
 
 import app.natki.mobile.core.Track
 import app.natki.mobile.playback.QueueLogic
+import app.natki.mobile.playback.RepeatUiMode
+import app.natki.mobile.playback.SavedQueue
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -64,5 +66,24 @@ class QueueLogicTest {
 
         val empty = QueueLogic.clearUpcoming(emptyList(), currentIndex = -1)
         assertTrue(empty.queue.isEmpty())
+    }
+
+    @Test
+    fun lateSongsJoinOnlyAQueueThatWasLeftAlone() {
+        assertEquals(listOf(c, d), QueueLogic.lateSongs(listOf(a, b), listOf(a, b, c, d)))
+        assertEquals(null, QueueLogic.lateSongs(listOf(b, a), listOf(a, b, c, d)))
+        assertEquals(null, QueueLogic.lateSongs(listOf(a, b), listOf(a, b)))
+        assertEquals(null, QueueLogic.lateSongs(emptyList(), listOf(a, b)))
+    }
+
+    @Test
+    fun aRestoredSongGoesOnWhereItStoppedUnlessItWasNearlyOver() {
+        val song = a.copy(durationSecs = 200)
+        fun saved(positionMs: Long, track: Track = song) =
+            SavedQueue(listOf(track), emptyList(), 0, positionMs, shuffle = false, repeatMode = RepeatUiMode.OFF)
+        assertEquals(90_000L, saved(90_000L).startMs())
+        assertEquals(0L, saved(198_000L).startMs())
+        assertEquals(0L, saved(-1L).startMs())
+        assertEquals(90_000L, saved(90_000L, a.copy(durationSecs = null)).startMs())
     }
 }

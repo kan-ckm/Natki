@@ -2,8 +2,9 @@ package app.natki.mobile.core.db
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
-import app.natki.mobile.core.Track
+import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.offline.DownloadOrigin
+import app.natki.mobile.core.offline.OfflineLyricsText
 import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.OfflineStatus
 
@@ -11,6 +12,8 @@ interface OfflineStore {
     fun all(): List<OfflineSong>
     fun upsert(songs: List<OfflineSong>)
     fun delete(songIds: Collection<String>)
+    fun lyrics(songId: String): LyricsData?
+    fun saveLyrics(songId: String, lyrics: LyricsData)
 }
 
 class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore {
@@ -18,7 +21,7 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
         val out = mutableListOf<OfflineSong>()
         helper.readableDatabase.rawQuery(
             """
-            SELECT song_id, title, artist, album, duration_secs, thumbnail, explicit, status, origin,
+            SELECT song_id, $SONG_COLUMNS, status, origin,
                    added_at, downloaded_at, last_played_at, bytes, uri, is_hls, format_label, cache_keys
             FROM offline_songs ORDER BY added_at DESC
             """.trimIndent(),
@@ -26,15 +29,7 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
         ).use { c ->
             while (c.moveToNext()) {
                 out += OfflineSong(
-                    track = Track(
-                        id = c.getString(0),
-                        title = c.getString(1),
-                        artist = c.getString(2),
-                        album = c.getString(3),
-                        durationSecs = if (c.isNull(4)) null else c.getLong(4),
-                        thumbnail = c.getString(5),
-                        explicit = c.getInt(6) != 0,
-                    ),
+                    track = c.readSong(),
                     status = OfflineStatus.entries.firstOrNull { it.name == c.getString(7) } ?: OfflineStatus.FAILED,
                     origin = DownloadOrigin.entries.firstOrNull { it.name == c.getString(8) } ?: DownloadOrigin.MANUAL,
                     addedAtMs = c.getLong(9),
@@ -51,19 +46,13 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
         return out
     }
 
-    override fun upsert(songs: List<OfflineSong>) = inTransaction { db ->
+    override fun upsert(songs: List<OfflineSong>) = helper.writableDatabase.transaction { db ->
         for (song in songs) {
             db.insertWithOnConflict(
                 "offline_songs",
                 null,
                 ContentValues().apply {
-                    put("song_id", song.track.id)
-                    put("title", song.track.title)
-                    put("artist", song.track.artist)
-                    put("album", song.track.album)
-                    put("duration_secs", song.track.durationSecs)
-                    put("thumbnail", song.track.thumbnail)
-                    put("explicit", if (song.track.explicit) 1 else 0)
+                    putSong(song.track)
                     put("status", song.status.name)
                     put("origin", song.origin.name)
                     put("added_at", song.addedAtMs)
@@ -80,18 +69,38 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
         }
     }
 
-    override fun delete(songIds: Collection<String>) = inTransaction { db ->
-        songIds.forEach { db.delete("offline_songs", "song_id = ?", arrayOf(it)) }
+    override fun delete(songIds: Collection<String>) = helper.writableDatabase.transaction { db ->
+        songIds.forEach {
+            db.delete("offline_songs", "song_id = ?", arrayOf(it))
+            db.delete("offline_lyrics", "song_id = ?", arrayOf(it))
+        }
     }
 
-    private inline fun inTransaction(block: (SQLiteDatabase) -> Unit) {
-        val db = helper.writableDatabase
-        db.beginTransaction()
-        try {
-            block(db)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+    override fun lyrics(songId: String): LyricsData? {
+        helper.readableDatabase.rawQuery(
+            "SELECT source, is_synced, body FROM offline_lyrics WHERE song_id = ?",
+            arrayOf(songId),
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return LyricsData(
+                providerName = c.getString(0),
+                isSynced = c.getInt(1) != 0,
+                lines = OfflineLyricsText.read(c.getString(2)),
+            )
         }
+    }
+
+    override fun saveLyrics(songId: String, lyrics: LyricsData) {
+        helper.writableDatabase.insertWithOnConflict(
+            "offline_lyrics",
+            null,
+            ContentValues().apply {
+                put("song_id", songId)
+                put("source", lyrics.providerName)
+                put("is_synced", if (lyrics.isSynced) 1 else 0)
+                put("body", OfflineLyricsText.write(lyrics.lines))
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
     }
 }

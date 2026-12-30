@@ -90,6 +90,11 @@ class SharedCore(dataDir: File) {
         page.toDetail(id, kind)
     }
 
+    suspend fun moreSongs(token: String): MoreSongs = readable {
+        val page = core.playlistMore(token)
+        MoreSongs(page.songs.map { it.toTrack() }, page.more)
+    }
+
     suspend fun stream(videoId: String, highQuality: Boolean): ResolvedStream = readable {
         val stream = core.stream(videoId, highQuality)
         stream.url.toHttpUrlOrNull()?.let { NatkiHttp.bindStream(it.host, stream.ipFamily.toMode()) }
@@ -170,7 +175,15 @@ private fun Item.toHomeItem(): HomeItem = when (this) {
 private fun HomeShelf.toSection() = HomeSection(id, title, items.map { it.toHomeItem() })
 
 private fun CollectionPage.toDetail(id: String, kind: CollectionKind) =
-    CollectionDetail(id, title, subtitle, thumbnail, kind, songs.map { it.toTrack() })
+    CollectionDetail(
+        id = id,
+        title = title,
+        subtitle = subtitle,
+        thumbnail = thumbnail,
+        kind = kind,
+        songs = songs.map { it.toTrack() },
+        more = more,
+    )
 
 private fun LyricsSheet.toData() = LyricsData(
     providerName = source,

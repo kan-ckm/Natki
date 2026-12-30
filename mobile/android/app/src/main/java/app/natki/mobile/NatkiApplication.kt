@@ -8,6 +8,7 @@ import app.natki.mobile.core.SharedPreferencesNatkiPrefsStore
 import app.natki.mobile.core.db.NatkiDatabaseHelper
 import app.natki.mobile.core.db.SqliteLibraryStore
 import app.natki.mobile.core.db.SqliteOfflineStore
+import app.natki.mobile.core.db.SqliteQueueStore
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiCrashHandler
 import app.natki.mobile.diag.NatkiLog
@@ -51,7 +52,7 @@ class NatkiApplication : Application(), ImageLoaderFactory {
         )
     }
 
-    val playback by lazy { PlaybackController(this, core) }
+    val playback by lazy { PlaybackController(this, core, SqliteQueueStore(NatkiDatabaseHelper.get(this))) }
 
     override fun onCreate() {
         super.onCreate()

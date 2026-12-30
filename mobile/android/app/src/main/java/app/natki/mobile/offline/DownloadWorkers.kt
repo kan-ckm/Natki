@@ -77,6 +77,7 @@ private suspend fun NatkiApplication.fetchSong(song: OfflineSong): FetchOutcome 
     return try {
         offline.fetch(song, core.resolveStream(id, highQuality).getOrThrow())
         core.warmCover(song.track.thumbnail)
+        core.keepLyrics(song.track)
         FetchOutcome.DONE
     } catch (e: CancellationException) {
         if (song.origin == DownloadOrigin.SMART) withContext(NonCancellable) { offline.removeAll(setOf(id)) }
