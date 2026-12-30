@@ -40,7 +40,7 @@ SetupIconFile=..\native\assets\app-icons\icon.ico
 UninstallDisplayIcon={app}\Natki.ico
 UninstallDisplayName=Natki
 OutputDir={#MyOutputDir}
-; Avoid "windows-x64" in the filename so core/src/updater.rs keeps picking the .zip asset
+; Keep "windows-x64" out of the filename, 2.10.0 and older pick their .zip by it
 OutputBaseFilename=Natki-{#MyAppVersion}-win64-setup
 Compression=lzma2
 SolidCompression=yes
@@ -70,7 +70,22 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\Natki.e
 
 [Run]
 Filename: "{app}\Natki.exe"; Description: "{cm:LaunchProgram,Natki}"; Flags: nowait postinstall skipifsilent
+; the in-app updater runs this silently after Natki has closed, so nothing else would open it again
+Filename: "{app}\Natki.exe"; Parameters: "--wait-instance"; Flags: nowait; Check: StartedByUpdater
 
 [UninstallDelete]
 ; Clean up a leftover backup binary from the in-app updater without touching user data in %APPDATA%\Natki
 Type: files; Name: "{app}\Natki.old.exe"
+
+[Code]
+// core/src/updater.rs passes /RESTARTAPPLICATIONS, and nobody else installs silently with it
+function StartedByUpdater: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if WizardSilent then
+    for I := 1 to ParamCount do
+      if CompareText(ParamStr(I), '/RESTARTAPPLICATIONS') = 0 then
+        Result := True;
+end;
