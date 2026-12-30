@@ -524,6 +524,14 @@ fn coming_soon_category_page<'a>(glyph: &'static str, title: &'static str, body:
 }
 
 pub(super) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
+    badge(icon(icon_name, 16.0, text_color()))
+}
+
+pub(super) fn logo_badge<'a>() -> El<'a> {
+    badge(crate::widgets::logo(20.0, 1.0))
+}
+
+fn badge<'a>(mark: El<'a>) -> El<'a> {
     row()
         .size(34.0, 34.0)
         .radius(17.0)
@@ -531,7 +539,7 @@ pub(super) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
         .no_shrink()
         .bg(surface_hover())
         .stroke(1.0, border_subtle())
-        .child(icon(icon_name, 16.0, text_color()))
+        .child(mark)
 }
 
 pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a> {
@@ -560,16 +568,7 @@ pub(super) fn coming_soon_row<'a>(icon_name: &'static str, title: &'static str) 
         .opacity(0.68)
         .child(light_badge(icon_name))
         .child(text(title, bold(14.0, text_secondary())).grow(1.0).min_w(0.0))
-        .child(
-            row()
-                .px(9.0)
-                .py(3.0)
-                .radius(999.0)
-                .bg(pill_active())
-                .stroke(1.0, border_subtle())
-                .no_shrink()
-                .child(text("Coming soon", bold(11.0, text_tertiary()))),
-        )
+        .child(crate::widgets::coming_soon_pill())
 }
 
 pub(super) fn toggle_row<'a>(
@@ -2756,7 +2755,7 @@ fn render_experimental<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .gap(13.0)
         .radius((panel_radius() + 2.0).clamp(4.0, 22.0))
         .align_center()
-        .child(light_badge("natki"))
+        .child(logo_badge())
         .child(text("First-user onboarding", bold(14.0, text_color())).grow(1.0).min_w(0.0))
         .child(action_pill(ui, id("exp-onboarding"), "Launch", false, true));
 

@@ -5,7 +5,7 @@ use super::Shell;
 use crate::gfx::{Align, Color, Fill, Rect, Scene, TextSystem};
 use crate::pages::home::Feed;
 use crate::theme::{accent, bg, bold, text_color};
-use crate::ui::{div, icon, id, row, text_raw, Curve, Ui};
+use crate::ui::{div, id, row, text_raw, Curve, Ui};
 
 const MIN_HOLD_SECS: f32 = 1.55;
 const MAX_READY_WAIT_SECS: f32 = 2.60;
@@ -113,7 +113,7 @@ fn draw_logo_mark(ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, 
         .w_full()
         .h_full()
         .center()
-        .child(icon("natki", rect.w, Color::WHITE.with_alpha(0.94 * alpha)));
+        .child(crate::widgets::logo(rect.w, alpha));
     ui.render(scene, text_system, mark, rect);
 }
 

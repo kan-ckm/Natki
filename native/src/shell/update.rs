@@ -1,7 +1,7 @@
 // the app's own updates, a quiet check at start, a concise "What's new" sheet when something newer arrives, and the updates card in settings
 
 use super::alert::{Alert, AlertAction, AlertTone};
-use super::settings::{action_pill, card_group, light_badge, row_divider, section_title, toggle_row};
+use super::settings::{action_pill, card_group, logo_badge, row_divider, section_title, toggle_row};
 use super::settings_prefs::{animations_enabled, auto_update_check, blur_enabled, pref_bool, set_pref};
 use super::Shell;
 use crate::backend::UpdateNews;
@@ -451,7 +451,7 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         .py(12.0)
         .gap(12.0)
         .align_center()
-        .child(light_badge("natki"))
+        .child(logo_badge())
         .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Natki {VERSION}"), bold(14.0, text_color()))).child(text(line, font(12.5, text_secondary()).lines(2))))
         .child(actions);
     col()

@@ -8,7 +8,7 @@ use super::Shell;
 use crate::gfx::{Color, Gpu, ImageId, Rect, Renderer, Scene, TextSystem};
 use crate::theme::{accent, accent_ink, bg, bold, border_glass, border_subtle, font, panel, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, damped_step, div, icon, id, id_at, image, paint, row, text, Curve, El, Painter, Ui};
-use crate::widgets::{bounce, hover, text_field, toggle_switch, TextFieldOpts};
+use crate::widgets::{bounce, coming_soon_pill, hover, logo, text_field, toggle_switch, TextFieldOpts};
 use resvg::{tiny_skia, usvg};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -469,7 +469,7 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
                 .opacity(logo_a)
                 .offset(0.0, logo_y)
                 .margin(0.0, 0.0, 14.0, 0.0)
-                .child(icon("natki", 72.0, text_color())),
+                .child(logo(72.0, 1.0)),
         )
         .child(
             text("Hello, Stranger!", bold(42.0, text_color()).tracking(-0.03))
@@ -505,16 +505,12 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
 // screen 1, asks if this is the first time, yes goes to sync and no starts from scratch
 
 fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, age: f32, time: f32, anim: bool) {
+    let phone_soon = phone_coming_soon();
     if shell.onboarding.phone_modal == PhoneModal::Closed {
-        if ui.clicked(id("ob-yes")) {
+        if ui.clicked(id("ob-yes")) && !phone_soon {
             shell.onboarding.known_devices = shell.link_state.as_ref().map(|s| s.devices.len()).unwrap_or(0);
             shell.backend.link_open_pairing();
             shell.onboarding.open_modal(PhoneModal::Connect, time);
-        }
-        if ui.clicked(id("ob-spotify")) {
-            finish_onboarding(shell);
-            shell.open_settings(Some("integrations"), Some("spotify"));
-            return;
         }
         if ui.clicked(id("ob-first-skip")) {
             finish_onboarding(shell);
@@ -530,12 +526,10 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let (h2_a, h2_y) = stagger(age, 0.18, 0.58, 18.0, anim);
     let (c1_a, c1_y) = stagger(age, 0.28, 0.62, 26.0, anim);
     let (c2_a, c2_y) = stagger(age, 0.34, 0.62, 26.0, anim);
-    let (c3_a, c3_y) = stagger(age, 0.40, 0.62, 26.0, anim);
 
     let left_x = (full.w * 0.08).clamp(56.0, 112.0);
-    let no_card = choice_card(ui, id("ob-no"), "music", "Start fresh", "YouTube Music built in, no login").opacity(c1_a).offset(0.0, c1_y);
-    let sp_card = choice_card(ui, id("ob-spotify"), "update", "Sync Spotify", "Import liked songs & playlists").opacity(c2_a).offset(0.0, c2_y);
-    let yes_card = choice_card(ui, id("ob-yes"), "phone", "Sync Android phone", "Pair with Natki on your phone").opacity(c3_a).offset(0.0, c3_y);
+    let no_card = choice_card(ui, id("ob-no"), "music", "Start fresh", "YouTube Music built in, no login", false).opacity(c1_a).offset(0.0, c1_y);
+    let yes_card = choice_card(ui, id("ob-yes"), "phone", "Sync Android phone", "Pair with Natki on your phone", phone_soon).opacity(c2_a).offset(0.0, c2_y);
 
     let skip_id = id("ob-first-skip");
     let sh = hover(ui, skip_id);
@@ -559,7 +553,7 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .h_full()
         .justify_center()
         .pad(40.0, left_x, 48.0, left_x)
-        .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("natki", 76.0, text_color())))
+        .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(logo(76.0, 1.0)))
         .child(text("Looks like it's the first time you are here!", bold(38.0, text_color()).tracking(-0.03)).opacity(h1_a).offset(0.0, h1_y))
         .child(
             text("How would you like to get started?", font(21.0, text_secondary()))
@@ -567,18 +561,44 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .opacity(h2_a)
                 .offset(0.0, h2_y),
         )
-        .child(row().gap(22.0).wrap().child(no_card).child(sp_card).child(yes_card))
+        .child(row().gap(22.0).wrap().child(no_card).child(yes_card))
         .child(skip_btn);
 
     ui.render(scene, text_system, body, full);
 }
 
-fn choice_card<'a>(ui: &mut Ui, me: crate::ui::Id, ic: &'static str, title: &'static str, subtitle: &'static str) -> El<'a> {
-    let h = hover(ui, me);
-    let s = bounce(ui, me, 1.02, 0.97);
+const SOON_ALPHA: f32 = 0.55;
+
+// the phone app isn't out yet, so pairing opens here the day it opens in settings
+fn phone_coming_soon() -> bool {
+    super::settings_prefs::category_coming_soon(super::settings_prefs::Category::Devices)
+}
+
+// how a card answers the pointer, a locked one stays still
+fn card_feel(ui: &mut Ui, me: crate::ui::Id, soon: bool) -> (f32, f32) {
+    if soon {
+        return (0.0, 1.0);
+    }
+    (hover(ui, me), bounce(ui, me, 1.02, 0.97))
+}
+
+fn title_color(soon: bool) -> Color {
+    if soon { text_secondary() } else { text_color() }
+}
+
+// the line under a card's title, a locked card says so there and keeps its whole title
+fn card_note<'a>(note: &'static str, size: f32, soon: bool) -> El<'a> {
+    if soon {
+        return row().margin(3.0, 0.0, 0.0, 0.0).child(coming_soon_pill());
+    }
+    text(note, font(size, text_secondary()).lines(2))
+}
+
+fn choice_card<'a>(ui: &mut Ui, me: crate::ui::Id, ic: &'static str, title: &'static str, subtitle: &'static str, soon: bool) -> El<'a> {
+    let (h, s) = card_feel(ui, me, soon);
     row()
         .id(me)
-        .w(292.0)
+        .w(360.0)
         .h(120.0)
         .px(22.0)
         .gap(18.0)
@@ -594,6 +614,7 @@ fn choice_card<'a>(ui: &mut Ui, me: crate::ui::Id, ic: &'static str, title: &'st
                 .center()
                 .no_shrink()
                 .bg(pill_active())
+                .opacity(if soon { SOON_ALPHA } else { 1.0 })
                 .child(icon(ic, 26.0, text_color())),
         )
         .child(
@@ -601,8 +622,8 @@ fn choice_card<'a>(ui: &mut Ui, me: crate::ui::Id, ic: &'static str, title: &'st
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(text(title, bold(20.0, text_color()).lines(1)))
-                .child(text(subtitle, font(13.0, text_secondary()).lines(1))),
+                .child(text(title, bold(20.0, title_color(soon)).lines(1)))
+                .child(card_note(subtitle, 13.0, soon)),
         )
 }
 
@@ -671,7 +692,7 @@ fn phone_silhouette<'a>() -> El<'a> {
         .radius(16.0)
         .center()
         .bg(Color::hex(0xd8d8dc))
-        .child(icon("natki", 22.0, Color::hex(0x1a1a1d)))
+        .child(logo(26.0, 1.0))
 }
 
 fn modal_action_pill<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str) -> El<'a> {
@@ -994,10 +1015,16 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
     if ui.clicked(id("ob-imp-backup")) {
         shell.backend.import_user_data();
     }
-    if ui.clicked(id("ob-imp-phone")) {
+    let phone_soon = phone_coming_soon();
+    if ui.clicked(id("ob-imp-phone")) && !phone_soon {
         shell.onboarding.known_devices = shell.link_state.as_ref().map(|s| s.devices.len()).unwrap_or(0);
         shell.backend.link_open_pairing();
         shell.onboarding.open_modal(PhoneModal::Connect, time);
+    }
+    if ui.clicked(id("ob-imp-server")) {
+        finish_onboarding(shell);
+        shell.open_settings(Some("media_servers"), Some("add"));
+        return;
     }
     if ui.clicked(id_at("ob-imp-svc", 0)) {
         finish_onboarding(shell);
@@ -1022,24 +1049,21 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
 
     let crumb = breadcrumb(ui, &[("natki onboarding", Some(id("ob-crumb-root"))), ("Importer", None)]);
 
-    let top_cards = [
+    let sources = [
         (id_at("ob-imp-svc", 0), "music", "Spotify", "Import playlists", 0.12),
-        (id_at("ob-imp-svc", 1), "album", "Apple Music", "Import library", 0.18),
-        (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Natki", 0.24),
-        (id("ob-imp-local"), "download", "Local music", "Add a folder", 0.30),
+        (id_at("ob-imp-svc", 1), "album", "Apple Music", "Import library", 0.16),
+        (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Natki", 0.20),
+        (id("ob-imp-local"), "download", "Local music", "Add a folder", 0.24),
+        (id("ob-imp-server"), "link", "Your music server", "Navidrome, Jellyfin, Plex and more", 0.28),
     ];
-    let row1 = row()
-        .gap(20.0)
-        .child(importer_card(ui, top_cards[0], age, anim))
-        .child(importer_card(ui, top_cards[1], age, anim));
-    let row2 = row()
-        .gap(20.0)
-        .child(importer_card(ui, top_cards[2], age, anim))
-        .child(importer_card(ui, top_cards[3], age, anim));
-    let row3 = row()
-        .gap(20.0)
-        .child(importer_card(ui, (id("ob-imp-backup"), "library", "Natki Backup", "Import .json file", 0.38), age, anim))
-        .child(importer_card(ui, (id("ob-imp-phone"), "phone", "Android Phone", "Sync over Wi-Fi", 0.44), age, anim));
+    let card_row = || row().w_full().max_w(IMPORT_CARD_W * 3.0 + 40.0).gap(20.0).wrap();
+    let mut source_row = card_row();
+    for spec in sources {
+        source_row = source_row.child(importer_card(ui, spec, false, age, anim));
+    }
+    let other_row = card_row()
+        .child(importer_card(ui, (id("ob-imp-backup"), "library", "Natki Backup", "Import .json file", 0.38), false, age, anim))
+        .child(importer_card(ui, (id("ob-imp-phone"), "phone", "Android Phone", "Sync over Wi-Fi", 0.44), phone_soon, age, anim));
 
     let skip_id = id("ob-imp-skip");
     let sh = hover(ui, skip_id);
@@ -1059,10 +1083,12 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         .absolute(None, Some(52.0), Some(48.0), None);
 
     let (or_a, or_y) = stagger(age, 0.34, 0.45, 10.0, anim);
-    let root = col()
+    // short windows can't fit every card, so the page scrolls and leaves room under it for the skip button
+    let page = col()
         .w_full()
         .h_full()
-        .pad(top_inset, left_x, 44.0, left_x)
+        .scroll_y(id("ob-imp-scroll"))
+        .pad(top_inset, left_x, 124.0, left_x)
         .child(crumb)
         .child(
             text("Let's import from your favorite music app", bold(38.0, text_color()).tracking(-0.03))
@@ -1070,22 +1096,23 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
                 .opacity(h_a)
                 .offset(0.0, h_y),
         )
-        .child(col().gap(18.0).child(row1).child(row2))
+        .child(source_row.no_shrink())
         .child(text("or", bold(18.0, text_color())).margin(22.0, 0.0, 18.0, 4.0).opacity(or_a).offset(0.0, or_y))
-        .child(row3)
-        .child(skip_btn);
+        .child(other_row.no_shrink());
+    let root = div().w_full().h_full().child(page).child(skip_btn);
 
     ui.render(scene, text_system, root, full);
 }
 
-fn importer_card<'a>(ui: &mut Ui, spec: (crate::ui::Id, &'static str, &'static str, &'static str, f32), age: f32, anim: bool) -> El<'a> {
+const IMPORT_CARD_W: f32 = 292.0;
+
+fn importer_card<'a>(ui: &mut Ui, spec: (crate::ui::Id, &'static str, &'static str, &'static str, f32), soon: bool, age: f32, anim: bool) -> El<'a> {
     let (me, ic, title, sub_txt, delay) = spec;
     let (a, y) = stagger(age, delay, 0.55, 20.0, anim);
-    let h = hover(ui, me);
-    let s = bounce(ui, me, 1.02, 0.97);
+    let (h, s) = card_feel(ui, me, soon);
     row()
         .id(me)
-        .w(292.0)
+        .w(IMPORT_CARD_W)
         .h(108.0)
         .px(22.0)
         .gap(18.0)
@@ -1096,14 +1123,14 @@ fn importer_card<'a>(ui: &mut Ui, spec: (crate::ui::Id, &'static str, &'static s
         .opacity(a)
         .offset(0.0, y)
         .scale(s)
-        .child(row().size(56.0, 56.0).radius(28.0).center().no_shrink().bg(pill_active()).child(icon(ic, 24.0, text_color())))
+        .child(row().size(56.0, 56.0).radius(28.0).center().no_shrink().bg(pill_active()).opacity(if soon { SOON_ALPHA } else { 1.0 }).child(icon(ic, 24.0, text_color())))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(text(title, bold(18.0, text_color()).lines(1)))
-                .child(text(sub_txt, font(12.5, text_secondary()).lines(1))),
+                .child(text(title, bold(18.0, title_color(soon)).lines(1)))
+                .child(card_note(sub_txt, 12.5, soon)),
         )
 }
 
@@ -1349,7 +1376,7 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
     let top_bar = row()
         .gap(12.0)
         .align_center()
-        .child(icon("natki", 22.0, text_tertiary()))
+        .child(logo(22.0, 1.0))
         .child(text("welcome to natki", font(13.0, text_tertiary())));
 
     let left_col = col()
@@ -1392,7 +1419,7 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
 }
 
 fn breadcrumb<'a>(ui: &mut Ui, items: &[(&'static str, Option<crate::ui::Id>)]) -> El<'a> {
-    let mut r = row().gap(10.0).align_center().child(icon("natki", 22.0, text_tertiary()));
+    let mut r = row().gap(10.0).align_center().child(logo(22.0, 1.0));
     for (idx, (label, click_id)) in items.iter().enumerate() {
         if idx > 0 {
             r = r.child(text(">", font(13.0, text_tertiary().with_alpha(0.6))));

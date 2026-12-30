@@ -71,7 +71,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
                 .size(22.0, 22.0)
                 .no_shrink()
                 .sensor(id("corner-logo-mark"))
-                .child_if(!shell.launch_splash.hides_corner_logo(), || icon("natki", 22.0, Color::WHITE.with_alpha(0.94))),
+                .child_if(!shell.launch_splash.hides_corner_logo(), || crate::widgets::logo(22.0, 1.0)),
         )
         .child_if(label_alpha > 0.02, || text("Natki", bold(15.0, text_color()).lines(1)).opacity(label_alpha));
 

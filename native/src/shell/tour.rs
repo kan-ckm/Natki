@@ -179,7 +179,7 @@ fn draw_tour(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mu
                         .align_center()
                         .bg(pill_active())
                         .stroke(1.0, border_subtle())
-                        .child(icon("natki", 11.0, text_secondary()))
+                        .child(crate::widgets::logo(13.0, 1.0))
                         .child(text(spec.badge, bold(11.5, text_secondary()))),
                 )
                 .child(text(counter, bold(12.0, text_secondary()))),

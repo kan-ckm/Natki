@@ -9,7 +9,7 @@ use super::settings_prefs::{pref_bool, pref_f32, pref_str, set_pref};
 use super::Shell;
 use crate::backend::Backend;
 use crate::gfx::{Color, Rect};
-use crate::theme::{accent, accent_ink, bold, border_subtle, font, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{accent, accent_ink, bold, border_subtle, font, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, droplet, icon, id, id_at, image, paint, row, text, DropletStyle, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use natki_core::integrations::discord::DiscordStatus;
@@ -327,16 +327,7 @@ fn coming_soon_hub_card<'a>(glyph: &'static str, title: &'static str) -> El<'a> 
         .stroke(1.0, border_subtle())
         .child(light_badge(glyph))
         .child(text(title, bold(15.5, text_secondary())).grow(1.0).min_w(0.0))
-        .child(
-            row()
-                .px(9.0)
-                .py(3.0)
-                .radius(999.0)
-                .bg(pill_active())
-                .stroke(1.0, border_subtle())
-                .no_shrink()
-                .child(text("Coming soon", bold(11.0, text_tertiary()))),
-        )
+        .child(crate::widgets::coming_soon_pill())
 }
 
 fn lastfm_available(shell: &Shell) -> bool {

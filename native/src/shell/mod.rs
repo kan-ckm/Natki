@@ -613,6 +613,7 @@ impl Shell {
                     self.settings_ui.devices.sub = devices::DevicesSub::Add;
                     self.backend.link_open_pairing();
                 }
+                (settings_prefs::Category::MediaServers, "add") => self.settings_ui.media_servers.open_new(),
                 (settings_prefs::Category::Integrations, "sync") => {
                     self.settings_ui.integrations.sub = Some("sync");
                 }

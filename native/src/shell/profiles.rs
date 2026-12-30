@@ -416,7 +416,7 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
             row()
                 .gap(7.0)
                 .align_center()
-                .child(icon("natki", 17.0, glow))
+                .child(crate::widgets::logo(17.0, 1.0))
                 .child(text_raw("NATKI LISTENER", bold(10.5, muted).tracking(0.10).lines(1))),
         )
         .child(status_pill);
@@ -966,7 +966,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .w_full()
                 .align_center()
                 .gap(10.0)
-                .child(icon("natki", 22.0, stage_glow))
+                .child(crate::widgets::logo(22.0, 1.0))
                 .child(text(crate::i18n::tr(format!("Hey, {greeting_name}!").into()), bold(22.0, text_color()).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
         )
         .child(row().w_full().justify_center().child(card_el))
