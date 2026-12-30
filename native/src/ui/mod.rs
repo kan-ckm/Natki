@@ -26,6 +26,9 @@ use unicode_normalization::char::is_combining_mark;
 
 pub type Id = u64;
 
+// at or under this opacity a box draws nothing, takes no clicks and isn't placed, so ui.rect loses it
+pub(crate) const UNSEEN: f32 = 0.001;
+
 #[inline]
 fn hash_str(name: &str) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;

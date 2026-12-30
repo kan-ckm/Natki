@@ -503,7 +503,7 @@ impl Engine {
         let margin = look.shadow.map_or(0.0, |(dy, blur, _)| dy.abs() + blur) + if look.scale > 1.0 { rect.w.max(rect.h) * (look.scale - 1.0) * 0.5 } else { 0.0 } + 8.0;
         let on_screen = !placed.outset(margin).intersect(&clip).is_empty();
         // fully transparent subtrees draw nothing and take no clicks
-        if look.opacity <= 0.001 {
+        if look.opacity <= super::UNSEEN {
             return;
         }
         // a clipped box completely outside the viewport hides its whole subtree, so offscreen shelves and cards cost almost nothing
@@ -521,7 +521,7 @@ impl Engine {
             return;
         }
 
-        let draw_self = on_screen && look.opacity > 0.001;
+        let draw_self = on_screen && look.opacity > super::UNSEEN;
         let moved = draw_self && (look.scale != 1.0 || look.offset != (0.0, 0.0));
         if moved {
             p.scene.push_transform(look.scale, (rect.x + rect.w * look.pivot.0, rect.y + rect.h * look.pivot.1), look.offset);

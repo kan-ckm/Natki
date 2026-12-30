@@ -438,7 +438,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
             .scale(scale)
             .pivot(pivot_x, 0.5)
             .offset(0.0, y_shift)
-            .opacity((alpha * edge + h_boost).min(1.0))
+            .opacity(row_opacity(alpha, edge, h_boost))
             .child(content)
             .child_opt((is_hovered && d != 0).then(|| {
                 let s = line.time.max(0.0) as u64;
@@ -455,6 +455,11 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
     }
     let intro = intro_dots(ui, look, &lines, now);
     list.child_opt(intro).child_if(any_before, || before).children(near).child_if(any_after, || after).child(credit(found.provider_name.as_str()))
+}
+
+// the floor holds after a resting line's own dimness too. under it the row isn't placed, the next frame takes it for a new one at full strength, and the two alternate
+fn row_opacity(alpha: f32, edge: f32, boost: f32) -> f32 {
+    (alpha * edge + boost).clamp(EDGE_FLOOR, 1.0)
 }
 
 // how much a row shows where it sat last frame, eased out toward the view's edges, and a row not placed yet waits unless it's near the sung one
@@ -1003,6 +1008,15 @@ pub(crate) fn fake_word_timing(state: &mut LyricsState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dim_row_past_the_edge_still_gets_placed() {
+        for alpha in [UPCOMING_ALPHA, PAST_ALPHA, RESTING_ALPHA, 1.0] {
+            assert!(row_opacity(alpha, EDGE_FLOOR, 0.0) > crate::ui::UNSEEN);
+            assert_eq!(row_opacity(alpha, 1.0, 0.0), alpha);
+        }
+        assert_eq!(row_opacity(1.0, 1.0, 0.22), 1.0);
+    }
 
     #[test]
     fn inactive_lyrics_blur_respects_crisp_cap() {
