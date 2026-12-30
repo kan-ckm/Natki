@@ -12,8 +12,9 @@ use natki_core::library::AppSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TourStage {
-    Updated,
-    Later,
+    Lighter,
+    Languages,
+    Sealed,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -27,18 +28,25 @@ pub(crate) struct TourSlideSpec {
 
 pub(crate) const TOUR_SLIDES: &[TourSlideSpec] = &[
     TourSlideSpec {
-        id: "updates_finish",
-        badge: "Fixed",
-        title: "Updates That Finish",
-        body: "On Windows, updating no longer sends you to GitHub. Natki downloads the new version, installs it and opens again on its own.",
-        stage: TourStage::Updated,
+        id: "lighter_player",
+        badge: "Performance",
+        title: "Lighter on Your GPU",
+        body: "The full player looks the same with less work, and Natki slows down while you're in another window. Lyrics no longer blink in small windows.",
+        stage: TourStage::Lighter,
     },
     TourSlideSpec {
-        id: "update_later",
-        badge: "Updates",
-        title: "Update When It Suits You",
-        body: "Busy listening? Choose Later. The new version waits in Settings until you're ready.",
-        stage: TourStage::Later,
+        id: "two_languages",
+        badge: "Languages",
+        title: "Two New Languages",
+        body: "Natki now speaks German and Traditional Chinese. Pick yours in Settings, under App behaviour.",
+        stage: TourStage::Languages,
+    },
+    TourSlideSpec {
+        id: "sealed_sign_ins",
+        badge: "Security",
+        title: "Sign-Ins Kept Safer",
+        body: "Where your system has a keyring, as Windows and most Linux desktops do, your music accounts and servers are now encrypted on this computer. You stay signed in.",
+        stage: TourStage::Sealed,
     },
 ];
 
@@ -352,17 +360,6 @@ fn stage_song<'a>(title: &'static str, artist: &'static str, lit: bool) -> El<'a
         )
 }
 
-fn stage_chip<'a>(label: &'static str, lit: bool) -> El<'a> {
-    row()
-        .px(8.0)
-        .py(3.0)
-        .radius(999.0)
-        .no_shrink()
-        .bg(if lit { accent().with_alpha(0.18) } else { pill_active() })
-        .stroke(1.0, if lit { accent().with_alpha(0.45) } else { border_subtle() })
-        .child(text(label, bold(9.5, if lit { accent() } else { text_secondary() }).lines(1)))
-}
-
 fn stage_check<'a>(label: &'static str, on: f32) -> El<'a> {
     row()
         .w_full()
@@ -401,23 +398,7 @@ fn draw_stage<'a>(stage: TourStage, time: f32, anim: bool) -> El<'a> {
     let t = if anim { time } else { 4.0 };
     let stage_row = row().w_full().h_full().p(12.0).gap(12.0).align_center();
     let inner = match stage {
-        TourStage::Updated => {
-            let steps = ["Download complete", "Matches the published file", "Natki opens again"];
-            let mut left = stage_card(1.3, false);
-            for (i, label) in steps.into_iter().enumerate() {
-                left = left.child(stage_check(label, stage_step(t, i)));
-            }
-            let right = stage_card(1.0, true)
-                .child(stage_tile("update", 40.0, true))
-                .child(text("Natki is up to date", bold(14.0, text_color()).lines(2)))
-                .child(stage_bar(stage_step(t, 2).max(0.12)));
-            stage_row.child(left).child(right)
-        }
-        TourStage::Later => {
-            let ask = stage_card(1.0, true)
-                .child(stage_tile("update", 34.0, true))
-                .child(text("Update available", bold(13.0, text_color()).lines(1)))
-                .child(row().gap(6.0).align_center().child(stage_chip("Later", true)).child(stage_chip("Update now", false)));
+        TourStage::Lighter => {
             let playing = stage_card(1.2, false)
                 .child(stage_song("Midnight Echoes", "Nova Lane", true))
                 .child(stage_bar(0.3 + 0.4 * ((t * 0.05) % 1.0)))
@@ -430,7 +411,33 @@ fn draw_stage<'a>(stage: TourStage, time: f32, anim: bool) -> El<'a> {
                         .child(icon("pause", 20.0, text_color()))
                         .child(icon("next", 16.0, text_color())),
                 );
-            stage_row.child(ask).child(playing)
+            let mut gains = stage_card(1.2, true);
+            for (i, label) in ["Same look", "Less drawing", "Steady lyrics"].into_iter().enumerate() {
+                gains = gains.child(stage_check(label, stage_step(t, i)));
+            }
+            stage_row.child(playing).child(gains)
+        }
+        TourStage::Languages => {
+            // each in its own words, so they are never translated
+            let (mut left, mut right) = (stage_card(1.0, false), stage_card(1.0, true));
+            for (name, line) in [("English", "Good evening"), ("Tiếng Việt", "Chào buổi tối")] {
+                left = left.child(stage_song(name, line, false));
+            }
+            for (name, line) in [("Deutsch", "Guten Abend"), ("繁體中文", "晚安")] {
+                right = right.child(stage_song(name, line, true));
+            }
+            stage_row.child(left).child(right)
+        }
+        TourStage::Sealed => {
+            let mut accounts = stage_card(1.3, false);
+            for (i, label) in ["YouTube Music", "Spotify", "Apple Music"].into_iter().enumerate() {
+                accounts = accounts.child(stage_check(label, stage_step(t, i)));
+            }
+            let locked = stage_card(1.0, true)
+                .child(stage_tile("lock", 40.0, true))
+                .child(text("Locked with your system's key", bold(14.0, text_color()).lines(2)))
+                .child(stage_bar(stage_step(t, 2).max(0.12)));
+            stage_row.child(accounts).child(locked)
         }
     };
     stage_frame(236.0, true, inner)

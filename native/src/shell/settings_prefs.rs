@@ -634,7 +634,7 @@ pub(crate) fn onboarding_completed(s: &AppSettings) -> bool {
     pref_bool(s, &["onboarding", "completed"], false)
 }
 
-pub(crate) const CURRENT_TOUR_VERSION: u32 = 5;
+pub(crate) const CURRENT_TOUR_VERSION: u32 = 6;
 
 pub(crate) fn tour_seen_version(s: &AppSettings) -> u32 {
     s.prefs.pointer("/guide/tourSeenVersion").and_then(|v| v.as_u64()).unwrap_or(0) as u32
