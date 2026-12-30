@@ -42,9 +42,6 @@ pub fn platform_words() -> &'static [&'static str] {
         } else {
             &["win64-setup.exe", "windows-x64"]
         }
-    } else if cfg!(target_os = "ios") {
-        // an iphone can't swap its own app, so an update there only points at the release page
-        &[]
     } else if cfg!(target_arch = "aarch64") {
         &["linux-arm64"]
     } else {

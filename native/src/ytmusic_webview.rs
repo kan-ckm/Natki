@@ -4,7 +4,6 @@
 
 pub const LOGIN_FLAG: &str = "--ytmusic-login";
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use crate::webview_login::desktop::{run_webview_login, WebviewLoginSpec};
     use natki_core::integrations::youtube_music::{extract_sapisid, YtMusicSessionCapture};
@@ -229,10 +228,6 @@ mod desktop {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn run_cli(handoff_path: &str) {
     desktop::run_cli(handoff_path);
 }
-
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn run_cli(_handoff_path: &str) {}

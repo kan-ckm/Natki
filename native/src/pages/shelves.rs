@@ -114,7 +114,7 @@ pub fn shelf_height(section: &FeedSection, look: Look, index: usize, frame: &Fra
 }
 
 fn is_editorial_showcase(index: usize, usable: f32, item_count: usize) -> bool {
-    index == 0 && !crate::system::MOBILE && usable >= 720.0 && item_count >= 4
+    index == 0 && usable >= 720.0 && item_count >= 4
 }
 
 // visible slice of fixed-width items in a horizontal shelf plus exact left/right spacers so offscreen cards cost nothing
@@ -215,7 +215,7 @@ pub fn shelf<'a>(
     };
     let measured_max = ui.scroll_max(shelf_id);
     let max_scroll = if measured_max > 0.0 { measured_max } else { (est_w - usable).max(0.0) };
-    if !crate::system::MOBILE && max_scroll > 1.0 {
+    if max_scroll > 1.0 {
         let step = (usable * 0.78).max(260.0);
         if ui.clicked(id_at("shelf-prev", index)) && scroll_x > 1.0 {
             ui.nudge_scroll(shelf_id, -step);
@@ -248,7 +248,7 @@ fn header<'a>(ui: &mut Ui, covers: &mut Covers<'_>, section: &'a FeedSection, in
             covers.category = Some((browse_id.clone(), section.more_params.clone(), section.title.clone()));
         }
     }
-    let show_nav = !crate::system::MOBILE && max_scroll > 1.0;
+    let show_nav = max_scroll > 1.0;
     let seed = section.thumbnail.as_deref().and_then(|url| covers.get(url, HEADER_COVER, HEADER_COVER));
     let mut titles = col().min_w(0.0).gap(1.0);
     let eyebrow = match section.label.as_deref().filter(|l| !l.is_empty()) {
@@ -854,10 +854,6 @@ mod tests {
         let frame = Frame { content_x: 32.0, gutter: 32.0, sticky_right: 0.0, width: 1200.0, top: 0.0, bottom: 0.0 };
         let first = shelf_height(&section, Look::Covers, 0, &frame);
         let later = shelf_height(&section, Look::Covers, 1, &frame);
-        if !crate::system::MOBILE {
-            assert!(first > later, "editorial showcase ({first}) should be taller than regular cover shelf ({later})");
-        } else {
-            assert_eq!(first, later);
-        }
+        assert!(first > later, "editorial showcase ({first}) should be taller than regular cover shelf ({later})");
     }
 }

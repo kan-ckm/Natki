@@ -4,7 +4,6 @@
 
 pub const MINT_FLAG: &str = "--mint-potoken";
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use super::MINT_FLAG;
     use crate::webview_login::desktop::write_handoff;
@@ -531,13 +530,9 @@ mod desktop {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use desktop::{builtin_provider, run_cli};
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn run_cli(_in_path: &str, _out_path: &str) {}
-
-#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(test)]
 mod tests {
     use super::desktop::mint_via_exe;
     use natki_core::youtube::cipher::PlayerCipher;

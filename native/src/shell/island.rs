@@ -2,7 +2,7 @@
 
 use super::player::clock;
 use super::settings_prefs::{self, pref_bool, set_pref};
-use super::{multi_select, toast, Metrics, Shell};
+use super::{multi_select, toast, Shell};
 use crate::gfx::{Color, Rect};
 use crate::theme::{
     accent, border_glass, border_subtle, bold, font, mono, panel_radius, pill_active, surface, surface_hover,
@@ -118,8 +118,8 @@ impl Default for IslandState {
     }
 }
 
-pub(crate) fn is_active(shell: &Shell, m: &Metrics, floating: bool, bar_top: bool) -> bool {
-    floating && !bar_top && !m.phone && !shell.full_open && !shell.onboarding.active()
+pub(crate) fn is_active(shell: &Shell, floating: bool, bar_top: bool) -> bool {
+    floating && !bar_top && !shell.full_open && !shell.onboarding.active()
 }
 
 pub(crate) struct IslandInputs<'a> {

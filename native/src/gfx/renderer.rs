@@ -1301,12 +1301,12 @@ fn owned_texture(gpu: &Gpu, pipes: &Pipelines, width: u32, height: u32, format: 
     OwnedTex { view, bind, width, height, texture }
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "macos")]
 fn with_metal_pool<R>(f: impl FnOnce() -> R) -> R {
     objc2::rc::autoreleasepool(|_| f())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(target_os = "macos"))]
 fn with_metal_pool<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
@@ -1317,7 +1317,7 @@ fn retire_metal_work(gpu: &Gpu, wait: bool) {
     with_metal_pool(|| {
         let mode = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
         let _ = gpu.device.poll(mode.clone());
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(target_os = "macos")]
         {
             let enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("retire") });
             gpu.queue.submit([enc.finish()]);

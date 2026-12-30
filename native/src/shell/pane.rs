@@ -388,7 +388,7 @@ fn lifted_card_y(grab_row_y: Option<f32>, list_rect: Option<Rect>, pointer_y: Op
 
 // windows and linux place their window controls in the top-right corner, so keep the docked pane header well below them
 fn header_top(mac: bool) -> f32 {
-    if mac || crate::system::MOBILE { 14.0 } else { (super::window_controls::BOTTOM - OUTER_GAP + 30.0).max(14.0) }
+    if mac { 14.0 } else { (super::window_controls::BOTTOM - OUTER_GAP + 30.0).max(14.0) }
 }
 
 #[cfg(test)]

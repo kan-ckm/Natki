@@ -1350,6 +1350,8 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Quick-resume your playlists from Bento tiles on Home, explore the featured banner, and open Recap to view listening habits, streaks, peak hours, and export a shareable PNG card.", "Mở nhanh playlist từ ô Bento trên Trang chủ, khám phá banner nổi bật và mở Tổng kết để xem thói quen nghe nhạc, chuỗi ngày nghe, giờ cao điểm và xuất ảnh PNG chia sẻ."),
     ("Under development", "Đang phát triển"),
     ("Phone pairing, LAN sync, and remote playback control are under development and will be available soon.", "Ghép nối điện thoại, đồng bộ qua mạng LAN và điều khiển phát nhạc từ xa đang được phát triển và sẽ sớm ra mắt."),
+    ("Companion", "Bạn đồng hành"),
+    ("A 3D companion that listens along with you is under development and will be available soon.", "Người bạn đồng hành 3D nghe nhạc cùng bạn đang được phát triển và sẽ sớm ra mắt."),
     ("Custom audio sources, lyrics providers, and extension modules are under development and will be available soon.", "Nguồn âm thanh tùy chỉnh, nhà cung cấp lời bài hát và các module mở rộng đang được phát triển và sẽ sớm ra mắt."),
     ("Open Insights", "Mở Thống kê"),
     ("Full Player, Focus mode & shortcuts", "Trình phát đầy đủ, chế độ Tập trung & phím tắt"),

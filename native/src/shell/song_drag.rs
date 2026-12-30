@@ -277,11 +277,9 @@ impl SongDrag {
 
     pub fn begin_frame(&mut self, ui: &mut Ui, blocked: bool) {
         self.clear_frame_targets();
-        if crate::system::MOBILE || blocked {
-            if blocked {
-                self.pending = None;
-                self.active = None;
-            }
+        if blocked {
+            self.pending = None;
+            self.active = None;
             ui.set_song_drag_active(false);
             ui.set_playlist_drag_active(false);
             ui.set_folder_drag_active(false);

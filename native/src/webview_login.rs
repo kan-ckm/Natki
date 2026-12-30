@@ -1,6 +1,5 @@
 // Shared short-lived WebView login subprocess scaffold used by Spotify, Apple Music, and YouTube Music sign-in.
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) mod desktop {
     use serde_json::Value;
     use std::fs;

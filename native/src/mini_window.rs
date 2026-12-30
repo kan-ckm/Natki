@@ -30,7 +30,7 @@ impl Running {
         let color_space = pick_color_space(&caps, format);
         let alpha_mode = pick_mini_alpha_mode(&caps);
         let transparent = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
-        let size = surface_size(&window);
+        let size = window.inner_size();
         // anchor near the bottom-right corner above the toggle button (ignored harmlessly on wayland)
         if let Some(main_win) = &self.window {
             if let (Ok(main_pos), main_outer) = (main_win.outer_position(), main_win.outer_size()) {
@@ -160,7 +160,7 @@ impl Running {
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
-                let size = surface_size(&mini.window);
+                let size = mini.window.inner_size();
                 if size.width > 0 && size.height > 0 {
                     mini.minimized = mini.window.is_minimized().unwrap_or(false);
                     mini.surface_occluded = false;
@@ -292,9 +292,9 @@ impl Running {
     }
 
     pub(super) fn frame_mini(&mut self) {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(target_os = "macos")]
         objc2::rc::autoreleasepool(|_| self.frame_mini_inner());
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(not(target_os = "macos"))]
         self.frame_mini_inner();
     }
 
@@ -304,7 +304,7 @@ impl Running {
             self.mini = Some(mini);
             return;
         }
-        let size = surface_size(&mini.window);
+        let size = mini.window.inner_size();
         if size.width == 0 || size.height == 0 || mini.window.is_minimized() == Some(true) {
             mini.minimized = true;
             self.mini = Some(mini);

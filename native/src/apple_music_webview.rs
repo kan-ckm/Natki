@@ -4,7 +4,6 @@
 
 pub const LOGIN_FLAG: &str = "--apple-music-login";
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use crate::webview_login::desktop::{run_webview_login, WebviewLoginSpec};
     use natki_core::integrations::apple_music::AppleSessionCapture;
@@ -230,8 +229,4 @@ mod desktop {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use desktop::run_cli;
-
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn run_cli(_handoff_path: &str) {}

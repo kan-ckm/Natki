@@ -16,6 +16,7 @@ pub(crate) enum Category {
     Devices,
     Integrations,
     MediaServers,
+    Companion,
     Modules,
     Profiles,
     Local,
@@ -24,7 +25,7 @@ pub(crate) enum Category {
 }
 
 impl Category {
-    pub(crate) const ALL: [Category; 14] = [
+    pub(crate) const ALL: [Category; 15] = [
         Category::AudioLab,
         Category::Playback,
         Category::NowPlaying,
@@ -32,6 +33,7 @@ impl Category {
         Category::Appearance,
         Category::Integrations,
         Category::MediaServers,
+        Category::Companion,
         Category::Modules,
         Category::Storage,
         Category::Devices,
@@ -52,6 +54,7 @@ impl Category {
             Self::Devices => "Device integration",
             Self::Integrations => "Integrations",
             Self::MediaServers => "Media servers",
+            Self::Companion => "Companion",
             Self::Modules => "Modules",
             Self::Profiles => "Profiles",
             Self::Local => "Local music",
@@ -71,6 +74,7 @@ impl Category {
             Self::Devices => "swap",
             Self::Integrations => "share",
             Self::MediaServers => "link",
+            Self::Companion => "artist",
             Self::Modules => "flask",
             Self::Profiles => "artist",
             Self::Local => "music",
@@ -90,6 +94,7 @@ impl Category {
             "devices" | "link" => Some(Self::Devices),
             "integrations" | "discord" | "scrobble" | "lastfm" | "sync" | "spotify" | "apple" | "apple_music" | "applemusic" | "youtube" | "ytmusic" | "youtube_music" | "ytm" => Some(Self::Integrations),
             "servers" | "media_servers" | "mediaservers" | "subsonic" | "opensubsonic" | "navidrome" | "jellyfin" | "emby" => Some(Self::MediaServers),
+            "companion" | "pet" | "vrm" | "ai" => Some(Self::Companion),
             "modules" | "module" => Some(Self::Modules),
             "profiles" | "profile" => Some(Self::Profiles),
             "local" => Some(Self::Local),
@@ -182,6 +187,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Storage & backups", keywords: "cache export import json", cat: Category::Storage, sub: None },
     SearchEntry { title: "Backup & restore", keywords: "backup export import restore snapshot merge replace preview", cat: Category::Storage, sub: None },
     SearchEntry { title: "Smart downloads", keywords: "offline auto cache lru liked recent limit", cat: Category::Storage, sub: None },
+    SearchEntry { title: "Companion", keywords: "pet 3d vrm avatar ai chat", cat: Category::Companion, sub: None },
     SearchEntry { title: "Device integration", keywords: "phone pair remote sync", cat: Category::Devices, sub: None },
     SearchEntry { title: "Local music folders", keywords: "flac mp3 m4a local", cat: Category::Local, sub: None },
     SearchEntry { title: "Use my source order", keywords: "lyrics provider order priority custom sort override", cat: Category::Advanced, sub: None },
@@ -831,7 +837,7 @@ pub(crate) fn island_rows(s: &AppSettings) -> usize {
 }
 
 pub(crate) fn category_coming_soon(cat: Category) -> bool {
-    matches!(cat, Category::Devices | Category::Modules)
+    matches!(cat, Category::Devices | Category::Modules | Category::Companion)
 }
 
 pub(crate) fn home_bento_enabled(s: &AppSettings) -> bool {

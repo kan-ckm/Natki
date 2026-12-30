@@ -36,7 +36,7 @@ const MOTIF_ROSE: Color = Color::hex(0x8e727c);
 const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
     ("Listening", &[Category::AudioLab, Category::Playback, Category::Local]),
     ("Look & feel", &[Category::NowPlaying, Category::Appearance, Category::Behavior]),
-    ("Library & sync", &[Category::Integrations, Category::MediaServers, Category::Storage, Category::Devices, Category::Modules]),
+    ("Library & sync", &[Category::Integrations, Category::MediaServers, Category::Companion, Category::Storage, Category::Devices, Category::Modules]),
     ("System", &[Category::Profiles, Category::Advanced, Category::Experimental]),
 ];
 
@@ -83,9 +83,6 @@ pub(crate) struct SettingsUi {
     pub doctor_busy: bool,
     // typing saves a moment after the last key, so each letter isn't a write to disk
     pub save_at: Option<f32>,
-    // on a phone the list of categories shows first and a tap opens one, and once settings cover the screen the page under them rests
-    pub phone_page: bool,
-    pub phone_covers: bool,
 }
 
 impl Default for SettingsUi {
@@ -126,8 +123,6 @@ impl Default for SettingsUi {
             doctor_report: None,
             doctor_busy: false,
             save_at: None,
-            phone_page: false,
-            phone_covers: false,
         }
     }
 }
@@ -144,7 +139,6 @@ impl SettingsUi {
     pub(crate) fn open_at(&mut self, cat: Category, backend: &crate::backend::Backend) {
         self.open = true;
         self.category = cat;
-        self.phone_page = true;
         self.audio_lab_sub = None;
         self.audiolab_reset_armed = false;
         self.fx_save_open = false;
@@ -178,9 +172,6 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         ui.blur();
     }
 
-    if ui.clicked(id("sp-phone-back")) {
-        shell.settings_ui.phone_page = false;
-    }
     save_if_due(shell, ui);
 
     let anim = animations_enabled(&shell.settings);
@@ -193,14 +184,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     };
     let open = ui.flag(id("settings-modal"), shell.settings_ui.open, dur);
     if open <= 0.001 {
-        shell.settings_ui.phone_covers = false;
         return;
     }
     nav_clicks(shell, ui);
-    if shell.phone {
-        draw_phone(shell, ui, scene, text_system, w, h, open);
-        return;
-    }
 
     let full = Rect::new(0.0, 0.0, w, h);
     scene.fill(full, 0.0, Color::BLACK.with_alpha(0.46 * open));
@@ -215,7 +201,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let mut reset_defaults = false;
     let sidebar_w = (card_w * 0.29).clamp(236.0, 296.0);
     let sidebar = build_sidebar(shell, ui, sidebar_w, (28.0, 14.0, 0.0, 18.0));
-    let right = build_right_pane(shell, ui, &mut dirty_settings, &mut reset_defaults, (52.0, 40.0, 44.0, 36.0), None);
+    let right = build_right_pane(shell, ui, &mut dirty_settings, &mut reset_defaults, (52.0, 40.0, 44.0, 36.0));
     apply_changes(shell, ui, dirty_settings, reset_defaults);
 
     let close_id = id("sp-close");
@@ -267,7 +253,7 @@ fn save_if_due(shell: &mut Shell, ui: &mut Ui) {
     }
 }
 
-// a category or a search result picked in the sidebar, which on a phone also opens its page
+// a category or a search result picked in the sidebar
 fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
     if !shell.settings_ui.open {
         return;
@@ -279,7 +265,6 @@ fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
                 shell.backend.link_close_pairing();
             }
             shell.settings_ui.category = cat;
-            shell.settings_ui.phone_page = true;
             shell.settings_ui.audio_lab_sub = None;
             shell.settings_ui.devices.reset_sub();
             shell.settings_ui.integrations.reset();
@@ -297,7 +282,6 @@ fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
     for (idx, hit) in hits.iter().enumerate() {
         if ui.clicked(id_at("sp-hit", idx)) {
             shell.settings_ui.category = hit.cat;
-            shell.settings_ui.phone_page = true;
             shell.settings_ui.audio_lab_sub = hit.sub.filter(|_| hit.cat == Category::AudioLab);
             shell.settings_ui.integrations.reset();
             shell.settings_ui.integrations.sub = hit.sub.filter(|_| hit.cat == Category::Integrations);
@@ -331,25 +315,6 @@ fn apply_changes(shell: &mut Shell, ui: &Ui, mut dirty: bool, reset: bool) {
     }
 }
 
-// on a phone settings fill the screen under the tabs, the categories first and a category's page after a tap
-fn draw_phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, open: f32) {
-    let (mut dirty, mut reset) = (false, false);
-    let top = shell.insets.top + 10.0;
-    let body = if shell.settings_ui.phone_page {
-        let back = back_button(ui, id("sp-phone-back"), "Settings");
-        build_right_pane(shell, ui, &mut dirty, &mut reset, (top, 18.0, 40.0, 18.0), Some(back))
-    } else {
-        build_sidebar(shell, ui, w, (top + 6.0, 18.0, 0.0, 18.0))
-    };
-    apply_changes(shell, ui, dirty, reset);
-    let page = col().id(id("sp-card")).w_full().h_full().bg(bg()).opacity(open).offset(0.0, 24.0 * (1.0 - open)).child(body);
-    ui.render(scene, text_system, page, Rect::new(0.0, 0.0, w, h));
-    if super::settings_audiolab::draw_presets_modal(shell, ui, scene, text_system, w, h) {
-        apply_changes(shell, ui, true, false);
-    }
-    shell.settings_ui.phone_covers = open >= 0.999;
-}
-
 fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32, f32, f32)) -> El<'a> {
     let (search_el, _, _) = text_field(
         ui,
@@ -370,7 +335,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
     // Reserve BAR_HIT (14px) on the right so the scrollbar never overlaps category buttons
     let mut list = col().scroll_y(id("sp-list-scroll")).grow(1.0).min_h(0.0).w_full().gap(2.0).pad(8.0, 14.0, 16.0, 0.0);
     let query = shell.settings_ui.search.trim();
-    let active_cat_id = (!shell.phone && query.is_empty()).then(|| id_at("sp-cat", shell.settings_ui.category as usize));
+    let active_cat_id = query.is_empty().then(|| id_at("sp-cat", shell.settings_ui.category as usize));
     let cat_drop = droplet(ui, id("sp-cat-drop"), active_cat_id, Some(id("sp-list-scroll")), DropletStyle::pill(10.0));
     if !query.is_empty() {
         let hits = search_matches(query);
@@ -401,8 +366,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
             );
             for &cat in *cats {
                 let me = id_at("sp-cat", cat as usize);
-                // a phone's list only leads somewhere, so nothing in it stays lit
-                let active = !shell.phone && shell.settings_ui.category == cat;
+                let active = shell.settings_ui.category == cat;
                 let act_t = ui.active_t(me, active);
                 let h = hover(ui, me);
                 let bg = if active && !cat_drop.active_drawn {
@@ -442,8 +406,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                             .stroke(1.0, border_subtle())
                             .no_shrink()
                             .child(text("Coming soon", bold(10.0, text_tertiary()).lines(1)))
-                    })
-                    .child_if(shell.phone && !soon, || icon("chevron", 12.0, text_tertiary()));
+                    });
                 list = list.child(item);
             }
         }
@@ -462,7 +425,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
         .child(list_wrap)
 }
 
-fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaults: &mut bool, pad: (f32, f32, f32, f32), head: Option<El<'a>>) -> El<'a> {
+fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaults: &mut bool, pad: (f32, f32, f32, f32)) -> El<'a> {
     let scroll_id = id_at("sp-pane", shell.settings_ui.category as usize);
     let body = match shell.settings_ui.category {
         Category::AudioLab => super::settings_audiolab::render(shell, ui, dirty),
@@ -479,6 +442,11 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
         Category::Devices => devices::render(shell, ui, dirty),
         Category::Integrations => settings_integrations::render(shell, ui, dirty),
         Category::MediaServers => super::settings_sources::render(shell, ui),
+        Category::Companion => coming_soon_category_page(
+            "artist",
+            "Companion",
+            "A 3D companion that listens along with you is under development and will be available soon.",
+        ),
         Category::Modules if super::settings_prefs::category_coming_soon(Category::Modules) => coming_soon_category_page(
             "flask",
             "Modules",
@@ -498,7 +466,7 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
             .child(body),
         None => body,
     };
-    col().scroll_y(scroll_id).grow(1.0).min_w(0.0).h_full().pad(pad.0, pad.1, pad.2, pad.3).child_opt(head).child(body)
+    col().scroll_y(scroll_id).grow(1.0).min_w(0.0).h_full().pad(pad.0, pad.1, pad.2, pad.3).child(body)
 }
 
 // shared helpers for section titles, card groups and rows
@@ -787,16 +755,12 @@ fn paint_bento_motif(p: &mut Painter<'_>, r: Rect, motif: BentoMotif, tint: Colo
     p.scene.pop_clip();
 }
 
-pub(super) fn bento_row<'a>(phone: bool, left: El<'a>, right: El<'a>) -> El<'a> {
-    if phone {
-        col().w_full().gap(10.0).child(left.w_full()).child(right.w_full())
-    } else {
-        row()
-            .w_full()
-            .gap(12.0)
-            .child(left.grow(1.0).w(0.0).min_w(0.0))
-            .child(right.grow(1.0).w(0.0).min_w(0.0))
-    }
+pub(super) fn bento_row<'a>(left: El<'a>, right: El<'a>) -> El<'a> {
+    row()
+        .w_full()
+        .gap(12.0)
+        .child(left.grow(1.0).w(0.0).min_w(0.0))
+        .child(right.grow(1.0).w(0.0).min_w(0.0))
 }
 
 pub(super) fn bento_badge<'a>(icon_name: &'static str) -> El<'a> {
@@ -1219,8 +1183,8 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
             col()
                 .w_full()
                 .gap(12.0)
-                .child(bento_row(shell.phone, r_blur, r_bloom))
-                .child(bento_row(shell.phone, r_rom, r_cov)),
+                .child(bento_row(r_blur, r_bloom))
+                .child(bento_row(r_rom, r_cov)),
         )
         .child(section_title("Fine-tuning"))
         .child(
@@ -1310,16 +1274,12 @@ fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
         );
     }
     let mut it = cards.into_iter();
-    if shell.phone {
-        col().w_full().gap(10.0).child(style_drop.layer).child(it.next().unwrap().w_full()).child(it.next().unwrap().w_full())
-    } else {
-        row()
-            .w_full()
-            .gap(12.0)
-            .child(style_drop.layer)
-            .child(it.next().unwrap().grow(1.0).w(0.0).min_w(0.0))
-            .child(it.next().unwrap().grow(1.0).w(0.0).min_w(0.0))
-    }
+    row()
+        .w_full()
+        .gap(12.0)
+        .child(style_drop.layer)
+        .child(it.next().unwrap().grow(1.0).w(0.0).min_w(0.0))
+        .child(it.next().unwrap().grow(1.0).w(0.0).min_w(0.0))
 }
 
 // the cover on the left either filling its half and fading into the wash or as a small rounded square, and lyric lines on the right
@@ -1801,9 +1761,9 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
             col()
                 .w_full()
                 .gap(12.0)
-                .child(bento_row(shell.phone, c_ca, c_fi))
-                .child(bento_row(shell.phone, c_sq, c_blur))
-                .child(bento_row(shell.phone, c_anim, c_amb)),
+                .child(bento_row(c_ca, c_fi))
+                .child(bento_row(c_sq, c_blur))
+                .child(bento_row(c_anim, c_amb)),
         )
         .child(section_title("Fine-tuning"))
         .child(

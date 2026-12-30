@@ -8,7 +8,7 @@ use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::{CollectionId, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene};
-use crate::theme::{bold, font, mono, accent, accent_ink, bg, border_glass, border_subtle, panel, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{bold, font, mono, accent, accent_ink, border_glass, border_subtle, panel, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, id_at, id_pair, image, row, text, text_raw, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollectionKind};
@@ -503,7 +503,7 @@ impl Home {
         match &self.feed {
             Feed::Loading => {
                 let hero_h = Hero::height(viewport_h);
-                let base_bg = if crate::system::MOBILE { bg() } else { panel() };
+                let base_bg = panel();
                 page.child_opt(top_bar)
                     .child(div().w_full().h(hero_h).no_shrink().bg_vertical(surface(), base_bg))
                     .children((0..3).map(|i| skeleton_shelf(i, frame)))
