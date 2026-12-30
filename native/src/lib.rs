@@ -20,6 +20,7 @@ mod i18n;
 mod gnome_panel;
 mod images;
 mod instance;
+mod keyring;
 mod mcp;
 mod native_theme;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

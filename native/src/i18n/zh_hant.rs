@@ -1222,6 +1222,8 @@ pub(super) const ZH_HANT: &[(&str, &str)] = &[
     ("YouTube session reset.", "已重設 YouTube 工作階段。"),
     ("Proxy", "Proxy"),
     ("Use account for playback", "使用帳號播放"),
+    ("YouTube could limit an account that plays songs this way. A spare one is safer.", "YouTube 可能會限制以這種方式播放歌曲的帳號，使用備用帳號較安全。"),
+    ("Natki isn't made or approved by YouTube, and signing in is optional. Use it at your own risk.", "Natki 並非由 YouTube 製作或認可，也不一定要登入。使用風險請自行承擔。"),
     ("Use account for Home & Browse", "首頁與瀏覽使用帳號"),
     ("YouTube Music session expired — fell back to guest mode.", "YouTube Music 工作階段已過期 — 已改用訪客模式。"),
     ("Sign in YouTube Music", "登入 YouTube Music"),

@@ -28,9 +28,15 @@ pub(crate) mod desktop {
         pub allow_popup: Option<fn(&str) -> bool>,
     }
 
+    // the page's own cookies, which the web view writes down unsealed. every sign-in starts fresh, so none are kept once it's over
     pub(crate) fn clear_webview_session(data_dir: &Path, service_key: &str) {
         let dir = data_dir.join("webview_sessions").join(service_key);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    // what a sign-in that was cut short, or an older version, left behind
+    pub(crate) fn clear_all_webview_sessions(data_dir: &Path) {
+        let _ = fs::remove_dir_all(data_dir.join("webview_sessions"));
     }
 
     pub(crate) fn write_handoff(path: &str, capture: &Value) {

@@ -78,6 +78,10 @@ impl Channels {
         // phones reach this computer only once windows firewall lets this exe take calls, asked once per exe
         open_firewall(false, &link_outgoing, &wake);
 
+        // before the stores with sign-ins in them are opened
+        natki_core::secrets::use_key_from(crate::keyring::key);
+        crate::webview_login::desktop::clear_all_webview_sessions(&data_dir);
+
         let settings = library.get_settings().await;
         let mcp_host = crate::mcp::McpHost::new(innertube.clone(), library.clone(), mcp_tx, outgoing.clone(), wake.clone());
         let ctx = Ctx {

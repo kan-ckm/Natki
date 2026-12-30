@@ -1,6 +1,6 @@
 // Unified 3-tab Music Sync UI (Spotify / Apple Music / YouTube Music), picker drawers, and Needs review cards.
 
-use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, toggle_row};
+use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, toggle_row, toggle_row_note};
 use super::settings_integrations::{clock, SyncPickerUi, SyncService};
 use super::Shell;
 use crate::backend::{AppleMusicNews, Backend, SpotifyNews, YouTubeMusicNews};
@@ -1122,6 +1122,10 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             hero = hero.child(primary_cta_pill(ui, id("sync-hero-connect"), crate::i18n::tr_str(svc.sign_in_label()).to_string(), true));
         }
 
+        if svc == SyncService::YouTubeMusic {
+            hero = hero.child(text("Natki isn't made or approved by YouTube, and signing in is optional. Use it at your own risk.", font(12.0, text_tertiary()).line_height(1.4)));
+        }
+
         // Collapsible manual token/cookie fallback (hidden by default so new users only see 1 CTA)
         match svc {
             SyncService::Spotify => {}
@@ -1310,7 +1314,8 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     if svc == SyncService::YouTubeMusic {
         let use_playback = super::settings_prefs::yt_auth_playback(&shell.settings);
         let use_browse = super::settings_prefs::yt_auth_browse(&shell.settings);
-        let (r_play, f_play) = toggle_row(ui, id("ytm-auth-playback"), None, "Use account for playback", use_playback);
+        let caution = ("YouTube could limit an account that plays songs this way. A spare one is safer.", text_secondary());
+        let (r_play, f_play) = toggle_row_note(ui, id("ytm-auth-playback"), None, "Use account for playback", caution, use_playback);
         if f_play {
             super::settings_prefs::set_pref(&mut shell.settings, &["ytmusic", "useAuthForPlayback"], serde_json::json!(!use_playback));
             shell.backend.update_settings(shell.settings.clone());

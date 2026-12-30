@@ -10,6 +10,7 @@ pub mod webdav;
 
 use crate::replaygain::ReplayGainInfo;
 use crate::romanize::transliterate_for_matching;
+use crate::secrets::SealedFile;
 use crate::storage::{self, WriteOptions};
 use crate::youtube::models::{AlbumItem, PlaylistItem, SongItem};
 use crate::youtube::search::fold_phrase;
@@ -24,6 +25,7 @@ use uuid::Uuid;
 
 pub const REMOTE_SOURCES_FILE: &str = "RemoteSources.json";
 pub const REMOTE_SECRETS_FILE: &str = "RemoteSecrets.json";
+const SECRET_FIELDS: &[&str] = &["apiKey", "password", "accessToken"];
 pub const REMOTE_COVER_PREFIX: &str = "remote-art:";
 pub const REMOTE_COLLECTION_PREFIX: &str = "remote:";
 
@@ -438,7 +440,7 @@ struct Store {
 
 pub struct RemoteSources {
     accounts_path: PathBuf,
-    secrets_path: PathBuf,
+    secrets_file: SealedFile,
     store: RwLock<Store>,
     webdav_cache: RwLock<HashMap<String, webdav::WebDavIndex>>,
     dlna_cache: RwLock<HashMap<String, dlna::DlnaCache>>,
@@ -452,9 +454,8 @@ pub struct RemoteSources {
 impl RemoteSources {
     pub fn new(data_dir: PathBuf) -> Self {
         let accounts_path = data_dir.join(REMOTE_SOURCES_FILE);
-        let secrets_path = data_dir.join(REMOTE_SECRETS_FILE);
         let accounts = storage::load_json::<AccountsFile>(&accounts_path, storage::salvage).0.accounts;
-        let secrets = storage::load_json::<SecretsFile>(&secrets_path, storage::salvage).0.secrets;
+        let (secrets_file, SecretsFile { secrets }) = SealedFile::load(data_dir.join(REMOTE_SECRETS_FILE), SECRET_FIELDS);
 
         let http_strict = build_client(false, Some(API_TIMEOUT), None);
         let http_insecure = build_client(true, Some(API_TIMEOUT), None);
@@ -463,7 +464,7 @@ impl RemoteSources {
 
         Self {
             accounts_path,
-            secrets_path,
+            secrets_file,
             store: RwLock::new(Store { accounts, secrets }),
             webdav_cache: RwLock::new(HashMap::new()),
             dlna_cache: RwLock::new(HashMap::new()),
@@ -540,7 +541,7 @@ impl RemoteSources {
         };
 
         save_store(&self.accounts_path, &AccountsFile { accounts: accounts_snap }, WriteOptions::BACKED_UP)?;
-        save_store(&self.secrets_path, &SecretsFile { secrets: secrets_snap }, WriteOptions::PRIVATE_BACKED_UP)?;
+        self.secrets_file.save(&SecretsFile { secrets: secrets_snap }).map_err(cant_save)?;
         self.clear_account_caches(&summary.account.id).await;
         Ok(summary)
     }
@@ -557,7 +558,7 @@ impl RemoteSources {
             (guard.accounts.clone(), guard.secrets.clone())
         };
         save_store(&self.accounts_path, &AccountsFile { accounts: accounts_snap }, WriteOptions::BACKED_UP)?;
-        save_store(&self.secrets_path, &SecretsFile { secrets: secrets_snap }, WriteOptions::PRIVATE_BACKED_UP)?;
+        self.secrets_file.save(&SecretsFile { secrets: secrets_snap }).map_err(cant_save)?;
         self.clear_account_caches(account_id).await;
         Ok(())
     }
@@ -1022,7 +1023,11 @@ fn build_client(allow_invalid_certs: bool, total_timeout: Option<Duration>, read
 }
 
 fn save_store<T: Serialize>(path: &Path, value: &T, options: WriteOptions) -> Result<(), String> {
-    storage::write_json(path, value, options).map_err(|e| format!("Couldn't save server config: {e}"))
+    storage::write_json(path, value, options).map_err(cant_save)
+}
+
+fn cant_save(e: std::io::Error) -> String {
+    format!("Couldn't save server config: {e}")
 }
 
 #[cfg(test)]

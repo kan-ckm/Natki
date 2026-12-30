@@ -1,7 +1,7 @@
 // Spotify sync: atomic local store (SpotifySync.json), OAuth 2.0 PKCE, Web API client (/tracks -> /items fallback),
 // public link importer, Exportify CSV/JSON importer, and 5-tier TrackMatcher adapted from realidkroo/Mochy-Music.
 
-use crate::storage::{self, WriteOptions};
+use crate::secrets::SealedFile;
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::models::SongItem;
 use crate::youtube::search::fold_phrase;
@@ -13,7 +13,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,6 +26,8 @@ pub const DASHBOARD_URL: &str = "https://developer.spotify.com/dashboard";
 pub const AUTO_SYNC_COOLDOWN_SECS: i64 = 300;
 pub const LIKED_COLLECTION_ID: &str = "spotify:liked";
 const STORE_FILE: &str = "SpotifySync.json";
+// signs in as the user, so it is sealed on disk
+const SECRET_FIELDS: &[&str] = &["refreshToken", "accessToken", "spDc"];
 const SCOPES: &str = "user-read-private user-library-read playlist-read-private playlist-read-collaborative";
 pub const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -263,15 +265,14 @@ impl SpotifyLinkKind {
 
 #[derive(Clone)]
 pub struct SpotifyStore {
-    path: PathBuf,
+    file: Arc<SealedFile>,
     data: Arc<Mutex<SpotifyStoreData>>,
 }
 
 impl SpotifyStore {
     pub fn open(data_dir: &Path) -> Self {
-        let path = data_dir.join(STORE_FILE);
-        let data = storage::load_json(&path, storage::salvage).0;
-        Self { path, data: Arc::new(Mutex::new(data)) }
+        let (file, data) = SealedFile::load(data_dir.join(STORE_FILE), SECRET_FIELDS);
+        Self { file: Arc::new(file), data: Arc::new(Mutex::new(data)) }
     }
 
     pub fn now_unix() -> i64 {
@@ -279,7 +280,7 @@ impl SpotifyStore {
     }
 
     fn save_locked(&self, data: &SpotifyStoreData) {
-        let _ = storage::write_json(&self.path, data, WriteOptions::PRIVATE_BACKED_UP);
+        let _ = self.file.save(data);
     }
 
     fn has_session(data: &SpotifyStoreData) -> bool {
@@ -2315,6 +2316,7 @@ pub async fn match_track(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::fs;
     use crate::youtube::models::{AlbumRef, ArtistRef};
 

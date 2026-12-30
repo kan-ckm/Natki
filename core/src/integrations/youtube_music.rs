@@ -2,7 +2,7 @@
 // authenticated InnerTube library/playlist fetching, public playlist URL import, and picker helpers.
 
 use crate::integrations::spotify::{SpotifyTrack, UndoBatch};
-use crate::storage::{self, WriteOptions};
+use crate::secrets::SealedFile;
 use crate::youtube::client::YouTubeClient;
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::json::Json;
@@ -13,7 +13,7 @@ use crate::youtube::session::{sapisidhash_authorization_for_cookie, YouTubeSessi
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
@@ -21,6 +21,8 @@ use url::Url;
 pub const LIKED_COLLECTION_ID: &str = "ytmusic:liked";
 pub const AUTO_SYNC_COOLDOWN_SECS: i64 = 300;
 const STORE_FILE: &str = "YouTubeMusicSync.json";
+// signs in as the user, so it is sealed on disk
+const SECRET_FIELDS: &[&str] = &["cookie"];
 const YTMUSIC_ORIGIN: &str = "https://music.youtube.com";
 const MAX_PAGES: usize = 40;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -168,15 +170,14 @@ pub struct YouTubeMusicSnapshot {
 }
 
 pub struct YouTubeMusicStore {
-    path: PathBuf,
+    file: SealedFile,
     data: Mutex<YouTubeMusicStoreData>,
 }
 
 impl YouTubeMusicStore {
     pub fn open(data_dir: &Path) -> Arc<Self> {
-        let path = data_dir.join(STORE_FILE);
-        let data = storage::load_json(&path, storage::salvage).0;
-        Arc::new(Self { path, data: Mutex::new(data) })
+        let (file, data) = SealedFile::load(data_dir.join(STORE_FILE), SECRET_FIELDS);
+        Arc::new(Self { file, data: Mutex::new(data) })
     }
 
     pub fn now_unix() -> i64 {
@@ -184,7 +185,7 @@ impl YouTubeMusicStore {
     }
 
     fn save_locked(&self, data: &YouTubeMusicStoreData) {
-        let _ = storage::write_json(&self.path, data, WriteOptions::PRIVATE_BACKED_UP);
+        let _ = self.file.save(data);
     }
 
     fn has_session(data: &YouTubeMusicStoreData) -> bool {
@@ -1027,6 +1028,7 @@ pub async fn fetch_public_playlist(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::fs;
 
     fn temp_dir(tag: &str) -> PathBuf {

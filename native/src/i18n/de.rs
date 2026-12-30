@@ -1222,6 +1222,8 @@ pub(super) const DE: &[(&str, &str)] = &[
     ("YouTube session reset.", "YouTube-Sitzung zurückgesetzt."),
     ("Proxy", "Proxy"),
     ("Use account for playback", "Konto für die Wiedergabe nutzen"),
+    ("YouTube could limit an account that plays songs this way. A spare one is safer.", "YouTube könnte ein Konto einschränken, das Songs so abspielt. Ein Zweitkonto ist sicherer."),
+    ("Natki isn't made or approved by YouTube, and signing in is optional. Use it at your own risk.", "Natki stammt nicht von YouTube und ist nicht von YouTube genehmigt. Die Anmeldung ist freiwillig, die Nutzung erfolgt auf eigenes Risiko."),
     ("Use account for Home & Browse", "Konto für Start & Entdecken nutzen"),
     ("YouTube Music session expired — fell back to guest mode.", "YouTube Music-Sitzung abgelaufen — weiter im Gastmodus."),
     ("Sign in YouTube Music", "Bei YouTube Music anmelden"),

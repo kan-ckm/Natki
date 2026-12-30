@@ -32,6 +32,7 @@ pub mod recommend;
 #[cfg(feature = "desktop")]
 pub mod replaygain;
 pub mod romanize;
+pub mod secrets;
 #[cfg(feature = "desktop")]
 pub mod song_about;
 #[cfg(feature = "desktop")]

@@ -25,6 +25,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # youtube music, lyrics and the rest of the backend
 natki-core = { path = "../core" }
 serde_json = "1"
+# makes the key that seals the sign-ins, already built for the core
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process"] }
 # the same client the core crate uses, for downloading songs in ranged chunks
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
@@ -67,10 +69,15 @@ winresource = { version = "0.1", default-features = false }
 tray-icon = "0.28.0"
 # the system media controls, so the taskbar, the media keys and other media apps see what's playing
 souvlaki = { version = "0.9.3", default-features = false }
+# credential manager, which holds the key that seals the sign-ins, already pulled in by winit
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # pure-rust d-bus for the mpris media controls, on zbus 5 so it shares one copy with the tray
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+# for the keyring that holds that key, both already built for the core
+base64 = "0.22"
+futures-util = "0.3"
 # the statusnotifieritem tray icon without pulling gtk or appindicator c libraries
 ksni = "0.3"
 

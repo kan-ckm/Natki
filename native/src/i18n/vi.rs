@@ -1361,6 +1361,8 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("YouTube session reset.", "Đã làm mới phiên YouTube."),
     ("Proxy", "Proxy"),
     ("Use account for playback", "Dùng tài khoản khi phát nhạc"),
+    ("YouTube could limit an account that plays songs this way. A spare one is safer.", "YouTube có thể hạn chế tài khoản phát nhạc theo cách này. Nên dùng tài khoản phụ."),
+    ("Natki isn't made or approved by YouTube, and signing in is optional. Use it at your own risk.", "Natki không do YouTube làm ra hay phê duyệt, và bạn không bắt buộc phải đăng nhập. Bạn tự chịu rủi ro khi dùng."),
     ("Use account for Home & Browse", "Dùng tài khoản cho Trang chủ & Khám phá"),
     ("YouTube Music session expired — fell back to guest mode.", "Phiên YouTube Music đã hết hạn — đã chuyển sang chế độ khách."),
     ("Sign in YouTube Music", "Đăng nhập YouTube Music"),
