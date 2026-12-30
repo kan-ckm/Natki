@@ -15,6 +15,8 @@ pub struct Release {
     pub asset_url: Option<String>,
     pub asset_name: Option<String>,
     pub size: u64,
+    // the sha-256 github worked out when the file was uploaded, in hex
+    pub sha256: Option<String>,
 }
 
 // a downloaded update, unpacked and ready to put in place
@@ -108,10 +110,23 @@ fn newest(list: &Value, current: &str, previews: bool) -> Option<Release> {
                 asset_url: asset.and_then(|a| a.get("browser_download_url")).and_then(Value::as_str).map(str::to_string),
                 asset_name: asset.and_then(|a| a.get("name")).and_then(Value::as_str).map(str::to_string),
                 size: asset.and_then(|a| a.get("size")).and_then(Value::as_u64).unwrap_or(0),
+                sha256: asset.and_then(|a| a.get("digest")).and_then(Value::as_str).and_then(|d| d.strip_prefix("sha256:")).map(str::to_string),
             })
         })
         .filter(|r| newer(&r.version, current))
         .max_by(|a, b| if newer(&a.version, &b.version) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less })
+}
+
+// a file that isn't exactly what was published never gets as far as being unpacked or run
+fn verify(bytes: &[u8], sha256: Option<&str>) -> Result<(), String> {
+    let Some(want) = sha256 else {
+        return Err("Couldn't verify this update, so it wasn't installed. You can get it from the releases page.".into());
+    };
+    let got = crate::link::auth::hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
+    if !got.eq_ignore_ascii_case(want) {
+        return Err("The update arrived damaged, so it wasn't installed. Try again.".into());
+    }
+    Ok(())
 }
 
 // downloads the release's file for this computer and unpacks it, telling progress 0 to 1 as it goes
@@ -136,6 +151,7 @@ pub async fn download(http: &reqwest::Client, release: &Release, progress: impl 
         bytes.extend_from_slice(&chunk);
         progress((bytes.len() as f32 / total as f32).min(1.0));
     }
+    verify(&bytes, release.sha256.as_deref())?;
     std::fs::write(&file, &bytes).map_err(|_| "Couldn't save the update.".to_string())?;
     let unpacked = dir.join("unpacked");
     std::fs::create_dir_all(&unpacked).map_err(|_| "Couldn't unpack the update.".to_string())?;
@@ -361,6 +377,27 @@ mod tests {
         ]);
         assert_eq!(newest(&list, "2.10.0", true).unwrap().version, "2.10.1");
         assert!(newest(&list, "2.10.1", true).is_none());
+    }
+
+    #[test]
+    fn a_release_carries_the_checksum_of_the_file_for_this_computer() {
+        let word = platform_words()[0];
+        let list = serde_json::json!([{ "tag_name": "v2.0.0", "assets": [
+            { "name": "natki_2.0.0-1_amd64.deb", "digest": "sha256:aaaa" },
+            { "name": format!("Natki-2.0.0-{word}"), "digest": "sha256:bbbb" }
+        ] }]);
+        assert_eq!(newest(&list, "1.0.0", false).unwrap().sha256.as_deref(), Some("bbbb"));
+    }
+
+    #[test]
+    fn only_the_published_file_passes_the_checksum() {
+        // sha-256 of "abc", from the standard's own example
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify(b"abc", Some(abc)).is_ok());
+        assert!(verify(b"abc", Some(&abc.to_uppercase())).is_ok());
+        assert!(verify(b"abd", Some(abc)).is_err());
+        assert!(verify(b"ab", Some(abc)).is_err());
+        assert!(verify(b"abc", None).is_err());
     }
 
     #[test]

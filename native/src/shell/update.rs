@@ -485,6 +485,7 @@ fn preview_release() -> Release {
         asset_url: None,
         asset_name: None,
         size: 38_400_000,
+        sha256: None,
     }
 }
 
