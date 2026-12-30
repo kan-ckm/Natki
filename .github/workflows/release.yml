@@ -91,6 +91,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exe = "native/target/${{ matrix.target }}/release/natki-native.exe"
           Copy-Item -Path $exe -Destination dist/Natki.exe -Force
+          # 2.10.0 and older only look for a windows-x64 zip, without one their update button just opens github
+          Compress-Archive -Path dist/Natki.exe -DestinationPath "dist/Natki-$($env:VERSION)-windows-${{ matrix.word }}.zip" -Force
 
       # per-user Inno Setup installer (Natki-<ver>-win64-setup.exe) so Start Menu / Windows Search finds Natki
       - name: Build Windows installer
@@ -162,6 +164,7 @@ jobs:
         with:
           name: windows-${{ matrix.word }}
           path: |
+            dist/Natki-*-windows-${{ matrix.word }}.zip
             dist/Natki-*-${{ matrix.short }}-setup.exe
           if-no-files-found: error
 
@@ -391,7 +394,7 @@ jobs:
           ls -lh release-assets
           test -n "$(ls -A release-assets)"
           if [ "${{ github.ref_type }}" = "tag" ] || [ "${{ inputs.platforms }}" = "all" ]; then
-            for pattern in '*win64-setup.exe' '*linux-x64.tar.gz' '*.deb' '*.rpm' '*.pkg.tar.zst'; do
+            for pattern in '*windows-x64.zip' '*win64-setup.exe' '*linux-x64.tar.gz' '*.deb' '*.rpm' '*.pkg.tar.zst'; do
               if ! compgen -G "release-assets/${pattern}" > /dev/null; then
                 echo "Missing expected release asset matching ${pattern}" >&2
                 exit 1

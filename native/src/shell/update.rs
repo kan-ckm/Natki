@@ -71,17 +71,31 @@ pub(crate) struct UpdateState {
     sheet_open: bool,
     progress: Option<f32>,
     ready: Option<Prepared>,
+    // put off while it was still downloading, so it waits for a press instead of closing the app mid-song
+    postponed: bool,
     note: Option<String>,
 }
 
 impl UpdateState {
     pub(crate) fn step_back(&mut self) -> bool {
-        if self.sheet_open && natki_core::updater::is_package_managed() {
-            self.sheet_open = false;
-            return true;
+        let open = self.sheet_open;
+        if open {
+            self.later();
         }
-        // mandatory update sheet swallows back/escape until the user updates
-        self.sheet_open
+        open
+    }
+
+    // closes the sheet until the next start, and the update stays one press away in settings
+    fn later(&mut self) {
+        self.sheet_open = false;
+        self.postponed = self.progress.is_some();
+    }
+
+    // keeps what was downloaded, true when it should go in right away
+    fn downloaded(&mut self, prepared: Prepared) -> bool {
+        self.progress = None;
+        self.ready = Some(prepared);
+        !std::mem::take(&mut self.postponed)
     }
 }
 
@@ -139,12 +153,16 @@ impl Shell {
             }
             UpdateNews::Progress(p) => self.update.progress = Some(p),
             UpdateNews::Ready(prepared) => {
-                self.update.progress = None;
-                self.update.ready = Some(prepared);
-                self.install_update();
+                let version = prepared.version.clone();
+                if self.update.downloaded(prepared) {
+                    self.install_update();
+                } else {
+                    self.toast(format!("Natki {version} is ready. Install it any time from Settings."));
+                }
             }
             UpdateNews::Failed(message) => {
                 self.update.progress = None;
+                self.update.postponed = false;
                 self.update.note = Some(message.clone());
                 self.alert = Some(Alert::styled(AlertTone::Warn, "update", "The update didn't finish", message, vec![AlertAction::Dismiss]));
             }
@@ -164,6 +182,7 @@ impl Shell {
             return;
         }
         if self.update.progress.is_some() {
+            self.update.postponed = false;
             return;
         }
         let Some(release) = self.update.available.clone() else {
@@ -187,7 +206,7 @@ impl Shell {
     }
 }
 
-// draws the centered, mandatory "What's new" update summary sheet on top of the app and settings
+// draws the centered "What's new" update summary sheet on top of the app and settings
 pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
     let package_managed = natki_core::updater::is_package_managed();
     if shell.update.sheet_open {
@@ -195,8 +214,8 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
             if let Some(page) = shell.update.shown.as_ref().map(|r| r.page.clone()).filter(|p| !p.is_empty()) {
                 let _ = natki_core::integrations::open_in_browser(&page);
             }
-        } else if package_managed && ui.clicked(id("upd-later")) {
-            shell.update.sheet_open = false;
+        } else if ui.clicked(id("upd-later")) {
+            shell.update.later();
         } else if ui.clicked(id("upd-install")) {
             shell.install_update();
         }
@@ -319,22 +338,20 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
     }
     foot = foot.child(div().grow(1.0));
 
-    if package_managed {
-        let later_id = id("upd-later");
-        let later_lit = hover(ui, later_id);
-        let later_press = bounce(ui, later_id, 1.02, 0.96);
-        let later = row()
-            .id(later_id)
-            .h(38.0)
-            .px(14.0)
-            .radius(19.0)
-            .center()
-            .no_shrink()
-            .bg(Color::WHITE.with_alpha(0.08 + 0.06 * later_lit))
-            .scale(later_press)
-            .child(text("Later", font(13.0, text_secondary().lerp(text_color(), later_lit))));
-        foot = foot.child(later);
-    }
+    let later_id = id("upd-later");
+    let later_lit = hover(ui, later_id);
+    let later_press = bounce(ui, later_id, 1.02, 0.96);
+    let later = row()
+        .id(later_id)
+        .h(38.0)
+        .px(14.0)
+        .radius(19.0)
+        .center()
+        .no_shrink()
+        .bg(Color::WHITE.with_alpha(0.08 + 0.06 * later_lit))
+        .scale(later_press)
+        .child(text("Later", font(13.0, text_secondary().lerp(text_color(), later_lit))));
+    foot = foot.child(later);
 
     let install_id = id("upd-install");
     let install_lit = hover(ui, install_id);
@@ -418,6 +435,7 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
     let (line, button) = match (&state.available, state.progress) {
         (_, Some(p)) => (format!("Downloading... {}%", (p * 100.0).round() as i32), "Downloading"),
         (Some(r), None) if package_managed => (format!("Natki {} is ready to download", r.version), "Open releases"),
+        (Some(r), None) if state.ready.is_some() => (format!("Natki {} is ready to install", r.version), "Update now"),
         (Some(r), None) => (format!("Natki {} is ready to download", r.version), "Update now"),
         (None, None) if state.checking => ("Checking...".to_string(), "Checking"),
         (None, None) => (state.note.clone().unwrap_or_else(|| format!("You're on version {VERSION}")), "Check now"),
@@ -695,6 +713,29 @@ fn capitalize_first(s: &str) -> String {
 mod tests {
     use super::*;
 
+    fn prepared() -> Prepared {
+        Prepared { version: "9.9.9".into(), path: "natki".into() }
+    }
+
+    #[test]
+    fn an_update_put_off_while_downloading_waits_for_a_press() {
+        let mut state = UpdateState { sheet_open: true, progress: Some(0.4), ..UpdateState::default() };
+        assert!(state.step_back());
+        assert!(!state.sheet_open);
+        assert!(!state.downloaded(prepared()));
+        assert!(state.ready.is_some());
+        // it was only put off once
+        assert!(state.downloaded(prepared()));
+    }
+
+    #[test]
+    fn later_before_downloading_leaves_the_next_download_alone() {
+        let mut state = UpdateState { sheet_open: true, ..UpdateState::default() };
+        state.later();
+        assert!(!state.step_back());
+        assert!(state.downloaded(prepared()));
+    }
+
     #[test]
     fn parses_github_autogenerated_notes_and_strips_noise() {
         let raw = "\
@@ -743,12 +784,11 @@ mod tests {
     }
 
     #[test]
-    fn update_sheet_blocks_step_back_and_uses_monochrome_tints() {
+    fn stepping_back_closes_the_sheet_and_tints_stay_monochrome() {
         crate::theme::set_palette(crate::theme::Palette::MONOCHROME);
         let mut state = UpdateState { sheet_open: true, ..Default::default() };
         assert!(state.step_back());
-        assert!(state.sheet_open);
-        state.sheet_open = false;
+        assert!(!state.sheet_open);
         assert!(!state.step_back());
 
         for kind in [NoteKind::Added, NoteKind::Fixed, NoteKind::Improved, NoteKind::Changed] {
