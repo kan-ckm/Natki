@@ -10,6 +10,8 @@ tag="mobile-$1"
 notes="$(realpath "$2")"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
+# the branch is pushed along with the tag, and this one is not for the public repository
+[ "$(git branch --show-current)" != beta ] || { echo "beta is an internal branch. Merge it into dev and release from there." >&2; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "Commit or stash your changes before releasing $tag." >&2; exit 1; }
 ! git rev-parse -q --verify "refs/tags/$tag" > /dev/null || { echo "Tag $tag already exists." >&2; exit 1; }
 
