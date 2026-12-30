@@ -164,6 +164,9 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
         // pinned fully open unless asked otherwise, since the frames here never move the clock and the slide would never finish
         shell.full_progress = Some(value("--full-at").and_then(|v| v.parse().ok()).unwrap_or(1.0));
     }
+    if flag("--island") {
+        shell.island.expanded = true;
+    }
     if flag("--settings") {
         shell.open_settings(value("--settings-cat").map(String::as_str), value("--settings-sub").map(String::as_str));
     }
@@ -202,6 +205,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
     let page = if value("--tab").map(String::as_str) == Some("library") { "library" } else { "home" };
     ui.scroll_to(ui::id(page), number("--scroll", 0.0));
     // --scroll-collection moves the song list of an album or playlist page opened with --open-playlist
+    ui.scroll_to(ui::id("island-upnext-scroll"), number("--scroll-island", 0.0));
     ui.scroll_to(ui::id("collection-rows"), number("--scroll-collection", 0.0));
     draw(&mut ui, &mut shell, time - 1.0);
     draw(&mut ui, &mut shell, time);

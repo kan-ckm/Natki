@@ -169,6 +169,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Native theme", keywords: "dotfiles quickshell hyprland matugen material you colors.json", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Living cover accent", keywords: "dynamic accent album artwork color", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Floating player island", keywords: "dock bottom bar glass island", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Up next songs shown", keywords: "queue island dock list count rows scroll", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Player bar position", keywords: "bottom left right top dock position", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Panel rounding", keywords: "corner radius panel bento", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Interface zoom", keywords: "zoom scale dpi size font bigger smaller ctrl plus minus 0", cat: Category::Appearance, sub: None },
@@ -820,6 +821,13 @@ pub(crate) fn cover_accent_enabled(s: &AppSettings) -> bool {
 
 pub(crate) fn floating_island_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["appearance", "floatingIsland"], true)
+}
+
+// how many upcoming songs the open island shows before its list has to be scrolled
+pub(crate) const ISLAND_ROWS: [usize; 5] = [2, 3, 4, 5, 6];
+
+pub(crate) fn island_rows(s: &AppSettings) -> usize {
+    (pref_f32(s, &["appearance", "islandRows"], 3.0).round() as usize).clamp(ISLAND_ROWS[0], ISLAND_ROWS[ISLAND_ROWS.len() - 1])
 }
 
 pub(crate) fn category_coming_soon(cat: Category) -> bool {

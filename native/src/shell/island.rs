@@ -28,12 +28,24 @@ const IMPULSE_VEL: f32 = 135.0;
 const H_COMPACT: f32 = DOCK_H;
 const H_TOAST: f32 = 122.0;
 const H_MULTI: f32 = 124.0;
+// with the fewest rows; each one more adds a row and its gap
 const H_EXPANDED: f32 = 202.0;
+const ROW_H: f32 = 38.0;
+const ROW_GAP: f32 = 6.0;
+// the list scrolls through this many upcoming songs, the queue pane has the rest
+const UP_NEXT_MAX: usize = 10;
 
 const W_COMPACT: f32 = 0.0;
 const W_TOAST: f32 = 0.0;
 const W_MULTI: f32 = 20.0;
 const W_EXPANDED: f32 = 44.0;
+
+// tall enough for the rows asked for, but never for more than the queue has or the window can hold
+fn expanded_height(rows: usize, upcoming: usize, room: f32) -> f32 {
+    let least = settings_prefs::ISLAND_ROWS[0];
+    let extra = rows.min(upcoming).saturating_sub(least);
+    (H_EXPANDED + extra as f32 * (ROW_H + ROW_GAP)).min(room).max(H_EXPANDED)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum IslandMode {
@@ -78,6 +90,7 @@ impl IslandFrame {
 
 pub(crate) struct IslandState {
     pub expanded: bool,
+    expanded_h: f32,
     h: Spring,
     w_extra: Spring,
     r: Spring,
@@ -92,6 +105,7 @@ impl Default for IslandState {
     fn default() -> Self {
         Self {
             expanded: false,
+            expanded_h: H_EXPANDED,
             h: Spring::at(H_COMPACT),
             w_extra: Spring::at(W_COMPACT),
             r: Spring::at(IslandMode::Compact.metrics().2),
@@ -115,6 +129,8 @@ pub(crate) struct IslandInputs<'a> {
     pub has_multi: bool,
     pub song_id: Option<&'a str>,
     pub playing: bool,
+    pub rows: usize,
+    pub upcoming: usize,
     pub base_rect: Rect,
     pub main: Rect,
 }
@@ -125,7 +141,10 @@ impl IslandState {
     }
 
     fn step_springs(&mut self, target: IslandMode, dt: f32, anim: bool) {
-        let (target_h, target_w, target_r) = target.metrics();
+        let (mut target_h, target_w, target_r) = target.metrics();
+        if target == IslandMode::Expanded {
+            target_h = self.expanded_h;
+        }
         let target_bay = if target.is_open() { 1.0 } else { 0.0 };
         if !anim {
             self.h = Spring::at(target_h);
@@ -160,7 +179,7 @@ impl IslandState {
     }
 
     pub(crate) fn step(&mut self, ui: &mut Ui, input: IslandInputs<'_>) -> IslandFrame {
-        let IslandInputs { anim, restricted, has_toast, has_multi, song_id, playing, base_rect, main } = input;
+        let IslandInputs { anim, restricted, has_toast, has_multi, song_id, playing, rows, upcoming, base_rect, main } = input;
         if anim && !restricted {
             let song_changed = song_id.is_some() && song_id != self.last_song_id.as_deref();
             let play_flipped = self.last_song_id.is_some() && playing != self.last_playing;
@@ -184,6 +203,10 @@ impl IslandState {
             IslandMode::Compact
         };
 
+        self.expanded_h = expanded_height(rows, upcoming, base_rect.bottom() - main.y - 10.0);
+        if target == IslandMode::Expanded && self.shown_mode == IslandMode::Compact {
+            ui.scroll_to(id("island-upnext-scroll"), 0.0);
+        }
         self.step_springs(target, ui.dt(), anim);
         if !self.settled {
             ui.keep_moving();
@@ -236,7 +259,7 @@ pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui, now: f32) {
         {
             shell.island.expanded = false;
         }
-        for i in 0..2usize {
+        for i in 0..UP_NEXT_MAX {
             if ui.clicked(id_at("island-upnext", i)) {
                 let target_idx = shell.index + 1 + i;
                 if target_idx < shell.queue.len() {
@@ -364,11 +387,7 @@ fn build_toast_bay<'a>(ui: &mut Ui, item: toast::ToastItem) -> El<'a> {
 }
 
 fn build_expanded_bay<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
-    let up_next: Vec<SongItem> = if shell.index + 1 < shell.queue.len() {
-        shell.queue.iter().skip(shell.index + 1).take(2).cloned().collect()
-    } else {
-        Vec::new()
-    };
+    let up_next: Vec<SongItem> = shell.queue.iter().skip(shell.index + 1).take(UP_NEXT_MAX).cloned().collect();
 
     let mut left_col = col()
         .grow(1.1)
@@ -391,6 +410,8 @@ fn build_expanded_bay<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> 
                 .child(text("No upcoming tracks", font(12.0, text_secondary()).lines(1))),
         );
     } else {
+        // the space on the right keeps the scrollbar off the durations
+        let mut list = col().scroll_y(id("island-upnext-scroll")).grow(1.0).min_h(0.0).w_full().pad(0.0, 8.0, 0.0, 0.0).gap(ROW_GAP);
         for (i, song) in up_next.iter().enumerate() {
             let me = id_at("island-upnext", i);
             let h = hover(ui, me);
@@ -409,11 +430,12 @@ fn build_expanded_bay<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> 
                         .child(icon("music", 13.0, text_secondary()))
                 });
             let dur = song.duration.filter(|&d| d > 0).map(|d| clock(d as f64));
-            left_col = left_col.child(
+            list = list.child(
                 row()
                     .id(me)
                     .w_full()
-                    .h(38.0)
+                    .h(ROW_H)
+                    .no_shrink()
                     .px(6.0)
                     .gap(9.0)
                     .radius(9.0)
@@ -432,6 +454,7 @@ fn build_expanded_bay<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> 
                     .child_opt(dur.map(|d| text_raw(d, mono(10.0, text_tertiary()).lines(1)).no_shrink())),
             );
         }
+        left_col = left_col.child(list);
     }
 
     let eq_on = pref_bool(&shell.settings, &["audioLab", "eq", "enabled"], false);
@@ -563,6 +586,23 @@ fn quick_chip<'a>(ui: &mut Ui, me: Id, label: &'static str, on: bool) -> El<'a> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_open_island_grows_with_its_rows_but_stays_inside_the_window() {
+        let row = ROW_H + ROW_GAP;
+        assert_eq!(expanded_height(2, 10, 900.0), H_EXPANDED);
+        assert_eq!(expanded_height(5, 10, 900.0), H_EXPANDED + 3.0 * row);
+        assert_eq!(expanded_height(6, 3, 900.0), H_EXPANDED + row, "no empty room when the queue is short");
+        assert_eq!(expanded_height(6, 0, 900.0), H_EXPANDED);
+        assert_eq!(expanded_height(6, 10, 300.0), 300.0);
+
+        let mut s = IslandState { expanded_h: expanded_height(5, 10, 900.0), ..Default::default() };
+        for _ in 0..180 {
+            s.step_springs(IslandMode::Expanded, 1.0 / 60.0, true);
+        }
+        assert!(!s.is_animating(), "a taller island should settle to 0 FPS too");
+        assert!((s.h.x - s.expanded_h).abs() < 0.1);
+    }
 
     #[test]
     fn island_morphs_open_and_settles_to_idle() {
