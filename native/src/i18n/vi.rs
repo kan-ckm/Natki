@@ -791,6 +791,8 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("GitHub didn't answer just now. Try again in a bit.", "GitHub hiện chưa phản hồi. Hãy thử lại sau ít phút."),
     ("Couldn't start the update.", "Không thể bắt đầu cập nhật."),
     ("Couldn't save the update.", "Không thể lưu bản cập nhật."),
+    ("The update arrived damaged, so it wasn't installed. Try again.", "Bản cập nhật tải về bị lỗi nên chưa được cài. Hãy thử lại."),
+    ("Couldn't verify this update, so it wasn't installed. You can get it from the releases page.", "Không xác minh được bản cập nhật nên chưa cài. Bạn có thể tải từ trang phát hành."),
     ("Couldn't unpack the update.", "Không thể giải nén bản cập nhật."),
     ("Couldn't make room for the update.", "Không đủ dung lượng để cập nhật."),
     ("Couldn't put the new version in place.", "Không thể thay thế bằng phiên bản mới."),
