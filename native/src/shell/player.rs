@@ -263,7 +263,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     shell.player.set_spectrum_enabled(want_vis);
     let raw_spec = if want_vis { shell.player.spectrum() } else { ([0.0; crate::audio::spectrum::BANDS], 0.0, 0.0) };
     if shell.visualizer.step(raw_spec, shell.playing(), vis_pref && anim && !shell.restricted, ui.dt()) {
-        ui.keep_moving();
+        ui.keep_drifting();
     }
 
     // album and animated cover wash runs when youtube video isn't fully covering the backdrop

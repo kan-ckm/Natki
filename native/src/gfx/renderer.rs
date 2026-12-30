@@ -457,6 +457,29 @@ impl Renderer {
         text.end_frame();
     }
 
+    // puts the last rendered frame on the window again for the cost of one copy, false when there is none of that size to show
+    pub fn present_again(
+        &mut self,
+        gpu: &Gpu,
+        scene: &Scene,
+        (width, height): (u32, u32),
+        (view, format, color_space): (&wgpu::TextureView, wgpu::TextureFormat, wgpu::SurfaceColorSpace),
+    ) -> bool {
+        if self.root.as_ref().is_none_or(|r| r.width != width || r.height != height) {
+            return false;
+        }
+        with_metal_pool(|| {
+            let transparent = scene.background.a < 0.999;
+            self.arena.reset();
+            let params = self.push_present(format, color_space, transparent);
+            self.arena.upload(gpu, &self.pipes.params_layout);
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("present again") });
+            self.encode_present(gpu, &mut encoder, view, format, params, transparent);
+            gpu.queue.submit([encoder.finish()]);
+        });
+        true
+    }
+
     // the last rendered frame as straight rgba8, for snapshots
     pub fn read_pixels(&self, gpu: &Gpu) -> Option<(u32, u32, Vec<u8>)> {
         let root = self.root.as_ref()?;

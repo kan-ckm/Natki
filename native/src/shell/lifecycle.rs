@@ -272,9 +272,6 @@ impl Shell {
                 push(Duration::from_secs_f32(secs.max(0.05)));
             }
         }
-        if self.full_open && self.playing() && settings_prefs::player_visualizer_enabled(&self.settings) && settings_prefs::animations_enabled(&self.settings) {
-            return Some(Duration::ZERO);
-        }
         if self.focus_timer.running {
             push(Duration::from_secs(1));
         }

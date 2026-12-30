@@ -82,6 +82,12 @@ const CAPPED_FRAME: Duration = Duration::from_millis(33);
 // a window scrolled or pointed at without focus still moves at the screen's full rate for this long after the last touch
 const HANDS_ON: Duration = Duration::from_secs(1);
 
+// the visualizer looks the same from here up, so with nothing else moving a faster screen only gets a new picture on some of its refreshes
+const DRIFT_FPS: f32 = 60.0;
+
+// how often the screen's refresh rate is read again, in case the window moved to another one
+const REFRESH_CHECK: Duration = Duration::from_secs(1);
+
 // smooth rise-from-bottom entrance and return-to-corner exit for the floating miniplayer
 const MINI_OPEN_SECS: f32 = 0.38;
 const MINI_CLOSE_SECS: f32 = 0.30;
@@ -290,6 +296,10 @@ struct Running {
     unfocused_trimmed: bool,
     // when the pointer or wheel last did something over either window
     touched_at: Instant,
+    // refreshes still to be filled with the last picture before a new one is drawn
+    repeats_left: u32,
+    // how many refreshes one picture lasts while only drifting motion is left, and when that was worked out
+    drift_pace: Option<(Instant, u32)>,
     // set when input or backend replies land, or when animations want another frame right away
     dirty: bool,
     next_wake: Option<Instant>,
@@ -958,6 +968,10 @@ impl ApplicationHandler for App {
             if r.dirty || due {
                 r.dirty = false;
                 r.next_wake = None;
+                r.repeats_left = 0;
+                r.queue_redraw();
+                requested_any = true;
+            } else if r.repeats_left > 0 {
                 r.queue_redraw();
                 requested_any = true;
             }
@@ -1113,6 +1127,8 @@ impl Running {
             bg_trimmed: false,
             unfocused_trimmed: false,
             touched_at: Instant::now(),
+            repeats_left: 0,
+            drift_pace: None,
             dirty: true,
             next_wake: None,
             next_background: None,
@@ -1448,6 +1464,21 @@ impl Running {
             _ => return,
         };
 
+        if self.repeats_left > 0 && !self.dirty && !suboptimal {
+            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let target = (&view, self.config.format, self.config.color_space);
+            if self.renderer.present_again(&self.gpu, &self.scene, (size.width, size.height), target) {
+                drop(view);
+                window.pre_present_notify();
+                self.gpu.queue.present(frame);
+                let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+                self.repeats_left -= 1;
+                self.dirty = self.repeats_left == 0;
+                return;
+            }
+        }
+        self.repeats_left = 0;
+
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
@@ -1518,13 +1549,17 @@ impl Running {
             self.next_wake = None;
             return;
         }
-        let delay = if ui_moving { Some(Duration::ZERO) } else { self.shell.next_wakeup(&self.ui, lh, time) };
+        let wakeup = self.shell.next_wakeup(&self.ui, lh, time);
+        let drifting = ui_moving && self.fling.is_none() && drifts_only(self.ui.needs_full_rate(), wakeup);
+        let delay = if ui_moving { Some(Duration::ZERO) } else { wakeup };
         match delay {
             // lyrics ask for every frame even while unfocused, so the cap counts from when this frame started
             Some(delay) if delay.is_zero() => match self.frame_cap() {
                 Some(cap) => self.next_wake = Some(now + cap),
                 None => {
-                    self.dirty = true;
+                    // both windows share the renderer's last picture, so nothing is repeated while the miniplayer is open
+                    self.repeats_left = if drifting && self.mini.is_none() { self.drift_pace(&window) - 1 } else { 0 };
+                    self.dirty = self.repeats_left == 0;
                     self.next_wake = None;
                 }
             },
@@ -1536,6 +1571,16 @@ impl Running {
     // how often live motion may draw when it shouldn't run at the screen's full rate, none when it can
     fn frame_cap(&self) -> Option<Duration> {
         frame_cap(self.software, self.any_focused(), self.touched_at.elapsed())
+    }
+
+    // how many of the screen's refreshes one picture lasts while nothing but drifting motion is left
+    fn drift_pace(&mut self, window: &Window) -> u32 {
+        if let Some((_, pace)) = self.drift_pace.filter(|(at, _)| at.elapsed() < REFRESH_CHECK) {
+            return pace;
+        }
+        let pace = drift_pace(window.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
+        self.drift_pace = Some((Instant::now(), pace));
+        pace
     }
 
     // carries out what the shell asked of the window, from a button, a shortcut, the tray or mpris
@@ -2105,9 +2150,38 @@ fn frame_cap(software: bool, focused: bool, since_touch: Duration) -> Option<Dur
     (software || (!focused && since_touch >= HANDS_ON)).then_some(CAPPED_FRAME)
 }
 
+// true when only the visualizer moved, lyrics playing along ask for every frame through the wakeup and keep the full rate
+fn drifts_only(full_rate: bool, wakeup: Option<Duration>) -> bool {
+    !full_rate && wakeup.is_none_or(|d| !d.is_zero())
+}
+
+// whole refreshes keep every picture up equally long, so 144 hz draws 72 rather than stuttering at 60, and an unknown screen isn't slowed
+fn drift_pace(refresh_millihertz: Option<u32>) -> u32 {
+    let refresh = refresh_millihertz.unwrap_or(0) as f32 / 1000.0;
+    // 119.88 hz is meant to be 120
+    ((refresh / DRIFT_FPS + 0.05) as u32).max(1)
+}
+
 #[cfg(test)]
 mod frame_cap_tests {
     use super::*;
+
+    #[test]
+    fn lyrics_and_springs_keep_the_full_rate_next_to_the_visualizer() {
+        assert!(drifts_only(false, None));
+        assert!(drifts_only(false, Some(Duration::from_millis(500))));
+        assert!(!drifts_only(false, Some(Duration::ZERO)));
+        assert!(!drifts_only(true, None));
+    }
+
+    #[test]
+    fn drifting_motion_never_drops_below_sixty() {
+        for (millihertz, pace) in [(59_940, 1), (60_000, 1), (90_000, 1), (119_880, 2), (120_000, 2), (144_000, 2), (165_000, 2), (180_000, 3), (239_760, 4)] {
+            assert_eq!(drift_pace(Some(millihertz)), pace, "{millihertz}");
+        }
+        assert_eq!(drift_pace(None), 1);
+        assert_eq!(drift_pace(Some(0)), 1);
+    }
 
     #[test]
     fn caps_unfocused_windows_until_they_are_touched() {

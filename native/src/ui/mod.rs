@@ -178,6 +178,7 @@ pub struct Ui {
     time: f32,
     dt: f32,
     moving: bool,
+    drifting: bool,
     pub animations: bool,
 }
 
@@ -225,6 +226,7 @@ impl Ui {
             time: 0.0,
             dt: 1.0 / 60.0,
             moving: false,
+            drifting: false,
             animations: true,
         }
     }
@@ -235,6 +237,7 @@ impl Ui {
         self.time = time;
         self.dt = dt;
         self.moving = false;
+        self.drifting = false;
         self.suppress_clicks = false;
         std::mem::swap(&mut self.drag_items_prev, &mut self.drag_items_next);
         self.drag_items_next.clear();
@@ -362,6 +365,16 @@ impl Ui {
     // something drawn by hand is still moving, so another frame is wanted
     pub fn keep_moving(&mut self) {
         self.moving = true;
+    }
+
+    // a decoration plays along with the song on its own, so another frame is wanted but not at every refresh of a fast screen
+    pub fn keep_drifting(&mut self) {
+        self.drifting = true;
+    }
+
+    // true when a scroll, a spring or a transition moved this frame and has to follow the screen's full rate
+    pub fn needs_full_rate(&self) -> bool {
+        self.moving
     }
 
     // a value this element keeps from frame to frame, made fresh the first time it's asked for
@@ -814,7 +827,7 @@ impl Ui {
         if self.scrolls.len() > 64 {
             self.scrolls.retain(|_, s| s.offset > 0.0 || s.target > 0.0);
         }
-        self.moving
+        self.moving || self.drifting
     }
 
     // drops transient ui state and layout slabs while hidden without losing scroll positions
@@ -1143,6 +1156,22 @@ mod tests {
         ui.begin(0.2, 0.016);
         assert!(ui.went_back());
         ui.end();
+    }
+
+    #[test]
+    fn drifting_wants_a_frame_but_not_the_full_rate() {
+        let mut ui = Ui::new();
+        ui.begin(0.0, 0.016);
+        ui.keep_drifting();
+        assert!(ui.end());
+        assert!(!ui.needs_full_rate());
+        ui.begin(0.016, 0.016);
+        ui.keep_drifting();
+        ui.keep_moving();
+        assert!(ui.end());
+        assert!(ui.needs_full_rate());
+        ui.begin(0.032, 0.016);
+        assert!(!ui.end());
     }
 
     #[test]
