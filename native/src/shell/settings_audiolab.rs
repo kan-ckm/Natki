@@ -213,7 +213,7 @@ fn render_signal_path<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
                 .radius(999.0)
                 .bg(if is_fx { accent().with_alpha(0.16) } else { pill_active() })
                 .stroke(1.0, if is_fx { accent().with_alpha(0.35) } else { border_subtle() })
-                .child(text(label, mono(10.5, if is_fx { accent() } else { text_secondary() }).lines(1))),
+                .child(text(crate::i18n::tr(label.into()), mono(10.5, if is_fx { accent() } else { text_secondary() }).lines(1))),
         );
     }
 
@@ -1628,7 +1628,7 @@ fn render_autoeq_drawer<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let mut list = col().scroll_y(id("aeq-scroll")).w_full().h(220.0).gap(4.0).pad(4.0, 12.0, 4.0, 0.0);
     let mut loading_toast: Option<String> = None;
     let status = if shell.settings_ui.autoeq_loading {
-        "Loading AutoEq database...".to_string()
+        crate::i18n::tr_str("Loading AutoEq database...").to_string()
     } else if let Some(all) = shell.settings_ui.autoeq_models.as_ref() {
         let hits = search_models(all, &shell.settings_ui.autoeq_query, 40);
         for (idx, model) in hits.iter().enumerate() {
@@ -1671,12 +1671,12 @@ fn render_autoeq_drawer<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             }
         }
         if hits.is_empty() {
-            "No matching headphones found.".to_string()
+            crate::i18n::tr_str("No matching headphones found.").to_string()
         } else {
-            format!("{} models cached", all.len())
+            crate::i18n::tr(format!("{} models cached", all.len()).into()).into_owned()
         }
     } else {
-        "Press Refresh to load the AutoEq database.".to_string()
+        crate::i18n::tr_str("Press Refresh to load the AutoEq database.").to_string()
     };
     if let Some(msg) = loading_toast {
         shell.toast(msg);

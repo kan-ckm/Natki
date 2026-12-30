@@ -1845,9 +1845,9 @@ fn choice_pills<'a>(ui: &mut Ui, group: &'static str, labels: &[&'static str], a
     (pills, picked)
 }
 
-// the app's language: the computer's own, or english, korean or vietnamese whatever the computer uses
+// the app's language: the computer's own, or one of ours whatever the computer uses
 fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let opts = [("system", "System"), ("en", "English"), ("vi", "Tiếng Việt")];
+    let opts = crate::i18n::CHOICES;
     let current = super::settings_prefs::language(&shell.settings).to_string();
     let active_id = opts.iter().position(|(value, _)| *value == current).map(|idx| id_at("bh-lang", idx));
     let lang_drop = droplet(ui, id("bh-lang-drop"), active_id, None, DropletStyle::accent(999.0));
@@ -2073,6 +2073,7 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         st.smart_tracks,
         format_bytes(st.smart_bytes),
     );
+    let breakdown = crate::i18n::tr(breakdown.into()).into_owned();
     let choice_pill = |ui: &mut Ui, me: crate::ui::Id, label: &'static str, on: bool, drop_drawn: bool| {
         let lit = hover(ui, me);
         let on_t = ui.active_t(me, on);
@@ -2292,9 +2293,9 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                             ui,
                             id("st-dl-all"),
                             if active_dl > 0 {
-                                format!("Cancel Downloads ({active_dl})")
+                                crate::i18n::tr(format!("Cancel Downloads ({active_dl})").into()).into_owned()
                             } else {
-                                "Download All Library".to_string()
+                                crate::i18n::tr_str("Download All Library").to_string()
                             },
                             active_dl > 0,
                             false,

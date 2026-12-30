@@ -1134,7 +1134,7 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
                 .radius(999.0)
                 .no_shrink()
                 .bg(surface_hover().lerp(accent(), act_t))
-                .child(text(label, mono(10.5, text_secondary().lerp(accent_ink(), act_t)))),
+                .child(text(crate::i18n::tr(label.into()), mono(10.5, text_secondary().lerp(accent_ink(), act_t)))),
         );
     }
     line

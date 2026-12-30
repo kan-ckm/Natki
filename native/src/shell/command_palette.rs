@@ -168,7 +168,7 @@ fn filter_entries(entries: Vec<PaletteEntry>, query: &str) -> Vec<PaletteEntry> 
         })
         .collect();
     matched.push(PaletteEntry {
-        title: format!("Search YouTube Music for \"{}\"", query.trim()),
+        title: crate::i18n::tr(format!("Search YouTube Music for \"{}\"", query.trim()).into()).into_owned(),
         subtitle: "Search",
         icon: "search",
         keywords: q,
@@ -349,9 +349,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .align_center()
                 .bg(accent().with_alpha(0.04))
                 .child(text_raw("↑↓", bold(10.5, accent())))
-                .child(text_raw("Navigate", font(11.0, text_tertiary())))
+                .child(text("Navigate", font(11.0, text_tertiary())))
                 .child(text_raw("Enter", bold(10.5, accent())))
-                .child(text_raw("Run", font(11.0, text_tertiary())))
+                .child(text("Run", font(11.0, text_tertiary())))
                 .child(div().grow(1.0))
                 .child(
                     row()

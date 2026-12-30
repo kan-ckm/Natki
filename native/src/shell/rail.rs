@@ -562,7 +562,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let profile_lit = hover(ui, profile);
     let profile_press = bounce(ui, profile, 1.0, 0.95);
     let profile_name = super::settings_prefs::profile_name(&shell.settings);
-    let profile_label = if profile_name.is_empty() { "Profile".to_string() } else { profile_name };
+    let profile_label = if profile_name.is_empty() { crate::i18n::tr_str("Profile").to_string() } else { profile_name };
     let avatar = match shell.profiles.avatar_tex {
         Some(tex) => image(tex).size(26.0, 26.0).radius(13.0),
         None => row()

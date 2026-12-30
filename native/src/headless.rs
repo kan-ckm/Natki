@@ -34,6 +34,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
             t_shell.as_secs_f64() * 1000.0,
         );
     }
+    text.poll_fonts();
     shell.launch_splash.skip();
     shell.sidebar_open = args.iter().any(|a| a == "--sidebar");
     shell.pane = match value("--pane").map(String::as_str) {

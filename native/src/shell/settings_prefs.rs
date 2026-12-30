@@ -160,7 +160,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Distance blur", keywords: "lyrics blur", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality bloom", keywords: "glow bloom lyrics", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
-    SearchEntry { title: "Language", keywords: "language english vietnamese tiếng việt ngon ngu ngôn ngữ", cat: Category::Behavior, sub: None },
+    SearchEntry { title: "Language", keywords: "language english vietnamese tiếng việt ngon ngu ngôn ngữ german deutsch sprache chinese traditional 繁體中文 語言", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Background restriction", keywords: "background ram memory battery sleep light low power", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Use the built-in GPU", keywords: "gpu graphics card battery laptop integrated nvidia amd intel power", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Hide explicit songs", keywords: "explicit filter home", cat: Category::Behavior, sub: None },
@@ -601,7 +601,7 @@ pub(crate) fn hangul_readings(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "hangulReadings"], false)
 }
 
-// "system", "en" or "vi"
+// the saved half of i18n::CHOICES
 pub(crate) fn language(s: &AppSettings) -> &str {
     pref_str(s, &["behavior", "language"], "system")
 }
@@ -905,11 +905,14 @@ pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
         .iter()
         .filter(|e| {
             let vi = |s: &str| crate::i18n::vi(s).is_some_and(|v| v.to_lowercase().contains(&q));
+            let shown = |s: &'static str| crate::i18n::tr_str(s).to_lowercase().contains(&q);
             e.title.to_lowercase().contains(&q)
                 || e.keywords.to_lowercase().contains(&q)
                 || e.cat.label().to_lowercase().contains(&q)
                 || vi(e.title)
                 || vi(e.cat.label())
+                || shown(e.title)
+                || shown(e.cat.label())
         })
         .collect()
 }

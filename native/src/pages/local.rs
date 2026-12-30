@@ -312,21 +312,21 @@ impl LocalPage {
         // header with prominent '+' button
         let subtitle = if scanning {
             if tracks.is_empty() {
-                "Scanning for local audio…".to_string()
+                crate::i18n::tr_str("Scanning for local audio…").to_string()
             } else {
-                format!("Scanning… · {} found so far", song_count(tracks.len()))
+                crate::i18n::tr(format!("Scanning… · {} found so far", crate::i18n::song_count(tracks.len())).into()).into_owned()
             }
         } else if tracks.is_empty() {
-            "Play audio straight from disk without copying files.".to_string()
+            crate::i18n::tr_str("Play audio straight from disk without copying files.").to_string()
         } else {
-            let mut parts = vec![song_count(tracks.len())];
+            let mut parts = vec![crate::i18n::song_count(tracks.len())];
             if !folders.is_empty() {
                 parts.push(count_label(folders.len(), "folder", "folders"));
             }
             if !files.is_empty() {
                 parts.push(count_label(files.len(), "file", "files"));
             }
-            parts.push("Played in place".to_string());
+            parts.push(crate::i18n::tr_str("Played in place").to_string());
             parts.join(" · ")
         };
 
@@ -494,7 +494,7 @@ impl LocalPage {
                     if filtered_indices.is_empty() {
                         col()
                             .margin(24.0, 0.0, 0.0, 4.0)
-                            .child(text(format!("No local songs match \"{}\".", self.search.trim()), font(14.0, text_tertiary())))
+                            .child(text(crate::i18n::tr(format!("No local songs match \"{}\".", self.search.trim()).into()), font(14.0, text_tertiary())))
                     } else {
                         track_list(
                             ui,
@@ -1105,7 +1105,7 @@ fn albums_grid<'a>(
         let artist = members
             .first()
             .map(|&idx| artist_label(&tracks[idx]))
-            .unwrap_or("Unknown Artist");
+            .unwrap_or_else(|| crate::i18n::tr_str("Unknown Artist"));
         tiles = tiles.child(
             col()
                 .id(me)
@@ -1122,7 +1122,7 @@ fn albums_grid<'a>(
                         .w_full()
                         .gap(2.0)
                         .child(text(album, font(13.0, text_color()).lines(1)))
-                        .child(text(format!("{artist} · {}", song_count(members.len())), font(11.5, text_secondary()).lines(1))),
+                        .child(text(format!("{artist} · {}", crate::i18n::song_count(members.len())), font(11.5, text_secondary()).lines(1))),
                 ),
         );
     }
@@ -1197,7 +1197,7 @@ fn album_detail<'a>(
                         .min_w(0.0)
                         .gap(6.0)
                         .child(text(album_name.to_string(), bold(24.0, text_color()).lines(2)))
-                        .child(text(format!("{artist} · {}", song_count(members.len())), font(13.0, text_secondary())))
+                        .child(text(format!("{artist} · {}", crate::i18n::song_count(members.len())), font(13.0, text_secondary())))
                         .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
                 ),
         )
@@ -1256,7 +1256,7 @@ fn artists_list<'a>(
                         .gap(2.0)
                         .child(text(artist, font(13.5, text_color()).lines(1)))
                         .child(text(
-                            format!("{} · {}", song_count(members.len()), count_label(albums.len(), "album", "albums")),
+                            format!("{} · {}", crate::i18n::song_count(members.len()), count_label(albums.len(), "album", "albums")),
                             font(12.0, text_secondary()).lines(1),
                         )),
                 )
@@ -1311,7 +1311,7 @@ fn artist_detail<'a>(
             col()
                 .gap(6.0)
                 .child(text(artist_name.to_string(), bold(24.0, text_color()).lines(2)))
-                .child(text(song_count(members.len()), font(13.0, text_secondary())))
+                .child(text(crate::i18n::song_count(members.len()), font(13.0, text_secondary())))
                 .child(detail_actions(ui, sounding_here, shuffle_here).margin(4.0, 0.0, 0.0, 0.0)),
         )
         .child(track_list(ui, covers, tracks, TrackListOpts { indices: &members, playing_id: playback.playing_id, usable, key: "local-artist-song", more_key: "local-artist-more", reorder: None, animations: false }, action));
@@ -1380,7 +1380,7 @@ fn folders_view<'a>(
                             .min_w(0.0)
                             .gap(2.0)
                             .child(text(folder_display_name(folder), bold(13.5, text_color()).lines(1)))
-                            .child(text(format!("{folder} · {}", song_count(count)), font(11.5, text_secondary()).lines(1))),
+                            .child(text(format!("{folder} · {}", crate::i18n::song_count(count)), font(11.5, text_secondary()).lines(1))),
                     )
                     .child(
                         row()
@@ -1557,11 +1557,11 @@ fn matches_query(track: &LocalTrack, q: &str) -> bool {
 }
 
 fn album_label(t: &LocalTrack) -> &str {
-    if t.album.trim().is_empty() { "Singles & Unknown Album" } else { t.album.as_str() }
+    if t.album.trim().is_empty() { crate::i18n::tr_str("Singles & Unknown Album") } else { t.album.as_str() }
 }
 
 fn artist_label(t: &LocalTrack) -> &str {
-    if t.artist.trim().is_empty() { "Unknown Artist" } else { t.artist.as_str() }
+    if t.artist.trim().is_empty() { crate::i18n::tr_str("Unknown Artist") } else { t.artist.as_str() }
 }
 
 fn folder_display_name(path: &str) -> String {
@@ -1582,12 +1582,9 @@ fn parent_folder_name(path: &str) -> String {
         .to_string()
 }
 
-fn song_count(n: usize) -> String {
-    count_label(n, "song", "songs")
-}
-
 fn count_label(n: usize, singular: &str, plural: &str) -> String {
-    if n == 1 { format!("1 {singular}") } else { format!("{n} {plural}") }
+    let words = if n == 1 { format!("1 {singular}") } else { format!("{n} {plural}") };
+    crate::i18n::tr(words.into()).into_owned()
 }
 
 fn format_duration(secs: i64) -> String {

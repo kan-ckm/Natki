@@ -928,7 +928,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         row()
             .w_full()
             .justify_center()
-            .child(action_pill(ui, id("pf-sync-phone"), format!("Sync from {dev_name}"), false, false))
+            .child(action_pill(ui, id("pf-sync-phone"), crate::i18n::tr(format!("Sync from {dev_name}").into()).into_owned(), false, false))
     });
 
     // clean ambient Obsidian/Matugen stage matching the blurred avatar tint (replaces legacy dotted Mochy backdrop)
@@ -967,7 +967,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .align_center()
                 .gap(10.0)
                 .child(icon("natki", 22.0, stage_glow))
-                .child(text(format!("Hey, {greeting_name}!"), bold(22.0, text_color()).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
+                .child(text(crate::i18n::tr(format!("Hey, {greeting_name}!").into()), bold(22.0, text_color()).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
         )
         .child(row().w_full().justify_center().child(card_el))
         .child_opt(sync_action);

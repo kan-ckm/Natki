@@ -234,11 +234,12 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let s = &shell.settings;
     let discord_on = pref_bool(s, &["integrations", "discord", "enabled"], true);
     let (discord_line, discord_live) = match (discord_on, shell.backend.discord_status()) {
-        (false, _) => ("Off".to_string(), false),
-        (true, DiscordStatus::Connected) => ("Showing on your profile".to_string(), true),
-        (true, _) if discord_client_missing(shell) => ("Needs an application ID".to_string(), false),
-        (true, _) => ("Waiting for the Discord app".to_string(), false),
+        (false, _) => ("Off", false),
+        (true, DiscordStatus::Connected) => ("Showing on your profile", true),
+        (true, _) if discord_client_missing(shell) => ("Needs an application ID", false),
+        (true, _) => ("Waiting for the Discord app", false),
     };
+    let discord_line = crate::i18n::tr_str(discord_line).to_string();
     let lfm_user = pref_str(s, &["integrations", "lastfm", "user"], "").to_string();
     let lb_user = pref_str(s, &["integrations", "listenbrainz", "user"], "").to_string();
     let signed = |user: &str| {
@@ -766,7 +767,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if on {
         let st = &shell.mcp_status;
         let status_line = if !st.failure.is_empty() {
-            format!("Could not listen for MCP clients: {}", st.failure)
+            crate::i18n::tr(format!("Could not listen for MCP clients: {}", st.failure).into()).into_owned()
         } else if st.listening {
             let noun = if st.clients == 1 { "client" } else { "clients" };
             crate::i18n::tr(format!("Listening \u{b7} {} connected {}", st.clients, noun).into()).into_owned()
@@ -784,7 +785,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         if !st.last_tool.is_empty() {
             let suffix = if st.last_failed { " (failed)" } else { "" };
             status_card = status_card.child(text(
-                format!("Last agent action \u{b7} {}{} \u{b7} {}", st.last_tool, suffix, st.last_at_hms),
+                crate::i18n::tr(format!("Last agent action \u{b7} {}{} \u{b7} {}", st.last_tool, suffix, st.last_at_hms).into()),
                 font(12.5, text_secondary()),
             ));
         }

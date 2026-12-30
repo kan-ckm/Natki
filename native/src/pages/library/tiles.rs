@@ -52,18 +52,18 @@ pub(super) fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action:
         n => crate::i18n::tr(format!("{n} artists").into()).into_owned(),
     };
     let mut cards: Vec<(&'static str, &'static str, String, usize)> = vec![
-        ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), FILTER_LIKED),
+        ("heartFilled", "Liked songs", crate::i18n::song_count(snap.liked_songs.len()), FILTER_LIKED),
         (
             "libraryFilled",
             "Playlists",
-            format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() + snap.saved_collections.len()),
+            playlist_count(snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() + snap.saved_collections.len()),
             FILTER_PLAYLISTS,
         ),
         ("artist", "Artists", artist_text, FILTER_ARTISTS),
-        ("clock", "Played lately", song_count(snap.recent_songs.len()), FILTER_HISTORY),
+        ("clock", "Played lately", crate::i18n::song_count(snap.recent_songs.len()), FILTER_HISTORY),
     ];
     if !snap.device_playlists.is_empty() {
-        cards.push(("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), FILTER_DEVICES));
+        cards.push(("phone", "From devices", playlist_count(snap.device_playlists.len()), FILTER_DEVICES));
     }
     let unseen_artists = snap.unseen_release_count();
     let mut grid = row().w_full().gap(10.0).wrap();
@@ -175,7 +175,7 @@ pub(super) fn liked_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, snap: &'a Lib
                 .margin(8.0, 0.0, 0.0, 0.0)
                 .min_w(0.0)
                 .child(text("Liked songs", font(13.0, text_color()).lines(1)))
-                .child(text(song_count(snap.liked_songs.len()), font(11.5, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
+                .child(text(crate::i18n::song_count(snap.liked_songs.len()), font(11.5, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
         )
 }
 
@@ -380,9 +380,9 @@ pub(super) fn playlist_tile<'a>(
         PlaylistSource::Local => None,
     };
     let sub_label = if playlist.source == PlaylistSource::Local {
-        song_count(playlist.song_ids.len())
+        crate::i18n::song_count(playlist.song_ids.len())
     } else {
-        format!("{} · {}", playlist.source.label(), song_count(playlist.song_ids.len()))
+        format!("{} · {}", playlist.source.label(), crate::i18n::song_count(playlist.song_ids.len()))
     };
     let sub_row = row()
         .gap(5.0)
@@ -434,8 +434,8 @@ pub(super) fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'
     }
     let art = artwork::artwork(covers, artwork::summary_art(playlist, choice), Shape::Rounded(ART_RADIUS), ART_SIZE, ART_SIZE);
     let detail = match playlist.device_name.as_deref() {
-        Some(device) => format!("{device} · {}", song_count(playlist.song_ids.len())),
-        None => song_count(playlist.song_ids.len()),
+        Some(device) => format!("{device} · {}", crate::i18n::song_count(playlist.song_ids.len())),
+        None => crate::i18n::song_count(playlist.song_ids.len()),
     };
     col()
         .id(me)
@@ -475,11 +475,11 @@ pub(super) fn skeleton_grid<'a>() -> El<'a> {
     grid
 }
 
-pub(super) fn song_count(count: usize) -> String {
-    match count {
-        0 => "No songs yet".into(),
-        1 => "1 song".into(),
-        n => format!("{n} songs"),
+fn playlist_count(count: usize) -> String {
+    if count == 1 {
+        crate::i18n::tr_str("1 playlist").into()
+    } else {
+        crate::i18n::tr(format!("{count} playlists").into()).into_owned()
     }
 }
 
@@ -487,8 +487,7 @@ pub(super) fn library_summary(snap: &LibrarySnapshot) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(3);
     match snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() + snap.saved_collections.len() {
         0 => {}
-        1 => parts.push(crate::i18n::tr_str("1 playlist").to_string()),
-        n => parts.push(crate::i18n::tr(format!("{n} playlists").into()).into_owned()),
+        n => parts.push(playlist_count(n)),
     }
     match snap.followed_artists.len() {
         0 => {}

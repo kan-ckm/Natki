@@ -369,20 +369,21 @@ fn build_card<'a>(ui: &mut Ui, flow: &BackupFlow, open: f32) -> El<'a> {
         lib_parts.push(crate::i18n::tr(format!("{} covers", summary.custom_covers).into()).into_owned());
     }
     let lib_sub = lib_parts.join(" · ");
-    let hist_sub = format!("{} plays · {} min listened", summary.play_events, summary.listening_minutes);
+    let hist_sub = crate::i18n::tr(format!("{} plays · {} min listened", summary.play_events, summary.listening_minutes).into()).into_owned();
     let song_sub = format!(
         "{} tunings · {} edits · {} offsets · {} lyrics",
         summary.song_tunings, summary.song_edits, summary.lyrics_offsets, summary.imported_lyrics
     );
+    let song_sub = crate::i18n::tr(song_sub.into()).into_owned();
     let set_sub = if summary.has_settings {
-        "Audio Lab, EQ, FX presets, theme & playback".into()
+        crate::i18n::tr_str("Audio Lab, EQ, FX presets, theme & playback").into()
     } else {
-        "Not included in this file".into()
+        crate::i18n::tr_str("Not included in this file").into()
     };
     let mod_sub = if summary.modules > 0 {
-        format!("{} installed modules (no tokens)", summary.modules)
+        crate::i18n::tr(format!("{} installed modules (no tokens)", summary.modules).into()).into_owned()
     } else {
-        "No modules included".into()
+        crate::i18n::tr_str("No modules included").into()
     };
 
     let sections_card = col()
@@ -450,7 +451,7 @@ fn build_card<'a>(ui: &mut Ui, flow: &BackupFlow, open: f32) -> El<'a> {
     } else {
         "Export backup"
     };
-    let foot_summary = format!("{} sections · ~{}", scope.selected_count(), format_bytes(summary.estimated_bytes as u64));
+    let foot_summary = crate::i18n::tr(format!("{} sections · ~{}", scope.selected_count(), format_bytes(summary.estimated_bytes as u64)).into()).into_owned();
 
     let footer = row()
         .w_full()

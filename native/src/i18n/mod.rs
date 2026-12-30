@@ -1,9 +1,10 @@
-// the app's words in vietnamese: the english text written in the code is the key, so text() swaps a &'static str as it's drawn and call sites stay as they are
+// the app's words in other languages: the english text written in the code is the key, so text() swaps a &'static str as it's drawn and call sites stay as they are
 // owned text (song titles, lyrics, typed words) is never looked up, so a song called "Home" stays "Home"; formatted ui lines go through tr() by hand
 
+mod de;
 mod vi;
+mod zh_hant;
 
-use vi::{PATTERNS_VI, VI};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -12,71 +13,124 @@ use std::sync::OnceLock;
 const SYSTEM: u8 = 0;
 const ENGLISH: u8 = 1;
 const VIETNAMESE: u8 = 2;
+const GERMAN: u8 = 3;
+const CHINESE: u8 = 4;
+
+// what the language setting saves and the name each language gives itself, in the order of the numbers above
+pub const CHOICES: [(&str, &str); 5] = [("system", "System"), ("en", "English"), ("vi", "Tiếng Việt"), ("de", "Deutsch"), ("zh-Hant", "繁體中文")];
 
 static CHOICE: AtomicU8 = AtomicU8::new(SYSTEM);
 
-// "system", "en" or "vi", from the language setting (legacy "ko" falls back to system/English)
-pub fn set_choice(choice: &str) {
-    let v = match choice {
-        "en" => ENGLISH,
-        "vi" => VIETNAMESE,
-        _ => SYSTEM,
-    };
-    CHOICE.store(v, Ordering::Relaxed);
+struct Table {
+    words: &'static [(&'static str, &'static str)],
+    patterns: &'static [(&'static str, &'static str)],
+    by_key: OnceLock<HashMap<&'static str, &'static str>>,
 }
 
-// returns ENGLISH or VIETNAMESE for the effective language (also used as a tray snapshot key)
-pub fn active() -> u8 {
-    match CHOICE.load(Ordering::Relaxed) {
-        ENGLISH => ENGLISH,
-        VIETNAMESE => VIETNAMESE,
-        _ => system_lang(),
+impl Table {
+    const fn new(words: &'static [(&'static str, &'static str)], patterns: &'static [(&'static str, &'static str)]) -> Self {
+        Self { words, patterns, by_key: OnceLock::new() }
+    }
+
+    fn word(&self, s: &str) -> Option<&'static str> {
+        self.by_key.get_or_init(|| self.words.iter().copied().collect()).get(s).copied()
+    }
+
+    fn line(&self, s: &str) -> Option<Cow<'static, str>> {
+        if let Some(t) = self.word(s) {
+            return Some(Cow::Borrowed(t));
+        }
+        self.patterns.iter().find_map(|(en, pat)| fill_with(en, pat, s, |w| self.word(w))).map(Cow::Owned)
     }
 }
 
-fn system_lang() -> u8 {
-    static L: OnceLock<u8> = OnceLock::new();
-    *L.get_or_init(|| match sys_locale::get_locale() {
-        Some(l) if l.to_ascii_lowercase().starts_with("vi") => VIETNAMESE,
-        _ => ENGLISH,
-    })
+static VI: Table = Table::new(vi::VI, vi::PATTERNS_VI);
+static DE: Table = Table::new(de::DE, de::PATTERNS_DE);
+static ZH_HANT: Table = Table::new(zh_hant::ZH_HANT, zh_hant::PATTERNS_ZH_HANT);
+
+fn table(lang: u8) -> Option<&'static Table> {
+    match lang {
+        VIETNAMESE => Some(&VI),
+        GERMAN => Some(&DE),
+        CHINESE => Some(&ZH_HANT),
+        _ => None,
+    }
 }
 
-fn vi_table() -> &'static HashMap<&'static str, &'static str> {
-    static T: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    T.get_or_init(|| VI.iter().copied().collect())
+// one of CHOICES; anything else, like the korean older versions had, follows the computer
+pub fn set_choice(choice: &str) {
+    let v = CHOICES.iter().position(|(saved, _)| *saved == choice).map_or(SYSTEM, |i| i as u8);
+    CHOICE.store(v, Ordering::Relaxed);
+}
+
+// the language in use, never SYSTEM (also used as a tray snapshot key)
+pub fn active() -> u8 {
+    match CHOICE.load(Ordering::Relaxed) {
+        SYSTEM => {
+            static L: OnceLock<u8> = OnceLock::new();
+            *L.get_or_init(|| lang_of(system_locale()))
+        }
+        chosen => chosen,
+    }
+}
+
+fn system_locale() -> &'static str {
+    static L: OnceLock<String> = OnceLock::new();
+    L.get_or_init(|| sys_locale::get_locale().unwrap_or_else(|| "en-US".into()))
+}
+
+// simplified chinese readers get english, since the traditional words aren't the ones they use
+fn lang_of(locale: &str) -> u8 {
+    let locale = locale.to_ascii_lowercase().replace('_', "-");
+    let mut parts = locale.split('-');
+    match parts.next() {
+        Some("vi") => VIETNAMESE,
+        Some("de") => GERMAN,
+        Some("zh") if parts.clone().any(|p| p == "hant") || (!parts.clone().any(|p| p == "hans") && parts.any(|p| matches!(p, "tw" | "hk" | "mo"))) => CHINESE,
+        _ => ENGLISH,
+    }
+}
+
+// the locale fonts are picked by: chinese characters share codes across regions, and only this tells the font which shapes to draw
+pub fn font_locale() -> &'static str {
+    font_locale_for(active(), system_locale())
+}
+
+fn font_locale_for(lang: u8, system: &'static str) -> &'static str {
+    if lang == CHINESE && system != "zh-HK" {
+        "zh-TW"
+    } else {
+        system
+    }
 }
 
 // the vietnamese for one exact english string, whatever the language setting
 pub fn vi(s: &str) -> Option<&'static str> {
-    vi_table().get(s).copied()
+    VI.word(s)
 }
 
 // what to draw for s in the app's language
 pub fn tr<'a>(s: Cow<'a, str>) -> Cow<'a, str> {
-    if active() != VIETNAMESE || s.is_empty() {
+    if s.is_empty() {
         return s;
     }
-    if let Some(t) = vi(&s) {
-        return Cow::Borrowed(t);
-    }
-    for (en, pat) in PATTERNS_VI {
-        if let Some(out) = fill_with(en, pat, &s, vi) {
-            return Cow::Owned(out);
-        }
-    }
-    s
+    table(active()).and_then(|t| t.line(&s)).unwrap_or(s)
 }
 
 pub fn tr_str(s: &'static str) -> &'static str {
-    if active() == VIETNAMESE {
-        vi(s).unwrap_or(s)
-    } else {
-        s
+    table(active()).and_then(|t| t.word(s)).unwrap_or(s)
+}
+
+// how many songs a list holds, worded the same on every page
+pub fn song_count(count: usize) -> String {
+    match count {
+        0 => tr_str("No songs yet").into(),
+        1 => tr_str("1 song").into(),
+        n => tr(format!("{n} songs").into()).into_owned(),
     }
 }
 
-fn fill_with(en: &str, target_pat: &str, s: &str, lookup: fn(&str) -> Option<&'static str>) -> Option<String> {
+fn fill_with(en: &str, target_pat: &str, s: &str, lookup: impl Fn(&str) -> Option<&'static str>) -> Option<String> {
     let mut pieces = Vec::new();
     let mut numeric = Vec::new();
     let mut pat = en;
@@ -146,40 +200,85 @@ mod tests {
     }
 
     #[test]
-    fn table_has_no_duplicate_keys() {
-        assert_eq!(vi_table().len(), VI.len());
-        let pat_set: std::collections::HashSet<&str> = PATTERNS_VI.iter().map(|(k, _)| *k).collect();
-        assert_eq!(pat_set.len(), PATTERNS_VI.len());
+    fn tables_have_no_duplicate_keys() {
+        for t in [&VI, &DE, &ZH_HANT] {
+            t.word("Home");
+            assert_eq!(t.by_key.get().unwrap().len(), t.words.len());
+            let patterns: std::collections::HashSet<&str> = t.patterns.iter().map(|(k, _)| *k).collect();
+            assert_eq!(patterns.len(), t.patterns.len());
+        }
+    }
+
+    // a hole left out of a translation drops a number or a name, and an extra one makes the whole line fall back to english
+    #[test]
+    fn every_pattern_fills_all_its_holes() {
+        for (name, t) in [("vi", &VI), ("de", &DE), ("zh-Hant", &ZH_HANT)] {
+            for (en, pat) in t.patterns {
+                let holes = en.matches('{').count();
+                let mut line = en.replace("{n}", "7");
+                for i in 0..line.matches("{}").count() {
+                    line = line.replacen("{}", &format!("\u{27e6}{i}\u{27e7}"), 1);
+                }
+                let out = fill_with(en, pat, &line, |_| None).unwrap_or_else(|| panic!("{name}: {pat}"));
+                assert_eq!(pat.matches('{').count(), holes, "{name}: {pat}");
+                assert!(!out.contains('{') && line.matches('\u{27e6}').count() == out.matches('\u{27e6}').count(), "{name}: {out}");
+            }
+        }
     }
 
     #[test]
-    fn set_choice_switches_vietnamese_and_english() {
+    fn set_choice_switches_languages() {
         let prev = CHOICE.load(Ordering::Relaxed);
-        set_choice("vi");
-        assert_eq!(active(), VIETNAMESE);
-        assert_eq!(tr_str("Settings"), "Cài đặt");
-        assert_eq!(tr("5 songs".into()).as_ref(), "5 bài hát");
-        set_choice("en");
-        assert_eq!(active(), ENGLISH);
-        assert_eq!(tr_str("Settings"), "Settings");
+        for (choice, lang, word, songs) in [
+            ("vi", VIETNAMESE, "Cài đặt", "5 bài hát"),
+            ("de", GERMAN, "Einstellungen", "5 Songs"),
+            ("zh-Hant", CHINESE, "設定", "5 首歌曲"),
+            ("en", ENGLISH, "Settings", "5 songs"),
+        ] {
+            set_choice(choice);
+            assert_eq!(active(), lang);
+            assert_eq!(tr_str("Settings"), word);
+            assert_eq!(tr("5 songs".into()), songs);
+            assert_eq!(tr("A song nobody translated".into()), "A song nobody translated");
+        }
         set_choice("ko");
-        assert_eq!(active(), system_lang());
+        assert_eq!(active(), lang_of(system_locale()));
         CHOICE.store(prev, Ordering::Relaxed);
     }
 
     #[test]
+    fn the_computers_language_picks_ours() {
+        for (locale, lang) in [
+            ("vi-VN", VIETNAMESE),
+            ("de-AT", GERMAN),
+            ("zh-TW", CHINESE),
+            ("zh_HK", CHINESE),
+            ("zh-Hant-TW", CHINESE),
+            ("zh-CN", ENGLISH),
+            ("zh-Hans-HK", ENGLISH),
+            ("ko-KR", ENGLISH),
+        ] {
+            assert_eq!(lang_of(locale), lang, "{locale}");
+        }
+    }
+
+    #[test]
+    fn chinese_shapes_follow_the_app_language() {
+        assert_eq!(font_locale_for(CHINESE, "vi-VN"), "zh-TW");
+        assert_eq!(font_locale_for(CHINESE, "zh-HK"), "zh-HK");
+        assert_eq!(font_locale_for(GERMAN, "ja"), "ja");
+    }
+
+    #[test]
+    fn names_move_to_where_each_language_wants_them() {
+        assert_eq!(DE.line("Added 3 songs to Liked songs.").as_deref(), Some("3 Songs zu Lieblingssongs hinzugefügt."));
+        assert_eq!(ZH_HANT.line("Added 3 songs to Liked songs.").as_deref(), Some("已將 3 首歌曲加入「喜歡的歌曲」。"));
+        assert_eq!(ZH_HANT.line("Showing 5 of 90 songs — search above to filter.").as_deref(), Some("顯示 90 首歌曲中的 5 首 — 可在上方搜尋篩選。"));
+    }
+
+    #[test]
     fn cute_toast_patterns_translate_to_vietnamese() {
-        let tr_vi = |s: &str| -> String {
-            if let Some(t) = vi(s) {
-                return t.to_string();
-            }
-            for (en, pat) in PATTERNS_VI {
-                if let Some(out) = fill_with(en, pat, s, vi) {
-                    return out;
-                }
-            }
-            s.to_string()
-        };
+        let tr_vi = |s: &str| VI.line(s).unwrap_or(Cow::Owned(s.to_string())).into_owned();
         assert_eq!(tr_vi("Auto-synced: +0.50s (85% confidence)"), "Đã căn lời: +0.50s (tin cậy 85%)");
         assert_eq!(tr_vi("Estimated offset: -0.25s (62% confidence · drift -280ms)"), "Ước lượng độ trễ: -0.25s (tin cậy 62% · lệch -280ms)");
         assert_eq!(tr_vi("Upgraded to FLAC (+45ms aligned)."), "Đã nâng lên FLAC (khớp +45ms).");
