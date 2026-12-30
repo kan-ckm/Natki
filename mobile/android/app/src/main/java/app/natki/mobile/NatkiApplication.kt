@@ -1,0 +1,84 @@
+package app.natki.mobile
+
+import android.app.Application
+import android.content.Context
+import android.os.Build
+import app.natki.mobile.core.MobileCoreClient
+import app.natki.mobile.core.SharedPreferencesNatkiPrefsStore
+import app.natki.mobile.core.db.NatkiDatabaseHelper
+import app.natki.mobile.core.db.SqliteLibraryStore
+import app.natki.mobile.core.db.SqliteOfflineStore
+import app.natki.mobile.diag.LogCategory
+import app.natki.mobile.diag.NatkiCrashHandler
+import app.natki.mobile.diag.NatkiLog
+import app.natki.mobile.offline.OfflineCache
+import app.natki.mobile.offline.OfflineRepository
+import app.natki.mobile.playback.PlaybackController
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+/**
+ * Owns the process-wide services. The activity, playback service and download workers must share one
+ * core so a bot-check cooldown or IP switch hit by one of them applies to all.
+ */
+class NatkiApplication : Application(), ImageLoaderFactory {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val prefsStore by lazy { SharedPreferencesNatkiPrefsStore(this) }
+
+    val offline by lazy {
+        OfflineRepository(
+            context = this,
+            store = SqliteOfflineStore(NatkiDatabaseHelper.get(this)),
+            cache = OfflineCache(this),
+            scope = appScope,
+        )
+    }
+
+    val core by lazy {
+        MobileCoreClient(
+            context = this,
+            installedVersion = BuildConfig.VERSION_NAME,
+            store = SqliteLibraryStore(this),
+            offline = offline,
+            ipFamily = prefsStore.load().ipFamily,
+        )
+    }
+
+    val playback by lazy { PlaybackController(this, core) }
+
+    override fun onCreate() {
+        super.onCreate()
+        NatkiLog.init(this)
+        NatkiCrashHandler.install(this)
+        NatkiLog.info(
+            LogCategory.APP,
+            "Natki Mobile started (${BuildConfig.VERSION_NAME})",
+            "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
+        )
+        // Loading the shared core reads files, so it happens off the main thread before the first screen asks for it
+        appScope.launch(Dispatchers.IO) { core.coreVersion() }
+    }
+
+    /** Cover URLs are immutable, so ignoring cache headers keeps downloaded songs' covers visible offline. */
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.20).build() }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("covers"))
+                .maxSizeBytes(128L * 1024L * 1024L)
+                .build()
+        }
+        .respectCacheHeaders(false)
+        .build()
+
+    companion object {
+        fun from(context: Context): NatkiApplication = context.applicationContext as NatkiApplication
+    }
+}

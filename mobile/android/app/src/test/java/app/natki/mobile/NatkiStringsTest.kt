@@ -1,0 +1,61 @@
+package app.natki.mobile
+
+import app.natki.mobile.i18n.AppLanguage
+import app.natki.mobile.i18n.EnglishStrings
+import app.natki.mobile.i18n.VietnameseStrings
+import app.natki.mobile.i18n.stringsFor
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NatkiStringsTest {
+    @Test
+    fun supportedLanguagesContainOnlyEnglishAndVietnamese() {
+        assertEquals(listOf(AppLanguage.EN, AppLanguage.VI), AppLanguage.entries)
+        assertEquals(AppLanguage.EN, AppLanguage.fromCode("ko"))
+        assertEquals(AppLanguage.VI, AppLanguage.fromCode("vi"))
+    }
+
+    @Test
+    fun englishAndVietnameseStringsAreNonBlankTouchFriendlyAndCalm() {
+        val bundles = listOf(EnglishStrings, VietnameseStrings)
+        val forbiddenEmoticons = listOf(":>", "<3", ":3", "@@")
+        bundles.forEach { s ->
+            val samples = listOf(
+                s.navHome, s.navSearch, s.navLibrary, s.navSettings,
+                s.retry, s.play, s.pause, s.shuffle, s.repeat,
+                s.lyrics, s.queue, s.sleepTimer, s.settingsTitle,
+                s.languageLabel, s.coverAccentLabel, s.reduceMotionLabel,
+                s.ipFamilyLabel, s.resetSessionAction, s.viewLogs,
+                s.audioServiceStarting, s.crashBannerCollapsed,
+                s.alreadyInPlaylist, s.saveQueueAsPlaylist, s.saveQueueTitle,
+                s.lyricsProviderAuto, s.lyricsSourceLabel, s.importLyricsFile,
+                s.importLyricsUrl, s.importAction, s.lyricsImportFailed,
+                s.lyricsUrlInvalid, s.jumpToCurrentLine,
+                s.focusMode, s.focusTitle, s.focusPreset25, s.focusPreset50,
+                s.focusPreset5, s.focusStart, s.focusPause, s.focusReset,
+                s.focusAutoPause, s.focusAutoPauseDesc, s.focusSessionCompleted,
+                s.queueSavedPlaylist("Mix", 3), s.focusSessionsDone(2),
+                s.downloads.tab, s.downloads.download, s.downloads.removeDownload, s.downloads.cancelDownload, s.downloads.retryDownload,
+                s.downloads.keepPermanently, s.downloads.statusDownloaded, s.downloads.statusQueued, s.downloads.statusDownloading, s.downloads.statusFailed,
+                s.downloads.downloadsQueued(1), s.downloads.downloadsQueued(3), s.downloads.downloadsNothingNew, s.downloads.downloadRemoved,
+                s.downloads.downloadKept, s.downloads.emptyDownloadsHint, s.downloads.downloadsSummary(2, "8.0 MB"),
+                s.downloads.downloadsInProgress(2), s.downloads.downloadsWaitingWifi, s.downloads.smartSection, s.downloads.manualSection,
+                s.downloads.settingsDownloadsSection, s.downloads.downloadWifiOnlyLabel, s.downloads.downloadWifiOnlyDesc,
+                s.downloads.smartDownloadsLabel, s.downloads.smartDownloadsDesc, s.downloads.smartSourceLabel, s.downloads.smartSourceBoth,
+                s.downloads.smartSourceRecent, s.downloads.smartSourceLiked, s.downloads.smartLimitLabel, s.downloads.clearSmartTitle,
+                s.downloads.clearSmartDesc, s.downloads.smartCleared(2),
+            )
+            samples.forEach { text ->
+                assertTrue("Expected non-blank localized text", text.isNotBlank())
+                assertFalse("Use touch vocabulary (tap) instead of click: $text", text.contains("click", ignoreCase = true))
+                forbiddenEmoticons.forEach { emoticon ->
+                    assertFalse("No emoticons allowed in UI copy: $text", text.contains(emoticon))
+                }
+            }
+        }
+        assertEquals(EnglishStrings, stringsFor(AppLanguage.EN))
+        assertEquals(VietnameseStrings, stringsFor(AppLanguage.VI))
+    }
+}

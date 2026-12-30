@@ -1,0 +1,44 @@
+# Rust build output
+target/
+
+# Android / Gradle build outputs
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+captures/
+.cxx/
+.externalNativeBuild/
+
+# Signing keys & secrets
+*.keystore
+*.jks
+.env
+.env.*
+*.log
+
+# IDE & OS junk
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+
+# Local AI rules & personal docs (keep on disk only, never push to GitHub)
+AGENTS.md
+docs/
+.graphifyignore
+graphify-out/
+.claude/
+.gemini/
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md

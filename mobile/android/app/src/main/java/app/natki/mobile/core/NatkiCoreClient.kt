@@ -1,0 +1,162 @@
+package app.natki.mobile.core
+
+enum class IpFamilyMode {
+    AUTO,
+    V4,
+    V6,
+}
+
+enum class SearchScope {
+    SONGS,
+    PLAYLISTS,
+    ALBUMS,
+}
+
+enum class CollectionKind {
+    USER_PLAYLIST,
+    LIKED_SONGS,
+    YT_PLAYLIST,
+    YT_ALBUM,
+}
+
+enum class StreamErrorKindUi {
+    BOT_CHECK,
+    RATE_LIMITED,
+    AUTH_EXPIRED,
+    PREMIUM_OR_AGE_RESTRICTED,
+    GEO_OR_UNAVAILABLE,
+    CDN_FORBIDDEN,
+    NETWORK,
+    OTHER,
+}
+
+data class StreamErrorInfo(
+    val kind: StreamErrorKindUi,
+    val message: String,
+    val cooldownSecs: Long? = null,
+    val bothIpBlocked: Boolean = false,
+)
+
+data class CoverPalette(
+    val accentRgb: Int,
+    val accentInkRgb: Int,
+    val surfaceTintRgb: Int,
+    val luminance: Float,
+)
+
+data class Track(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val durationSecs: Long? = null,
+    val thumbnail: String = "",
+    val explicit: Boolean = false,
+)
+
+sealed class HomeItem {
+    abstract val key: String
+
+    data class Song(val track: Track) : HomeItem() {
+        override val key: String get() = "song-${track.id}"
+    }
+
+    data class Collection(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val thumbnail: String,
+        val kind: CollectionKind,
+    ) : HomeItem() {
+        override val key: String get() = "col-${kind.name}-$id"
+    }
+}
+
+data class HomeSection(
+    val id: String,
+    val title: String,
+    val items: List<HomeItem>,
+)
+
+data class CollectionDetail(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val thumbnail: String,
+    val kind: CollectionKind,
+    val songs: List<Track>,
+    val isPinned: Boolean = false,
+)
+
+data class ResolvedStream(
+    val url: String,
+    val codec: String,
+    val formatLabel: String,
+    val isHls: Boolean,
+    val approxDurationSecs: Double?,
+    val headers: Map<String, String>,
+    /** Set for downloaded progressive songs, whose signed URL differs from the key they are stored under. */
+    val cacheKey: String? = null,
+)
+
+data class LyricLineUi(
+    val timeMs: Long,
+    val text: String,
+)
+
+data class LyricsData(
+    val providerName: String,
+    val isSynced: Boolean,
+    val lines: List<LyricLineUi>,
+    val isCustom: Boolean = false,
+    val offsetMs: Long = 0L,
+)
+
+data class UserPlaylist(
+    val id: String,
+    val name: String,
+    val songCount: Int,
+    val songs: List<Track>,
+    val isPinned: Boolean = false,
+)
+
+interface NatkiCoreClient {
+    suspend fun appVersion(): String
+    suspend fun coreVersion(): String
+    suspend fun setIpFamily(mode: IpFamilyMode): Result<Unit>
+    suspend fun currentIpFamily(): String
+    suspend fun resetYouTubeSession()
+    suspend fun classifyStreamError(rawError: String): StreamErrorInfo
+    suspend fun extractCoverPalette(url: String): CoverPalette?
+    suspend fun homeFeed(): Result<List<HomeSection>>
+    suspend fun search(query: String, scope: SearchScope): Result<List<HomeItem>>
+    suspend fun searchSongs(query: String): Result<List<Track>>
+    suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail>
+    suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream>
+    suspend fun getLyrics(track: Track, preferredProvider: String? = null): Result<LyricsData?>
+    /** Names the user can pick a source by, the user's own lyrics last. */
+    fun lyricsSources(): List<String>
+    suspend fun importLyricsFromUrl(songId: String, url: String): Result<Unit>
+    suspend fun saveCustomLyrics(songId: String, rawText: String)
+    suspend fun updateLyricsOffset(songId: String, offsetMs: Long)
+    suspend fun clearCustomLyrics(songId: String)
+    suspend fun toggleLike(track: Track): Boolean
+    suspend fun isLiked(songId: String): Boolean
+    suspend fun likedSongs(): List<Track>
+    suspend fun recordPlay(track: Track): Long
+    suspend fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean)
+    suspend fun recentSongs(limit: Int = 30): List<Track>
+    suspend fun playlists(): List<UserPlaylist>
+    suspend fun createPlaylist(name: String): UserPlaylist
+    suspend fun renamePlaylist(playlistId: String, newName: String)
+    suspend fun togglePinPlaylist(playlistId: String): Boolean
+    suspend fun addSongToPlaylist(playlistId: String, track: Track): Boolean
+    suspend fun addSongsToPlaylist(playlistId: String, tracks: List<Track>): Int
+    suspend fun removeSongFromPlaylist(playlistId: String, songId: String)
+    suspend fun moveSongInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int)
+    suspend fun deletePlaylist(playlistId: String)
+    suspend fun recentSearches(limit: Int = 12): List<String>
+    suspend fun recordSearch(query: String)
+    suspend fun removeSearch(query: String)
+    suspend fun clearSearches()
+}

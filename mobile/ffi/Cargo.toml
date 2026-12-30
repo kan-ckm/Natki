@@ -1,0 +1,36 @@
+[package]
+name = "natki-ffi"
+version = "0.9.0"
+description = "What the phone app calls in natki-core, as Kotlin and later Swift see it"
+authors = ["Natki"]
+edition = "2021"
+publish = false
+
+[lib]
+name = "natki_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+# only for writing the kotlin side on this computer, never in the app
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+natki-core = { path = "../../core", default-features = false }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+uniffi = "0.28.3"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip"] }
+
+# the app carries one copy per processor type, so size comes before speed here
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true

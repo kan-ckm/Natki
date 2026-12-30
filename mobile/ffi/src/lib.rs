@@ -1,0 +1,271 @@
+// the phone's way into natki-core, youtube and lyrics
+// the library, downloads, playback and everything on screen stay in the app itself
+
+mod convert;
+mod http;
+
+use convert::{CollectionPage, HomeShelf, IpChoice, Item, LyricsSheet, SearchKind, Song, Stream, StreamError};
+use http::HttpSender;
+use natki_core::lyrics::models::{LyricsProvider, LyricsQuery, IMPORTED_LYRICS_NAME};
+use natki_core::lyrics::parser::LyricsParser;
+use natki_core::lyrics::service::LyricsService;
+use natki_core::youtube::innertube::InnerTube;
+use natki_core::youtube::session::{YouTubeLocale, YouTubeNetworkConfig};
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
+use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
+
+uniffi::setup_scaffolding!();
+
+// never dropped, the core lives as long as the app's process
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("natki-core")
+        .enable_all()
+        .build()
+        .expect("the phone can start two threads")
+});
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum CoreError {
+    // not called message, kotlin's Throwable already has one
+    #[error("{detail}")]
+    Failed { detail: String },
+}
+
+impl From<String> for CoreError {
+    fn from(detail: String) -> Self {
+        Self::Failed { detail }
+    }
+}
+
+// work whose answer nobody waits for any more is stopped
+struct StopOnDrop<T>(JoinHandle<T>);
+
+impl<T> Drop for StopOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn cancellable<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Result<T, CoreError> {
+    let mut task = StopOnDrop(RUNTIME.spawn(work));
+    (&mut task.0).await.map_err(|e| CoreError::from(e.to_string()))
+}
+
+// for work that changes the connection halfway and has to put it back, even when the caller left
+async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Result<T, CoreError> {
+    RUNTIME.spawn(work).await.map_err(|e| CoreError::from(e.to_string()))
+}
+
+#[derive(uniffi::Object)]
+pub struct NatkiCore {
+    innertube: Arc<InnerTube>,
+    lyrics: Arc<LyricsService>,
+}
+
+#[uniffi::export]
+impl NatkiCore {
+    // locale like vi_VN, android has no LANG for the core to read it from
+    #[uniffi::constructor]
+    pub fn new(data_dir: String, locale: String, utc_offset_minutes: i32, sender: Arc<dyn HttpSender>) -> Result<Arc<Self>, CoreError> {
+        let dir = PathBuf::from(data_dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let _inside = RUNTIME.enter();
+        let innertube = InnerTube::for_phone(http::through(sender));
+        innertube.set_locale(YouTubeLocale::parse(&locale, utc_offset_minutes));
+        RUNTIME.block_on(innertube.attach_session_store(&dir));
+        let lyrics = LyricsService::new(innertube.clone());
+        Ok(Arc::new(Self { innertube, lyrics }))
+    }
+
+    pub fn version(&self) -> String {
+        natki_core::VERSION.to_string()
+    }
+
+    pub async fn set_ip_family(&self, choice: IpChoice) -> Result<(), CoreError> {
+        let innertube = self.innertube.clone();
+        let config = YouTubeNetworkConfig { ip_family: choice.into(), ..Default::default() };
+        to_the_end(async move { innertube.apply_network_config(config).await }).await??;
+        Ok(())
+    }
+
+    // what connections use right now, which on automatic may be one the core switched to by itself
+    pub fn current_ip_family(&self) -> String {
+        self.innertube.current_ip_family_label().to_string()
+    }
+
+    pub async fn reset_session(&self) -> Result<(), CoreError> {
+        let innertube = self.innertube.clone();
+        to_the_end(async move {
+            innertube.reset_session().await;
+            innertube.clear_stream_cache().await;
+            innertube.clear_bot_cooldown();
+        })
+        .await
+    }
+
+    pub fn classify_error(&self, raw: String) -> StreamError {
+        convert::stream_error(&raw, self.innertube.both_ip_families_blocked())
+    }
+
+    // home and the page after it, the first alone is too short for a visitor who isn't signed in
+    pub async fn home(&self) -> Result<Vec<HomeShelf>, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move {
+            let first = innertube.home(None).await?;
+            let mut sections = first.sections;
+            if let Some(token) = first.continuation {
+                if let Ok(next) = innertube.home_continuation(&token).await {
+                    sections.extend(next.sections);
+                }
+            }
+            Ok(convert::shelves(sections))
+        })
+        .await?
+    }
+
+    // a pasted youtube link gives the one thing it points at
+    pub async fn search(&self, query: String, kind: SearchKind) -> Result<Vec<Item>, CoreError> {
+        let query = query.trim().to_string();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let innertube = self.innertube.clone();
+        cancellable(async move {
+            let found = innertube.search(&query, kind.filter()).await?;
+            Ok(found.items.into_iter().filter_map(convert::item).collect())
+        })
+        .await?
+    }
+
+    pub async fn playlist(&self, id: String) -> Result<CollectionPage, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(innertube.playlist(&id).await?.into()) }).await?
+    }
+
+    pub async fn album(&self, id: String) -> Result<CollectionPage, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(innertube.album(&id).await?.into()) }).await?
+    }
+
+    pub async fn stream(&self, video_id: String, high_quality: bool) -> Result<Stream, CoreError> {
+        let innertube = self.innertube.clone();
+        to_the_end(async move { Ok(innertube.stream(&video_id, high_quality).await?.into()) }).await?
+    }
+
+    // why the last song was turned away, client by client, for the log
+    pub fn take_refusal_detail(&self) -> Option<String> {
+        self.innertube.take_last_playability()
+    }
+
+    // the sources someone can pick by hand, by the name lyrics come back under
+    pub fn lyrics_sources(&self) -> Vec<String> {
+        LyricsProvider::DEFAULT_ORDER.iter().map(|p| p.display_name().to_string()).collect()
+    }
+
+    // from one source when it is named, otherwise the best any of them has
+    pub async fn lyrics(&self, song: Song, source: Option<String>) -> Result<Option<LyricsSheet>, CoreError> {
+        let query = LyricsQuery::from_song(&song.into(), None, None);
+        let service = self.lyrics.clone();
+        cancellable(async move {
+            let Some(name) = source else {
+                return service.lyrics(query, &LyricsProvider::DEFAULT_ORDER, false).await.best.map(LyricsSheet::from);
+            };
+            let one = LyricsProvider::DEFAULT_ORDER.into_iter().find(|p| p.display_name() == name)?;
+            service.all_candidates(query, &[one]).await.into_iter().next().map(|c| c.lyrics.into())
+        })
+        .await
+    }
+
+    // lyrics someone pasted or opened from a file
+    pub fn parse_lyrics(&self, raw: String) -> Option<LyricsSheet> {
+        let mut lyrics = LyricsParser::parse(&raw, LyricsProvider::Module)?;
+        lyrics.provider_name = IMPORTED_LYRICS_NAME.to_string();
+        Some(lyrics.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::convert::ErrorKind;
+    use super::*;
+
+    fn core(tag: &str) -> Arc<NatkiCore> {
+        let dir = std::env::temp_dir().join(format!("natki-ffi-{tag}-{}", std::process::id()));
+        NatkiCore::new(dir.to_string_lossy().into_owned(), "vi_VN".into(), 420, Arc::new(http::tests::Reqwest::default())).unwrap()
+    }
+
+    #[test]
+    fn choosing_an_ip_family_and_resetting_work_without_a_network() {
+        let core = core("ip");
+        RUNTIME.block_on(async {
+            core.set_ip_family(IpChoice::V4).await.unwrap();
+            assert_eq!(core.current_ip_family(), "V4");
+            core.set_ip_family(IpChoice::Auto).await.unwrap();
+            assert_eq!(core.current_ip_family(), "Auto");
+            core.reset_session().await.unwrap();
+            assert!(core.search("   ".into(), SearchKind::Songs).await.unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn imported_lyrics_keep_their_times_and_lose_their_markers() {
+        let core = core("lrc");
+        let sheet = core.parse_lyrics("[ar:Natki]\n[offset:500]\n[00:05.50]First line\n[00:10.25]Second line".into()).unwrap();
+        assert!(sheet.is_synced);
+        let lines: Vec<(i64, &str)> = sheet.lines.iter().map(|l| (l.time_ms, l.text.as_str())).collect();
+        assert_eq!(lines, [(5_000, "First line"), (9_750, "Second line")]);
+
+        let marked = core.parse_lyrics("[00:01.000]{agent:v1}<00:01.000>Hello <00:01.500>world\n[00:03.200]{bg}<00:03.200>Echo   line".into()).unwrap();
+        assert_eq!(marked.lines[0].text, "Hello world");
+
+        let plain = core.parse_lyrics("Verse one\nVerse two".into()).unwrap();
+        assert!(!plain.is_synced);
+        assert_eq!(plain.lines.len(), 2);
+        assert!(core.parse_lyrics("  \n ".into()).is_none());
+    }
+
+    #[test]
+    fn refusals_are_sorted_the_way_the_app_explains_them() {
+        let core = core("errors");
+        let kind = |raw: &str| core.classify_error(raw.into()).kind;
+        let bot = core.classify_error("Sign in to confirm you're not a bot. Wait 45s.".into());
+        assert_eq!((bot.kind, bot.wait_secs), (ErrorKind::BotCheck, Some(45)));
+        assert_eq!(kind("VISIONOS: HTTP 403 probe failed"), ErrorKind::CdnForbidden);
+        assert_eq!(kind("Unable to resolve host \"music.youtube.com\""), ErrorKind::Network);
+        assert_eq!(kind("Video unavailable"), ErrorKind::GeoOrUnavailable);
+        assert_eq!(kind("something else"), ErrorKind::Other);
+    }
+
+    // the whole way a song takes on the phone, against the real youtube
+    #[test]
+    #[ignore = "talks to YouTube"]
+    fn live_home_search_collection_stream_and_lyrics() {
+        let core = core("live");
+        RUNTIME.block_on(async {
+            let shelves = core.home().await.unwrap();
+            assert!(shelves.iter().any(|s| !s.items.is_empty()));
+            let found = core.search("son tung mtp chung ta cua hien tai".into(), SearchKind::Songs).await.unwrap();
+            let Some(Item::Track { song }) = found.first().cloned() else { panic!("no song: {found:?}") };
+            assert!(!song.artist.is_empty() && song.duration_secs.is_some(), "{song:?}");
+            for kind in [SearchKind::Albums, SearchKind::Playlists] {
+                let items = core.search("son tung mtp".into(), kind).await.unwrap();
+                let Some(Item::Group { collection }) = items.first().cloned() else { panic!("{kind:?}: {items:?}") };
+                let page = if collection.is_album { core.album(collection.id).await } else { core.playlist(collection.id).await }.unwrap();
+                assert!(!page.songs.is_empty(), "{kind:?} {}", page.title);
+                println!("{kind:?}: {} | {} | {} songs", page.title, page.subtitle, page.songs.len());
+            }
+            let sheet = core.lyrics(song.clone(), None).await.unwrap().expect("lyrics");
+            println!("lyrics: {} synced={} {} lines", sheet.source, sheet.is_synced, sheet.lines.len());
+            match core.stream(song.id.clone(), true).await {
+                Ok(s) => println!("stream: {} hls={} family={:?}", s.label, s.is_hls, s.ip_family),
+                // an unsigned visitor is turned away now and then whatever the code does
+                Err(e) => println!("stream turned away: {e} | {:?}", core.take_refusal_detail()),
+            }
+        });
+    }
+}

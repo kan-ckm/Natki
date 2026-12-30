@@ -1,0 +1,853 @@
+package app.natki.mobile.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import app.natki.mobile.core.AppPreferences
+import app.natki.mobile.core.CollectionDetail
+import app.natki.mobile.core.CollectionKind
+import app.natki.mobile.core.CoverPalette
+import app.natki.mobile.core.HomeItem
+import app.natki.mobile.core.HomeSection
+import app.natki.mobile.core.IpFamilyMode
+import app.natki.mobile.core.LyricsData
+import app.natki.mobile.core.NatkiCoreClient
+import app.natki.mobile.core.NatkiPrefsStore
+import app.natki.mobile.core.SearchScope
+import app.natki.mobile.core.Track
+import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.core.offline.OfflineManager
+import app.natki.mobile.core.offline.OfflineSong
+import app.natki.mobile.core.offline.SmartConfig
+import app.natki.mobile.i18n.AppLanguage
+import app.natki.mobile.i18n.stringsFor
+import app.natki.mobile.ui.components.ToastEvent
+import app.natki.mobile.ui.components.ToastTone
+import app.natki.mobile.update.AppUpdater
+import app.natki.mobile.update.AvailableUpdate
+import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class AppTab {
+    HOME,
+    SEARCH,
+    LIBRARY,
+    SETTINGS,
+}
+
+data class UpdateUiState(
+    val includeBeta: Boolean = true,
+    val isChecking: Boolean = false,
+    val availableUpdate: AvailableUpdate? = null,
+    val dismissedTag: String? = null,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadedApk: File? = null,
+    val statusText: String? = null,
+    val error: String? = null,
+)
+
+data class NatkiUiState(
+    val version: String = "beta-0.8",
+    val coreVersion: String = "natki-core",
+    val selectedTab: AppTab = AppTab.HOME,
+    val homeZenMode: Boolean = false,
+    val isLoadingHome: Boolean = false,
+    val homeSections: List<HomeSection> = emptyList(),
+    val homeError: String? = null,
+    val searchQuery: String = "",
+    val searchScope: SearchScope = SearchScope.SONGS,
+    val isSearching: Boolean = false,
+    val searchItems: List<HomeItem> = emptyList(),
+    val searchError: String? = null,
+    val recentSearches: List<String> = emptyList(),
+    val likedSongs: List<Track> = emptyList(),
+    val likedIds: Set<String> = emptySet(),
+    val recentSongs: List<Track> = emptyList(),
+    val playlists: List<UserPlaylist> = emptyList(),
+    val openCollection: CollectionDetail? = null,
+    val isLoadingCollection: Boolean = false,
+    val collectionError: String? = null,
+    val lyricsTrackId: String? = null,
+    val lyricsPreferredProvider: String? = null,
+    val isLoadingLyrics: Boolean = false,
+    val lyrics: LyricsData? = null,
+    val highQualityAudio: Boolean = true,
+    val language: AppLanguage = AppLanguage.EN,
+    val coverAccentEnabled: Boolean = false,
+    val reduceMotion: Boolean = false,
+    val ipFamily: IpFamilyMode = IpFamilyMode.AUTO,
+    val currentCoverPalette: CoverPalette? = null,
+    val offlineSongs: List<OfflineSong> = emptyList(),
+    val downloadProgress: Map<String, Float> = emptyMap(),
+    val downloadWifiOnly: Boolean = true,
+    val smartDownloads: SmartConfig = SmartConfig(),
+    val update: UpdateUiState = UpdateUiState(),
+    val toast: ToastEvent? = null,
+)
+
+class NatkiViewModel(
+    private val core: NatkiCoreClient,
+    private val updater: AppUpdater? = null,
+    private val installedVersion: String = "beta-0.8",
+    private val prefsStore: NatkiPrefsStore? = null,
+    private val offline: OfflineManager? = null,
+) : ViewModel() {
+
+    private val initialPrefs = prefsStore?.load() ?: AppPreferences()
+
+    private val _state = MutableStateFlow(
+        NatkiUiState(
+            version = installedVersion,
+            homeZenMode = initialPrefs.homeZenMode,
+            highQualityAudio = initialPrefs.highQualityAudio,
+            language = initialPrefs.language,
+            coverAccentEnabled = initialPrefs.coverAccentEnabled,
+            reduceMotion = initialPrefs.reduceMotion,
+            ipFamily = initialPrefs.ipFamily,
+            downloadWifiOnly = initialPrefs.downloadWifiOnly,
+            smartDownloads = initialPrefs.smartDownloads,
+            update = UpdateUiState(includeBeta = initialPrefs.includeBetaUpdates),
+        ),
+    )
+    val state: StateFlow<NatkiUiState> = _state.asStateFlow()
+
+    private var searchJob: Job? = null
+    private var collectionJob: Job? = null
+    private var lyricsJob: Job? = null
+    private var updateJob: Job? = null
+    private var paletteJob: Job? = null
+    private var lastToastId = 0L
+
+    init {
+        viewModelScope.launch {
+            val coreVer = runCatching { core.coreVersion() }.getOrDefault("natki-core")
+            _state.update { it.copy(coreVersion = coreVer) }
+        }
+        if (offline != null) {
+            viewModelScope.launch {
+                offline.songs.collect { songs -> _state.update { it.copy(offlineSongs = songs) } }
+            }
+            viewModelScope.launch {
+                offline.progress.collect { progress -> _state.update { it.copy(downloadProgress = progress) } }
+            }
+        }
+        refreshAll()
+        if (updater != null) {
+            checkForUpdates(userInitiated = false)
+        }
+    }
+
+    private fun currentStrings() = stringsFor(_state.value.language)
+
+    private fun persistPrefs() {
+        val s = _state.value
+        prefsStore?.save(
+            AppPreferences(
+                highQualityAudio = s.highQualityAudio,
+                includeBetaUpdates = s.update.includeBeta,
+                language = s.language,
+                coverAccentEnabled = s.coverAccentEnabled,
+                reduceMotion = s.reduceMotion,
+                homeZenMode = s.homeZenMode,
+                ipFamily = s.ipFamily,
+                downloadWifiOnly = s.downloadWifiOnly,
+                smartDownloads = s.smartDownloads,
+            ),
+        )
+    }
+
+    fun downloadTracks(tracks: List<Track>) {
+        val manager = offline ?: return
+        viewModelScope.launch {
+            val added = manager.download(tracks)
+            val s = currentStrings()
+            postToast(if (added > 0) s.downloads.downloadsQueued(added) else s.downloads.downloadsNothingNew)
+        }
+    }
+
+    fun removeDownload(songId: String) {
+        val manager = offline ?: return
+        viewModelScope.launch {
+            manager.remove(songId)
+            postToast(currentStrings().downloads.downloadRemoved)
+        }
+    }
+
+    fun keepDownload(songId: String) {
+        val manager = offline ?: return
+        viewModelScope.launch {
+            manager.keepPermanently(songId)
+            postToast(currentStrings().downloads.downloadKept)
+        }
+    }
+
+    fun clearSmartDownloads() {
+        val manager = offline ?: return
+        viewModelScope.launch { postToast(currentStrings().downloads.smartCleared(manager.clearSmart())) }
+    }
+
+    fun protectQueueFromEviction(songIds: Set<String>) {
+        offline?.protectQueue(songIds)
+    }
+
+    fun setDownloadWifiOnly(enabled: Boolean) {
+        _state.update { it.copy(downloadWifiOnly = enabled) }
+        applyDownloadSettings()
+    }
+
+    fun setSmartDownloads(config: SmartConfig) {
+        if (config == _state.value.smartDownloads) return
+        _state.update { it.copy(smartDownloads = config) }
+        applyDownloadSettings()
+    }
+
+    private fun applyDownloadSettings() {
+        // Workers read the saved settings, so they must be written before anything is scheduled
+        persistPrefs()
+        val s = _state.value
+        offline?.applySettings(s.smartDownloads, s.downloadWifiOnly)
+    }
+
+    fun selectTab(tab: AppTab) {
+        _state.update { it.copy(selectedTab = tab) }
+    }
+
+    fun setHomeZenMode(enabled: Boolean) {
+        _state.update { it.copy(homeZenMode = enabled) }
+        persistPrefs()
+        if (!enabled && _state.value.homeSections.isEmpty()) {
+            loadHome()
+        }
+    }
+
+    fun refreshAll() {
+        viewModelScope.launch {
+            _state.update { it.copy(version = installedVersion) }
+            refreshLibrary()
+            if (!_state.value.homeZenMode) {
+                loadHome()
+            }
+        }
+    }
+
+    fun loadHome() {
+        viewModelScope.launch {
+            _state.update { it.copy(isLoadingHome = true, homeError = null) }
+            core.homeFeed()
+                .onSuccess { sections ->
+                    _state.update { it.copy(isLoadingHome = false, homeSections = sections) }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isLoadingHome = false,
+                            homeError = err.message ?: currentStrings().homeLoadErrorFallback,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun refreshLibrary() {
+        viewModelScope.launch {
+            val liked = core.likedSongs()
+            val recent = core.recentSongs(30)
+            val playlists = core.playlists()
+            val searches = core.recentSearches(12)
+            _state.update { prev ->
+                // Keep any open local collection synced immediately (Cross-View State Sync)
+                val refreshedCollection = when (val col = prev.openCollection) {
+                    null -> null
+                    else -> when (col.kind) {
+                        CollectionKind.LIKED_SONGS -> col.copy(
+                            title = stringsFor(prev.language).filterLiked,
+                            songs = liked,
+                        )
+                        CollectionKind.USER_PLAYLIST -> {
+                            val updated = playlists.firstOrNull { it.id == col.id }
+                            updated?.let {
+                                col.copy(
+                                    title = it.name,
+                                    thumbnail = it.songs.firstOrNull()?.thumbnail.orEmpty(),
+                                    songs = it.songs,
+                                    isPinned = it.isPinned,
+                                )
+                            }
+                        }
+                        CollectionKind.YT_PLAYLIST, CollectionKind.YT_ALBUM -> col
+                    }
+                }
+                prev.copy(
+                    likedSongs = liked,
+                    likedIds = liked.map { s -> s.id }.toSet(),
+                    recentSongs = recent,
+                    playlists = playlists,
+                    recentSearches = searches,
+                    openCollection = refreshedCollection,
+                )
+            }
+        }
+    }
+
+    fun onSearchQueryChange(query: String) {
+        _state.update { it.copy(searchQuery = query) }
+        if (query.isBlank()) {
+            _state.update { it.copy(searchItems = emptyList(), searchError = null) }
+        }
+    }
+
+    fun setSearchScope(scope: SearchScope) {
+        if (_state.value.searchScope == scope) return
+        _state.update { it.copy(searchScope = scope) }
+        if (_state.value.searchQuery.isNotBlank()) {
+            submitSearch()
+        }
+    }
+
+    fun submitSearch(explicitQuery: String? = null) {
+        val query = (explicitQuery ?: _state.value.searchQuery).trim()
+        val scope = _state.value.searchScope
+        _state.update { it.copy(searchQuery = query, searchError = null) }
+        if (query.isEmpty()) {
+            _state.update { it.copy(searchItems = emptyList(), isSearching = false) }
+            return
+        }
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _state.update { it.copy(isSearching = true, searchError = null) }
+            core.recordSearch(query)
+            val searches = core.recentSearches(12)
+            core.search(query, scope)
+                .onSuccess { items ->
+                    _state.update {
+                        it.copy(
+                            isSearching = false,
+                            searchItems = items,
+                            recentSearches = searches,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isSearching = false,
+                            recentSearches = searches,
+                            searchError = err.message ?: currentStrings().searchErrorFallback,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun removeRecentSearch(query: String) {
+        viewModelScope.launch {
+            core.removeSearch(query)
+            _state.update { it.copy(recentSearches = core.recentSearches(12)) }
+        }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch {
+            core.clearSearches()
+            _state.update { it.copy(recentSearches = emptyList()) }
+        }
+    }
+
+    fun openCollection(id: String, kind: CollectionKind, seedTitle: String = "", seedThumb: String = "") {
+        collectionJob?.cancel()
+        collectionJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isLoadingCollection = true,
+                    collectionError = null,
+                    openCollection = CollectionDetail(
+                        id = id,
+                        title = seedTitle.ifBlank {
+                            if (kind == CollectionKind.LIKED_SONGS) currentStrings().filterLiked else ""
+                        },
+                        subtitle = "",
+                        thumbnail = seedThumb,
+                        kind = kind,
+                        songs = emptyList(),
+                    ),
+                )
+            }
+            core.fetchCollection(id, kind)
+                .onSuccess { detail ->
+                    val displayDetail = if (kind == CollectionKind.LIKED_SONGS) {
+                        detail.copy(title = currentStrings().filterLiked)
+                    } else {
+                        detail
+                    }
+                    _state.update {
+                        it.copy(
+                            isLoadingCollection = false,
+                            openCollection = displayDetail,
+                            collectionError = null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isLoadingCollection = false,
+                            collectionError = err.message ?: currentStrings().collectionLoadError,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun openLikedCollection() {
+        openCollection("liked", CollectionKind.LIKED_SONGS, seedTitle = currentStrings().filterLiked)
+    }
+
+    fun openUserPlaylist(playlist: UserPlaylist) {
+        _state.update {
+            it.copy(
+                isLoadingCollection = false,
+                collectionError = null,
+                openCollection = CollectionDetail(
+                    id = playlist.id,
+                    title = playlist.name,
+                    subtitle = "",
+                    thumbnail = playlist.songs.firstOrNull()?.thumbnail.orEmpty(),
+                    kind = CollectionKind.USER_PLAYLIST,
+                    songs = playlist.songs,
+                    isPinned = playlist.isPinned,
+                ),
+            )
+        }
+    }
+
+    fun closeCollection() {
+        collectionJob?.cancel()
+        _state.update {
+            it.copy(
+                openCollection = null,
+                isLoadingCollection = false,
+                collectionError = null,
+            )
+        }
+    }
+
+    fun toggleLike(track: Track) {
+        viewModelScope.launch {
+            val likedNow = core.toggleLike(track)
+            refreshLibrary()
+            val s = currentStrings()
+            postToast(if (likedNow) s.addedToLiked else s.removedFromLiked)
+        }
+    }
+
+    fun createPlaylist(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            core.createPlaylist(trimmed)
+            refreshLibrary()
+            postToast(currentStrings().playlistCreated(trimmed))
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            core.renamePlaylist(playlistId, trimmed)
+            refreshLibrary()
+            postToast(currentStrings().playlistRenamed)
+        }
+    }
+
+    fun togglePinPlaylist(playlistId: String) {
+        viewModelScope.launch {
+            val pinned = core.togglePinPlaylist(playlistId)
+            refreshLibrary()
+            val s = currentStrings()
+            postToast(if (pinned) s.playlistPinned else s.playlistUnpinned)
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, track: Track) {
+        viewModelScope.launch {
+            val added = core.addSongToPlaylist(playlistId, track)
+            refreshLibrary()
+            val s = currentStrings()
+            postToast(if (added) s.addedToPlaylist else s.alreadyInPlaylist)
+        }
+    }
+
+    fun saveQueueAsPlaylist(name: String, tracks: List<Track>) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || tracks.isEmpty()) return
+        viewModelScope.launch {
+            val playlist = core.createPlaylist(trimmed)
+            val addedCount = core.addSongsToPlaylist(playlist.id, tracks)
+            refreshLibrary()
+            postToast(currentStrings().queueSavedPlaylist(playlist.name, addedCount))
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, songId: String) {
+        viewModelScope.launch {
+            core.removeSongFromPlaylist(playlistId, songId)
+            refreshLibrary()
+            postToast(currentStrings().removedFromPlaylist)
+        }
+    }
+
+    fun moveTrackInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int) {
+        viewModelScope.launch {
+            core.moveSongInPlaylist(playlistId, fromIndex, toIndex)
+            refreshLibrary()
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            core.deletePlaylist(playlistId)
+            refreshLibrary()
+            postToast(currentStrings().playlistDeleted)
+        }
+    }
+
+    fun loadLyricsFor(
+        track: Track,
+        forceReload: Boolean = false,
+        preferredProvider: String? = _state.value.lyricsPreferredProvider,
+    ) {
+        val effectiveProvider = if (_state.value.lyricsTrackId != track.id && !forceReload) {
+            null
+        } else {
+            preferredProvider
+        }
+        if (!forceReload &&
+            _state.value.lyricsTrackId == track.id &&
+            _state.value.lyricsPreferredProvider == effectiveProvider &&
+            _state.value.lyrics != null
+        ) {
+            return
+        }
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    lyricsTrackId = track.id,
+                    lyricsPreferredProvider = effectiveProvider,
+                    isLoadingLyrics = true,
+                    lyrics = null,
+                )
+            }
+            core.getLyrics(track, effectiveProvider)
+                .onSuccess { data ->
+                    _state.update { it.copy(isLoadingLyrics = false, lyrics = data) }
+                }
+                .onFailure {
+                    _state.update { it.copy(isLoadingLyrics = false, lyrics = null) }
+                }
+        }
+    }
+
+    fun lyricsSources(): List<String> = core.lyricsSources()
+
+    fun selectLyricsProvider(track: Track, provider: String?) {
+        loadLyricsFor(track, forceReload = true, preferredProvider = provider)
+    }
+
+    fun importLyricsFromUrl(track: Track, url: String) {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            postToast(currentStrings().lyricsUrlInvalid, tone = ToastTone.WARN)
+            return
+        }
+        viewModelScope.launch {
+            core.importLyricsFromUrl(track.id, trimmed)
+                .onSuccess {
+                    loadLyricsFor(track, forceReload = true, preferredProvider = null)
+                    postToast(currentStrings().lyricsSaved)
+                }
+                .onFailure {
+                    postToast(currentStrings().lyricsImportFailed, tone = ToastTone.ERROR)
+                }
+        }
+    }
+
+    fun saveCustomLyrics(track: Track, rawText: String) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            core.saveCustomLyrics(track.id, trimmed)
+            loadLyricsFor(track, forceReload = true, preferredProvider = null)
+            postToast(currentStrings().lyricsSaved)
+        }
+    }
+
+    fun adjustLyricsOffset(track: Track, deltaMs: Long) {
+        val currentOffset = _state.value.lyrics?.takeIf { _state.value.lyricsTrackId == track.id }?.offsetMs ?: 0L
+        val nextOffset = (currentOffset + deltaMs).coerceIn(-15_000L, 15_000L)
+        viewModelScope.launch {
+            core.updateLyricsOffset(track.id, nextOffset)
+            _state.update { prev ->
+                if (prev.lyricsTrackId == track.id && prev.lyrics != null) {
+                    prev.copy(lyrics = prev.lyrics.copy(offsetMs = nextOffset))
+                } else {
+                    prev
+                }
+            }
+        }
+    }
+
+    fun clearCustomLyrics(track: Track) {
+        viewModelScope.launch {
+            core.clearCustomLyrics(track.id)
+            loadLyricsFor(track, forceReload = true, preferredProvider = null)
+            postToast(currentStrings().lyricsCleared)
+        }
+    }
+
+    fun setHighQualityAudio(enabled: Boolean) {
+        _state.update { it.copy(highQualityAudio = enabled) }
+        persistPrefs()
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        if (_state.value.language == language) return
+        _state.update { it.copy(language = language) }
+        persistPrefs()
+    }
+
+    fun setCoverAccentEnabled(enabled: Boolean, currentTrack: Track? = null) {
+        _state.update {
+            it.copy(
+                coverAccentEnabled = enabled,
+                currentCoverPalette = if (enabled) it.currentCoverPalette else null,
+            )
+        }
+        persistPrefs()
+        if (enabled && currentTrack != null) {
+            updateCoverPaletteFor(currentTrack)
+        }
+    }
+
+    fun setReduceMotion(enabled: Boolean) {
+        _state.update { it.copy(reduceMotion = enabled) }
+        persistPrefs()
+    }
+
+    fun updateCoverPaletteFor(track: Track?) {
+        if (!_state.value.coverAccentEnabled || track == null || track.thumbnail.isBlank()) {
+            _state.update { it.copy(currentCoverPalette = null) }
+            return
+        }
+        paletteJob?.cancel()
+        paletteJob = viewModelScope.launch {
+            val palette = core.extractCoverPalette(track.thumbnail)
+            _state.update { it.copy(currentCoverPalette = palette) }
+        }
+    }
+
+    fun setIpFamily(mode: IpFamilyMode, notify: Boolean = true) {
+        viewModelScope.launch {
+            core.setIpFamily(mode)
+                .onSuccess {
+                    _state.update { it.copy(ipFamily = mode) }
+                    persistPrefs()
+                    if (notify) {
+                        val s = currentStrings()
+                        val label = when (mode) {
+                            IpFamilyMode.AUTO -> s.ipAuto
+                            IpFamilyMode.V4 -> s.ipV4
+                            IpFamilyMode.V6 -> s.ipV6
+                        }
+                        postToast(s.ipFamilyUpdated(label))
+                    }
+                }
+                .onFailure {
+                    if (notify) {
+                        postToast(currentStrings().ipFamilyFailed, tone = ToastTone.ERROR)
+                    }
+                }
+        }
+    }
+
+    fun resetYouTubeSession() {
+        viewModelScope.launch {
+            core.resetYouTubeSession()
+            postToast(currentStrings().sessionResetDone)
+        }
+    }
+
+    fun setIncludeBetaUpdates(enabled: Boolean) {
+        _state.update {
+            it.copy(
+                update = it.update.copy(
+                    includeBeta = enabled,
+                    dismissedTag = null,
+                    error = null,
+                ),
+            )
+        }
+        persistPrefs()
+        checkForUpdates(userInitiated = true)
+    }
+
+    fun checkForUpdates(userInitiated: Boolean) {
+        val currentUpdater = updater ?: return
+        if (_state.value.update.isChecking || _state.value.update.isDownloading) return
+        val includeBeta = _state.value.update.includeBeta
+        val s = currentStrings()
+
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    update = it.update.copy(
+                        isChecking = true,
+                        error = null,
+                        statusText = if (userInitiated) s.checkingUpdates else it.update.statusText,
+                    ),
+                )
+            }
+            currentUpdater.checkForUpdate(installedVersion, includeBeta)
+                .onSuccess { found ->
+                    _state.update { prev ->
+                        val nextStatus = when {
+                            found != null -> s.updateAvailable(found.tagName)
+                            userInitiated -> s.upToDate(installedVersion)
+                            else -> prev.update.statusText
+                        }
+                        prev.copy(
+                            update = prev.update.copy(
+                                isChecking = false,
+                                availableUpdate = found,
+                                dismissedTag = if (userInitiated) null else prev.update.dismissedTag,
+                                downloadedApk = if (found?.tagName == prev.update.availableUpdate?.tagName) {
+                                    prev.update.downloadedApk
+                                } else {
+                                    null
+                                },
+                                statusText = nextStatus,
+                                error = null,
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    val message = err.message ?: s.updateCheckFailed
+                    _state.update {
+                        it.copy(
+                            update = it.update.copy(
+                                isChecking = false,
+                                statusText = if (userInitiated) null else it.update.statusText,
+                                error = if (userInitiated) message else null,
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun downloadUpdate() {
+        val currentUpdater = updater ?: return
+        val available = _state.value.update.availableUpdate ?: return
+        if (_state.value.update.isDownloading) return
+        val s = currentStrings()
+
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    update = it.update.copy(
+                        isDownloading = true,
+                        downloadProgress = 0f,
+                        downloadedApk = null,
+                        error = null,
+                        statusText = s.downloadingProgress(0),
+                    ),
+                )
+            }
+            currentUpdater.downloadAndVerify(available) { progress ->
+                _state.update {
+                    it.copy(update = it.update.copy(downloadProgress = progress))
+                }
+            }.onSuccess { apkFile ->
+                _state.update {
+                    it.copy(
+                        update = it.update.copy(
+                            isDownloading = false,
+                            downloadProgress = 1f,
+                            downloadedApk = apkFile,
+                            statusText = s.readyToInstall(available.tagName),
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        update = it.update.copy(
+                            isDownloading = false,
+                            downloadProgress = 0f,
+                            error = err.message ?: s.updateDownloadFailed,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        val tag = _state.value.update.availableUpdate?.tagName ?: return
+        _state.update { it.copy(update = it.update.copy(dismissedTag = tag)) }
+    }
+
+    fun reopenUpdateDialog() {
+        _state.update { it.copy(update = it.update.copy(dismissedTag = null)) }
+    }
+
+    fun postToast(
+        message: String,
+        tone: ToastTone = ToastTone.INFO,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
+    ) {
+        val id = ++lastToastId
+        _state.update {
+            it.copy(
+                toast = ToastEvent(
+                    id = id,
+                    message = message,
+                    tone = tone,
+                    actionLabel = actionLabel,
+                    onAction = onAction,
+                ),
+            )
+        }
+    }
+
+    fun dismissToast() {
+        _state.update { it.copy(toast = null) }
+    }
+
+    fun postStatusMessage(message: String) {
+        postToast(message)
+    }
+
+    class Factory(
+        private val core: NatkiCoreClient,
+        private val updater: AppUpdater? = null,
+        private val installedVersion: String = "beta-0.8",
+        private val prefsStore: NatkiPrefsStore? = null,
+        private val offline: OfflineManager? = null,
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            NatkiViewModel(core, updater, installedVersion, prefsStore, offline) as T
+    }
+}

@@ -1,0 +1,40 @@
+name: Android build tools
+description: Java, the Android SDK and NDK, Gradle, and Rust for phones
+
+runs:
+  using: composite
+  steps:
+    - name: Install Java 17
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: "17"
+
+    - name: Install the Android SDK and NDK
+      uses: android-actions/setup-android@v3
+      with:
+        packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
+
+    # the runner has other versions too, and cargo-ndk would take the one its variables name
+    - name: Choose the NDK
+      shell: bash
+      run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+    - name: Install Gradle
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: "8.11.1"
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+    - name: Cache Rust build artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: mobile/ffi
+
+    - name: Install cargo-ndk
+      shell: bash
+      run: cargo ndk --version 2> /dev/null | grep -qF 4.1.2 || cargo install cargo-ndk --version 4.1.2 --locked --force

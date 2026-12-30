@@ -1,0 +1,339 @@
+package app.natki.mobile.core
+
+import android.content.Context
+import android.graphics.drawable.BitmapDrawable
+import android.util.LruCache
+import androidx.core.graphics.ColorUtils
+import androidx.palette.graphics.Palette
+import app.natki.mobile.core.db.LibraryStore
+import app.natki.mobile.core.offline.ListeningSnapshot
+import app.natki.mobile.core.lyrics.LyricsLoader
+import app.natki.mobile.diag.LogCategory
+import app.natki.mobile.diag.NatkiLog
+import app.natki.mobile.offline.OfflineRepository
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+
+/**
+ * What the screens talk to. YouTube and lyrics come from the core shared with the desktop app, the
+ * library, downloads and cover colours are this app's own.
+ */
+class MobileCoreClient(
+    context: Context,
+    private val installedVersion: String,
+    private val store: LibraryStore,
+    private val offline: OfflineRepository,
+    ipFamily: IpFamilyMode,
+) : NatkiCoreClient {
+
+    private val appContext = context.applicationContext
+    private val shared = SharedCore(appContext.noBackupFilesDir.resolve("core"))
+    private val lyricsLoader = LyricsLoader(store, shared)
+    private val paletteCache = object : LruCache<String, CoverPalette>(64) {}
+
+    init {
+        // Downloads can start this process without any UI, so the saved choice is applied here
+        if (ipFamily != IpFamilyMode.AUTO) runBlocking { shared.setIpFamily(ipFamily) }
+    }
+
+    override suspend fun appVersion(): String = installedVersion
+
+    override suspend fun coreVersion(): String = "natki-core ${shared.version}"
+
+    override suspend fun setIpFamily(mode: IpFamilyMode): Result<Unit> = withContext(Dispatchers.IO) {
+        attempt {
+            shared.setIpFamily(mode)
+            NatkiLog.info(LogCategory.CORE, "IP family set to ${mode.name}")
+        }
+    }
+
+    override suspend fun currentIpFamily(): String = shared.ipFamilyLabel
+
+    override suspend fun resetYouTubeSession() = withContext(Dispatchers.IO) {
+        shared.resetSession()
+        NatkiLog.info(LogCategory.CORE, "YouTube session reset")
+    }
+
+    override suspend fun classifyStreamError(rawError: String): StreamErrorInfo =
+        shared.classifyError(rawError)
+
+    override suspend fun extractCoverPalette(url: String): CoverPalette? = withContext(Dispatchers.IO) {
+        val key = url.trim()
+        if (key.isEmpty()) return@withContext null
+        synchronized(paletteCache) { paletteCache.get(key) }?.let { return@withContext it }
+
+        val extracted = runCatching {
+            val req = ImageRequest.Builder(appContext)
+                .data(key)
+                .size(160)
+                .allowHardware(false)
+                .build()
+            val result = appContext.imageLoader.execute(req)
+            val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                ?: return@runCatching null
+            val palette = Palette.from(bitmap).maximumColorCount(12).generate()
+            val swatch = palette.vibrantSwatch ?: palette.lightVibrantSwatch ?: palette.dominantSwatch
+                ?: return@runCatching null
+            val rawRgb = swatch.rgb
+            val hsl = FloatArray(3)
+            ColorUtils.colorToHSL(rawRgb, hsl)
+            // Keep dark-mode accent bright enough without neon washout
+            hsl[1] = hsl[1].coerceIn(0.18f, 0.72f)
+            hsl[2] = hsl[2].coerceIn(0.56f, 0.80f)
+            val accentRgb = ColorUtils.HSLToColor(hsl) and 0x00FFFFFF
+            val lum = ColorUtils.calculateLuminance(0xFF000000.toInt() or accentRgb).toFloat()
+            val inkRgb = if (lum > 0.42f) 0x0A0A0C else 0xFFFFFF
+            hsl[2] = 0.14f
+            val tintRgb = ColorUtils.HSLToColor(hsl) and 0x00FFFFFF
+            CoverPalette(
+                accentRgb = accentRgb,
+                accentInkRgb = inkRgb,
+                surfaceTintRgb = tintRgb,
+                luminance = lum,
+            )
+        }.getOrNull()
+
+        if (extracted != null) {
+            synchronized(paletteCache) { paletteCache.put(key, extracted) }
+        }
+        extracted
+    }
+
+    override suspend fun homeFeed(): Result<List<HomeSection>> = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        attempt { shared.home() }
+            .onSuccess { sections ->
+                val itemCount = sections.sumOf { it.items.size }
+                NatkiLog.info(
+                    LogCategory.CORE,
+                    "homeFeed loaded (${sections.size} sections, $itemCount items)",
+                    "${System.currentTimeMillis() - started}ms",
+                )
+            }
+            .onFailure { err ->
+                NatkiLog.error(LogCategory.CORE, "homeFeed failed", throwable = err)
+            }
+    }
+
+    override suspend fun search(query: String, scope: SearchScope): Result<List<HomeItem>> =
+        withContext(Dispatchers.IO) {
+            val started = System.currentTimeMillis()
+            attempt { shared.search(query, scope) }
+                .onSuccess { items ->
+                    NatkiLog.info(
+                        LogCategory.CORE,
+                        "search[${scope.name}] \"$query\" -> ${items.size} items",
+                        "${System.currentTimeMillis() - started}ms",
+                    )
+                }
+                .onFailure { err ->
+                    NatkiLog.error(LogCategory.CORE, "search \"$query\" failed", throwable = err)
+                }
+        }
+
+    override suspend fun searchSongs(query: String): Result<List<Track>> =
+        search(query, SearchScope.SONGS).map { items ->
+            items.filterIsInstance<HomeItem.Song>().map { it.track }
+        }
+
+    override suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail> =
+        withContext(Dispatchers.IO) {
+            when (kind) {
+                CollectionKind.LIKED_SONGS -> Result.success(
+                    CollectionDetail(
+                        id = id,
+                        title = "Liked songs",
+                        subtitle = "",
+                        thumbnail = "",
+                        kind = CollectionKind.LIKED_SONGS,
+                        songs = store.likedSongs(),
+                    ),
+                )
+                CollectionKind.USER_PLAYLIST -> {
+                    val found = store.playlists().firstOrNull { it.id == id }
+                    if (found != null) {
+                        Result.success(
+                            CollectionDetail(
+                                id = found.id,
+                                title = found.name,
+                                subtitle = "",
+                                thumbnail = found.songs.firstOrNull()?.thumbnail.orEmpty(),
+                                kind = CollectionKind.USER_PLAYLIST,
+                                songs = found.songs,
+                                isPinned = found.isPinned,
+                            ),
+                        )
+                    } else {
+                        Result.failure(IllegalArgumentException("Playlist not found"))
+                    }
+                }
+                CollectionKind.YT_PLAYLIST, CollectionKind.YT_ALBUM -> {
+                    val started = System.currentTimeMillis()
+                    attempt { shared.collection(id, kind) }
+                        .onSuccess { detail ->
+                            NatkiLog.info(
+                                LogCategory.CORE,
+                                "fetchCollection ${kind.name} $id -> ${detail.songs.size} tracks",
+                                "${System.currentTimeMillis() - started}ms",
+                            )
+                        }
+                        .onFailure { err ->
+                            NatkiLog.error(LogCategory.CORE, "fetchCollection $id failed", throwable = err)
+                        }
+                }
+            }
+        }
+
+    override suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream> =
+        withContext(Dispatchers.IO) {
+            offline.streamFor(videoId)?.let { return@withContext Result.success(it) }
+            val started = System.currentTimeMillis()
+            attempt { shared.stream(videoId, highQuality) }
+                .onSuccess { stream ->
+                    NatkiLog.info(
+                        LogCategory.CORE,
+                        "resolveStream $videoId (${stream.formatLabel})",
+                        "hls=${stream.isHls}, hq=$highQuality, ${System.currentTimeMillis() - started}ms",
+                    )
+                }
+                .onFailure { err ->
+                    NatkiLog.error(
+                        LogCategory.CORE,
+                        "resolveStream $videoId failed",
+                        "hq=$highQuality, ${System.currentTimeMillis() - started}ms, ${shared.takeRefusalDetail().orEmpty()}",
+                        err,
+                    )
+                }
+        }
+
+    override suspend fun getLyrics(track: Track, preferredProvider: String?): Result<LyricsData?> =
+        withContext(Dispatchers.IO) {
+            attempt { lyricsLoader.load(track, preferredProvider) }
+                .onFailure { err ->
+                    NatkiLog.warn(LogCategory.CORE, "getLyrics failed for ${track.id}", throwable = err)
+                }
+        }
+
+    override fun lyricsSources(): List<String> = shared.lyricsSources + LyricsLoader.SOURCE_CUSTOM
+
+    override suspend fun importLyricsFromUrl(songId: String, url: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            attempt { store.saveCustomLyrics(songId, lyricsLoader.download(url)) }
+        }
+
+    override suspend fun saveCustomLyrics(songId: String, rawText: String) = withContext(Dispatchers.IO) {
+        store.saveCustomLyrics(songId, rawText)
+    }
+
+    override suspend fun updateLyricsOffset(songId: String, offsetMs: Long) = withContext(Dispatchers.IO) {
+        store.updateLyricsOffset(songId, offsetMs)
+    }
+
+    override suspend fun clearCustomLyrics(songId: String) = withContext(Dispatchers.IO) {
+        store.deleteCustomLyrics(songId)
+    }
+
+    override suspend fun toggleLike(track: Track): Boolean = withContext(Dispatchers.IO) {
+        store.toggleLike(track)
+    }
+
+    override suspend fun isLiked(songId: String): Boolean = withContext(Dispatchers.IO) {
+        store.isLiked(songId)
+    }
+
+    override suspend fun likedSongs(): List<Track> = withContext(Dispatchers.IO) {
+        store.likedSongs()
+    }
+
+    override suspend fun recordPlay(track: Track): Long = withContext(Dispatchers.IO) {
+        store.recordPlay(track)
+    }
+
+    override suspend fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean) =
+        withContext(Dispatchers.IO) {
+            store.recordListen(track, startedAtMs, listenedMs, reachedEnd)
+        }
+
+    suspend fun listeningSnapshot(): ListeningSnapshot = withContext(Dispatchers.IO) {
+        store.listeningSnapshot()
+    }
+
+    /** Puts a cover into Coil's disk cache so a downloaded song still shows it without a network. */
+    suspend fun warmCover(url: String) {
+        if (url.isBlank()) return
+        appContext.imageLoader.execute(ImageRequest.Builder(appContext).data(url).build())
+    }
+
+    override suspend fun recentSongs(limit: Int): List<Track> = withContext(Dispatchers.IO) {
+        store.recentSongs(limit)
+    }
+
+    override suspend fun playlists(): List<UserPlaylist> = withContext(Dispatchers.IO) {
+        store.playlists()
+    }
+
+    override suspend fun createPlaylist(name: String): UserPlaylist = withContext(Dispatchers.IO) {
+        store.createPlaylist(name)
+    }
+
+    override suspend fun renamePlaylist(playlistId: String, newName: String) = withContext(Dispatchers.IO) {
+        store.renamePlaylist(playlistId, newName)
+    }
+
+    override suspend fun togglePinPlaylist(playlistId: String): Boolean = withContext(Dispatchers.IO) {
+        store.togglePinPlaylist(playlistId)
+    }
+
+    override suspend fun addSongToPlaylist(playlistId: String, track: Track): Boolean =
+        withContext(Dispatchers.IO) {
+            store.addSongToPlaylist(playlistId, track)
+        }
+
+    override suspend fun addSongsToPlaylist(playlistId: String, tracks: List<Track>): Int =
+        withContext(Dispatchers.IO) {
+            store.addSongsToPlaylist(playlistId, tracks)
+        }
+
+    override suspend fun removeSongFromPlaylist(playlistId: String, songId: String) = withContext(Dispatchers.IO) {
+        store.removeSongFromPlaylist(playlistId, songId)
+    }
+
+    override suspend fun moveSongInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int) =
+        withContext(Dispatchers.IO) {
+            store.moveSongInPlaylist(playlistId, fromIndex, toIndex)
+        }
+
+    override suspend fun deletePlaylist(playlistId: String) = withContext(Dispatchers.IO) {
+        store.deletePlaylist(playlistId)
+    }
+
+    override suspend fun recentSearches(limit: Int): List<String> = withContext(Dispatchers.IO) {
+        store.recentSearches(limit)
+    }
+
+    override suspend fun recordSearch(query: String) = withContext(Dispatchers.IO) {
+        store.recordSearch(query)
+    }
+
+    override suspend fun removeSearch(query: String) = withContext(Dispatchers.IO) {
+        store.removeSearch(query)
+    }
+
+    override suspend fun clearSearches() = withContext(Dispatchers.IO) {
+        store.clearSearches()
+    }
+}
+
+/** Like runCatching, but a cancelled load stays cancelled instead of reporting a failure over the next one. */
+private inline fun <T> attempt(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Throwable) {
+    Result.failure(e)
+}
