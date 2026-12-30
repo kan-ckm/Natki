@@ -5,7 +5,7 @@ use super::settings_integrations::{self, IntegrationsUi};
 use super::settings_prefs::{
     animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality,
     canvas_background_enabled, canvas_high_quality, element_blur_enabled, high_bloom_enabled, high_quality_stream, pref_bool, pref_f32, pref_str,
-    replay_gain_mode, romanize_enabled, search_matches, set_pref, square_player, yt_video_enabled, Category,
+    replay_gain_mode, romanize_enabled, search_matches, set_pref, square_player, yt_video_enabled, Category, ISLAND_ROWS,
     network_ip_version, network_potoken_url, network_proxy_enabled, network_proxy_host_port, network_proxy_pass, network_proxy_scheme, network_proxy_user,
 };
 use super::transition_picture;
@@ -1563,37 +1563,10 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
 
     let bar_pos = super::settings_prefs::player_bar_position(&shell.settings).to_string();
     let pos_opts = [("bottom", "Bottom"), ("bottom-left", "Bottom left"), ("bottom-right", "Bottom right"), ("top", "Top")];
-    let active_pos_id = pos_opts.iter().position(|(val, _)| *val == bar_pos).map(|idx| id_at("ap-bar-pos", idx));
-    let pos_drop = droplet(ui, id("ap-bar-pos-drop"), active_pos_id, None, DropletStyle::accent(999.0));
-    let mut pos_pills = row().gap(6.0).wrap().justify_end().child(pos_drop.layer);
-    for (idx, (val, label)) in pos_opts.into_iter().enumerate() {
-        let me = id_at("ap-bar-pos", idx);
-        if ui.clicked(me) && val != bar_pos {
-            set_pref(&mut shell.settings, &["appearance", "playerBarPosition"], json!(val));
-            *dirty = true;
-        }
-        let active = val == bar_pos;
-        let act_t = ui.active_t(me, active);
-        let h = hover(ui, me);
-        let press = bounce(ui, me, 1.0, 0.94);
-        let bg = if active && !pos_drop.active_drawn {
-            accent()
-        } else if active {
-            Color::TRANSPARENT
-        } else {
-            surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
-        };
-        pos_pills = pos_pills.child(
-            row()
-                .id(me)
-                .h(30.0)
-                .px(11.0)
-                .radius(999.0)
-                .center()
-                .bg(bg)
-                .scale(press)
-                .child(text(label, bold(12.0, text_color().lerp(accent_ink(), act_t)).lines(1))),
-        );
+    let (pos_pills, picked_pos) = choice_pills(ui, "ap-bar-pos", &pos_opts.map(|(_, label)| label), pos_opts.iter().position(|(val, _)| *val == bar_pos));
+    if let Some(i) = picked_pos {
+        set_pref(&mut shell.settings, &["appearance", "playerBarPosition"], json!(pos_opts[i].0));
+        *dirty = true;
     }
     let bar_pos_row = row()
         .w_full()
@@ -1609,6 +1582,26 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .child(text("Choose where the player bar sits", font(11.5, text_tertiary()).lines(1))),
         )
         .child(pos_pills);
+    let rows_now = super::settings_prefs::island_rows(&shell.settings);
+    let (rows_pills, picked_rows) = choice_pills(ui, "ap-island-rows", &["2", "3", "4", "5", "6"], ISLAND_ROWS.iter().position(|n| *n == rows_now));
+    if let Some(i) = picked_rows {
+        set_pref(&mut shell.settings, &["appearance", "islandRows"], json!(ISLAND_ROWS[i]));
+        *dirty = true;
+    }
+    let island_rows_row = row()
+        .w_full()
+        .pad(12.0, 14.0, 12.0, 14.0)
+        .gap(12.0)
+        .align_center()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text("Up next songs shown", font(13.5, text_color()).lines(1)))
+                .child(text("In the open floating player, scroll for up to 10", font(11.5, text_tertiary()).lines(1))),
+        )
+        .child(rows_pills);
 
     let (c_ca, f_ca) = bento_toggle_card(ui, id("ap-cover-accent"), BentoToggle {
             icon_name: "album",
@@ -1802,7 +1795,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     col()
         .w_full()
         .child(page_title("Customisation"))
-        .child(card_group().child(theme_row).child(row_divider()).child(bar_pos_row))
+        .child(card_group().child(theme_row).child(row_divider()).child(bar_pos_row).child(row_divider()).child(island_rows_row))
         .child(section_title("Style"))
         .child(
             col()
@@ -1829,6 +1822,42 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .child(row_divider())
                 .child(r_hero),
         )
+}
+
+// a row of pills where one is picked, and which other one was just clicked
+fn choice_pills<'a>(ui: &mut Ui, group: &'static str, labels: &[&'static str], active: Option<usize>) -> (El<'a>, Option<usize>) {
+    let drop = droplet(ui, id_at(group, usize::MAX), active.map(|i| id_at(group, i)), None, DropletStyle::accent(999.0));
+    let mut pills = row().gap(6.0).wrap().justify_end().child(drop.layer);
+    let mut picked = None;
+    for (i, label) in labels.iter().copied().enumerate() {
+        let me = id_at(group, i);
+        let on = active == Some(i);
+        if ui.clicked(me) && !on {
+            picked = Some(i);
+        }
+        let act_t = ui.active_t(me, on);
+        let h = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.94);
+        let bg = if on && !drop.active_drawn {
+            accent()
+        } else if on {
+            Color::TRANSPARENT
+        } else {
+            surface_hover().with_alpha((0.75 + 0.25 * h) * (1.0 - act_t))
+        };
+        pills = pills.child(
+            row()
+                .id(me)
+                .h(30.0)
+                .px(11.0)
+                .radius(999.0)
+                .center()
+                .bg(bg)
+                .scale(press)
+                .child(text(label, bold(12.0, text_color().lerp(accent_ink(), act_t)).lines(1))),
+        );
+    }
+    (pills, picked)
 }
 
 // the app's language: the computer's own, or english, korean or vietnamese whatever the computer uses

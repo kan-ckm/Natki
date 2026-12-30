@@ -1158,6 +1158,8 @@ impl Shell {
                     has_multi,
                     song_id,
                     playing,
+                    rows: settings_prefs::island_rows(&self.settings),
+                    upcoming: self.queue.len().saturating_sub(self.index + 1),
                     base_rect: bottom_bar_rect,
                     main,
                 },

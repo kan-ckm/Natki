@@ -1219,6 +1219,8 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Living cover accent", "Màu nhấn theo ảnh bìa"),
     ("Floating player island", "Thanh phát nổi kính mờ"),
     ("Panel rounding", "Bo góc khung"),
+    ("Up next songs shown", "Số bài tiếp theo hiển thị"),
+    ("In the open floating player, scroll for up to 10", "Khi mở rộng thanh phát nổi, cuộn để xem tối đa 10 bài"),
     ("Matches current song", "Tự đổi theo bài đang phát"),
     ("Fixed theme accent", "Giữ màu nhấn của theme"),
     ("Floating frosted dock", "Đảo kính mờ nổi ở đáy"),
