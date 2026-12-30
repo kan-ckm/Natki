@@ -171,6 +171,8 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
     }
     if flag("--tour") {
         shell.open_tour();
+        // --tour-slide opens a later page, counted from 0
+        shell.tour.slide = value("--tour-slide").and_then(|v| v.parse().ok()).unwrap_or(0);
     }
     draw(&mut ui, &mut shell, time - 2.0);
     let deadline = Instant::now() + Duration::from_secs(20);

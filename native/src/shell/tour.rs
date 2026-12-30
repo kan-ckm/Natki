@@ -12,11 +12,11 @@ use natki_core::library::AppSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TourStage {
-    DragFolders,
-    SmartMulti,
-    MediaServers,
-    LibraryDoctor,
-    DesktopCli,
+    Player,
+    UpNext,
+    Dragging,
+    SafeLibrary,
+    Trust,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -30,39 +30,39 @@ pub(crate) struct TourSlideSpec {
 
 pub(crate) const TOUR_SLIDES: &[TourSlideSpec] = &[
     TourSlideSpec {
-        id: "drag_folders",
-        badge: "Organize",
-        title: "Drag, Drop & Playlist Folders",
-        body: "Drag songs into sidebar playlists or hover Library to drop inside, reorder Queue and Home playlists, drag tracks or playlists out to share links, and group playlists into collapsible folders.",
-        stage: TourStage::DragFolders,
+        id: "full_player",
+        badge: "Player",
+        title: "Everything in Full Player",
+        body: "Like, download, the song's source, active effects and what plays next now sit together in Full Player. In the open floating player, switch EQ presets with one click.",
+        stage: TourStage::Player,
     },
     TourSlideSpec {
-        id: "smart_multi",
-        badge: "Library",
-        title: "Smart Playlists & Multi-Select",
-        body: "Browse 5 auto-updating Smart Playlists, save the current Queue as a playlist, and use Ctrl+Click or Shift+Click to queue, download, drag, or edit songs in bulk.",
-        stage: TourStage::SmartMulti,
+        id: "up_next",
+        badge: "Queue",
+        title: "Scroll Through Up Next",
+        body: "The open floating player now scrolls through your next 10 songs. Choose how many show at once, from 2 to 6, in Settings → Appearance.",
+        stage: TourStage::UpNext,
     },
     TourSlideSpec {
-        id: "self_hosted_plus",
-        badge: "Sources",
-        title: "WebDAV, Plex, DLNA & Radio",
-        body: "Connect WebDAV folders, Plex servers, LAN DLNA/UPnP devices, and Internet Radio or Podcast RSS feeds with automatic FLAC upgrade and offline caching for remote tracks.",
-        stage: TourStage::MediaServers,
+        id: "steady_drag",
+        badge: "Fixed",
+        title: "Seek Without Moving Songs",
+        body: "Dragging the seek bar no longer picks up the song or playlist behind the player. Only what you press moves.",
+        stage: TourStage::Dragging,
     },
     TourSlideSpec {
-        id: "doctor_backup",
+        id: "safe_library",
         badge: "Safety",
-        title: "Library Doctor & Folder Backups",
-        body: "Skip duplicate songs when adding to playlists, scan and repair duplicates, broken links, or empty folders with Library Doctor, and keep playlist folders intact in Backup v2.",
-        stage: TourStage::LibraryDoctor,
+        title: "A Library That Recovers",
+        body: "Natki keeps a backup copy of your library and settings. If a file is damaged, it is restored from that copy instead of starting empty.",
+        stage: TourStage::SafeLibrary,
     },
     TourSlideSpec {
-        id: "ctl_discord",
-        badge: "Desktop",
-        title: "Linux CLI, Discord & Audio Reset",
-        body: "Stream Waybar or Quickshell JSON with natki ctl status --watch and control playback from scripts, share Discord Rich Presence automatically, or reset Audio Lab in two clicks.",
-        stage: TourStage::DesktopCli,
+        id: "trust",
+        badge: "Privacy",
+        title: "Checked Updates, Private Logs",
+        body: "From this version on, updates are checked against the published file before they install. Logs hide passwords, addresses and your user folder, so they are safer to share when you report a problem.",
+        stage: TourStage::Trust,
     },
 ];
 
@@ -329,603 +329,281 @@ fn draw_tour(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mu
     ui.render(scene, text_system, row().w_full().h_full().center().child(card), full);
 }
 
-fn draw_stage<'a>(stage: TourStage, time: f32, anim: bool) -> El<'a> {
-    let inner = match stage {
-        TourStage::DragFolders => {
-            let t = if anim { time } else { 0.8 };
-            let lift = if anim { (t * 2.2).sin() * 2.5 } else { -1.5 };
-            let pulse = if anim { 0.65 + 0.35 * (t * 2.6).sin() } else { 1.0 };
+// the boxed half of a stage picture
+fn stage_card<'a>(grow: f32, lit: bool) -> El<'a> {
+    col()
+        .grow(grow)
+        .w(0.0)
+        .min_w(0.0)
+        .h_full()
+        .p(14.0)
+        .gap(9.0)
+        .radius(14.0)
+        .bg(surface())
+        .stroke(1.0, if lit { accent().with_alpha(0.34) } else { border_glass() })
+        .justify_center()
+}
 
-            let left = col()
-                .grow(1.1)
-                .min_w(0.0)
-                .h_full()
-                .p(12.0)
-                .gap(8.0)
-                .radius(14.0)
-                .bg(surface())
-                .stroke(1.0, border_subtle())
-                .justify_center()
-                .child(
-                    row()
-                        .w_full()
-                        .h(46.0)
-                        .px(10.0)
-                        .gap(9.0)
-                        .radius(11.0)
-                        .align_center()
-                        .bg(pill_active().lerp(surface(), 0.25))
-                        .stroke(1.0, border_glass())
-                        .child(
-                            col()
-                                .size(30.0, 30.0)
-                                .p(3.0)
-                                .gap(2.0)
-                                .radius(8.0)
-                                .no_shrink()
-                                .bg(panel())
-                                .child(
-                                    row()
-                                        .grow(1.0)
-                                        .gap(2.0)
-                                        .child(div().grow(1.0).h_full().radius(3.0).bg(accent().with_alpha(0.65)))
-                                        .child(div().grow(1.0).h_full().radius(3.0).bg(text_tertiary().with_alpha(0.35))),
-                                )
-                                .child(
-                                    row()
-                                        .grow(1.0)
-                                        .gap(2.0)
-                                        .child(div().grow(1.0).h_full().radius(3.0).bg(text_tertiary().with_alpha(0.28)))
-                                        .child(div().grow(1.0).h_full().radius(3.0).bg(accent().with_alpha(0.38))),
-                                ),
-                        )
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(1.0)
-                                .child(text("Vibe folder", bold(12.0, text_color()).lines(1)))
-                                .child(text_raw("4 playlists", font(10.5, text_secondary()).lines(1))),
-                        )
-                        .child(icon("chevronDown", 12.0, text_secondary())),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .h(36.0)
-                        .px(10.0)
-                        .gap(8.0)
-                        .radius(10.0)
-                        .align_center()
-                        .bg(panel())
-                        .stroke(1.0, border_subtle())
-                        .child(icon("list", 12.0, text_secondary()))
-                        .child(text("Hover Library to drop", font(11.0, text_secondary()).lines(1))),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .h(36.0)
-                        .px(10.0)
-                        .gap(8.0)
-                        .radius(10.0)
-                        .align_center()
-                        .bg(panel())
-                        .stroke(1.0, border_subtle())
-                        .child(icon("music", 12.0, text_secondary()))
-                        .child(text("Home & Queue drag", font(11.0, text_secondary()).lines(1))),
-                );
+fn stage_tile<'a>(glyph: &'static str, size: f32, lit: bool) -> El<'a> {
+    row()
+        .size(size, size)
+        .radius(size * 0.28)
+        .center()
+        .no_shrink()
+        .bg(if lit { accent().with_alpha(0.18) } else { pill_active() })
+        .child(icon(glyph, size * 0.46, if lit { accent() } else { text_secondary() }))
+}
 
-            let rail = paint(move |p: &mut Painter<'_>, r: Rect| {
-                let cy = r.y + r.h * 0.5;
-                p.scene.fill(Rect::new(r.x + 2.0, cy - 1.0, (r.w - 4.0).max(2.0), 2.0), 1.0, border_subtle());
-                for k in 0..2 {
-                    let u = if anim { (t * 0.72 + k as f32 * 0.5) % 1.0 } else { 0.35 + k as f32 * 0.35 };
-                    let x = r.x + 4.0 + (r.w - 8.0).max(2.0) * u;
-                    let a = (1.0 - (u - 0.5).abs() * 1.9).clamp(0.18, 1.0);
-                    p.scene.soft(Rect::new(x - 3.5, cy - 3.5, 7.0, 7.0), 3.5, 2.0, accent().with_alpha(0.90 * a));
-                }
-            })
-            .w_full()
-            .h_full();
-
-            let right = col()
-                .grow(1.1)
-                .min_w(0.0)
-                .h_full()
-                .p(14.0)
-                .gap(10.0)
-                .radius(14.0)
-                .bg(surface())
-                .stroke(1.0, accent().with_alpha(0.32 * pulse))
-                .justify_center()
-                .child(
-                    row()
-                        .w_full()
-                        .p(10.0)
-                        .gap(9.0)
-                        .radius(12.0)
-                        .align_center()
-                        .bg(pill_active())
-                        .stroke(1.0, border_glass())
-                        .offset(0.0, lift)
-                        .child(
-                            row()
-                                .size(30.0, 30.0)
-                                .radius(8.0)
-                                .center()
-                                .no_shrink()
-                                .bg(accent().with_alpha(0.18))
-                                .child(icon("music", 14.0, accent())),
-                        )
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(1.0)
-                                .child(text_raw("Late Night Mix", bold(12.0, text_color()).lines(1)))
-                                .child(text_raw("+3 more", font(10.5, accent()).lines(1))),
-                        ),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .h(38.0)
-                        .px(11.0)
-                        .gap(8.0)
-                        .radius(10.0)
-                        .align_center()
-                        .bg(panel())
-                        .stroke(1.0, accent().with_alpha(0.45 * pulse))
-                        .child(icon("plus", 12.0, accent()))
-                        .child(text("Queue", bold(11.5, text_color()))),
-                );
-
-            row()
-                .w_full()
-                .h_full()
-                .p(12.0)
-                .gap(10.0)
-                .align_center()
-                .child(left)
-                .child(div().w(34.0).h_full().no_shrink().child(rail))
-                .child(right)
-        }
-        TourStage::SmartMulti => {
-            let t = if anim { time } else { 0.8 };
-            let items = [("Recently added", "clock"), ("Top this month", "chart"), ("Lossless & FLAC", "graphicEq")];
-            let active_idx = if anim { ((t * 0.55) as usize) % items.len() } else { 0 };
-            let mut left = col().grow(1.15).min_w(0.0).h_full().justify_center().gap(7.0);
-            for (i, (label, glyph)) in items.iter().enumerate() {
-                let on = i == active_idx;
-                left = left.child(
-                    row()
-                        .w_full()
-                        .h(44.0)
-                        .px(11.0)
-                        .gap(9.0)
-                        .radius(11.0)
-                        .align_center()
-                        .bg(surface())
-                        .stroke(1.0, if on { accent().with_alpha(0.50) } else { border_subtle() })
-                        .child(
-                            row()
-                                .size(26.0, 26.0)
-                                .radius(8.0)
-                                .center()
-                                .no_shrink()
-                                .bg(if on { accent().with_alpha(0.18) } else { pill_active() })
-                                .child(icon(glyph, 12.0, if on { accent() } else { text_secondary() })),
-                        )
-                        .child(text(*label, bold(12.0, if on { text_color() } else { text_secondary() }).lines(1))),
-                );
-            }
-
-            let right = col()
-                .grow(1.1)
-                .min_w(0.0)
-                .h_full()
-                .p(14.0)
-                .gap(10.0)
-                .radius(14.0)
-                .bg(surface())
-                .stroke(1.0, border_glass())
-                .justify_between()
-                .child(
-                    col()
-                        .gap(6.0)
-                        .child(
-                            row()
-                                .w_full()
-                                .h(30.0)
-                                .px(9.0)
-                                .gap(7.0)
-                                .radius(8.0)
-                                .align_center()
-                                .bg(pill_active())
-                                .child(icon("check", 11.0, accent()))
-                                .child(text_raw("Midnight Echoes", font(11.0, text_color()).lines(1))),
-                        )
-                        .child(
-                            row()
-                                .w_full()
-                                .h(30.0)
-                                .px(9.0)
-                                .gap(7.0)
-                                .radius(8.0)
-                                .align_center()
-                                .bg(pill_active())
-                                .child(icon("check", 11.0, accent()))
-                                .child(text_raw("Silver Horizon", font(11.0, text_color()).lines(1))),
-                        )
-                        .child(
-                            row()
-                                .w_full()
-                                .h(30.0)
-                                .px(9.0)
-                                .gap(7.0)
-                                .radius(8.0)
-                                .align_center()
-                                .bg(panel())
-                                .stroke(1.0, border_subtle())
-                                .child(icon("list", 11.0, text_secondary()))
-                                .child(text("Save queue as playlist", font(11.0, text_secondary()).lines(1))),
-                        ),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .h(34.0)
-                        .px(10.0)
-                        .gap(6.0)
-                        .radius(999.0)
-                        .align_center()
-                        .justify_between()
-                        .bg(panel())
-                        .stroke(1.0, border_glass())
-                        .child(text("3 selected", bold(10.5, text_color())))
-                        .child(
-                            row()
-                                .gap(5.0)
-                                .align_center()
-                                .child(
-                                    row()
-                                        .px(8.0)
-                                        .py(3.0)
-                                        .radius(999.0)
-                                        .bg(accent())
-                                        .child(text("Queue", bold(10.0, accent_ink()))),
-                                )
-                                .child(
-                                    row()
-                                        .px(8.0)
-                                        .py(3.0)
-                                        .radius(999.0)
-                                        .bg(pill_active())
-                                        .child(text("Download", bold(10.0, text_secondary()))),
-                                ),
-                        ),
-                );
-
-            row().w_full().h_full().p(12.0).gap(12.0).align_center().child(left).child(right)
-        }
-        TourStage::MediaServers => {
-            let t = if anim { time } else { 1.1 };
-            let servers = [("WebDAV", "PROPFIND"), ("Plex", "Media server"), ("DLNA · Radio", "LAN · RSS")];
-            let active_idx = if anim { ((t * 0.55) as usize) % servers.len() } else { 0 };
-            let mut left = col().grow(1.15).min_w(0.0).h_full().justify_center().gap(8.0);
-            for (i, (name, sub_lbl)) in servers.iter().enumerate() {
-                let on = i == active_idx;
-                let pulse = if on && anim { 0.72 + 0.28 * (t * 2.8).sin() } else { 1.0 };
-                left = left.child(
-                    row()
-                        .w_full()
-                        .h(44.0)
-                        .px(11.0)
-                        .gap(9.0)
-                        .radius(11.0)
-                        .align_center()
-                        .bg(surface())
-                        .stroke(1.0, if on { accent().with_alpha(0.55 * pulse) } else { border_subtle() })
-                        .child(
-                            div()
-                                .size(8.0, 8.0)
-                                .radius(4.0)
-                                .no_shrink()
-                                .bg(if on { accent() } else { text_tertiary().with_alpha(0.45) }),
-                        )
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(1.0)
-                                .child(text_raw((*name).to_string(), bold(12.0, if on { text_color() } else { text_secondary() }).lines(1)))
-                                .child(text_raw((*sub_lbl).to_string(), font(10.5, text_tertiary()).lines(1))),
-                        )
-                        .child_if(on, || {
-                            row()
-                                .px(6.0)
-                                .py(2.0)
-                                .radius(999.0)
-                                .bg(pill_active())
-                                .child(text("Direct play", bold(9.5, accent())))
-                        }),
-                );
-            }
-
-            let rail = paint(move |p: &mut Painter<'_>, r: Rect| {
-                let cy = r.y + r.h * 0.5;
-                p.scene.fill(Rect::new(r.x + 2.0, cy - 1.0, (r.w - 4.0).max(2.0), 2.0), 1.0, border_subtle());
-                for k in 0..3 {
-                    let u = if anim { (t * 0.78 + k as f32 * 0.33) % 1.0 } else { 0.25 + k as f32 * 0.25 };
-                    let x = r.x + 4.0 + (r.w - 8.0).max(2.0) * u;
-                    let a = (1.0 - (u - 0.5).abs() * 1.9).clamp(0.18, 1.0);
-                    p.scene.soft(Rect::new(x - 4.0, cy - 4.0, 8.0, 8.0), 4.0, 2.5, accent().with_alpha(0.90 * a));
-                }
-            })
-            .w_full()
-            .h_full();
-
-            let bars = paint(move |p: &mut Painter<'_>, r: Rect| {
-                let count = 14usize;
-                let gap = 3.5;
-                let bw = ((r.w - gap * (count - 1) as f32) / count as f32).max(2.0);
-                for i in 0..count {
-                    let u = i as f32 / count as f32;
-                    let wave = ((t * 3.1 + u * 6.0).sin() * 0.5 + 0.5) * 0.72 + 0.2;
-                    let bh = (r.h - 4.0) * wave;
-                    let x = r.x + i as f32 * (bw + gap);
-                    p.scene.fill(
-                        Rect::new(x, r.y + r.h - bh, bw, bh),
-                        bw * 0.4,
-                        accent().with_alpha(0.35 + 0.55 * wave),
-                    );
-                }
-            })
-            .w_full()
-            .h_full();
-
-            let right = col()
-                .grow(1.1)
-                .min_w(0.0)
-                .h_full()
-                .p(14.0)
-                .gap(10.0)
-                .radius(14.0)
-                .bg(surface())
-                .stroke(1.0, accent().with_alpha(0.32))
-                .justify_between()
-                .child(
-                    row()
-                        .w_full()
-                        .align_center()
-                        .justify_between()
-                        .child(
-                            row()
-                                .gap(7.0)
-                                .align_center()
-                                .child(icon("natki", 15.0, accent()))
-                                .child(text_raw("FLAC", bold(11.5, text_color()))),
-                        )
-                        .child(
-                            row()
-                                .px(7.0)
-                                .py(2.0)
-                                .gap(4.0)
-                                .radius(999.0)
-                                .align_center()
-                                .bg(pill_active())
-                                .stroke(1.0, border_subtle())
-                                .child(icon("download", 9.5, text_secondary()))
-                                .child(text("Offline cache", bold(9.5, text_secondary()))),
-                        ),
-                )
-                .child(div().grow(1.0).w_full().min_h(0.0).child(bars))
-                .child(
-                    row()
-                        .w_full()
-                        .align_center()
-                        .justify_between()
-                        .child(text("Synced lyrics", font(11.0, text_secondary())))
-                        .child(icon("check", 12.0, accent())),
-                );
-
-            row()
-                .w_full()
-                .h_full()
-                .p(12.0)
-                .gap(10.0)
-                .align_center()
-                .child(left)
-                .child(div().w(44.0).h_full().no_shrink().child(rail))
-                .child(right)
-        }
-        TourStage::LibraryDoctor => {
-            let t = if anim { time } else { 1.4 };
-            let checks = [("Duplicates", "0"), ("Broken refs", "0"), ("Empty folders", "0")];
-            let mut left = col().grow(1.15).min_w(0.0).h_full().justify_center().gap(8.0);
-            for (i, (label, count)) in checks.iter().enumerate() {
-                let phase = ((t * 0.6) - i as f32 * 0.25).rem_euclid(2.2);
-                let check_t = if phase < 0.2 {
-                    0.0
-                } else if phase < 0.5 {
-                    Curve::Ios.at((phase - 0.2) / 0.3)
-                } else if phase < 1.65 {
-                    1.0
-                } else if phase < 1.95 {
-                    1.0 - Curve::Ios.at((phase - 1.65) / 0.3)
-                } else {
-                    0.0
-                };
-                left = left.child(
-                    row()
-                        .w_full()
-                        .h(40.0)
-                        .px(11.0)
-                        .gap(9.0)
-                        .radius(10.0)
-                        .align_center()
-                        .justify_between()
-                        .bg(surface())
-                        .stroke(1.0, border_subtle().lerp(accent().with_alpha(0.38), check_t))
-                        .child(
-                            row()
-                                .gap(8.0)
-                                .align_center()
-                                .child(
-                                    row()
-                                        .size(18.0, 18.0)
-                                        .radius(9.0)
-                                        .center()
-                                        .no_shrink()
-                                        .bg(pill_active().lerp(accent(), check_t))
-                                        .child_if(check_t > 0.5, || icon("check", 10.0, accent_ink())),
-                                )
-                                .child(text(*label, bold(12.0, text_secondary().lerp(text_color(), check_t)).lines(1))),
-                        )
-                        .child(text_raw((*count).to_string(), bold(11.5, text_tertiary()).tabular())),
-                );
-            }
-
-            let right = col()
+fn stage_song<'a>(title: &'static str, artist: &'static str, lit: bool) -> El<'a> {
+    row()
+        .w_full()
+        .h(40.0)
+        .no_shrink()
+        .px(8.0)
+        .gap(9.0)
+        .radius(10.0)
+        .align_center()
+        .bg(if lit { pill_active() } else { panel() })
+        .stroke(1.0, if lit { accent().with_alpha(0.45) } else { border_subtle() })
+        .child(stage_tile("music", 26.0, lit))
+        .child(
+            col()
                 .grow(1.0)
                 .min_w(0.0)
-                .h_full()
-                .p(14.0)
-                .gap(12.0)
-                .radius(14.0)
-                .bg(surface())
-                .stroke(1.0, accent().with_alpha(0.35))
-                .justify_between()
+                .gap(1.0)
+                .child(text_raw(title, bold(11.5, text_color()).lines(1)))
+                .child(text_raw(artist, font(10.0, text_secondary()).lines(1))),
+        )
+}
+
+fn stage_chip<'a>(label: &'static str, lit: bool) -> El<'a> {
+    row()
+        .px(8.0)
+        .py(3.0)
+        .radius(999.0)
+        .no_shrink()
+        .bg(if lit { accent().with_alpha(0.18) } else { pill_active() })
+        .stroke(1.0, if lit { accent().with_alpha(0.45) } else { border_subtle() })
+        .child(text(label, bold(9.5, if lit { accent() } else { text_secondary() }).lines(1)))
+}
+
+fn stage_check<'a>(label: &'static str, on: f32) -> El<'a> {
+    row()
+        .w_full()
+        .h(40.0)
+        .no_shrink()
+        .px(11.0)
+        .gap(9.0)
+        .radius(10.0)
+        .align_center()
+        .bg(panel())
+        .stroke(1.0, border_subtle().lerp(accent().with_alpha(0.38), on))
+        .child(
+            row()
+                .size(18.0, 18.0)
+                .radius(9.0)
+                .center()
+                .no_shrink()
+                .bg(pill_active().lerp(accent(), on))
+                .child_if(on > 0.5, || icon("check", 10.0, accent_ink())),
+        )
+        .child(text(label, bold(11.5, text_secondary().lerp(text_color(), on)).lines(1)).grow(1.0).min_w(0.0))
+}
+
+fn stage_bar<'a>(done: f32) -> El<'a> {
+    div().w_full().h(5.0).no_shrink().radius(2.5).bg(pill_active()).child(div().w_pct(done).h(5.0).radius(2.5).bg(accent()))
+}
+
+// steps that light up one after another, hold, then start over
+fn stage_step(t: f32, i: usize) -> f32 {
+    let phase = (t * 0.6).rem_euclid(3.0) - i as f32 * 0.35;
+    Curve::Ios.at((phase / 0.3).clamp(0.0, 1.0))
+}
+
+fn draw_stage<'a>(stage: TourStage, time: f32, anim: bool) -> El<'a> {
+    // a still picture shows every step finished
+    let t = if anim { time } else { 4.0 };
+    let stage_row = row().w_full().h_full().p(12.0).gap(12.0).align_center();
+    let inner = match stage {
+        TourStage::Player => {
+            let presets = ["Flat", "Bass", "Vocal"];
+            let on = ((t * 0.6) as usize) % presets.len();
+            let sheet = stage_card(1.35, true)
+                .child(row().gap(5.0).align_center().child(stage_chip("YouTube", false)).child(stage_chip("EQ", true)).child(stage_chip("8D", true)))
                 .child(
                     row()
-                        .gap(10.0)
+                        .w_full()
+                        .gap(9.0)
                         .align_center()
-                        .child(
-                            row()
-                                .size(34.0, 34.0)
-                                .radius(10.0)
-                                .center()
-                                .no_shrink()
-                                .bg(accent().with_alpha(0.16))
-                                .child(icon("download", 16.0, accent())),
-                        )
                         .child(
                             col()
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .gap(2.0)
-                                .child(text_raw("natki-backup.json", bold(12.0, text_color()).lines(1)))
-                                .child(text("Backup v2 · Folders", font(11.0, text_secondary()).lines(1))),
-                        ),
+                                .child(text_raw("Midnight Echoes", bold(17.0, text_color()).lines(1)))
+                                .child(text_raw("Nova Lane", font(11.5, text_secondary()).lines(1))),
+                        )
+                        .child(stage_tile("heartFilled", 30.0, true))
+                        .child(stage_tile("download", 30.0, false)),
                 )
-                .child(
-                    col()
-                        .gap(8.0)
-                        .child(div().w_full().h(5.0).radius(2.5).bg(pill_active()).child(div().w_pct(0.84).h(5.0).radius(2.5).bg(accent())))
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .child(row().px(10.0).py(4.0).radius(999.0).bg(accent()).child(text("Merge", bold(11.0, accent_ink()))))
-                                .child(row().px(10.0).py(4.0).radius(999.0).bg(pill_active()).child(text("Replace", bold(11.0, text_secondary())))),
-                        ),
-                );
-
-            row().w_full().h_full().p(12.0).gap(12.0).align_center().child(left).child(right)
-        }
-        TourStage::DesktopCli => {
-            let t = if anim { time } else { 0.8 };
-            let pct = if anim { (32.0 + ((t * 0.45).sin() * 0.5 + 0.5) * 48.0).round() as u32 } else { 54 };
-            let json_line = format!("{{\"class\":\"playing\",\"percentage\":{pct}}}");
-
-            let cli_card = col()
-                .grow(1.25)
-                .min_w(0.0)
-                .h_full()
-                .p(14.0)
-                .gap(10.0)
-                .radius(14.0)
-                .bg(surface())
-                .stroke(1.0, border_glass())
-                .justify_between()
+                .child(stage_bar(0.3 + 0.4 * ((t * 0.05) % 1.0)))
                 .child(
                     row()
                         .w_full()
+                        .gap(18.0)
+                        .center()
+                        .child(icon("prev", 16.0, text_color()))
+                        .child(icon("pause", 20.0, text_color()))
+                        .child(icon("next", 16.0, text_color())),
+                );
+            let mut eq = stage_card(1.0, false).child(text("Quick audio", bold(11.5, text_color()).lines(1)));
+            for (i, name) in presets.into_iter().enumerate() {
+                eq = eq.child(
+                    row()
+                        .w_full()
+                        .h(36.0)
+                        .no_shrink()
+                        .px(10.0)
+                        .gap(8.0)
+                        .radius(10.0)
+                        .align_center()
+                        .bg(if i == on { pill_active() } else { panel() })
+                        .stroke(1.0, if i == on { accent().with_alpha(0.45) } else { border_subtle() })
+                        .child(icon("graphicEq", 12.0, if i == on { accent() } else { text_tertiary() }))
+                        .child(text(name, bold(11.5, if i == on { text_color() } else { text_secondary() }).lines(1))),
+                );
+            }
+            stage_row.child(sheet).child(eq)
+        }
+        TourStage::UpNext => {
+            let songs = [
+                ("Silver Horizon", "Aster Vale"),
+                ("Late Night Mix", "Nova Lane"),
+                ("Paper Lanterns", "Mira Sol"),
+                ("Slow Tides", "Harbor Kids"),
+                ("Glass Garden", "Aster Vale"),
+                ("Northbound", "Mira Sol"),
+            ];
+            let travel = 138.0;
+            let y = if anim { (0.5 - 0.5 * (t * 0.7).cos()) * travel } else { 0.0 };
+            let mut list = col().w_full().no_shrink().gap(6.0).offset(0.0, -y);
+            for (title, artist) in songs {
+                list = list.child(stage_song(title, artist, false));
+            }
+            let queue = stage_card(1.4, true)
+                .child(text("Up next", bold(11.5, text_color()).lines(1)))
+                .child(
+                    row()
+                        .w_full()
+                        .h(132.0)
+                        .no_shrink()
+                        .gap(7.0)
+                        .child(div().grow(1.0).w(0.0).min_w(0.0).h_full().clip().radius(10.0).child(list))
+                        .child(
+                            div().w(4.0).h_full().no_shrink().radius(2.0).bg(pill_active()).child(
+                                div().w(4.0).h(44.0).radius(2.0).bg(accent()).offset(0.0, 88.0 * y / travel),
+                            ),
+                        ),
+                );
+            let mut picks = row().gap(4.0).align_center();
+            for n in ["2", "3", "4", "5", "6"] {
+                let on = n == "3";
+                picks = picks.child(
+                    row()
+                        .size(26.0, 26.0)
+                        .radius(13.0)
+                        .center()
+                        .no_shrink()
+                        .bg(if on { accent() } else { pill_active() })
+                        .child(text_raw(n, bold(11.0, if on { accent_ink() } else { text_secondary() }).tabular())),
+                );
+            }
+            let choice = stage_card(1.0, false)
+                .child(stage_tile("queueMusic", 34.0, true))
+                .child(text("Up next songs shown", bold(12.0, text_color()).lines(2)))
+                .child(picks);
+            stage_row.child(queue).child(choice)
+        }
+        TourStage::Dragging => {
+            let u = if anim { 0.5 - 0.38 * (t * 0.9).cos() } else { 0.6 };
+            let seek = paint(move |p: &mut Painter<'_>, r: Rect| {
+                let cy = r.y + r.h * 0.5;
+                let x = r.x + r.w * u;
+                p.scene.fill(Rect::new(r.x, cy - 3.0, r.w, 6.0), 3.0, pill_active());
+                p.scene.fill(Rect::new(r.x, cy - 3.0, r.w * u, 6.0), 3.0, accent());
+                p.scene.soft(Rect::new(x - 13.0, cy - 13.0, 26.0, 26.0), 13.0, 6.0, accent().with_alpha(0.30));
+                p.scene.fill(Rect::new(x - 7.0, cy - 7.0, 14.0, 14.0), 7.0, text_color());
+            })
+            .w_full()
+            .h_full();
+            let cards = row()
+                .w_full()
+                .gap(10.0)
+                .child(div().grow(1.0).w(0.0).min_w(0.0).child(stage_song("Late Night Mix", "Nova Lane", false)))
+                .child(div().grow(1.0).w(0.0).min_w(0.0).child(stage_song("Slow Tides", "Harbor Kids", false)))
+                .child(div().grow(1.0).w(0.0).min_w(0.0).child(stage_song("Glass Garden", "Aster Vale", false)));
+            let dock = col()
+                .w_full()
+                .p(14.0)
+                .gap(8.0)
+                .radius(18.0)
+                .bg(panel())
+                .stroke(1.0, accent().with_alpha(0.40))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(9.0)
+                        .align_center()
+                        .child(stage_tile("music", 30.0, true))
+                        .child(text_raw("Midnight Echoes", bold(12.5, text_color()).lines(1)).grow(1.0).min_w(0.0))
+                        .child(icon("volume", 14.0, text_secondary())),
+                )
+                .child(div().w_full().h(26.0).no_shrink().child(seek));
+            col().w_full().h_full().p(18.0).gap(16.0).justify_center().child(cards).child(dock)
+        }
+        TourStage::SafeLibrary => {
+            let steps = ["Damaged file set aside", "Last good copy restored", "Your library is back"];
+            let mut left = stage_card(1.2, false);
+            for (i, label) in steps.into_iter().enumerate() {
+                left = left.child(stage_check(label, stage_step(t, i)));
+            }
+            let right = stage_card(1.0, true)
+                .child(stage_tile("libraryFilled", 40.0, true))
+                .child(text("Library", bold(14.0, text_color()).lines(1)))
+                .child(text("A backup copy is always kept", font(11.0, text_secondary()).lines(2)))
+                .child(stage_bar(stage_step(t, 2).max(0.12)));
+            stage_row.child(left).child(right)
+        }
+        TourStage::Trust => {
+            let update = stage_card(1.0, true)
+                .child(stage_tile("update", 34.0, true))
+                .child(stage_check("Download complete", stage_step(t, 0)))
+                .child(stage_check("Matches the published file", stage_step(t, 1)));
+            let mut log = stage_card(1.0, false).child(
+                row()
+                    .gap(8.0)
+                    .align_center()
+                    .child(stage_tile("lock", 26.0, false))
+                    .child(text_raw("natki.log", bold(12.0, text_color()).lines(1))),
+            );
+            for label in ["Passwords", "IP addresses", "Your user folder"] {
+                log = log.child(
+                    row()
+                        .w_full()
+                        .h(32.0)
+                        .no_shrink()
+                        .px(10.0)
+                        .gap(8.0)
+                        .radius(9.0)
                         .align_center()
                         .justify_between()
-                        .child(text_raw("natki ctl status --watch", bold(11.5, text_color()).lines(1)))
-                        .child(
-                            row()
-                                .px(7.0)
-                                .py(2.0)
-                                .radius(999.0)
-                                .bg(pill_active())
-                                .child(text("Waybar JSON", bold(9.5, accent()))),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .p(10.0)
-                        .radius(10.0)
                         .bg(panel())
                         .stroke(1.0, border_subtle())
-                        .child(text_raw(json_line, font(11.0, text_secondary()).tabular().lines(1))),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(5.0)
-                        .radius(2.5)
-                        .bg(pill_active())
-                        .child(div().w_pct(pct as f32 / 100.0).h(5.0).radius(2.5).bg(accent())),
+                        .child(text(label, font(11.0, text_secondary()).lines(1)))
+                        .child(stage_chip("Hidden", true)),
                 );
-
-            let side = col()
-                .grow(0.95)
-                .min_w(0.0)
-                .h_full()
-                .justify_center()
-                .gap(10.0)
-                .child(
-                    row()
-                        .w_full()
-                        .p(12.0)
-                        .gap(9.0)
-                        .radius(12.0)
-                        .align_center()
-                        .bg(surface())
-                        .stroke(1.0, accent().with_alpha(0.32))
-                        .child(
-                            div()
-                                .size(8.0, 8.0)
-                                .radius(4.0)
-                                .no_shrink()
-                                .bg(accent()),
-                        )
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(1.0)
-                                .child(text("Discord", bold(12.0, text_color()).lines(1)))
-                                .child(text("Rich Presence active", font(10.5, text_secondary()).lines(1))),
-                        ),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .p(12.0)
-                        .gap(9.0)
-                        .radius(12.0)
-                        .align_center()
-                        .bg(surface())
-                        .stroke(1.0, border_subtle())
-                        .child(icon("update", 14.0, text_secondary()))
-                        .child(text("Reset Audio Lab", bold(12.0, text_color()).lines(1))),
-                );
-
-            row().w_full().h_full().p(12.0).gap(12.0).align_center().child(cli_card).child(side)
+            }
+            stage_row.child(update).child(log)
         }
     };
     stage_frame(236.0, true, inner)
