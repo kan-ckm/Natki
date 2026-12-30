@@ -1,0 +1,117 @@
+name: Báo lỗi / Report a bug
+description: Natki bị treo, không phát nhạc, hiển thị sai... / Natki crashes, won't play, looks wrong...
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Viết tiếng Việt hoặc tiếng Anh đều được. Chỉ các ô có dấu `*` là bắt buộc.
+        *Write in Vietnamese or English. Only fields marked `*` are required.*
+
+        > [!IMPORTANT]
+        > Issue là nơi **công khai**. Đừng đăng mật khẩu, cookie hay file nào khác trong thư mục Natki ngoài file log.
+        > *Issues are **public**. Don't post passwords, cookies, or any file from the Natki folder other than the log.*
+
+  - type: textarea
+    id: what
+    attributes:
+      label: Chuyện gì xảy ra? / What happened?
+      description: Bạn thấy gì, và bạn mong nó phải thế nào? Kéo thả ảnh hoặc video vào đây cũng được. / What did you see, and what did you expect? You can drop a screenshot or video here.
+      placeholder: |
+        Bấm phát thì bài đứng ở 0:00, không có tiếng.
+        The song stays at 0:00 with no sound when I press play.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Làm sao để gặp lại lỗi? / How can we make it happen again?
+      placeholder: |
+        1. Mở / Open ...
+        2. Bấm / Click ...
+        3. Lỗi hiện ra / The problem appears
+    validations:
+      required: true
+
+  - type: dropdown
+    id: system
+    attributes:
+      label: Bạn dùng Natki trên đâu? / Where do you use Natki?
+      options:
+        - Windows 11
+        - Windows 10
+        - Arch / Manjaro / CachyOS
+        - Debian / Ubuntu / Mint
+        - Fedora / Nobara
+        - Linux khác / Other Linux
+        - Android
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Phiên bản Natki / Natki version
+      description: Máy tính - dòng đầu của file log. Android - dòng `Version` khi sao chép log. / Desktop - first line of the log file. Android - the `Version` line of the copied log.
+      placeholder: "2.10.1"
+    validations:
+      required: true
+
+  - type: input
+    id: when
+    attributes:
+      label: Lỗi xảy ra lúc mấy giờ? / What time did it happen?
+      description: Giờ trên máy bạn, để tìm đúng dòng trong log. / Your computer's clock, so we can find the right line in the log.
+      placeholder: "20:15"
+
+  - type: dropdown
+    id: source
+    attributes:
+      label: Nhạc đến từ đâu? / Where does the music come from?
+      description: Bỏ qua nếu lỗi không liên quan đến phát nhạc. / Skip this if the problem isn't about playback.
+      multiple: true
+      options:
+        - YouTube
+        - File trên máy / Local files
+        - Navidrome / Subsonic / Jellyfin / Emby / Plex
+        - WebDAV / DLNA
+        - Radio / Podcast
+
+  - type: markdown
+    attributes:
+      value: |
+        ### Cách lấy log / How to get the log
+
+        **Lấy log ngay sau khi gặp lỗi.** Natki chỉ giữ log của hai lần mở gần nhất.
+        *Get it right after the problem. Natki only keeps the logs of the last two launches.*
+
+        | | |
+        |---|---|
+        | **Windows** | Nhấn `Win + R`, dán `%APPDATA%\Natki`, nhấn Enter. / *Press `Win + R`, paste `%APPDATA%\Natki`, press Enter.* |
+        | **Linux** | Mở thư mục `~/.local/share/Natki`. / *Open the folder `~/.local/share/Natki`.* |
+        | **Android** | Settings → Diagnostics → **Copy** (Cài đặt → Chẩn đoán → **Sao chép**), rồi dán vào ô bên dưới. / *Then paste it below.* |
+
+        Trên máy tính, mở file bằng trình soạn thảo văn bản, chọn tất cả, sao chép rồi dán:
+        *On a computer, open the file in a text editor, select all, copy and paste:*
+        - `natki.log` nếu **chưa** mở lại Natki sau khi lỗi / *if you have **not** reopened Natki since the problem*
+        - `natki.prev.log` nếu **đã** mở lại một lần / *if you **have** reopened it once*
+
+        Trên máy tính, các bản **sau 2.10.0** tự ẩn mật khẩu, token, địa chỉ IP và tên thư mục người dùng (bạn sẽ thấy chữ như `<hidden>`, `<public-ipv4-1>`). Log vẫn có mã bài hát, đôi khi có tên bài. **Bản 2.10.0 trở về trước không tự ẩn**: hãy tìm `http` trong log và xóa phần sau dấu `?` của mỗi link trước khi dán.
+        *On a computer, versions **after 2.10.0** hide passwords, tokens, IP addresses and your user folder (you'll see things like `<hidden>` or `<public-ipv4-1>`). Song IDs, and sometimes song titles, remain. **2.10.0 and older don't hide anything**: search the log for `http` and delete what follows the `?` in each link before pasting.*
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Dán log vào đây / Paste the log here
+      description: Dán nguyên cả file, không cần thêm dấu gì. Dài quá thì kéo thả file vào ô đầu tiên. / Paste the whole file as it is. If it's too long, drop the file into the first box instead.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Trước khi gửi / Before sending
+      options:
+        - label: Tôi đã xem qua log và không thấy mật khẩu hay thông tin riêng. / I looked through the log and saw no passwords or private details.
+          required: true

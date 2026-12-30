@@ -111,6 +111,20 @@ Optional scrobbling/presence integrations accept `LASTFM_API_KEY`, `LASTFM_SECRE
 
 ---
 
+## Report a Problem
+
+[Open an issue](https://github.com/kan-ckm/Natki/issues/new/choose) in English or Vietnamese (*viết tiếng Việt được*). The form shows how to find and paste the log:
+
+| Platform | Log |
+|---|---|
+| **Windows** | `%APPDATA%\Natki\natki.log` |
+| **Linux** | `~/.local/share/Natki/natki.log` |
+| **Android** | **Settings → Diagnostics → Copy** |
+
+If you have reopened the desktop app since the problem, send `natki.prev.log` instead. Desktop versions after `2.10.0` hide passwords, tokens, IP addresses, and your user folder in the log; read through older logs before posting them.
+
+---
+
 ## Disclaimer
 
 Natki is open source (**GPL-3.0**), non-commercial, and provided *as is* without warranty. It is not affiliated with, endorsed by, or sponsored by any third-party service or trademark holder. Users are responsible for ensuring they have the legal right to access, stream, or store any media they use with this software.
