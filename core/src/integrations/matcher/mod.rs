@@ -1,6 +1,7 @@
 // Shared track matching v2: normalization, EN/VI version buckets, cross-script similarity,
 // official channel trust, Tier 1.5 verified ISRC lookup, and multi-query ensemble scoring.
 
+pub mod pace;
 pub mod cache;
 #[cfg(test)]
 mod bench_tests;
@@ -25,6 +26,8 @@ const ACCEPT_VIDEOS: f32 = 0.75;
 const ACCEPT_FALLBACK_BEST: f32 = 0.58;
 pub const LOW_CONFIDENCE_THRESHOLD: f32 = 0.74;
 const TENTATIVE_ISRC_CONFIDENCE: f32 = 0.65;
+// below this the same artist and length may well be another song
+const SURE_TITLE_SIM: f32 = 0.65;
 const TIER_FALLBACK_PACING: Duration = Duration::from_millis(220);
 const VERSION_PENALTY: f32 = 0.46;
 const ARTIST_MISMATCH_PENALTY: f32 = 0.45;
@@ -785,6 +788,11 @@ pub fn score_candidate(track: &SpotifyTrack, candidate: &SongItem) -> f32 {
     evaluate_candidate(track, candidate).score
 }
 
+fn has_weak_title(bd: &ScoreBreakdown) -> bool {
+    // youtube often adds a translation to a title, everything else then fits too well to doubt it
+    bd.title_sim < SURE_TITLE_SIM && bd.score < ACCEPT_SONGS_FAST && !bd.isrc_matched
+}
+
 pub fn review_reason(bd: &ScoreBreakdown) -> String {
     if !bd.version_conflicts.is_empty() {
         "Version mismatch — check remix, live, or cover".into()
@@ -796,7 +804,7 @@ pub fn review_reason(bd: &ScoreBreakdown) -> String {
         "Artist mismatch — verify uploader".into()
     } else if bd.is_ugc && !bd.is_official_channel {
         "Matched video or fan upload — verify audio".into()
-    } else if bd.title_sim < 0.65 {
+    } else if has_weak_title(bd) {
         "Title similarity is low — verify version".into()
     } else {
         "Low confidence match — verify version".into()
@@ -991,7 +999,8 @@ pub(crate) fn make_matched(song: SongItem, confidence: f32) -> MatchedTrack {
 
 fn outcome_from_pair(song: SongItem, bd: ScoreBreakdown, alternatives: Vec<SongItem>) -> MatchOutcome {
     let confidence = bd.score.clamp(0.0, 1.0);
-    let reason = if bd.tentative_isrc_only || confidence < LOW_CONFIDENCE_THRESHOLD || !bd.version_conflicts.is_empty() {
+    let doubtful = bd.tentative_isrc_only || confidence < LOW_CONFIDENCE_THRESHOLD || has_weak_title(&bd);
+    let reason = if doubtful || !bd.version_conflicts.is_empty() {
         Some(review_reason(&bd))
     } else {
         None
@@ -1014,12 +1023,21 @@ fn collect_alternatives(pool: &EnsemblePool, winner_id: &str) -> Vec<SongItem> {
 }
 
 // Paces fallback tiers and surfaces 403/429 immediately so remaining tiers don't fan out requests.
-async fn search_fallback_tier(innertube: &InnerTube, query: &str, filter: &str) -> Result<Option<SearchResult>, String> {
+// Any other failure is kept, a song must not count as missing because one request went wrong.
+async fn search_fallback_tier(
+    innertube: &InnerTube,
+    query: &str,
+    filter: &str,
+    failed: &mut Option<String>,
+) -> Result<Option<SearchResult>, String> {
     tokio::time::sleep(TIER_FALLBACK_PACING).await;
     match innertube.search(query, filter).await {
         Ok(res) => Ok(Some(res)),
         Err(e) if InnerTube::is_rate_limit_or_block_error(&e) => Err(e),
-        Err(_) => Ok(None),
+        Err(e) => {
+            *failed = Some(e);
+            Ok(None)
+        }
     }
 }
 
@@ -1028,6 +1046,7 @@ pub async fn match_track_detailed(innertube: &InnerTube, track: &SpotifyTrack) -
     let mut pool = EnsemblePool::default();
     let mut tentative_isrc: Option<(SongItem, ScoreBreakdown)> = None;
     let mut did_search = false;
+    let mut failed: Option<String> = None;
 
     // Tier 1.5: verified ISRC lookup before text search
     if let Some(isrc) = track.isrc.as_deref().and_then(normalize_isrc) {
@@ -1048,19 +1067,18 @@ pub async fn match_track_detailed(innertube: &InnerTube, track: &SpotifyTrack) -
             did_search = true;
             Some(innertube.search(q, filter).await?)
         } else if *filter == "videos" {
-            let cur_best = pool.best_winner().map(|(_, b)| b.score).unwrap_or(0.0);
-            if cur_best >= ACCEPT_SONGS_PRIMARY {
+            if pool.best_winner().is_some_and(|(_, b)| b.score >= ACCEPT_SONGS_PRIMARY && !has_weak_title(&b)) {
                 break;
             }
-            search_fallback_tier(innertube, q, filter).await?
+            search_fallback_tier(innertube, q, filter, &mut failed).await?
         } else if idx >= 2 {
             let cur_best = pool.best_winner().map(|(_, b)| b.score).unwrap_or(0.0);
             if cur_best >= 0.78 {
                 continue;
             }
-            search_fallback_tier(innertube, q, filter).await?
+            search_fallback_tier(innertube, q, filter, &mut failed).await?
         } else {
-            search_fallback_tier(innertube, q, filter).await?
+            search_fallback_tier(innertube, q, filter, &mut failed).await?
         };
 
         if let Some(r) = res {
@@ -1089,7 +1107,7 @@ pub async fn match_track_detailed(innertube: &InnerTube, track: &SpotifyTrack) -
         return Ok(Some(outcome_from_pair(song, bd, alts)));
     }
 
-    Ok(None)
+    failed.map_or(Ok(None), Err)
 }
 
 pub async fn match_track_uncached(innertube: &InnerTube, track: &SpotifyTrack) -> Result<Option<MatchedTrack>, String> {

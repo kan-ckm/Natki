@@ -1,22 +1,10 @@
 // Third-party music sync workers (Spotify, Apple Music, YouTube Music), shared pacing/matching, and playlist cover sync.
 
 use super::*;
+use natki_core::integrations::matcher::pace::{match_patiently, pacing_delay, MatchFailure, ERROR_LIMIT};
 
-pub(super) const SYNC_MATCH_PACING_BASE_MS: u64 = 420;
-pub(super) const SYNC_MATCH_PACING_JITTER_MS: u64 = 220;
-pub(super) const SYNC_BACKOFF_SECS: [u64; 3] = [3, 8, 20];
 pub(super) const SYNC_FLUSH_EVERY: usize = 12;
-pub(super) const SPOTIFY_ERROR_LIMIT: usize = 5;
 pub(super) const SPOTIFY_PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
-
-pub(super) fn sync_pacing_delay(step: usize) -> Duration {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64)
-        .unwrap_or(0);
-    let mix = nanos.wrapping_add((step as u64).wrapping_mul(73));
-    Duration::from_millis(SYNC_MATCH_PACING_BASE_MS + (mix % SYNC_MATCH_PACING_JITTER_MS))
-}
 
 // opens a service's own sign-in page in a window of its own and hands back the session it caught
 async fn sign_in_window(service: &str, flag: &str) -> Result<String, String> {
@@ -292,6 +280,11 @@ impl SyncStore {
     }
 }
 
+fn log_match_failure(store: &SyncStore, svc: &SyncServices, title: &str, err: &str) {
+    let detail = svc.innertube.take_last_http_error().map(|d| format!(" | {d}")).unwrap_or_default();
+    crate::diag::log(&format!("{} match failed for '{title}': {err}{detail}", store.log_label()));
+}
+
 pub(super) async fn match_sync_tracks(
     stage: &str,
     tracks: Vec<SpotifyTrack>,
@@ -349,48 +342,35 @@ pub(super) async fn match_sync_tracks(
             continue;
         }
 
-        let mut backoff_attempt = 0usize;
-        loop {
-            match natki_core::integrations::matcher::match_track_detailed(&svc.innertube, &track).await {
-                Ok(Some(outcome)) => {
-                    let m = outcome.matched;
-                    error_streak = 0;
-                    store.put_match_deferred(track.source_id.clone(), m.clone());
-                    svc.shared_matches.put_deferred(&track, m.clone());
-                    dirty_matches += 1;
-                    if dirty_matches >= SYNC_FLUSH_EVERY {
-                        store.flush();
-                        svc.shared_matches.flush();
-                        dirty_matches = 0;
-                    }
-                    let summary = format!("{} — {}", m.song.title, m.song.artist_names());
-                    matched_count += 1;
-                    matched.push(m.song);
-                    if let Some(reason) = outcome.review_reason {
-                        unmatched_count += 1;
-                        unmatched.push(UnmatchedTrack {
-                            source_id: track.source_id.clone(),
-                            title: track.title.clone(),
-                            artist: track.artist.clone(),
-                            album: track.album.clone(),
-                            duration_ms: track.duration_ms,
-                            reason,
-                            target_playlist_id: target_playlist_id.clone(),
-                            cover_url: track.cover_url.clone(),
-                            isrc: track.isrc.clone(),
-                            matched_video_id: Some(m.video_id.clone()),
-                            matched_summary: Some(summary),
-                            confidence: Some(m.confidence),
-                        });
-                    }
-                    done += 1;
-                    if done < total {
-                        tokio::time::sleep(sync_pacing_delay(done)).await;
-                    }
-                    break;
+        let looked_up = match_patiently(&svc.innertube, &track, |err, wait| {
+            log_match_failure(store, svc, &track.title, err);
+            if dirty_matches > 0 {
+                store.flush();
+                svc.shared_matches.flush();
+                dirty_matches = 0;
+            }
+            if let Some(secs) = wait {
+                store.emit_progress(svc, format!("{stage} (waiting {secs}s\u{2026})"), done, total, matched_count, unmatched_count);
+                last_emit = Instant::now();
+            }
+        })
+        .await;
+        match looked_up {
+            Ok(Some(outcome)) => {
+                let m = outcome.matched;
+                error_streak = 0;
+                store.put_match_deferred(track.source_id.clone(), m.clone());
+                svc.shared_matches.put_deferred(&track, m.clone());
+                dirty_matches += 1;
+                if dirty_matches >= SYNC_FLUSH_EVERY {
+                    store.flush();
+                    svc.shared_matches.flush();
+                    dirty_matches = 0;
                 }
-                Ok(None) => {
-                    error_streak = 0;
+                let summary = format!("{} — {}", m.song.title, m.song.artist_names());
+                matched_count += 1;
+                matched.push(m.song);
+                if let Some(reason) = outcome.review_reason {
                     unmatched_count += 1;
                     unmatched.push(UnmatchedTrack {
                         source_id: track.source_id.clone(),
@@ -398,87 +378,75 @@ pub(super) async fn match_sync_tracks(
                         artist: track.artist.clone(),
                         album: track.album.clone(),
                         duration_ms: track.duration_ms,
-                        reason: "No close match found on YouTube Music".into(),
+                        reason,
                         target_playlist_id: target_playlist_id.clone(),
                         cover_url: track.cover_url.clone(),
                         isrc: track.isrc.clone(),
-                        matched_video_id: None,
-                        matched_summary: None,
-                        confidence: None,
+                        matched_video_id: Some(m.video_id.clone()),
+                        matched_summary: Some(summary),
+                        confidence: Some(m.confidence),
                     });
-                    done += 1;
-                    if done < total {
-                        tokio::time::sleep(sync_pacing_delay(done)).await;
-                    }
-                    break;
                 }
-                Err(err) => {
-                    let detail = svc.innertube.take_last_http_error();
-                    match detail {
-                        Some(d) => crate::diag::log(&format!("{} match failed for '{}': {err} | {d}", store.log_label(), track.title)),
-                        None => crate::diag::log(&format!("{} match failed for '{}': {err}", store.log_label(), track.title)),
-                    }
-                    if InnerTube::is_rate_limit_or_block_error(&err) {
-                        if dirty_matches > 0 {
-                            store.flush();
-                            svc.shared_matches.flush();
-                            dirty_matches = 0;
-                        }
-                        if backoff_attempt < SYNC_BACKOFF_SECS.len() {
-                            let wait_secs = SYNC_BACKOFF_SECS[backoff_attempt];
-                            crate::diag::log(&format!(
-                                "{} rate-limited/blocked on '{}', backing off {wait_secs}s (attempt {}/{})",
-                                store.log_label(),
-                                track.title,
-                                backoff_attempt + 1,
-                                SYNC_BACKOFF_SECS.len()
-                            ));
-                            store.emit_progress(
-                                svc,
-                                format!("{stage} (waiting {wait_secs}s\u{2026})"),
-                                done,
-                                total,
-                                matched_count,
-                                unmatched_count,
-                            );
-                            last_emit = Instant::now();
-                            tokio::time::sleep(Duration::from_secs(wait_secs)).await;
-                            backoff_attempt += 1;
-                            continue;
-                        }
-                        crate::diag::log(&format!(
-                            "{} sync paused after repeated YouTube 403/429 blocks ({matched_count} matched saved)",
-                            store.log_label()
-                        ));
-                        halted = true;
-                        break 'tracks;
-                    }
-
-                    unmatched_count += 1;
-                    error_streak += 1;
-                    unmatched.push(UnmatchedTrack {
-                        source_id: track.source_id.clone(),
-                        title: track.title.clone(),
-                        artist: track.artist.clone(),
-                        album: track.album.clone(),
-                        duration_ms: track.duration_ms,
-                        reason: "YouTube search error — try again later".into(),
-                        target_playlist_id: target_playlist_id.clone(),
-                        cover_url: track.cover_url.clone(),
-                        isrc: track.isrc.clone(),
-                        matched_video_id: None,
-                        matched_summary: None,
-                        confidence: None,
-                    });
-                    done += 1;
-                    if error_streak >= SPOTIFY_ERROR_LIMIT {
-                        halted = true;
-                        break 'tracks;
-                    }
-                    if done < total {
-                        tokio::time::sleep(sync_pacing_delay(done)).await;
-                    }
-                    break;
+                done += 1;
+                if done < total {
+                    tokio::time::sleep(pacing_delay(done)).await;
+                }
+            }
+            Ok(None) => {
+                error_streak = 0;
+                unmatched_count += 1;
+                unmatched.push(UnmatchedTrack {
+                    source_id: track.source_id.clone(),
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    album: track.album.clone(),
+                    duration_ms: track.duration_ms,
+                    reason: "No close match found on YouTube Music".into(),
+                    target_playlist_id: target_playlist_id.clone(),
+                    cover_url: track.cover_url.clone(),
+                    isrc: track.isrc.clone(),
+                    matched_video_id: None,
+                    matched_summary: None,
+                    confidence: None,
+                });
+                done += 1;
+                if done < total {
+                    tokio::time::sleep(pacing_delay(done)).await;
+                }
+            }
+            Err(MatchFailure::Blocked) => {
+                crate::diag::log(&format!(
+                    "{} sync paused after repeated YouTube 403/429 blocks ({matched_count} matched saved)",
+                    store.log_label()
+                ));
+                halted = true;
+                break 'tracks;
+            }
+            Err(MatchFailure::Failed(err)) => {
+                log_match_failure(store, svc, &track.title, &err);
+                unmatched_count += 1;
+                error_streak += 1;
+                unmatched.push(UnmatchedTrack {
+                    source_id: track.source_id.clone(),
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    album: track.album.clone(),
+                    duration_ms: track.duration_ms,
+                    reason: "YouTube search error — try again later".into(),
+                    target_playlist_id: target_playlist_id.clone(),
+                    cover_url: track.cover_url.clone(),
+                    isrc: track.isrc.clone(),
+                    matched_video_id: None,
+                    matched_summary: None,
+                    confidence: None,
+                });
+                done += 1;
+                if error_streak >= ERROR_LIMIT {
+                    halted = true;
+                    break 'tracks;
+                }
+                if done < total {
+                    tokio::time::sleep(pacing_delay(done)).await;
                 }
             }
         }
@@ -1504,7 +1472,7 @@ pub(super) async fn run_spotify_artist_import(store: &SpotifyStore, svc: &SyncSe
                     continue;
                 }
                 if step > 0 {
-                    tokio::time::sleep(sync_pacing_delay(step)).await;
+                    tokio::time::sleep(pacing_delay(step)).await;
                 }
                 step += 1;
                 if svc.innertube.bot_cooldown_remaining().is_some() {

@@ -322,6 +322,23 @@ fn golden_isrc_gate_ensemble_consensus_and_short_title_traps() {
 }
 
 #[test]
+fn another_song_by_the_same_artist_is_doubted_and_a_translated_title_is_not() {
+    let theme = trk("dark souls 3 lofi (main theme)", "tills chills", "", 181_103, None);
+    let majula = official_song("majula", "majula (dark souls lofi)", "tills chills", Some("majula (dark souls lofi)"), 176, Some("MUSIC_VIDEO_TYPE_ATV"));
+    let right = official_song("right", "dark souls lofi ~ dark souls III main menu theme", "tills chills", None, 182, Some("MUSIC_VIDEO_TYPE_UGC"));
+    let doubted = evaluate_candidate(&theme, &majula);
+    assert!(has_weak_title(&doubted), "{doubted:?}");
+    assert!(outcome_from_pair(majula.clone(), doubted, Vec::new()).review_reason.is_some());
+    let items = [YTItem::Song(majula), YTItem::Song(right)];
+    assert_eq!(select_ensemble_winner(&theme, &[(&items, false)]).unwrap().0.id, "right");
+
+    let song = trk("満ちてゆく", "Fujii Kaze", "", 315_000, None);
+    let translated = official_song("kaze", "満ちてゆく - Michi Teyu Ku (Overflowing)", "Fujii Kaze", None, 316, Some("MUSIC_VIDEO_TYPE_ATV"));
+    let bd = evaluate_candidate(&song, &translated);
+    assert!(outcome_from_pair(translated, bd, Vec::new()).review_reason.is_none());
+}
+
+#[test]
 fn golden_shared_match_cache_and_self_healing_poisoned_entries() {
     let dir = std::env::temp_dir().join(format!("natki-shared-cache-{}", uuid::Uuid::new_v4()));
     let cache = SharedMatchCache::open(&dir);

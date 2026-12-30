@@ -149,16 +149,6 @@ fn pick_mood_covers_prioritizes_playlists_and_songs_with_dedupe() {
 }
 
 #[test]
-fn sync_pacing_delay_stays_within_jitter_bounds() {
-    let min = Duration::from_millis(SYNC_MATCH_PACING_BASE_MS);
-    let max = Duration::from_millis(SYNC_MATCH_PACING_BASE_MS + SYNC_MATCH_PACING_JITTER_MS);
-    for step in 0..64 {
-        let d = sync_pacing_delay(step);
-        assert!(d >= min && d < max, "step {step} produced {d:?}");
-    }
-}
-
-#[test]
 fn should_apply_synced_cover_protects_manual_covers() {
     let dir = std::env::temp_dir().join(format!("natki-sync-cover-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
