@@ -93,3 +93,7 @@ jobs:
 
       - name: Run the core tests
         run: cargo test --locked --manifest-path core/Cargo.toml
+
+      # the key that seals the sign-ins is kept by windows itself, so only a real windows can tell whether that works
+      - name: Keep a key in Credential Manager
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib -- --ignored --exact keyring::tests::the_system_keeps_one_key
