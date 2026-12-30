@@ -1,4 +1,4 @@
-// natki drawn natively, it opens the window and feeds it input or renders frames headless with --snapshot and --bench, and main.rs on the desktop and the iphone and android_main on android all start here
+// natki drawn natively, it opens the window and feeds it input or renders frames headless with --snapshot and --bench, and main.rs starts it here
 
 mod headless;
 mod mini_window;
@@ -19,7 +19,6 @@ mod i18n;
 #[cfg(target_os = "linux")]
 mod gnome_panel;
 mod images;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod instance;
 mod mcp;
 mod native_theme;
@@ -93,7 +92,7 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 // how far a finger can wander and still count as a tap rather than a scroll, in scene units
 const TAP_SLOP: f32 = 10.0;
 
-// a finger held this long without moving is the phone's right click, opening the menu for what's under it
+// a finger held this long without moving is a touch screen's right click, opening the menu for what's under it
 const LONG_PRESS: Duration = Duration::from_millis(480);
 
 // a flicked list keeps gliding and slows like ios's normal scroll deceleration, stopping once it's barely moving
@@ -154,9 +153,6 @@ pub fn run() {
         }
         return;
     }
-    #[cfg(target_os = "ios")]
-    ios::prepare();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let instance = {
         let wait_for_release = args.iter().any(|a| a == "--wait-instance");
         match instance::acquire(&natki_core::profiles::base_dir(), wait_for_release) {
@@ -170,7 +166,6 @@ pub fn run() {
         EventLoop::with_user_event().build(),
         gpu_prefs,
         startup_demo,
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         instance,
     );
 }
@@ -203,25 +198,11 @@ impl StartupDemo {
     }
 }
 
-// android hands over its activity, which the event loop has to be built around, and a private folder for the library and caches
-#[cfg(target_os = "android")]
-#[no_mangle]
-fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    use winit::platform::android::EventLoopBuilderExtAndroid;
-    if let Some(dir) = app.internal_data_path() {
-        std::env::set_var("NATKI_DATA_DIR", &dir);
-        std::env::set_var("TMPDIR", dir.join("cache"));
-        let _ = std::fs::create_dir_all(dir.join("cache"));
-    }
-    diag::init();
-    run_window(EventLoop::with_user_event().with_android_app(app).build(), gfx::GpuPrefs::default(), StartupDemo::default());
-}
-
 fn run_window(
     event_loop: Result<EventLoop<()>, winit::error::EventLoopError>,
     gpu_prefs: gfx::GpuPrefs,
     startup_demo: StartupDemo,
-    #[cfg(not(any(target_os = "android", target_os = "ios")))] mut instance: Option<instance::Guard>,
+    mut instance: Option<instance::Guard>,
 ) {
     let event_loop = match event_loop {
         Ok(l) => l,
@@ -240,9 +221,7 @@ fn run_window(
             }
         }));
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let pending_raise: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(guard) = instance.as_mut() {
         let slot = pending_raise.clone();
         let wake_proxy = proxy.clone();
@@ -264,7 +243,6 @@ fn run_window(
         gpu_prefs,
         startup_demo,
         ctl: Some((ctl_bridge, ctl_rx)),
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         pending_raise,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
@@ -281,14 +259,12 @@ struct App {
     startup_demo: StartupDemo,
     ctl: Option<(ctl::CtlBridge, std::sync::mpsc::Receiver<ctl::CtlCommand>)>,
     // set by the single-instance listener when a second launch asks to bring this window forward
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pending_raise: Arc<Mutex<Option<Option<String>>>>,
 }
 
 struct Running {
     // none while the window is hidden to the tray on wayland, which can only hide a window by destroying it
     window: Option<Arc<Window>>,
-    // none while android has the app in the background and has taken the window away
     surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     gpu: gfx::Gpu,
@@ -330,14 +306,12 @@ struct Running {
     pending_mini_close: Option<bool>,
     external_drag_tx: std::sync::mpsc::Sender<(external_drag::ExternalDragPayload, external_drag::ExternalDragOutcome)>,
     external_drag_rx: std::sync::mpsc::Receiver<(external_drag::ExternalDragPayload, external_drag::ExternalDragOutcome)>,
-    // the finger on the glass on a touch screen, how fast a flicked list is still gliding, and whether the pointer goes once the finger's gone
+    // the finger on the glass on a touch screen, how fast a flicked list is still gliding
     finger: Option<Finger>,
     fling: Option<(f32, f32)>,
-    lift_pointer: bool,
     // whether a phone's on screen keyboard is up for a text field, and a press of its return key that should put it away after this frame
     keyboard_up: bool,
     ime_area: Option<(i32, i32, i32, i32)>,
-    blur_after_frame: bool,
     // tells macos the app is busy while music plays, so a hidden window isn't put to sleep
     #[cfg(target_os = "macos")]
     awake: mac_activity::Awake,
@@ -399,7 +373,7 @@ impl MiniWindow {
     }
 
     fn update_edge(&mut self, x: f32, y: f32) {
-        if cfg!(target_os = "macos") || system::MOBILE {
+        if cfg!(target_os = "macos") {
             if self.edge.take().is_some() {
                 self.window.set_cursor(CursorIcon::Default);
             }
@@ -450,7 +424,6 @@ struct Finger {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(r) = &mut self.running {
-            // android takes the drawing surface away while the app is in the background and hands a new one back here
             if let Err(e) = r.attach_surface() {
                 eprintln!("{e}");
             }
@@ -468,12 +441,6 @@ impl ApplicationHandler for App {
                 diag::fatal(&e);
                 event_loop.exit();
             }
-        }
-    }
-
-    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(r) = &mut self.running {
-            r.detach_surface();
         }
     }
 
@@ -506,7 +473,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
-                let size = surface_size(&window);
+                let size = window.inner_size();
                 if size.width == 0 || size.height == 0 {
                     r.minimized = true;
                     r.sync_background_state();
@@ -585,7 +552,6 @@ impl ApplicationHandler for App {
                 let fullscreen = window.fullscreen().is_some();
                 let pointer = r.ui.input.pointer;
                 let on_chrome = !fullscreen
-                    && !system::MOBILE
                     && pointer.is_some_and(|(x, y)| {
                         let top_chrome = [
                             ui::id("win-min"),
@@ -668,7 +634,7 @@ impl ApplicationHandler for App {
             },
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // f11 on desktop and ctrl+cmd+f on mac toggle real os fullscreen even while typing in a field
-                if !event.repeat && !system::MOBILE {
+                if !event.repeat {
                     let toggle_fs = match &event.logical_key {
                         Key::Named(NamedKey::F11) => true,
                         Key::Character(c) if cfg!(target_os = "macos") && r.modifiers.super_key() && r.modifiers.control_key() && c.eq_ignore_ascii_case("f") => true,
@@ -690,7 +656,7 @@ impl ApplicationHandler for App {
                 // the mac's command key, ctrl everywhere else
                 let (ctrl, alt, super_key) = (r.modifiers.control_key(), r.modifiers.alt_key(), r.modifiers.super_key());
                 let cmd = if cfg!(target_os = "macos") { super_key } else { ctrl };
-                if cmd && !alt && !system::MOBILE {
+                if cmd && !alt {
                     if let Some(dir) = zoom_shortcut(&event.logical_key, &event.physical_key) {
                         if dir == 0 {
                             if !event.repeat {
@@ -771,10 +737,9 @@ impl ApplicationHandler for App {
                                 r.dirty = true;
                                 return;
                             }
-                            // the iphone's keyboard types its return key as a new line, and it puts the keyboard away once the field has it
+                            // some keyboards and input methods type return as a new line
                             Key::Character(c) if c == "\n" || c == "\r" => {
                                 r.ui.input.enter = true;
-                                r.blur_after_frame = system::MOBILE;
                                 r.dirty = true;
                                 return;
                             }
@@ -799,13 +764,11 @@ impl ApplicationHandler for App {
                                     r.dirty = true;
                                     return;
                                 }
-                                #[cfg(not(target_os = "android"))]
                                 "c" => {
                                     r.ui.input.copy = true;
                                     r.dirty = true;
                                     return;
                                 }
-                                #[cfg(not(target_os = "android"))]
                                 "x" => {
                                     r.ui.input.cut = true;
                                     r.dirty = true;
@@ -911,7 +874,6 @@ impl ApplicationHandler for App {
             }
         }
         r.sync_background_state();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(token) = self.pending_raise.lock().ok().and_then(|mut p| p.take()) {
             r.raise_window(event_loop, token);
         }
@@ -1077,7 +1039,7 @@ impl Running {
         let want_transparent = main_transparent_requested();
         let alpha_mode = if want_transparent { pick_mini_alpha_mode(&caps) } else { pick_alpha_mode(&caps) };
         let main_transparent = want_transparent && alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
-        let size = surface_size(&window);
+        let size = window.inner_size();
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -1161,10 +1123,8 @@ impl Running {
             external_drag_rx,
             finger: None,
             fling: None,
-            lift_pointer: false,
             keyboard_up: false,
             ime_area: None,
-            blur_after_frame: false,
             #[cfg(target_os = "macos")]
             awake: mac_activity::Awake::default(),
         })
@@ -1254,19 +1214,13 @@ impl Running {
         }
     }
 
-    // the surface goes before android destroys the window under it; the music carries on in the background
-    fn detach_surface(&mut self) {
-        self.surface = None;
-        self.sync_background_state();
-    }
-
     fn attach_surface(&mut self) -> Result<(), String> {
         let Some(window) = self.window.clone() else { return Ok(()) };
         if self.surface.is_some() {
             return Ok(());
         }
         let surface = self.gpu.instance.create_surface(window.clone()).map_err(|e| format!("Couldn't draw into the window ({e})."))?;
-        let size = surface_size(&window);
+        let size = window.inner_size();
         self.config.width = size.width.max(1);
         self.config.height = size.height.max(1);
         configure_surface(&surface, &self.gpu.device, &self.config);
@@ -1280,7 +1234,7 @@ impl Running {
         Ok(())
     }
 
-    // a phone has fingers instead of a mouse, a tap clicks where it lands, a finger that travels scrolls what's under it and a flick keeps it gliding
+    // a touch screen's fingers, a tap clicks where it lands, a finger that travels scrolls what's under it and a flick keeps it gliding
     fn touch(&mut self, touch: winit::event::Touch, scale: f64) {
         use winit::event::TouchPhase;
         let at = ((touch.location.x / scale) as f32, (touch.location.y / scale) as f32);
@@ -1291,7 +1245,6 @@ impl Running {
                 let caught = self.fling.take().is_some();
                 self.finger = Some(Finger { id: touch.id, from: at, last: at, down_at: now, moved_at: now, velocity: (0.0, 0.0), scrolling: caught, held: false });
                 self.ui.input.moved(at.0, at.1);
-                self.ui.input.touching = true;
             }
             TouchPhase::Moved => {
                 let Some(finger) = self.finger.as_mut().filter(|f| f.id == touch.id) else { return };
@@ -1310,8 +1263,6 @@ impl Running {
             }
             TouchPhase::Ended if self.finger.is_some_and(|f| f.id == touch.id) => {
                 let Some(finger) = self.finger.take() else { return };
-                self.ui.input.touching = false;
-                self.lift_pointer = true;
                 if finger.scrolling {
                     let (vx, vy) = finger.velocity;
                     let resting = now.saturating_duration_since(finger.moved_at) > FLING_HOLD;
@@ -1325,8 +1276,6 @@ impl Running {
             }
             TouchPhase::Cancelled => {
                 self.finger = None;
-                self.ui.input.touching = false;
-                self.lift_pointer = true;
             }
             _ => return,
         }
@@ -1352,18 +1301,6 @@ impl Running {
         let keep = (-FLING_DECAY * dt).exp();
         let (vx, vy) = (vx * keep, vy * keep);
         self.fling = (vx.hypot(vy) > FLING_STOP).then_some((vx, vy));
-    }
-
-    // after a tap or a scroll the finger is gone, so nothing should stay lit as if a mouse rested there, and the keyboard follows the text field
-    fn after_touch_frame(&mut self) {
-        if self.lift_pointer && self.finger.is_none() && self.fling.is_none() {
-            self.lift_pointer = false;
-            self.ui.input.left();
-            self.dirty = true;
-        }
-        if std::mem::take(&mut self.blur_after_frame) {
-            self.ui.blur();
-        }
     }
 
     // keeps the operating system's input method enabled and anchored to the focused text field
@@ -1406,7 +1343,7 @@ impl Running {
     fn update_edge(&mut self, x: f32, y: f32) {
         let Some(window) = self.window.clone() else { return };
         // the maximised and fullscreen flags are read once a frame so mouse moves never query the display server
-        if cfg!(target_os = "macos") || system::MOBILE || self.shell.maximized || self.shell.fullscreen {
+        if cfg!(target_os = "macos") || self.shell.maximized || self.shell.fullscreen {
             if self.edge.take().is_some() {
                 window.set_cursor(CursorIcon::Default);
             }
@@ -1461,15 +1398,15 @@ impl Running {
     }
 
     fn frame(&mut self) {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(target_os = "macos")]
         objc2::rc::autoreleasepool(|_| self.frame_inner());
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(not(target_os = "macos"))]
         self.frame_inner();
     }
 
     fn frame_inner(&mut self) {
         let Some(window) = self.window.clone().filter(|_| !self.is_hidden()) else { return };
-        let size = surface_size(&window);
+        let size = window.inner_size();
         // skip drawing before any queue writes when minimised so staging buffers never pile up
         if size.width == 0 || size.height == 0 || window.is_minimized() == Some(true) {
             self.minimized = true;
@@ -1513,7 +1450,6 @@ impl Running {
         self.shell.pump(&self.gpu, &mut self.renderer);
         let scale = self.main_scale(&window);
         let (lw, lh) = (size.width as f32 / scale, size.height as f32 / scale);
-        self.shell.insets = safe_insets(&window);
         self.glide(dt);
         self.scene.begin(lw, lh, scale);
         self.ui.begin(time, dt);
@@ -1524,9 +1460,6 @@ impl Running {
         }
         self.shell.frame(&mut self.ui, &mut self.scene, &mut self.text, time);
         let ui_moving = self.ui.end() || self.fling.is_some();
-        if system::MOBILE {
-            self.after_touch_frame();
-        }
         self.sync_ime(&window);
 
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1681,7 +1614,6 @@ impl Running {
     }
 
     // brings the existing window back to the front when a second launch hands off to this one
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn raise_window(&mut self, event_loop: &ActiveEventLoop, token: Option<String>) {
         #[cfg(any(target_os = "linux", windows))]
         {
@@ -1829,7 +1761,7 @@ fn mini_window_attributes(width: u32, height: u32, pinned: bool) -> WindowAttrib
         .with_decorations(false)
         .with_transparent(true)
         .with_window_level(if pinned { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(target_os = "macos"))]
     let attrs = attrs.with_window_icon(window_icon());
     #[cfg(target_os = "linux")]
     let attrs = {
@@ -1889,14 +1821,14 @@ fn pick_present_mode(caps: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
 }
 
 fn configure_surface(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     objc2::rc::autoreleasepool(|_| surface.configure(device, config));
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(target_os = "macos"))]
     surface.configure(device, config);
 }
 
 // asks darwin libmalloc to release freed magazine pages back to the vm when trimming caches or going idle
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "macos")]
 fn os_trim_memory() {
     extern "C" {
         fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize);
@@ -1906,7 +1838,7 @@ fn os_trim_memory() {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
 fn os_trim_memory() {}
 
 // glibc gives every busy thread its own heap and holds on to big freed buffers, so ram on linux climbed far past what the app was really using
@@ -1952,7 +1884,7 @@ fn window_attributes() -> WindowAttributes {
         attrs.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
     };
     // windows and linux draw their own window buttons, so the system's title bar goes, and the taskbar gets the app's icon
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(target_os = "macos"))]
     let attrs = attrs.with_decorations(false).with_window_icon(window_icon());
     // wayland's app id and x11's window class both say natki, so the desktop matches the window to natki.desktop
     #[cfg(target_os = "linux")]
@@ -1968,65 +1900,12 @@ fn window_attributes() -> WindowAttributes {
     attrs
 }
 
-// the size to draw at, which on an iphone is the whole screen even though winit's inner size leaves out the notch and home bar
-fn surface_size(window: &Window) -> winit::dpi::PhysicalSize<u32> {
-    if cfg!(target_os = "ios") {
-        window.outer_size()
-    } else {
-        window.inner_size()
-    }
-}
-
-// how much of each edge the notch, status bar and home bar keep, in points, which winit gives as the safe area inside the screen
-#[cfg(target_os = "ios")]
-fn safe_insets(window: &Window) -> shell::Insets {
-    let (Ok(safe), Ok(screen)) = (window.inner_position(), window.outer_position()) else { return shell::Insets::default() };
-    let (inner, outer, scale) = (window.inner_size(), window.outer_size(), window.scale_factor() as f32);
-    let left = (safe.x - screen.x) as f32 / scale;
-    let top = (safe.y - screen.y) as f32 / scale;
-    shell::Insets {
-        top,
-        left,
-        right: (outer.width as f32 - inner.width as f32) / scale - left,
-        bottom: (outer.height as f32 - inner.height as f32) / scale - top,
-    }
-}
-
-#[cfg(not(target_os = "ios"))]
-fn safe_insets(_window: &Window) -> shell::Insets {
-    shell::Insets::default()
-}
-
 // switches the window into real os fullscreen (native space on mac, borderless monitor fill on windows and linux)
 fn toggle_fullscreen(window: &Window) {
     if window.fullscreen().is_some() {
         window.set_fullscreen(None);
     } else {
         window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-    }
-}
-
-// the iphone keeps every app in its own folder, so the library goes in its application support, and songs need the playback audio session
-#[cfg(target_os = "ios")]
-mod ios {
-    use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
-
-    pub fn prepare() {
-        if let Some(home) = std::env::var_os("HOME") {
-            let support = std::path::PathBuf::from(home).join("Library").join("Application Support");
-            let _ = std::fs::create_dir_all(&support);
-            std::env::set_var("NATKI_DATA_DIR", support);
-        }
-        start_audio_session();
-    }
-
-    // playback keeps songs going with the screen locked and through the silent switch, like any music app
-    fn start_audio_session() {
-        let session = unsafe { AVAudioSession::sharedInstance() };
-        if let Some(category) = unsafe { AVAudioSessionCategoryPlayback } {
-            let _ = unsafe { session.setCategory_error(category) };
-        }
-        let _ = unsafe { session.setActive_error(true) };
     }
 }
 
@@ -2111,7 +1990,7 @@ unsafe fn on_fullscreen_change(ns_window: &objc2_app_kit::NSWindow, name: &objc2
 }
 
 // the app's icon for the taskbar and window switcher on windows and linux
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(target_os = "macos"))]
 fn window_icon() -> Option<winit::window::Icon> {
     let decoded = image::load_from_memory(include_bytes!("../assets/app-icons/128x128@2x.png")).ok()?.to_rgba8();
     let (w, h) = decoded.dimensions();

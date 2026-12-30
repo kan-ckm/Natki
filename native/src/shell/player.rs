@@ -200,11 +200,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         scene.push_transform(scale, (0.0, 0.0), offset);
         scene.push_opacity((open * 3.0).min(1.0));
     }
-    if shell.phone {
-        super::phone_player::content(shell, ui, scene, text_system, w, h, time);
-    } else {
-        content(shell, ui, scene, text_system, w, h, time);
-    }
+    content(shell, ui, scene, text_system, w, h, time);
     if moving {
         scene.pop_opacity();
         scene.pop_transform();
@@ -396,7 +392,6 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
         mode_capsule = mode_capsule.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.80);
     }
     let _ = border_subtle();
-    let can_fullscreen = !crate::system::MOBILE;
     if shell.mac {
         let top_bar = row()
             .gap(10.0)
@@ -407,7 +402,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on))
             .child(close);
         ui.render(scene, text_system, top_bar, Rect::new(w - 310.0 - 24.0, 24.0, 310.0, 36.0));
-    } else if can_fullscreen {
+    } else {
         let top_bar = row()
             .gap(10.0)
             .align_center()
@@ -417,8 +412,6 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             .child(vis_btn)
             .child(mode_capsule);
         ui.render(scene, text_system, top_bar, Rect::new(24.0, 24.0, 310.0, 36.0));
-    } else {
-        ui.render(scene, text_system, close.opacity(corner_alpha), Rect::new(24.0, 24.0, 36.0, 36.0));
     }
 
     // subtle mini-island status pill at bottom-center while controls are auto-hidden

@@ -21,8 +21,6 @@ pub struct Input {
     pub cmd: bool,
     pub shift: bool,
     pub down: bool,
-    // a finger is on the glass, even while it scrolls rather than presses
-    pub touching: bool,
     // went down or came up since the last frame, and both at once is a quick click between frames
     pub pressed: bool,
     pub released: bool,

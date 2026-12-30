@@ -12,7 +12,6 @@ impl Ctx {
     pub(in crate::backend) async fn yt_music_disconnect(self) -> Option<Reply> {
         self.ytmusic_tasks.cancel().await;
         self.ytmusic.disconnect();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         crate::webview_login::desktop::clear_webview_session(&self.library.data_dir(), "ytmusic");
         sync_ytmusic_auth(&self.innertube, &self.ytmusic, &self.library.get_settings().await).await;
         self.yt_music_connecting(false);

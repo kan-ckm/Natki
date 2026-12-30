@@ -2,7 +2,7 @@
 
 use super::*;
 
-// --snapshot out.png saves a frame, --bench n times n, and both take --scale --time --size --scroll --filter (library tab) --open-playlist id --scroll-collection --sidebar --pane --tab --pick --open --full --full-at --queue --pointer x,y and --phone with --insets top,bottom and --lyrics for the iphone layout
+// --snapshot out.png saves a frame, --bench n times n, and both take --scale --time --size --scroll --filter (library tab) --open-playlist id --scroll-collection --sidebar --pane --tab --pick --open --full --full-at --queue --pointer x,y
 pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
     let number = |name: &str, default: f32| value(name).and_then(|v| v.parse().ok()).unwrap_or(default);
@@ -36,10 +36,6 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
     }
     shell.launch_splash.skip();
     shell.sidebar_open = args.iter().any(|a| a == "--sidebar");
-    shell.phone |= args.iter().any(|a| a == "--phone");
-    if let Some((top, bottom)) = pair("--insets") {
-        shell.insets = shell::Insets { top, bottom, ..Default::default() };
-    }
     shell.pane = match value("--pane").map(String::as_str) {
         Some("queue") => Some(shell::PaneTab::Queue),
         Some("lyrics") => Some(shell::PaneTab::Lyrics),

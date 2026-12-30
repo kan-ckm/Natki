@@ -745,17 +745,12 @@ fn load_embedded_inter(db: &mut fontdb::Database) {
     db.set_sans_serif_family(INTER_FAMILY);
 }
 
-// scans system fallback fonts (including android's /system/fonts for cjk and emoji) while keeping bundled inter first
+// scans system fallback fonts while keeping bundled inter first
 fn load_full_fonts() -> FontSystem {
     let mut fonts = FontSystem::new_with_fonts([
         fontdb::Source::Binary(Arc::new(INTER_SEMIBOLD)),
         fontdb::Source::Binary(Arc::new(INTER_BOLD)),
     ]);
-    #[cfg(target_os = "android")]
-    fonts.db_mut().load_fonts_dir("/system/fonts");
-    // the iphone keeps pingfang, hiragino and the emoji font here, and apps may read them
-    #[cfg(target_os = "ios")]
-    fonts.db_mut().load_fonts_dir("/System/Library/Fonts");
     fonts.db_mut().set_sans_serif_family(INTER_FAMILY);
     fonts
 }

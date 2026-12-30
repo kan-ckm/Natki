@@ -1,4 +1,4 @@
-// the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane, or on an iphone the page under a mini player and tabs
+// the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane
 
 mod clicks;
 mod lifecycle;
@@ -28,8 +28,6 @@ mod mpris_bridge;
 mod music_sync;
 mod onboarding;
 mod pane;
-mod phone;
-mod phone_player;
 mod pill;
 mod play_on;
 mod playback;
@@ -68,7 +66,6 @@ mod tray_bridge;
 mod update;
 mod volume;
 mod window_controls;
-pub use phone::Insets;
 pub use window_controls::WindowRequest;
 pub(crate) use mini_player::{MAX_H as MINI_MAX_H, MAX_W as MINI_MAX_W, MIN_H as MINI_MIN_H, MIN_W as MINI_MIN_W};
 
@@ -152,9 +149,6 @@ pub struct Shell {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub mac: bool,
-    // the iphone layout, the page full screen with a mini player and tabs at its foot, and the screen edges the system keeps
-    pub phone: bool,
-    pub insets: Insets,
     // what the custom window buttons asked the window to do, and whether it's maximised or fullscreen
     pub window_request: Option<WindowRequest>,
     pub maximized: bool,
@@ -384,28 +378,10 @@ pub(crate) struct Metrics {
     pub compact: bool,
     // below 560 the rail stays away whatever the toggle says
     pub rail_allowed: bool,
-    // the iphone layout, and how much of the screen's top and foot the status bar and home bar keep
-    pub phone: bool,
-    pub safe_top: f32,
-    pub safe_bottom: f32,
 }
 
 impl Metrics {
-    fn new(width: f32, height: f32, _mac: bool, phone: bool, insets: Insets) -> Self {
-        if phone {
-            return Self {
-                width,
-                height,
-                pane_w: width,
-                pane_beside: false,
-                gutter: phone::GUTTER,
-                compact: true,
-                rail_allowed: false,
-                phone: true,
-                safe_top: insets.top,
-                safe_bottom: insets.bottom,
-            };
-        }
+    fn new(width: f32, height: f32) -> Self {
         let pane_beside = width > 960.0;
         let pane_w = if width <= 960.0 { 328.0f32.min(width * 0.88) } else { RIGHT_PANE_W };
         Self {
@@ -416,9 +392,6 @@ impl Metrics {
             gutter: PAGE_PAD_X,
             compact: width <= 760.0,
             rail_allowed: width >= 560.0,
-            phone: false,
-            safe_top: 0.0,
-            safe_bottom: 0.0,
         }
     }
 }
@@ -453,8 +426,6 @@ impl Shell {
             shuffle: false,
             repeat: RepeatMode::Off,
             mac: cfg!(target_os = "macos"),
-            phone: cfg!(target_os = "ios"),
-            insets: Insets::default(),
             window_request: None,
             maximized: false,
             fullscreen: false,
@@ -1018,7 +989,7 @@ impl Shell {
     pub fn frame(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32) {
         ui.animations = self.animations_enabled();
         self.tick_theme(ui, time);
-        let m = Metrics::new(scene.width(), scene.height(), self.mac, self.phone, self.insets);
+        let m = Metrics::new(scene.width(), scene.height());
         self.tick_playback(time);
         self.tick_clock(time);
         let want_lab_spec = self.settings_ui.open
@@ -1027,7 +998,7 @@ impl Shell {
             && ui.animations
             && !self.restricted;
         let want_tune_spec = self.sheet.is_song_tuning() && self.playing() && ui.animations && !self.restricted;
-        let floating_check = !self.phone && settings_prefs::floating_island_enabled(&self.settings);
+        let floating_check = settings_prefs::floating_island_enabled(&self.settings);
         let want_dock_spec = floating_check && self.playing() && ui.animations && !self.restricted;
         if !self.full_open {
             self.player.set_spectrum_enabled(want_lab_spec || want_tune_spec || want_dock_spec);
@@ -1069,10 +1040,10 @@ impl Shell {
             self.alert_action(action);
         }
         let anim = settings_prefs::animations_enabled(&self.settings);
-        let floating = !m.phone && settings_prefs::floating_island_enabled(&self.settings);
+        let floating = settings_prefs::floating_island_enabled(&self.settings);
         let bar_pos = settings_prefs::player_bar_position(&self.settings);
-        let bar_top = !m.phone && bar_pos == "top";
-        let seamless = floating && !bar_top && !m.phone;
+        let bar_top = bar_pos == "top";
+        let seamless = floating && !bar_top;
         let rail_t = ui.flag(id("rail"), self.sidebar_open && m.rail_allowed, if anim { 0.24 } else { 0.0 });
         let rail_w = RAIL_W_COMPACT + (RAIL_W_EXPANDED - RAIL_W_COMPACT) * rail_t;
         let pane = ui.flag(id("pane"), self.pane.is_some(), if !anim { 0.0 } else if self.pane.is_some() { 0.36 } else { 0.28 });
@@ -1106,11 +1077,7 @@ impl Shell {
             OUTER_GAP
         };
         let main_w = (m.width - main_x - if seamless { 0.0 } else { OUTER_GAP } - pane_w_active - pane_gap).max(320.0);
-        let main = if m.phone {
-            Rect::new(0.0, 0.0, m.width, m.height)
-        } else {
-            Rect::new(main_x, body_y, main_w, body_h)
-        };
+        let main = Rect::new(main_x, body_y, main_w, body_h);
         let right_pane_rect = if m.pane_beside {
             Rect::new(main.right() + if seamless { 0.0 } else { OUTER_GAP }, body_y, m.pane_w, body_h)
         } else {
@@ -1139,7 +1106,7 @@ impl Shell {
         let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
         let full = self.full_progress.unwrap_or(full);
 
-        let island_on = island::is_active(self, &m, floating, bar_top);
+        let island_on = island::is_active(self, floating, bar_top);
         let mut island_frame: Option<island::IslandFrame> = None;
         if island_on {
             island::handle_clicks(self, ui, time);
@@ -1170,11 +1137,7 @@ impl Shell {
         scene.background = if self.main_transparent { bg().with_alpha(0.84) } else { bg() };
         if !self.onboarding.covers_app() {
             // once the player covers everything, nothing under it is drawn at all
-            if m.phone {
-                if full < 0.999 || phone_player::pulled(ui) > 0.0 {
-                    self.phone_page(ui, scene, text, main, &m, time);
-                }
-            } else if full < 0.999 {
+            if full < 0.999 {
                 let main_r = if seamless { 0.0 } else { panel_radius() };
                 scene.fill(main, main_r, if seamless { bg() } else { panel() });
                 scene.push_clip(main, main_r);
@@ -1206,9 +1169,7 @@ impl Shell {
                 player::draw(self, ui, scene, text, m.width, m.height, full, from, time);
             }
             if !self.full_open && !self.onboarding.active() {
-                let dl_bounds = if m.phone {
-                    Rect::new(main.x, main.y, main.w, (phone::foot_top(self, &m) - main.y).max(0.0))
-                } else if floating && !bar_top {
+                let dl_bounds = if floating && !bar_top {
                     Rect::new(main.x, main.y, main.w, (dock_top_y - main.y - 8.0).max(0.0))
                 } else {
                     main
@@ -1219,47 +1180,34 @@ impl Shell {
             playlist_form::draw(self, ui, scene, text, m.width, m.height, scene.scale());
             lyrics_menu::draw(self, ui, scene, text, m.width, m.height);
             remote::draw(self, ui, scene, text);
-            if !m.phone {
-                settings::draw(self, ui, scene, text, m.width, m.height);
-                crate::pages::insights::draw(self, ui, scene, text, m.width, m.height, time);
-                command_palette::draw(self, ui, scene, text, m.width, m.height);
-            }
+            settings::draw(self, ui, scene, text, m.width, m.height);
+            crate::pages::insights::draw(self, ui, scene, text, m.width, m.height, time);
+            command_palette::draw(self, ui, scene, text, m.width, m.height);
         }
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
         backup_sheet::draw(self, ui, scene, text, m.width, m.height);
         update::draw_sheet(self, ui, scene, text, m.width, m.height);
         tour::draw(self, ui, scene, text, m.width, m.height, time);
         alert::draw(self, ui, scene, text, m.width, m.height);
-        // on a phone the toast floats over the mini player, on desktop just above the bottom player bar
-        let toast_at = match (m.phone, self.full_open, bar_top) {
-            (true, true, _) => m.safe_top + 120.0,
-            (true, false, _) => phone::foot_top(self, &m) + 12.0,
-            (false, true, _) | (false, false, true) => m.height - 12.0,
-            (false, false, false) => bottom_bar_rect.y + 12.0,
-        };
-        let toast_bounds = if m.phone { main } else { Rect::new(0.0, 0.0, m.width, m.height) };
-        if !m.phone {
-            if !island_on {
-                let ms_bottom = if self.full_open || bar_top {
-                    24.0
-                } else {
-                    (m.height - bottom_bar_rect.y + 14.0).max(24.0)
-                };
-                multi_select::draw_bar(self, ui, scene, text, m.width, m.height, ms_bottom);
-            }
-            song_drag::finish_frame(self, ui, scene, text, m.width, m.height, time);
+        // the toast floats just above the bottom player bar
+        let toast_at = if self.full_open || bar_top { m.height - 12.0 } else { bottom_bar_rect.y + 12.0 };
+        let toast_bounds = Rect::new(0.0, 0.0, m.width, m.height);
+        if !island_on {
+            let ms_bottom = if self.full_open || bar_top {
+                24.0
+            } else {
+                (m.height - bottom_bar_rect.y + 14.0).max(24.0)
+            };
+            multi_select::draw_bar(self, ui, scene, text, m.width, m.height, ms_bottom);
         }
+        song_drag::finish_frame(self, ui, scene, text, m.width, m.height, time);
         self.publish_ctl_snapshot();
         if !island_on {
             toast::draw(self, ui, scene, text, toast_bounds, toast_at, time);
         }
         profiles::draw_gate(self, ui, scene, text, m.width, m.height);
-        let fallback_logo = if m.phone {
-            Rect::new(18.0, 18.0, 22.0, 22.0)
-        } else {
-            let top_pad = if self.mac { 36.0 } else { 12.0 };
-            Rect::new(rail_rect.x + (rail_rect.w - 22.0) * 0.5, rail_rect.y + top_pad + 5.0, 22.0, 22.0)
-        };
+        let top_pad = if self.mac { 36.0 } else { 12.0 };
+        let fallback_logo = Rect::new(rail_rect.x + (rail_rect.w - 22.0) * 0.5, rail_rect.y + top_pad + 5.0, 22.0, 22.0);
         launch_splash::draw(self, ui, scene, text, WindowNow { w: m.width, h: m.height, time }, fallback_logo);
         window_controls::draw(self, ui, scene, text, m.width);
         self.push_player_mirror(false);
@@ -1269,19 +1217,6 @@ impl Shell {
         self.sync_tray();
         #[cfg(target_os = "windows")]
         self.sync_smtc();
-    }
-
-    // the iphone's page with settings over it when they're open, and the mini player and tabs floating over both
-    fn phone_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, m: &Metrics, time: f32) {
-        ui.set_floating_foot(Some(phone::foot_top(self, m)));
-        if !self.settings_ui.phone_covers {
-            scene.push_clip(main, 0.0);
-            self.page(ui, scene, text, PageSpot { main, content_x: phone::GUTTER, m, time });
-            scene.pop_clip();
-        }
-        settings::draw(self, ui, scene, text, m.width, m.height);
-        ui.set_floating_foot(None);
-        phone::draw(self, ui, scene, text, m);
     }
 
     fn home_hero_accepts_arrows(&self) -> bool {

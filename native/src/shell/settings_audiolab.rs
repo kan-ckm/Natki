@@ -756,10 +756,10 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         )
         .child(render_signal_path(shell, ui))
         .child(render_fx_presets_strip(shell, ui, dirty))
-        .child(bento_row(shell.phone, eq_card, sp_card))
-        .child(bento_row(shell.phone, rv_card, tr_card))
-        .child(bento_row(shell.phone, loud_banner, vol_card))
-        .child(bento_row(shell.phone, q_card, norm_card))
+        .child(bento_row(eq_card, sp_card))
+        .child(bento_row(rv_card, tr_card))
+        .child(bento_row(loud_banner, vol_card))
+        .child(bento_row(q_card, norm_card))
 }
 
 fn render_volume_curve<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {

@@ -50,9 +50,6 @@ pinyin = "0.11"
 sys-locale = "0.3"
 # lyrics sometimes use look-alike radical characters (⼆⼈ for 二人), and nfkc turns them back into the kanji the dictionary knows
 unicode-normalization = "0.1"
-
-# the clipboard and file pickers are the desktop's own, and the phone builds go without them for now (see src/system.rs)
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # share copies a song's link as text only, so the image support it brings by default stays off
 # wayland-data-control reads what any wayland app copies; with x11 alone a wayland session pastes the old x11 clipboard, or nothing
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
@@ -61,16 +58,6 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # short-lived child process webview for 1-click spotify sign-in (exits right after capture so idle app uses 0 MB extra ram)
 wry = "0.58"
 tao = "0.38"
-
-# on a phone the window is android's NativeActivity, which winit starts the app inside
-[target.'cfg(target_os = "android")'.dependencies]
-winit = { version = "0.30.13", features = ["android-native-activity"] }
-
-# on an iphone the music app's audio session keeps songs playing in the background and past the silent switch, and the clipboard is uikit's, all already pulled in by cpal and winit
-[target.'cfg(target_os = "ios")'.dependencies]
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
-objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 
 [target.'cfg(windows)'.build-dependencies]
 # the exe's icon in explorer and the taskbar

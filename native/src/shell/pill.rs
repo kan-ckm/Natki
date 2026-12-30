@@ -309,9 +309,7 @@ pub(super) fn draw(
     let mini_press = bounce(ui, mini_id, 1.0, 0.92);
     let mini_on = shell.mini_open;
     let mini_t = ui.active_t(mini_id, mini_on);
-    if !shell.phone {
-        track_tip(ui, mini_id, if mini_on { "Close Miniplayer" } else { "Miniplayer" }, mini_lit);
-    }
+    track_tip(ui, mini_id, if mini_on { "Close Miniplayer" } else { "Miniplayer" }, mini_lit);
     let mini_btn = row()
         .id(mini_id)
         .size(30.0, 30.0)
@@ -392,7 +390,7 @@ pub(super) fn draw(
         .child(pane_group)
         .child_if(!hide_volume, || volume::mini(shell, ui))
         .child_opt(island_btn)
-        .child_if(!shell.phone, || mini_btn)
+        .child(mini_btn)
         .child(expand_btn);
 
     let glass_on = floating && blur_enabled(&shell.settings);

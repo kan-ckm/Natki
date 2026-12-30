@@ -433,52 +433,42 @@ impl Ui {
     }
 
     pub fn register_song_drag(&mut self, id: Id, song: &natki_core::youtube::models::SongItem) {
-        if !crate::system::MOBILE {
-            self.drag_items_next.push((id, DragItem::Song(song.clone())));
-        }
+        self.drag_items_next.push((id, DragItem::Song(song.clone())));
     }
 
     pub fn register_playlist_drag(&mut self, id: Id, playlist_id: &str, name: &str, cover: Option<&str>, reorderable: bool) {
-        if !crate::system::MOBILE {
-            self.drag_items_next.push((
-                id,
-                DragItem::Playlist {
-                    id: playlist_id.to_string(),
-                    name: name.to_string(),
-                    cover: cover.map(str::to_string),
-                    reorderable,
-                },
-            ));
-        }
+        self.drag_items_next.push((
+            id,
+            DragItem::Playlist {
+                id: playlist_id.to_string(),
+                name: name.to_string(),
+                cover: cover.map(str::to_string),
+                reorderable,
+            },
+        ));
     }
 
     pub fn register_folder_drag(&mut self, id: Id, folder_id: &str, name: &str, count: usize) {
-        if !crate::system::MOBILE {
-            self.drag_items_next.push((
-                id,
-                DragItem::Folder {
-                    id: folder_id.to_string(),
-                    name: name.to_string(),
-                    count,
-                },
-            ));
-        }
+        self.drag_items_next.push((
+            id,
+            DragItem::Folder {
+                id: folder_id.to_string(),
+                name: name.to_string(),
+                count,
+            },
+        ));
     }
 
+    // the song or playlist a press picks up, the pressed box itself or the row or card it sits inside, never one covered by the player bar or a menu
     pub fn drag_item_under_pointer(&self) -> Option<(Id, DragItem)> {
-        let hot = self.hot?;
-        if let Some(found) = self.drag_items_prev.iter().rev().find(|(id, _)| *id == hot) {
-            return Some(found.clone());
-        }
         let (x, y) = self.input.pointer?;
-        for hit in self.hits.iter().rev() {
-            if !hit.passive && hit.scroll.is_none() && hit.rect.contains(x, y) {
-                if let Some(found) = self.drag_items_prev.iter().rev().find(|(id, _)| *id == hit.id) {
-                    return Some(found.clone());
-                }
-            }
-        }
-        None
+        let takes = |h: &Hit| !h.passive && h.scroll.is_none() && h.rect.contains(x, y);
+        let top = self.hits.iter().rposition(takes)?;
+        self.hits[..=top]
+            .iter()
+            .rev()
+            .filter(|h| h.end > top && takes(h))
+            .find_map(|h| self.drag_items_prev.iter().rev().find(|(id, _)| *id == h.id).cloned())
     }
 
     // the screen box of whatever element was clicked this frame, so detail pages can grow right out of the tapped card
@@ -615,7 +605,6 @@ impl Ui {
         let mut cursor = self.text_state.cursor;
         let mut anchor = self.text_state.anchor;
 
-        #[cfg(not(target_os = "android"))]
         if self.input.copy || self.input.cut {
             if let Some(range) = selection_range(value, cursor, anchor) {
                 let copied = crate::system::copy_text(value[range.clone()].to_string());
@@ -1157,6 +1146,20 @@ mod tests {
     }
 
     #[test]
+    fn nudge_scroll_clamps_and_marks_moving() {
+        let mut ui = Ui::new();
+        let me = id("test-shelf");
+        ui.scrolls.insert(me, Scroll { offset: 0.0, target: 0.0, max: 300.0, ..Scroll::default() });
+        assert_eq!(ui.scroll_max(me), 300.0);
+        ui.moving = false;
+        ui.nudge_scroll(me, 500.0);
+        assert_eq!(ui.scrolls[&me].target, 300.0);
+        assert!(ui.moving);
+        ui.nudge_scroll(me, -999.0);
+        assert_eq!(ui.scrolls[&me].target, 0.0);
+    }
+
+    #[test]
     fn a_press_on_something_floating_over_a_card_never_picks_the_card_up() {
         let (card, more, bar, seek) = (id("card"), id("card-more"), id("bar"), id("seek"));
         let mut ui = Ui::new();
@@ -1182,20 +1185,6 @@ mod tests {
         assert_eq!(picked(10.0, 10.0), Some(card), "a button inside the card still drags it");
         assert_eq!(picked(100.0, 110.0), None, "the seek line covers the card");
         assert_eq!(picked(100.0, 160.0), None, "so does the empty part of the bar");
-    }
-
-    #[test]
-    fn nudge_scroll_clamps_and_marks_moving() {
-        let mut ui = Ui::new();
-        let me = id("test-shelf");
-        ui.scrolls.insert(me, Scroll { offset: 0.0, target: 0.0, max: 300.0, ..Scroll::default() });
-        assert_eq!(ui.scroll_max(me), 300.0);
-        ui.moving = false;
-        ui.nudge_scroll(me, 500.0);
-        assert_eq!(ui.scrolls[&me].target, 300.0);
-        assert!(ui.moving);
-        ui.nudge_scroll(me, -999.0);
-        assert_eq!(ui.scrolls[&me].target, 0.0);
     }
 
     #[test]

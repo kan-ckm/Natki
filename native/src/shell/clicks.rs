@@ -41,14 +41,10 @@ impl Shell {
                 self.full_open = next;
             }
             ("k", true, false) => {
-                if !self.phone {
-                    self.palette_ui.toggle();
-                }
+                self.palette_ui.toggle();
             }
             ("m", true, false) => {
-                if !self.phone {
-                    self.toggle_mini_player(false);
-                }
+                self.toggle_mini_player(false);
             }
             ("media_play_pause", false, false) => self.toggle_play(),
             ("media_play", false, false) => self.resume_or_retry(),
@@ -116,8 +112,6 @@ impl Shell {
         } else if self.update.step_back() {
         } else if self.settings_ui.open && self.settings_ui.preset_modal.is_some() {
             self.settings_ui.close_preset_modal();
-        } else if self.settings_ui.open && self.phone && self.settings_ui.phone_page {
-            self.settings_ui.phone_page = false;
         } else if self.settings_ui.open {
             self.settings_ui.close(&self.backend);
         } else if self.playlist_form.is_open() {
@@ -128,8 +122,6 @@ impl Shell {
             self.lyrics_url_open = false;
         } else if self.queue_open {
             self.queue_open = false;
-        } else if self.full_open && self.lyrics_open && self.phone {
-            self.lyrics_open = false;
         } else if self.fullscreen {
             self.window_request = Some(WindowRequest::ExitFullscreen);
         } else if self.full_open {
@@ -264,10 +256,6 @@ impl Shell {
         sheet::clicks(self, ui);
         lyrics_menu::clicks(self, ui);
         window_controls::clicks(self, ui);
-        if self.phone {
-            phone::clicks(self, ui);
-            phone_player::clicks(self, ui);
-        }
         if ui.clicked(id("fpq-shuffle")) {
             self.set_shuffle(!self.shuffle);
         }
@@ -280,7 +268,7 @@ impl Shell {
         if ui.clicked(id("corner-toggle")) {
             self.sidebar_open = !self.sidebar_open;
         }
-        if ui.clicked(id("rail-cmd")) && !self.phone {
+        if ui.clicked(id("rail-cmd")) {
             self.palette_ui.toggle();
         }
         if ui.clicked(id("rail-sync")) {
@@ -310,7 +298,7 @@ impl Shell {
         if ui.clicked(id("pill-download")) && self.steer.is_none() {
             self.download_current_song();
         }
-        if ui.clicked(id("pill-mini")) && !self.phone {
+        if ui.clicked(id("pill-mini")) {
             self.toggle_mini_player(false);
         }
         if ui.clicked(id("pill-expand")) && self.current.is_some() {

@@ -43,7 +43,7 @@ pub(crate) const BOTTOM: f32 = TOP + CAPSULE_H;
 pub(crate) const LEFT_FROM_RIGHT: f32 = CAPSULE_W + RIGHT;
 
 fn shown(shell: &Shell) -> bool {
-    !shell.mac && !crate::system::MOBILE
+    !shell.mac
 }
 
 pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {

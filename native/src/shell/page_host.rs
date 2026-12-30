@@ -113,24 +113,21 @@ impl Shell {
     }
 
     pub(super) fn page_frame(&self, main: Rect, content_x: f32, m: &Metrics) -> Frame {
-        let top = if m.phone {
-            m.safe_top + 12.0
-        } else if self.mac {
+        let top = if self.mac {
             PAGE_PAD_TOP
         } else {
             (window_controls::BOTTOM - OUTER_GAP + 6.0).max(PAGE_PAD_TOP)
         };
-        let has_controls = !m.phone && !self.mac && !crate::system::MOBILE;
+        let has_controls = !self.mac;
         let sticky_right = sticky_bar_right_inset(main.right(), m.width, has_controls, m.gutter);
-        let bottom = if m.phone { 132.0 } else { 32.0 };
-        Frame { content_x, gutter: m.gutter, sticky_right, width: main.w, top, bottom }
+        Frame { content_x, gutter: m.gutter, sticky_right, width: main.w, top, bottom: 32.0 }
     }
 
     pub(super) fn artist_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics) {
         let scale = scene.scale();
         let closing = self.artist.is_none();
         let Some(view) = (if closing { self.closing_artist.take() } else { self.artist.take() }) else { return };
-        scene.fill(main, 0.0, if m.phone { Color::BLACK } else { panel() });
+        scene.fill(main, 0.0, panel());
         let live = self.artist_canvas_image;
         self.artist_banner_visible = ui.scroll_offset(id("artist")) < ArtistView::hero_height(main.h);
         let fade_id = sub(id("artist-canvas-fade"), id(&view.id));
@@ -548,7 +545,7 @@ impl Shell {
         let playing_id = self.current.as_ref().map(|s| s.id.clone());
         let sounding = self.playing();
         let frame = self.page_frame(main, content_x, m);
-        scene.fill(main, 0.0, if m.phone { Color::BLACK } else { panel() });
+        scene.fill(main, 0.0, panel());
         // your own playlist's songs and Liked Songs can be dragged into a new order, and a drop is saved by song id
         let animations = settings_prefs::animations_enabled(&self.settings);
         let glass = settings_prefs::blur_enabled(&self.settings);

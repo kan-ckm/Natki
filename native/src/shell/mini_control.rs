@@ -4,7 +4,7 @@ use super::*;
 
 impl Shell {
     pub fn open_mini_player(&mut self) {
-        if self.phone || self.mini_open {
+        if self.mini_open {
             return;
         }
         let (width, height) = mini_player::clamp_size(self.mini_last_size.0, self.mini_last_size.1);

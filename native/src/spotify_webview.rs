@@ -4,7 +4,6 @@
 
 pub const LOGIN_FLAG: &str = "--spotify-login";
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use crate::webview_login::desktop::{run_webview_login, WebviewLoginSpec};
     use natki_core::integrations::spotify::{SavedPathfinderQuery, WebSessionCapture};
@@ -447,8 +446,4 @@ mod desktop {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use desktop::run_cli;
-
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn run_cli(_handoff_path: &str) {}

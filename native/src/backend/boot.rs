@@ -48,7 +48,6 @@ impl Channels {
     async fn open(self) -> (Ctx, AppSettings) {
         let Channels { requests, outgoing, lib_outgoing, link_outgoing, mcp_tx, wake } = self;
         let innertube = InnerTube::new();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         innertube.set_builtin_potoken_provider(crate::potoken_webview::builtin_provider());
         let lyrics = LyricsService::new(innertube.clone());
         let library = Library::new();

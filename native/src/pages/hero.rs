@@ -4,7 +4,7 @@ use super::shelves::Frame;
 use super::Covers;
 use crate::backend::CollectionId;
 use crate::gfx::{Color, Fill, ImageId, Rect};
-use crate::theme::{bold, font, accent, accent_ink, bg, border_glass, border_subtle, panel, pill_active, surface, surface_hover, text_color, text_secondary};
+use crate::theme::{bold, font, accent, accent_ink, border_glass, border_subtle, panel, pill_active, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, droplet, icon, id, id_at, image, paint, row, text, Curve, DropletStyle, El, Painter, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::{local_clock_now, FollowedArtist, PlaylistSummary, SavedCollection, SavedCollectionKind};
@@ -636,7 +636,7 @@ impl Hero {
             return div().w_full().h(hero_h).no_shrink();
         }
 
-        let base_bg = if crate::system::MOBILE { bg() } else { panel() };
+        let base_bg = panel();
         let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
         let art_h = hero_h + 44.0;
         let art_w = (frame.width * 0.48).min(art_h * 1.55).min(600.0).max(frame.width * 0.44);

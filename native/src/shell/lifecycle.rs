@@ -227,10 +227,8 @@ impl Shell {
             return Some(Duration::ZERO);
         }
         let synced_lyrics = matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced);
-        // the phone's player only moves its lyrics while they're the view showing
-        let lyrics_shown = !self.queue_open && (!self.phone || self.lyrics_open);
         if self.full_open {
-            if (self.playing() && lyrics_shown && synced_lyrics) || self.yt_ambient.is_fading(time) {
+            if (self.playing() && !self.queue_open && synced_lyrics) || self.yt_ambient.is_fading(time) {
                 return Some(Duration::ZERO);
             }
         } else if self.playing() && self.pane == Some(PaneTab::Lyrics) && synced_lyrics {
