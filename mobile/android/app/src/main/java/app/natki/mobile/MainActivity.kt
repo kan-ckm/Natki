@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
                 installedVersion = BuildConfig.VERSION_NAME,
                 prefsStore = app.prefsStore,
                 offline = app.offline,
+                importer = app.linkImporter,
             ),
         )[NatkiViewModel::class.java]
 

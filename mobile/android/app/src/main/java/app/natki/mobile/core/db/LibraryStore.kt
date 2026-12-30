@@ -29,6 +29,8 @@ interface LibraryStore {
     fun recentSongs(limit: Int = 30): List<Track>
     fun playlists(): List<UserPlaylist>
     fun createPlaylist(name: String): UserPlaylist
+    /** The playlist this link was imported into before, or a new one. */
+    fun importedPlaylist(key: String, name: String): UserPlaylist
     fun renamePlaylist(playlistId: String, newName: String)
     fun togglePinPlaylist(playlistId: String): Boolean
     fun deletePlaylist(playlistId: String)
@@ -124,12 +126,14 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         upgradeToV2(db)
         importOldLibrary(context, db)
         upgradeToV4(db)
+        upgradeToV5(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) upgradeToV2(db)
         if (oldVersion < 3) importOldLibrary(context, db)
         if (oldVersion < 4) upgradeToV4(db)
+        if (oldVersion < 5) upgradeToV5(db)
     }
 
     /** beta-0.9: real listening time, skips, and the offline index. */
@@ -212,9 +216,14 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         )
     }
 
+    /** Which link a playlist came from, so importing it again adds to it. */
+    private fun upgradeToV5(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE playlists ADD COLUMN import_key TEXT")
+    }
+
     companion object {
         private const val DB_NAME = "natki_mobile.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
 
         @Volatile
         private var instance: NatkiDatabaseHelper? = null
@@ -366,7 +375,19 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
         return songs
     }
 
-    override fun createPlaylist(name: String): UserPlaylist {
+    override fun importedPlaylist(key: String, name: String): UserPlaylist {
+        helper.readableDatabase.rawQuery("SELECT id FROM playlists WHERE import_key = ?", arrayOf(key)).use { c ->
+            if (c.moveToFirst()) {
+                val id = c.getString(0)
+                playlists().firstOrNull { it.id == id }?.let { return it }
+            }
+        }
+        return newPlaylist(name, key)
+    }
+
+    override fun createPlaylist(name: String): UserPlaylist = newPlaylist(name, importKey = null)
+
+    private fun newPlaylist(name: String, importKey: String?): UserPlaylist {
         val safeName = name.trim().ifBlank { "New playlist" }
         val id = UUID.randomUUID().toString()
         helper.writableDatabase.insert(
@@ -375,6 +396,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
             ContentValues().apply {
                 put("id", id)
                 put("name", safeName)
+                put("import_key", importKey)
                 put("pinned", 0)
                 put("created_at", System.currentTimeMillis())
             },

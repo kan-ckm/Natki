@@ -112,6 +112,7 @@ data class NatkiStrings(
     val filterPlaylists: String,
 
     val downloads: DownloadStrings,
+    val importLink: ImportStrings,
     val filterHistory: String,
     val newPlaylist: String,
     val playlistNamePlaceholder: String,
@@ -344,6 +345,7 @@ val EnglishStrings = NatkiStrings(
     filterLiked = "Liked songs",
     filterPlaylists = "Playlists",
     downloads = EnglishDownloadStrings,
+    importLink = EnglishImportStrings,
     filterHistory = "History",
     newPlaylist = "New playlist",
     playlistNamePlaceholder = "Playlist name",
@@ -594,6 +596,7 @@ val VietnameseStrings = NatkiStrings(
     filterLiked = "Bài đã thích",
     filterPlaylists = "Playlist",
     downloads = VietnameseDownloadStrings,
+    importLink = VietnameseImportStrings,
     filterHistory = "Lịch sử",
     newPlaylist = "Playlist mới",
     playlistNamePlaceholder = "Tên playlist",

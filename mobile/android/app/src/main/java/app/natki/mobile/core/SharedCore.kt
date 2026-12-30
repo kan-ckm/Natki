@@ -6,6 +6,10 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.channelFlow
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uniffi.natki_ffi.Collection
 import uniffi.natki_ffi.CollectionPage
@@ -17,7 +21,10 @@ import uniffi.natki_ffi.HttpRequest
 import uniffi.natki_ffi.HttpSender
 import uniffi.natki_ffi.IpChoice
 import uniffi.natki_ffi.Item
+import uniffi.natki_ffi.LinkedTrack as BridgeTrack
 import uniffi.natki_ffi.LyricsSheet
+import uniffi.natki_ffi.MatchListener
+import uniffi.natki_ffi.MatchStep as FoundStep
 import uniffi.natki_ffi.NatkiCore
 import uniffi.natki_ffi.SearchKind
 import uniffi.natki_ffi.SendException
@@ -95,6 +102,29 @@ class SharedCore(dataDir: File) {
         MoreSongs(page.songs.map { it.toTrack() }, page.more)
     }
 
+    fun isOtherServiceLink(text: String): Boolean = core.isOtherServiceLink(text)
+
+    suspend fun openLink(url: String): LinkedList = readable {
+        val list = core.openLink(url)
+        LinkedList(
+            key = list.key,
+            title = list.title,
+            tracks = list.tracks.map { it.toLinked() },
+            oneSong = list.oneSong,
+            cutShort = list.cutShort,
+        )
+    }
+
+    fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep> = channelFlow {
+        val listener = object : MatchListener {
+            override fun step(step: FoundStep) {
+                trySend(step.toMatchStep())
+            }
+        }
+        val complete = readable { core.findLinkedSongs(tracks.map { it.toBridge() }, listener) }
+        send(MatchStep.Finished(complete))
+    }.buffer(Channel.UNLIMITED)
+
     suspend fun stream(videoId: String, highQuality: Boolean): ResolvedStream = readable {
         val stream = core.stream(videoId, highQuality)
         stream.url.toHttpUrlOrNull()?.let { NatkiHttp.bindStream(it.host, stream.ipFamily.toMode()) }
@@ -158,6 +188,16 @@ private fun IpChoice.toMode(): IpFamilyMode = when (this) {
 private fun Song.toTrack() = Track(id, title, artist, album, durationSecs, thumbnail, explicit)
 
 private fun Track.toSong() = Song(id, title, artist, album, durationSecs, thumbnail, explicit)
+
+private fun BridgeTrack.toLinked() = LinkedTrack(id, title, artist, album, durationMs, isrc)
+
+private fun LinkedTrack.toBridge() = BridgeTrack(id, title, artist, album, durationMs, isrc)
+
+private fun FoundStep.toMatchStep(): MatchStep = when (this) {
+    is FoundStep.Found -> MatchStep.Found(song.toTrack(), sure)
+    is FoundStep.Missing -> MatchStep.Missing(track.toLinked())
+    is FoundStep.Waiting -> MatchStep.Waiting(secs.toLong())
+}
 
 private fun Collection.toHomeItem() = HomeItem.Collection(
     id = id,

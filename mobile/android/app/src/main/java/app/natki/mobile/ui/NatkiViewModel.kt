@@ -20,6 +20,9 @@ import app.natki.mobile.core.offline.OfflineManager
 import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.i18n.AppLanguage
+import app.natki.mobile.importer.ImportPhase
+import app.natki.mobile.importer.ImportState
+import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.ui.components.ToastEvent
 import app.natki.mobile.ui.components.ToastTone
@@ -88,6 +91,7 @@ data class NatkiUiState(
     val downloadProgress: Map<String, Float> = emptyMap(),
     val downloadWifiOnly: Boolean = true,
     val smartDownloads: SmartConfig = SmartConfig(),
+    val importLink: ImportLinkUi = ImportLinkUi(),
     val update: UpdateUiState = UpdateUiState(),
     val toast: ToastEvent? = null,
 )
@@ -101,6 +105,7 @@ class NatkiViewModel(
     private val installedVersion: String = "beta-0.8",
     private val prefsStore: NatkiPrefsStore? = null,
     private val offline: OfflineManager? = null,
+    private val importer: LinkImporter? = null,
 ) : ViewModel() {
 
     private val initialPrefs = prefsStore?.load() ?: AppPreferences()
@@ -141,6 +146,7 @@ class NatkiViewModel(
                 offline.progress.collect { progress -> _state.update { it.copy(downloadProgress = progress) } }
             }
         }
+        if (importer != null) viewModelScope.launch { importer.state.collect(::onImportState) }
         refreshAll()
         if (updater != null) {
             checkForUpdates(userInitiated = false)
@@ -322,6 +328,12 @@ class NatkiViewModel(
             _state.update { it.copy(searchItems = emptyList(), isSearching = false) }
             return
         }
+        if (importer != null && core.isOtherServiceLink(query)) {
+            _state.update { it.copy(searchQuery = "", searchItems = emptyList(), isSearching = false) }
+            showImportLink(query)
+            startImport()
+            return
+        }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             _state.update { it.copy(isSearching = true, searchError = null) }
@@ -485,6 +497,61 @@ class NatkiViewModel(
             refreshLibrary()
             val s = currentStrings()
             postToast(if (likedNow) s.addedToLiked else s.removedFromLiked)
+        }
+    }
+
+    fun showImportLink(link: String = "") {
+        val running = importer?.state?.value?.isRunning == true
+        if (!running) importer?.clear()
+        _state.update { it.copy(importLink = it.importLink.copy(visible = true, link = link, notALink = false)) }
+    }
+
+    fun setImportLink(link: String) =
+        _state.update { it.copy(importLink = it.importLink.copy(link = link, notALink = false)) }
+
+    fun startImport() {
+        val link = _state.value.importLink.link.trim()
+        if (link.isEmpty()) return
+        if (core.isOtherServiceLink(link)) {
+            importer?.start(link)
+        } else {
+            _state.update { it.copy(importLink = it.importLink.copy(notALink = true)) }
+        }
+    }
+
+    fun stopImport() {
+        importer?.stop()
+    }
+
+    /** Hides it only; a running import goes on and says when it is done. */
+    fun closeImportLink() = _state.update { it.copy(importLink = it.importLink.copy(visible = false)) }
+
+    fun openImportedPlaylist() {
+        val key = importer?.state?.value?.key ?: return
+        closeImportLink()
+        viewModelScope.launch {
+            openUserPlaylist(core.importedPlaylist(key, importer.state.value.title))
+        }
+    }
+
+    private fun reopenImportLink() = _state.update { it.copy(importLink = it.importLink.copy(visible = true)) }
+
+    private fun onImportState(next: ImportState) {
+        val before = _state.value.importLink
+        _state.update { it.copy(importLink = it.importLink.copy(state = next)) }
+        if (next.saves != before.state.saves) refreshLibrary()
+        if (next.heldBack && !before.state.heldBack && !before.visible) {
+            val text = currentStrings().importLink
+            postToast(text.heldBack, tone = ToastTone.WARN, actionLabel = text.view, onAction = ::reopenImportLink)
+        }
+        if (before.state.isRunning && !next.isRunning && !before.visible) {
+            val text = currentStrings().importLink
+            postToast(
+                next.resultText(text),
+                tone = if (next.phase == ImportPhase.DONE) ToastTone.INFO else ToastTone.WARN,
+                actionLabel = text.view,
+                onAction = ::reopenImportLink,
+            )
         }
     }
 
@@ -887,9 +954,10 @@ class NatkiViewModel(
         private val installedVersion: String = "beta-0.8",
         private val prefsStore: NatkiPrefsStore? = null,
         private val offline: OfflineManager? = null,
+        private val importer: LinkImporter? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            NatkiViewModel(core, updater, installedVersion, prefsStore, offline) as T
+            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer) as T
     }
 }

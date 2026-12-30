@@ -7,7 +7,10 @@ import app.natki.mobile.core.CoverPalette
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.IpFamilyMode
+import app.natki.mobile.core.LinkedList
+import app.natki.mobile.core.LinkedTrack
 import app.natki.mobile.core.LyricsData
+import app.natki.mobile.core.MatchStep
 import app.natki.mobile.core.MoreSongs
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
@@ -23,6 +26,9 @@ import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.i18n.AppLanguage
+import app.natki.mobile.i18n.stringsFor
+import app.natki.mobile.importer.ImportPhase
+import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.ui.NatkiViewModel
 import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
@@ -30,10 +36,15 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -132,6 +143,65 @@ class NatkiViewModelTest {
         advanceUntilIdle()
         assertEquals(songs(1..5), vm.state.value.openCollection?.songs)
         assertEquals(null, vm.state.value.openCollection?.more)
+    }
+
+    @Test
+    fun aPastedLinkFillsOnePlaylistAndSaysWhatIsMissing() = runTest {
+        val wanted = (1..3).map { LinkedTrack("w$it", "Song $it", "Artist") }
+        fun found(n: Int, sure: Boolean = true) = MatchStep.Found(Track("s$n", "Song $n", "Artist"), sure)
+        val fake = FakeNatkiCoreClient()
+        fake.link = LinkedList("spotify:1", "Road trip", wanted)
+        fake.steps = flowOf(found(1), MatchStep.Waiting(3), MatchStep.Missing(wanted[1]), found(3, sure = false), MatchStep.Finished(true))
+        val held = mutableListOf<String>()
+        val vm = NatkiViewModel(fake, importer = LinkImporter(fake, this) { held += it })
+        advanceUntilIdle()
+
+        vm.submitSearch("https://open.spotify.com/playlist/1")
+        advanceUntilIdle()
+        val result = vm.state.value.importLink.state
+        assertEquals(ImportPhase.DONE, result.phase)
+        assertEquals(listOf("https://open.spotify.com/playlist/1"), held)
+        assertEquals(listOf("Song 2"), result.missing.map { it.title })
+        assertEquals(listOf("w3"), result.doubtful.map { it.wanted.id })
+        assertEquals(listOf("s1", "s3"), vm.state.value.playlists.single().songs.map { it.id })
+        assertTrue(vm.state.value.recentSearches.isEmpty())
+
+        // The same link again adds to the same playlist, and stops early without losing what it found
+        vm.closeImportLink()
+        fake.steps = flowOf(found(1), found(2), MatchStep.Finished(false))
+        vm.showImportLink("https://open.spotify.com/playlist/1")
+        vm.startImport()
+        advanceUntilIdle()
+        assertEquals(ImportPhase.STOPPED, vm.state.value.importLink.state.phase)
+        assertEquals(listOf("s1", "s3", "s2"), vm.state.value.playlists.single().songs.map { it.id })
+
+        vm.showImportLink("hello")
+        vm.startImport()
+        assertTrue(vm.state.value.importLink.notALink)
+    }
+
+    @Test
+    fun aHiddenImportThatWasFrozenSaysSoOnce() = runTest {
+        val fake = FakeNatkiCoreClient()
+        fake.link = LinkedList("spotify:1", "Road trip", listOf(LinkedTrack("w1", "Song 1", "Artist")))
+        val steps = MutableSharedFlow<MatchStep>()
+        fake.steps = steps
+        val importer = LinkImporter(fake, backgroundScope)
+        val vm = NatkiViewModel(fake, importer = importer)
+        importer.heldBack()
+        assertFalse(importer.state.value.heldBack)
+
+        vm.showImportLink("https://open.spotify.com/playlist/1")
+        vm.startImport()
+        vm.closeImportLink()
+        runCurrent()
+        importer.heldBack()
+        runCurrent()
+        assertTrue(vm.state.value.importLink.state.heldBack)
+        val toast = vm.state.value.toast!!
+        assertEquals(stringsFor(vm.state.value.language).importLink.heldBack, toast.message)
+        toast.onAction!!.invoke()
+        assertTrue(vm.state.value.importLink.visible)
     }
 
     @Test
@@ -286,6 +356,9 @@ class NatkiViewModelTest {
     ) : NatkiCoreClient {
         var collection: CollectionDetail? = null
         val morePages = mutableMapOf<String, MoreSongs>()
+        var link: LinkedList? = null
+        var steps: Flow<MatchStep> = emptyFlow()
+        private val imported = mutableMapOf<String, String>()
         private val liked = linkedMapOf<String, Track>()
         private val recent = mutableListOf<Track>()
         private val storedPlaylists = linkedMapOf<String, UserPlaylist>()
@@ -320,6 +393,18 @@ class NatkiViewModelTest {
 
         override suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail> =
             Result.success(collection ?: CollectionDetail(id, "Test", "", "", kind, emptyList()))
+
+        override fun isOtherServiceLink(text: String) = text.startsWith("https://open.spotify.com/")
+
+        override suspend fun openLink(url: String): Result<LinkedList> =
+            link?.let { Result.success(it) } ?: Result.failure(IOException("private"))
+
+        override fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep> = steps
+
+        override suspend fun importedPlaylist(key: String, name: String): UserPlaylist {
+            val id = imported.getOrPut(key) { createPlaylist(name).id }
+            return playlists().first { it.id == id }
+        }
 
         override suspend fun moreSongs(token: String): Result<MoreSongs> =
             morePages[token]?.let { Result.success(it) } ?: Result.failure(IOException("offline"))

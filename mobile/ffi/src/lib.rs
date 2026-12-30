@@ -1,11 +1,15 @@
-// the phone's way into natki-core, youtube and lyrics
+// the phone's way into natki-core: youtube, lyrics, and songs from other services
 // the library, downloads, playback and everything on screen stay in the app itself
 
 mod convert;
 mod http;
+mod links;
 
 use convert::{CollectionPage, HomeShelf, IpChoice, Item, LyricsSheet, MoreSongs, SearchKind, Song, Stream, StreamError};
 use http::HttpSender;
+use links::{LinkedList, LinkedTrack, MatchListener};
+use natki_core::integrations::apple_music::AppleMusicStore;
+use natki_core::integrations::matcher::SharedMatchCache;
 use natki_core::lyrics::models::{LyricsProvider, LyricsQuery, IMPORTED_LYRICS_NAME};
 use natki_core::lyrics::parser::LyricsParser;
 use natki_core::lyrics::service::LyricsService;
@@ -65,6 +69,8 @@ async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 's
 pub struct NatkiCore {
     innertube: Arc<InnerTube>,
     lyrics: Arc<LyricsService>,
+    apple: AppleMusicStore,
+    matches: SharedMatchCache,
 }
 
 #[uniffi::export]
@@ -79,7 +85,7 @@ impl NatkiCore {
         innertube.set_locale(YouTubeLocale::parse(&locale, utc_offset_minutes));
         RUNTIME.block_on(innertube.attach_session_store(&dir));
         let lyrics = LyricsService::new(innertube.clone());
-        Ok(Arc::new(Self { innertube, lyrics }))
+        Ok(Arc::new(Self { innertube, lyrics, apple: AppleMusicStore::open(&dir), matches: SharedMatchCache::open(&dir) }))
     }
 
     pub fn version(&self) -> String {
@@ -190,6 +196,21 @@ impl NatkiCore {
         .await
     }
 
+    // a spotify or apple music link, youtube's own are answered by search
+    pub fn is_other_service_link(&self, text: String) -> bool {
+        links::is_link(&text)
+    }
+
+    pub async fn open_link(&self, url: String) -> Result<LinkedList, CoreError> {
+        let (innertube, apple) = (self.innertube.clone(), self.apple.clone());
+        cancellable(async move { Ok(links::open(&innertube, &apple, &url).await?) }).await?
+    }
+
+    // finds the songs on youtube one after another, false when it had to stop early
+    pub async fn find_linked_songs(&self, tracks: Vec<LinkedTrack>, listener: Arc<dyn MatchListener>) -> Result<bool, CoreError> {
+        cancellable(links::find_all(self.innertube.clone(), self.matches.clone(), tracks, listener)).await
+    }
+
     // lyrics someone pasted or opened from a file
     pub fn parse_lyrics(&self, raw: String) -> Option<LyricsSheet> {
         let mut lyrics = LyricsParser::parse(&raw, LyricsProvider::Module)?;
@@ -279,6 +300,34 @@ mod tests {
                 more = next.more;
             }
             assert!(seen.len() > first);
+        });
+    }
+
+    // songs of a public list from another service, and the first few of them on youtube
+    #[test]
+    #[ignore = "talks to Spotify, Apple Music and YouTube"]
+    fn live_links_become_songs() {
+        struct Print;
+        impl MatchListener for Print {
+            fn step(&self, step: links::MatchStep) {
+                match step {
+                    links::MatchStep::Found { song, sure } => println!("  {} - {} sure={sure}", song.title, song.artist),
+                    other => println!("  {other:?}"),
+                }
+            }
+        }
+        let core = core("links");
+        RUNTIME.block_on(async {
+            for url in [
+                "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+                "https://open.spotify.com/playlist/37i9dQZF1DWXRqgorJj26U",
+                "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb",
+            ] {
+                let list = core.open_link(url.into()).await.unwrap();
+                println!("{} | {} | {} songs", list.key, list.title, list.tracks.len());
+                assert!(!list.tracks.is_empty() && !list.one_song);
+                assert!(core.find_linked_songs(list.tracks.into_iter().take(4).collect(), Arc::new(Print)).await.unwrap());
+            }
         });
     }
 

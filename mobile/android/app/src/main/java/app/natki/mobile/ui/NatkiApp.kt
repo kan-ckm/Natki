@@ -301,6 +301,7 @@ private fun NatkiAppContent(
                             onPlayNext = onPlayNext,
                             onAddToQueue = onAddToQueue,
                             onCreatePlaylist = viewModel::createPlaylist,
+                            onImportLink = { viewModel.showImportLink() },
                             onDeletePlaylist = viewModel::deletePlaylist,
                         )
                         AppTab.SETTINGS -> SettingsScreen(
@@ -437,6 +438,17 @@ private fun NatkiAppContent(
             onNotifyLyricsImportError = {
                 viewModel.postToast(strings.lyricsImportFailed, tone = ToastTone.ERROR)
             },
+        )
+    }
+
+    if (ui.importLink.visible) {
+        ImportLinkDialog(
+            ui = ui.importLink,
+            onLinkChange = viewModel::setImportLink,
+            onStart = viewModel::startImport,
+            onStop = viewModel::stopImport,
+            onClose = viewModel::closeImportLink,
+            onOpenPlaylist = viewModel::openImportedPlaylist,
         )
     }
 

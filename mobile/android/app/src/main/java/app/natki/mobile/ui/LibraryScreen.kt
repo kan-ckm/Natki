@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
@@ -67,6 +68,7 @@ fun LibraryScreen(
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onCreatePlaylist: (String) -> Unit,
+    onImportLink: () -> Unit,
     onDeletePlaylist: (String) -> Unit,
 ) {
     val colors = NatkiTheme.colors
@@ -95,12 +97,21 @@ fun LibraryScreen(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.5).sp,
             )
-            IconButton(onClick = { showCreateDialog = true }, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = strings.newPlaylist,
-                    tint = colors.accent,
-                )
+            Row {
+                IconButton(onClick = onImportLink, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Link,
+                        contentDescription = strings.importLink.action,
+                        tint = colors.textPrimary,
+                    )
+                }
+                IconButton(onClick = { showCreateDialog = true }, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = strings.newPlaylist,
+                        tint = colors.accent,
+                    )
+                }
             }
         }
 

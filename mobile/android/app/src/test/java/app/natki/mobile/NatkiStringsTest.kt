@@ -46,6 +46,13 @@ class NatkiStringsTest {
                 s.downloads.smartDownloadsLabel, s.downloads.smartDownloadsDesc, s.downloads.smartSourceLabel, s.downloads.smartSourceBoth,
                 s.downloads.smartSourceRecent, s.downloads.smartSourceLiked, s.downloads.smartLimitLabel, s.downloads.clearSmartTitle,
                 s.downloads.clearSmartDesc, s.downloads.smartCleared(2),
+                s.importLink.action, s.importLink.title, s.importLink.hint, s.importLink.linkLabel, s.importLink.start,
+                s.importLink.stop, s.importLink.hide, s.importLink.notALink, s.importLink.reading, s.importLink.progress(1, 2),
+                s.importLink.waiting(3), s.importLink.failed, s.importLink.done(1, 2, "Mix"), s.importLink.oneSongDone,
+                s.importLink.nothingFound, s.importLink.stopped(1), s.importLink.cutShort, s.importLink.doubtful(1),
+                s.importLink.doubtful(2), s.importLink.missing(1), s.importLink.missing(2), s.importLink.openPlaylist, s.importLink.view,
+                s.importLink.heldBack, s.importLink.allowBackground,
+                s.moreSongsError,
             )
             samples.forEach { text ->
                 assertTrue("Expected non-blank localized text", text.isNotBlank())

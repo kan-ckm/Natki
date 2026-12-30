@@ -12,6 +12,8 @@ import app.natki.mobile.core.db.SqliteQueueStore
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiCrashHandler
 import app.natki.mobile.diag.NatkiLog
+import app.natki.mobile.importer.ImportWorker
+import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.offline.OfflineCache
 import app.natki.mobile.offline.OfflineRepository
 import app.natki.mobile.playback.PlaybackController
@@ -53,6 +55,8 @@ class NatkiApplication : Application(), ImageLoaderFactory {
     }
 
     val playback by lazy { PlaybackController(this, core, SqliteQueueStore(NatkiDatabaseHelper.get(this))) }
+
+    val linkImporter by lazy { LinkImporter(core, appScope) { url -> ImportWorker.keepRunning(this, url) } }
 
     override fun onCreate() {
         super.onCreate()

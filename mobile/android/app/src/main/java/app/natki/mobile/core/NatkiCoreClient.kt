@@ -1,5 +1,7 @@
 package app.natki.mobile.core
 
+import kotlinx.coroutines.flow.Flow
+
 enum class IpFamilyMode {
     AUTO,
     V4,
@@ -92,6 +94,33 @@ data class CollectionDetail(
 
 data class MoreSongs(val songs: List<Track>, val more: String?)
 
+/** A song as another service describes it, before it is found on YouTube. */
+data class LinkedTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val durationMs: Long = 0L,
+    val isrc: String? = null,
+)
+
+data class LinkedList(
+    /** The same for every spelling of one link, so importing it again fills the same playlist. */
+    val key: String,
+    val title: String,
+    val tracks: List<LinkedTrack>,
+    val oneSong: Boolean = false,
+    val cutShort: Boolean = false,
+)
+
+sealed interface MatchStep {
+    data class Found(val song: Track, val sure: Boolean) : MatchStep
+    data class Missing(val track: LinkedTrack) : MatchStep
+    data class Waiting(val secs: Long) : MatchStep
+    /** Always last; not [complete] when YouTube kept refusing and the rest was left. */
+    data class Finished(val complete: Boolean) : MatchStep
+}
+
 data class ResolvedStream(
     val url: String,
     val codec: String,
@@ -137,6 +166,12 @@ interface NatkiCoreClient {
     suspend fun searchSongs(query: String): Result<List<Track>>
     suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail>
     suspend fun moreSongs(token: String): Result<MoreSongs>
+    /** A Spotify or Apple Music link; YouTube's own are answered by [search]. */
+    fun isOtherServiceLink(text: String): Boolean
+    suspend fun openLink(url: String): Result<LinkedList>
+    /** One [MatchStep.Found] or [MatchStep.Missing] per track, in order. */
+    fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep>
+    suspend fun importedPlaylist(key: String, name: String): UserPlaylist
     suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream>
     suspend fun getLyrics(track: Track, preferredProvider: String? = null): Result<LyricsData?>
     /** Names the user can pick a source by, the user's own lyrics last. */

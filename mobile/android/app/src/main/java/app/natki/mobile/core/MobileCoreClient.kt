@@ -17,6 +17,7 @@ import coil.request.SuccessResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 /**
@@ -192,6 +193,20 @@ class MobileCoreClient(
     override suspend fun moreSongs(token: String): Result<MoreSongs> = withContext(Dispatchers.IO) {
         attempt { shared.moreSongs(token) }
             .onFailure { err -> NatkiLog.warn(LogCategory.CORE, "The rest of a playlist failed to load", throwable = err) }
+    }
+
+    override fun isOtherServiceLink(text: String): Boolean = shared.isOtherServiceLink(text)
+
+    override suspend fun openLink(url: String): Result<LinkedList> = withContext(Dispatchers.IO) {
+        attempt { shared.openLink(url) }
+            .onSuccess { NatkiLog.info(LogCategory.CORE, "Link opened (${it.key})", "tracks=${it.tracks.size}") }
+            .onFailure { NatkiLog.error(LogCategory.CORE, "Link did not open", throwable = it) }
+    }
+
+    override fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep> = shared.findLinkedSongs(tracks)
+
+    override suspend fun importedPlaylist(key: String, name: String): UserPlaylist = withContext(Dispatchers.IO) {
+        store.importedPlaylist(key, name)
     }
 
     override suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream> =
