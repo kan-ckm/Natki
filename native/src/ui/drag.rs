@@ -257,8 +257,9 @@ mod tests {
             let y = i as f32 * pitch;
             let row_rect = Rect::new(0.0, y, 300.0, pitch);
             let grip_rect = Rect::new(270.0, y, 30.0, pitch);
-            ui.hits.push(Hit { id: id_at("row", i), rect: row_rect, full: row_rect, scroll: None, passive: false });
-            ui.hits.push(Hit { id: id_at("grip", i), rect: grip_rect, full: grip_rect, scroll: None, passive: false });
+            let end = ui.hits.len() + 1;
+            ui.hits.push(Hit { id: id_at("row", i), rect: row_rect, full: row_rect, scroll: None, passive: false, end });
+            ui.hits.push(Hit { id: id_at("grip", i), rect: grip_rect, full: grip_rect, scroll: None, passive: false, end: end + 1 });
         }
         ui
     }

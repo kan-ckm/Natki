@@ -554,8 +554,9 @@ impl Engine {
             }
         }
 
+        let first_hit = reach.hits.len();
         if let Some(id) = el.id {
-            reach.hits.push(Hit { id, rect: visible, full: placed, scroll: None, passive: el.passive });
+            reach.hits.push(Hit { id, rect: visible, full: placed, scroll: None, passive: el.passive, end: first_hit + 1 });
         }
         let mut child_origin = (rect.x, rect.y);
         if let Some((id, axis)) = el.scroll {
@@ -567,7 +568,8 @@ impl Engine {
                 Axis::Y => child_origin.1 -= state.offset,
                 Axis::X => child_origin.0 -= state.offset,
             }
-            reach.hits.push(Hit { id, rect: visible, full: placed, scroll: Some(axis), passive: true });
+            let end = reach.hits.len() + 1;
+            reach.hits.push(Hit { id, rect: visible, full: placed, scroll: Some(axis), passive: true, end });
         }
         let inner_clip = if look.clip { visible } else { clip };
         if !look.clip || !visible.is_empty() {
@@ -588,6 +590,9 @@ impl Engine {
             if let Some(state) = reach.scrolls.get_mut(&id) {
                 paint_scrollbar(p, reach.hits, id, state, rect, visible, el.bar_clear);
             }
+        }
+        if el.id.is_some() {
+            reach.hits[first_hit].end = reach.hits.len();
         }
         if layered {
             p.scene.pop_layer();
@@ -633,7 +638,8 @@ fn paint_scrollbar(p: &mut Painter<'_>, hits: &mut Vec<Hit>, id: Id, state: &mut
 
     let strip = Rect::new(rect.x + rect.w - BAR_HIT, top, BAR_HIT, len).intersect(&visible);
     if !strip.is_empty() {
-        hits.push(Hit { id: scrollbar_id(id), rect: strip, full: strip, scroll: None, passive: false });
+        let end = hits.len() + 1;
+        hits.push(Hit { id: scrollbar_id(id), rect: strip, full: strip, scroll: None, passive: false, end });
     }
 }
 
