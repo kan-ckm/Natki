@@ -1,28 +1,26 @@
-name: Góp ý tính năng / Suggest a feature
-description: Điều bạn muốn Natki làm được hoặc làm tốt hơn / Something Natki should do, or do better
+name: Suggest a feature
+description: Something Natki should do, or do better
 title: "[Idea] "
 labels: [enhancement]
 body:
   - type: textarea
     id: need
     attributes:
-      label: Bạn muốn làm gì mà Natki chưa làm được? / What do you want to do that Natki can't do yet?
-      placeholder: |
-        Tôi muốn hẹn giờ tắt nhạc sau khi hết bài đang phát.
-        I want the music to stop after the current song.
+      label: What do you want to do that Natki can't do yet?
+      placeholder: I want the music to stop after the current song.
     validations:
       required: true
 
   - type: textarea
     id: idea
     attributes:
-      label: Bạn hình dung nó thế nào? / How do you picture it?
-      description: Có thể kèm ảnh, hoặc tên app khác đang làm tốt việc này. / A picture helps, or the name of an app that does it well.
+      label: How do you picture it?
+      description: A screenshot or mockup helps, or the name of another app that does it well.
 
   - type: dropdown
     id: where
     attributes:
-      label: Dành cho / For
+      label: For
       multiple: true
       options:
         - Windows

@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Tải bản mới nhất / Download the latest version
+  - name: Download the latest version
     url: https://github.com/kan-ckm/Natki/releases/latest
-    about: Lỗi của bạn có thể đã được sửa. / Your problem may already be fixed.
+    about: Your problem may already be fixed.

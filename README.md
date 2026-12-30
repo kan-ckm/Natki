@@ -113,7 +113,7 @@ Optional scrobbling/presence integrations accept `LASTFM_API_KEY`, `LASTFM_SECRE
 
 ## Report a Problem
 
-[Open an issue](https://github.com/kan-ckm/Natki/issues/new/choose) in English or Vietnamese (*viết tiếng Việt được*). The form shows how to find and paste the log:
+[Open an issue](https://github.com/kan-ckm/Natki/issues/new/choose). The form shows how to find and paste the log:
 
 | Platform | Log |
 |---|---|
