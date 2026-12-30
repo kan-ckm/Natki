@@ -18,10 +18,16 @@ pub(crate) struct PoolTex {
     pub width: u32,
     pub height: u32,
     busy: bool,
-    last_used: Instant,
+    pub last_used: Instant,
     // the frame that last drew into it, so the cap never throws away what that frame needed
     frame: u64,
     texture: wgpu::Texture,
+}
+
+impl PoolTex {
+    pub fn is_idle(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_used) >= IDLE_AGE
+    }
 }
 
 #[derive(Default)]
@@ -74,6 +80,16 @@ impl Pool {
         self.items[i].busy = false;
     }
 
+    // lets a texture leave with what's drawn in it, only between frames since the ones after it change places
+    pub fn take(&mut self, i: usize) -> PoolTex {
+        self.generation += 1;
+        self.items.swap_remove(i)
+    }
+
+    pub fn give(&mut self, t: PoolTex) {
+        self.items.push(PoolTex { busy: false, ..t });
+    }
+
     pub fn has_items(&self) -> bool {
         !self.items.is_empty()
     }
@@ -87,7 +103,7 @@ impl Pool {
         self.last_sweep = Some(now);
         let before = self.items.len();
         self.items.retain(|t| {
-            let keep = t.busy || now.saturating_duration_since(t.last_used) < IDLE_AGE;
+            let keep = t.busy || !t.is_idle(now);
             if !keep {
                 t.texture.destroy();
             }
@@ -153,7 +169,7 @@ impl Pool {
     }
 }
 
-fn tex_bytes(t: &PoolTex) -> usize {
+pub(crate) fn tex_bytes(t: &PoolTex) -> usize {
     (t.width as usize).saturating_mul(t.height as usize).saturating_mul(4)
 }
 

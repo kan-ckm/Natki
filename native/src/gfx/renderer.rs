@@ -4,8 +4,10 @@ use super::agsl::{BUILTIN_BYTES, MAX_INPUTS};
 use super::arena::Arena;
 use super::blur::{self, MAX_PAIRS};
 use super::geom::Rect;
+use super::glass;
+use super::keep::{layer_key, Adopt, Keeper};
 use super::pipelines::Pipelines;
-use super::pool::{texture_bind, Pool};
+use super::pool::{tex_bytes, texture_bind, Pool};
 use super::progressive::BandPlan;
 use super::runtime::{RuntimeShader, ShaderEffect};
 use super::scene::{Backdrop, BackdropBlur, Cmd, Edge, Layer, Mask, QuadTex, Scene, ShaderFill};
@@ -28,6 +30,7 @@ pub struct ImageId(u32);
 enum Tex {
     Root,
     Pool(usize),
+    Kept(usize),
     Image(ImageId),
     GlyphMask,
     GlyphColor,
@@ -88,6 +91,13 @@ struct Surface {
     size: [f32; 2],
     area: Rect,
     view: u32,
+}
+
+// a layer still being drawn into, without a surface when nothing of it needs drawing
+struct OpenLayer {
+    surface: Option<Surface>,
+    layer: usize,
+    key: Option<u64>,
 }
 
 // how a finished picture goes back onto its parent
@@ -179,6 +189,7 @@ pub struct RenderStats {
     pub backdrops: usize,
     pub fills: usize,
     pub pool_items: usize,
+    pub kept: usize,
     pub plan_us: u64,
     pub encode_us: u64,
     pub submit_us: u64,
@@ -187,6 +198,7 @@ pub struct RenderStats {
 pub struct Renderer {
     pipes: Pipelines,
     pool: Pool,
+    keeper: Keeper,
     arena: Arena,
     quad_buffer: Option<wgpu::Buffer>,
     images: Vec<Option<OwnedTex>>,
@@ -230,6 +242,7 @@ impl Renderer {
             arena: Arena::new(gpu),
             pipes,
             pool: Pool::default(),
+            keeper: Keeper::default(),
             quad_buffer: None,
             images: Vec::new(),
             shaders: HashMap::new(),
@@ -275,7 +288,7 @@ impl Renderer {
     }
 
     pub fn has_idle_pool(&self) -> bool {
-        self.pool.has_items()
+        self.pool.has_items() || !self.keeper.items.is_empty()
     }
 
     // polls non-blocking and on metal submits an empty encoder so wgpu-hal's fence maintenance drops finished MTLCommandBuffers
@@ -285,6 +298,9 @@ impl Renderer {
 
     // sweeps expired offscreen textures even while no frames are drawing so idle windows give back vram
     pub fn sweep_idle(&mut self, gpu: &Gpu) -> bool {
+        if self.keeper.idle(std::time::Instant::now()) {
+            self.keeper.release(&mut self.pool);
+        }
         let freed = self.pool.sweep_idle();
         if freed {
             self.input_binds.clear();
@@ -296,6 +312,7 @@ impl Renderer {
 
     // releases transient blur and layer textures while unfocused without dropping the main window frame
     pub fn clear_pool(&mut self, gpu: &Gpu) {
+        self.keeper.release(&mut self.pool);
         self.pool.clear();
         self.input_binds.clear();
         self.input_binds_gen = self.pool.generation;
@@ -313,6 +330,7 @@ impl Renderer {
     // frees offscreen targets, glyph atlases and staging buffers while hidden so metal, dx12 and vulkan return ram right away
     // call alongside text.trim_background() so the glyph cache resets to match the shrunk placeholder atlases
     pub fn trim_background(&mut self, gpu: &Gpu) {
+        self.keeper.release(&mut self.pool);
         self.pool.clear();
         if let Some(old) = self.root.take() {
             old.texture.destroy();
@@ -445,10 +463,12 @@ impl Renderer {
             backdrops: scene.backdrops.len(),
             fills: scene.fills.len(),
             pool_items: self.pool.items.len(),
+            kept: self.keeper.items.len(),
             plan_us: (t1 - t0).as_micros() as u64,
             encode_us,
             submit_us,
         };
+        self.keeper.end_frame(&mut self.pool);
         self.pool.end_frame();
         if self.input_binds_gen != self.pool.generation {
             self.input_binds.clear();
@@ -611,10 +631,12 @@ impl Renderer {
         self.passes.push(Pass { target: Tex::Root, clear: Some(clear), draws: 0..0 });
 
         let scale = scene.scale;
-        let mut stack: Vec<(Option<Surface>, usize)> = Vec::new();
-        for cmd in &scene.cmds {
+        let mut stack: Vec<OpenLayer> = Vec::new();
+        // blurs waiting for the rest of the glass that shares them
+        let mut shared: Vec<(Img, Vec<usize>)> = Vec::new();
+        for (at, cmd) in scene.cmds.iter().enumerate() {
             let active = match stack.last() {
-                Some((s, _)) => *s,
+                Some(open) => open.surface,
                 None => Some(root),
             };
             match cmd {
@@ -624,20 +646,31 @@ impl Renderer {
                     }
                 }
                 Cmd::PushLayer(i) => {
-                    let surface = active.and_then(|top| self.open_layer(gpu, &scene.layers[*i], &top, scale));
-                    stack.push((surface, *i));
+                    let layer = &scene.layers[*i];
+                    let area = active.and_then(|top| layer_area(layer, &top, scale));
+                    let key = area.and_then(|area| layer_key(scene, at, layer, area, self.blur_quality as u64));
+                    if let (Some(top), Some(kept)) = (active, key.and_then(|k| self.keeper.find(k))) {
+                        let k = &self.keeper.items[kept];
+                        let img = Img { tex: Tex::Kept(kept), size: [k.tex.width as f32, k.tex.height as f32], area: k.area, scene: k.scene, owned: false };
+                        self.lay_layer(layer, &img, &top, scale);
+                        stack.push(OpenLayer { surface: None, layer: *i, key: None });
+                        continue;
+                    }
+                    let surface = area.map(|area| self.open_layer(gpu, area));
+                    stack.push(OpenLayer { surface, layer: *i, key });
                 }
                 Cmd::PopLayer => {
-                    if let Some((surface, i)) = stack.pop() {
-                        if let Some(surface) = surface {
-                            let parent = stack.last().and_then(|(s, _)| *s).unwrap_or(root);
-                            self.close_layer(gpu, &scene.layers[i], surface, &parent, scale);
-                        }
+                    if let Some(OpenLayer { surface: Some(surface), layer, key }) = stack.pop() {
+                        let parent = stack.last().and_then(|open| open.surface).unwrap_or(root);
+                        let layer = &scene.layers[layer];
+                        let img = self.close_layer(gpu, layer, surface, scale);
+                        self.lay_layer(layer, &img, &parent, scale);
+                        self.keep_or_release(key, &img);
                     }
                 }
                 Cmd::Backdrop(i) => {
                     if let Some(top) = active {
-                        self.backdrop(gpu, &scene.backdrops[*i], &top, scale);
+                        self.glass(gpu, scene, (at, *i), &top, &mut shared);
                     }
                 }
                 Cmd::ShaderFill(i) => {
@@ -676,22 +709,25 @@ impl Renderer {
         }
     }
 
-    fn open_layer(&mut self, gpu: &Gpu, layer: &Layer, parent: &Surface, scale: f32) -> Option<Surface> {
-        let reach = layer_reach(layer, scale);
-        let bounds = layer.bounds.scaled(scale);
-        let clip = edges_rect(layer.clip);
-        // intersect with both parent and active clip (plus blur reach) so scrolled/clipped layers skip offscreen pixels
-        let visible = parent.area.intersect(&clip).outset(reach);
-        let area = bounds.outset(reach).intersect(&visible).snapped_out();
-        if area.is_empty() {
-            return None;
+    // a blur seen on the frames before is held for the next ones, its texture stays busy so nothing else draws into it
+    fn keep_or_release(&mut self, key: Option<u64>, img: &Img) {
+        if let (Some(key), true, Tex::Pool(i)) = (key, img.owned, img.tex) {
+            if self.keeper.worth_keeping(key, tex_bytes(&self.pool.items[i])) {
+                self.keeper.adopting.push(Adopt { key, pool_index: i, area: img.area, scene: img.scene });
+                return;
+            }
         }
-        let (tex, size) = self.begin(gpu, area.w, area.h);
-        let view = self.arena.push(&ViewParams { origin: [area.x, area.y], size });
-        Some(Surface { tex, origin: [area.x, area.y], size, area, view })
+        self.release(img);
     }
 
-    fn close_layer(&mut self, gpu: &Gpu, layer: &Layer, surface: Surface, parent: &Surface, scale: f32) {
+    fn open_layer(&mut self, gpu: &Gpu, area: Rect) -> Surface {
+        let (tex, size) = self.begin(gpu, area.w, area.h);
+        let view = self.arena.push(&ViewParams { origin: [area.x, area.y], size });
+        Surface { tex, origin: [area.x, area.y], size, area, view }
+    }
+
+    // the layer's effects run over what was drawn into it
+    fn close_layer(&mut self, gpu: &Gpu, layer: &Layer, surface: Surface, scale: f32) -> Img {
         let mut img = Img { tex: surface.tex, size: surface.size, area: [0.0, 0.0, surface.area.w, surface.area.h], scene: surface.area, owned: true };
         let bounds = layer.bounds.scaled(scale);
         if let Some(effect) = &layer.shader {
@@ -700,7 +736,11 @@ impl Renderer {
         if layer.blur > 0.5 {
             img = self.blur(gpu, img, layer.blur * scale);
         }
+        img
+    }
 
+    fn lay_layer(&mut self, layer: &Layer, img: &Img, parent: &Surface, scale: f32) {
+        let bounds = layer.bounds.scaled(scale);
         let pivot = (bounds.x + bounds.w * 0.5, bounds.y + bounds.h * 0.5);
         let (s, t) = (layer.scale, (layer.translate.0 * scale, layer.translate.1 * scale));
         let place = |r: Rect| Rect::new((r.x - pivot.0) * s + pivot.0 + t.0, (r.y - pivot.1) * s + pivot.1 + t.1, r.w * s, r.h * s);
@@ -718,41 +758,68 @@ impl Renderer {
             mask,
             ..Look::default()
         };
-        self.composite(parent, &img, place(img.scene), &look);
-        self.release(&img);
+        self.composite(parent, img, place(img.scene), &look);
+    }
+
+    // glass, blurred once for a whole row of buttons when they sit close enough
+    fn glass(&mut self, gpu: &Gpu, scene: &Scene, (at, index): (usize, usize), surface: &Surface, shared: &mut Vec<(Img, Vec<usize>)>) {
+        let (b, scale) = (&scene.backdrops[index], scene.scale);
+        if let Some(n) = shared.iter().position(|(_, users)| users.contains(&index)) {
+            let img = shared[n].0;
+            self.lay_glass(b, &img, surface, scale);
+            shared[n].1.retain(|i| *i != index);
+            if shared[n].1.is_empty() {
+                self.release(&img);
+                shared.swap_remove(n);
+            }
+            return;
+        }
+        match (b.blur, b.opacity > 0.001) {
+            (BackdropBlur::Gaussian(radius), true) => {
+                if let Some((patch, users)) = glass::sharing(scene, at, surface.area) {
+                    let img = self.glass_blur(gpu, surface_img(surface, patch), radius * scale);
+                    self.lay_glass(b, &img, surface, scale);
+                    shared.push((img, users));
+                    return;
+                }
+            }
+            (_, false) => return,
+            _ => {}
+        }
+        self.backdrop(gpu, b, surface, scale);
+    }
+
+    // even with no blur it's copied, so the surface is never read while it's being drawn into
+    fn glass_blur(&mut self, gpu: &Gpu, src: Img, r: f32) -> Img {
+        if r > 0.5 { self.blur(gpu, src, r) } else { self.downsample(gpu, src, 1) }
+    }
+
+    fn lay_glass(&mut self, b: &Backdrop, img: &Img, surface: &Surface, scale: f32) {
+        let look = Look {
+            clip: b.rect.scaled(scale).intersect(&edges_rect(b.clip)),
+            radii: b.radii.map(|r| r * scale),
+            opacity: b.opacity,
+            saturation: b.saturation,
+            brightness: b.brightness,
+            refract: b.refract,
+            refract_scale: scale,
+            mask: b.mask.map(|m| scale_mask(m, scale)),
+            dither: true,
+            ..Look::default()
+        };
+        self.composite(surface, img, img.scene, &look);
     }
 
     fn backdrop(&mut self, gpu: &Gpu, b: &Backdrop, surface: &Surface, scale: f32) {
-        if b.opacity <= 0.001 {
-            return;
-        }
         match b.blur {
             BackdropBlur::Gaussian(radius) => {
+                let Some(area) = glass::source_area(b, surface.area, scale) else { return };
                 let shape = b.rect.scaled(scale);
-                let r = radius * scale;
-                let area = shape.outset(blur::reach(r)).intersect(&surface.area).snapped_out();
-                if area.is_empty() {
-                    return;
-                }
-                let src = surface_img(surface, area);
-                // even with no blur it's copied, so the surface is never read while it's being drawn into
-                let mut img = if r > 0.5 { self.blur(gpu, src, r) } else { self.downsample(gpu, src, 1) };
+                let mut img = self.glass_blur(gpu, surface_img(surface, area), radius * scale);
                 if let Some(effect) = &b.shader {
                     img = self.run_effect(gpu, img, effect, (shape.x, shape.y));
                 }
-                let look = Look {
-                    clip: shape.intersect(&edges_rect(b.clip)),
-                    radii: b.radii.map(|r| r * scale),
-                    opacity: b.opacity,
-                    saturation: b.saturation,
-                    brightness: b.brightness,
-                    refract: b.refract,
-                    refract_scale: scale,
-                    mask: b.mask.map(|m| scale_mask(m, scale)),
-                    dither: true,
-                    ..Look::default()
-                };
-                self.composite(surface, &img, img.scene, &look);
+                self.lay_glass(b, &img, surface, scale);
                 self.release(&img);
             }
             BackdropBlur::Progressive { radius, toward, ramp } => self.progressive(gpu, b, surface, ProgressiveBlur { scale, radius: radius * scale, toward, ramp }),
@@ -1236,13 +1303,14 @@ impl Renderer {
             Tex::Image(id) => self.images.get(id.0 as usize).and_then(Option::as_ref).unwrap_or(&self.blank),
             Tex::GlyphMask => &self.glyph_mask,
             Tex::GlyphColor => &self.glyph_color,
-            Tex::Blank | Tex::Pool(_) => &self.blank,
+            Tex::Blank | Tex::Pool(_) | Tex::Kept(_) => &self.blank,
         }
     }
 
     fn view_of(&self, t: Tex) -> &wgpu::TextureView {
         match t {
             Tex::Pool(i) => &self.pool.items[i].view,
+            Tex::Kept(i) => &self.keeper.items[i].tex.view,
             _ => &self.owned_of(t).view,
         }
     }
@@ -1250,6 +1318,7 @@ impl Renderer {
     fn bind_of(&self, t: Tex) -> &wgpu::BindGroup {
         match t {
             Tex::Pool(i) => &self.pool.items[i].bind,
+            Tex::Kept(i) => &self.keeper.items[i].tex.bind,
             _ => &self.owned_of(t).bind,
         }
     }
@@ -1302,6 +1371,14 @@ fn surface_img(surface: &Surface, area: Rect) -> Img {
 // how far a layer's effects reach past its bounds, so its texture has room for the blur to fade out
 fn layer_reach(layer: &Layer, scale: f32) -> f32 {
     blur::reach(layer.blur * scale) + 1.0
+}
+
+// the part of a layer worth drawing, what its parent and clip let through plus the blur's reach
+fn layer_area(layer: &Layer, parent: &Surface, scale: f32) -> Option<Rect> {
+    let reach = layer_reach(layer, scale);
+    let visible = parent.area.intersect(&edges_rect(layer.clip)).outset(reach);
+    let area = layer.bounds.scaled(scale).outset(reach).intersect(&visible).snapped_out();
+    (!area.is_empty()).then_some(area)
 }
 
 fn scale_mask(m: Mask, scale: f32) -> Mask {
@@ -1434,5 +1511,89 @@ mod tests {
         assert_eq!(reused_renderer.glyph_mask.width, reused_text.mask_size());
         assert_eq!(reused_renderer.glyph_color.width, 1);
         assert_eq!(fresh_px, reused_px, "stale glyph atlas pixels leaked after reset");
+    }
+
+    fn far_lyrics(renderer: &mut Renderer, text: &mut TextSystem, gpu: &Gpu, words: &str, opacity: f32) -> Vec<u8> {
+        let mut scene = Scene::new();
+        scene.begin(480.0, 200.0, 1.0);
+        scene.background = Color::rgba(0.1, 0.1, 0.2, 1.0);
+        scene.push_layer(Layer::new(Rect::new(20.0, 20.0, 440.0, 80.0)).blur(4.0).opacity(opacity));
+        scene.text(text, words, 30.0, 30.0, &TextStyle::new(32.0, Weight::Bold, Color::WHITE));
+        scene.pop_layer();
+        renderer.render(gpu, &mut scene, text, 480, 200, None);
+        renderer.read_pixels(gpu).unwrap().2
+    }
+
+    #[test]
+    fn a_blur_that_did_not_change_is_not_drawn_again() {
+        let Ok(gpu) = Gpu::open_headless(&GpuPrefs::default()) else {
+            return;
+        };
+        let mut text = TextSystem::new();
+        let mut r = Renderer::new(&gpu, &text);
+        let first = far_lyrics(&mut r, &mut text, &gpu, "the same line", 0.6);
+        let full = r.last_stats.passes;
+        assert_eq!(far_lyrics(&mut r, &mut text, &gpu, "the same line", 0.6), first);
+        assert_eq!(far_lyrics(&mut r, &mut text, &gpu, "the same line", 0.6), first);
+        assert!(r.last_stats.passes < full, "{} passes, {full} without the kept blur", r.last_stats.passes);
+        assert_eq!(r.keeper.items.len(), 1);
+
+        // fading reuses the blur, other words never do
+        let mut fresh = Renderer::new(&gpu, &text);
+        let mut fresh_text = TextSystem::new();
+        assert_eq!(far_lyrics(&mut r, &mut text, &gpu, "the same line", 0.3), far_lyrics(&mut fresh, &mut fresh_text, &gpu, "the same line", 0.3));
+        assert!(r.last_stats.passes < full);
+        assert_eq!(far_lyrics(&mut r, &mut text, &gpu, "another line", 0.6), far_lyrics(&mut fresh, &mut fresh_text, &gpu, "another line", 0.6));
+        assert_eq!(r.last_stats.passes, full);
+
+        // nothing is held once the window goes quiet or its line is gone
+        for _ in 0..4 {
+            far_lyrics(&mut r, &mut text, &gpu, "another line", 0.6);
+        }
+        assert_eq!(r.keeper.items.len(), 1);
+        r.trim_background(&gpu);
+        assert!(r.keeper.items.is_empty() && !r.has_idle_pool());
+    }
+
+    #[test]
+    fn glass_that_shares_a_blur_looks_like_it_does_alone() {
+        let Ok(gpu) = Gpu::open_headless(&GpuPrefs::default()) else {
+            return;
+        };
+        let mut text = TextSystem::new();
+        let mut r = Renderer::new(&gpu, &text);
+        let faces = [24.0, 70.0, 116.0].map(|x| Rect::new(x, 24.0, 36.0, 36.0));
+        let mut draw = |shown: &[Rect]| {
+            let mut scene = Scene::new();
+            scene.begin(256.0, 128.0, 1.0);
+            scene.background = Color::BLACK;
+            // loud stripes and blocks, far harsher than any cover behind the real buttons
+            for i in 0..16 {
+                let c = [Color::rgba(0.95, 0.2, 0.1, 1.0), Color::rgba(0.1, 0.8, 0.9, 1.0), Color::rgba(0.95, 0.9, 0.2, 1.0)][i % 3];
+                scene.fill(Rect::new(i as f32 * 17.0, (i % 4) as f32 * 9.0, 17.0, 90.0), 0.0, c);
+            }
+            for face in shown {
+                scene.backdrop(Backdrop::blur(*face, 28.0));
+                scene.fill(*face, 18.0, Color::WHITE.with_alpha(0.08));
+            }
+            r.render(&gpu, &mut scene, &mut text, 256, 128, None);
+            (r.read_pixels(&gpu).unwrap().2, r.last_stats.passes)
+        };
+        let (row, passes) = draw(&faces);
+        let mut apart = 0;
+        for face in faces {
+            let (alone, n) = draw(&[face]);
+            apart += n;
+            for y in face.y as usize..face.bottom() as usize {
+                for x in face.x as usize..face.right() as usize {
+                    let at = (y * 256 + x) * 4;
+                    for c in 0..3 {
+                        let off = row[at + c].abs_diff(alone[at + c]);
+                        assert!(off <= 4, "off by {off} at {x},{y}");
+                    }
+                }
+            }
+        }
+        assert!(passes * 2 < apart, "{passes} passes together, {apart} apart");
     }
 }

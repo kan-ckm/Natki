@@ -5,6 +5,8 @@ mod agsl;
 mod arena;
 mod blur;
 mod geom;
+mod glass;
+mod keep;
 mod pipelines;
 mod pool;
 mod progressive;

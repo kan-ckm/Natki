@@ -259,7 +259,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
             let s = renderer.last_stats;
             let nf = n.max(1) as f64;
             println!(
-                "profile: ui={:.2}ms ren={:.2}ms (plan={:.2}ms enc={:.2}ms sub={:.2}ms) gpu_wait={:.2}ms | passes={} rpasses={} draws={} quads={} layers={} backdrops={} fills={} pool={} | text: cached={} misses={:.1}/f hits={:.1}/f",
+                "profile: ui={:.2}ms ren={:.2}ms (plan={:.2}ms enc={:.2}ms sub={:.2}ms) gpu_wait={:.2}ms | passes={} rpasses={} draws={} quads={} layers={} backdrops={} fills={} pool={} kept={} | text: cached={} misses={:.1}/f hits={:.1}/f",
                 per(ui_s),
                 per(ren_s),
                 plan_us as f64 / 1000.0 / nf,
@@ -274,6 +274,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
                 s.backdrops,
                 s.fills,
                 s.pool_items,
+                s.kept,
                 text.cached_layouts(),
                 text.shape_misses as f64 / nf,
                 text.layout_hits as f64 / nf,

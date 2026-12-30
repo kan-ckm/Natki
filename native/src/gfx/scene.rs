@@ -147,7 +147,7 @@ pub enum Edge {
     Right,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BackdropBlur {
     Gaussian(f32),
     // sharp at one end, growing to radius at the other, full strength ramp of the way along
