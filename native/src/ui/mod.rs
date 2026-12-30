@@ -79,6 +79,8 @@ pub(crate) struct Hit {
     pub full: Rect,
     pub scroll: Option<Axis>,
     pub passive: bool,
+    // where the boxes inside this one stop in the paint order, so something floating above it isn't taken for a part of it
+    pub end: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1152,6 +1154,34 @@ mod tests {
         ui.begin(0.2, 0.016);
         assert!(ui.went_back());
         ui.end();
+    }
+
+    #[test]
+    fn a_press_on_something_floating_over_a_card_never_picks_the_card_up() {
+        let (card, more, bar, seek) = (id("card"), id("card-more"), id("bar"), id("seek"));
+        let mut ui = Ui::new();
+        let mut scene = Scene::new();
+        let mut text = TextSystem::new();
+        ui.register_playlist_drag(card, "PL1", "W/N Radio", None, false);
+        // a card with a button inside, and a player bar painted afterwards over the card's lower half
+        let page = div().child(div().id(card).size(200.0, 200.0).child(div().id(more).size(30.0, 30.0)));
+        ui.render(&mut scene, &mut text, page, Rect::new(0.0, 0.0, 200.0, 200.0));
+        let player = div().id(bar).child(div().id(seek).size(200.0, 20.0));
+        ui.render(&mut scene, &mut text, player, Rect::new(0.0, 100.0, 200.0, 100.0));
+        ui.end();
+
+        let mut picked = |x: f32, y: f32| {
+            ui.input.pointer = Some((x, y));
+            // the item list swaps every frame, so it's told again like a page does
+            ui.register_playlist_drag(card, "PL1", "W/N Radio", None, false);
+            ui.begin(0.0, 0.016);
+            assert!(ui.pointer_in(card));
+            ui.drag_item_under_pointer().map(|(id, _)| id)
+        };
+        assert_eq!(picked(100.0, 60.0), Some(card));
+        assert_eq!(picked(10.0, 10.0), Some(card), "a button inside the card still drags it");
+        assert_eq!(picked(100.0, 110.0), None, "the seek line covers the card");
+        assert_eq!(picked(100.0, 160.0), None, "so does the empty part of the bar");
     }
 
     #[test]
