@@ -1,0 +1,179 @@
+package app.natki.mobile.core
+
+import app.natki.mobile.core.net.NatkiHttp
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.util.Locale
+import java.util.TimeZone
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import uniffi.natki_ffi.Collection
+import uniffi.natki_ffi.CollectionPage
+import uniffi.natki_ffi.CoreException
+import uniffi.natki_ffi.ErrorKind
+import uniffi.natki_ffi.HomeShelf
+import uniffi.natki_ffi.HttpAnswer
+import uniffi.natki_ffi.HttpRequest
+import uniffi.natki_ffi.HttpSender
+import uniffi.natki_ffi.IpChoice
+import uniffi.natki_ffi.Item
+import uniffi.natki_ffi.LyricsSheet
+import uniffi.natki_ffi.NatkiCore
+import uniffi.natki_ffi.SearchKind
+import uniffi.natki_ffi.SendException
+import uniffi.natki_ffi.Song
+
+/**
+ * natki-core, the Rust the desktop app runs on, seen in this app's own types.
+ * Nothing outside this file touches the generated bindings.
+ */
+class SharedCore(dataDir: File) {
+    private val core: NatkiCore = Locale.getDefault().let { locale ->
+        NatkiCore(
+            dataDir = dataDir.absolutePath,
+            locale = "${locale.language}_${locale.country}",
+            utcOffsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000,
+            sender = OkHttpSender,
+        )
+    }
+
+    val version: String get() = core.version()
+
+    val ipFamilyLabel: String
+        get() = when (core.currentIpFamily()) {
+            "V4" -> "IPv4"
+            "V6" -> "IPv6"
+            else -> "Auto"
+        }
+
+    val lyricsSources: List<String> by lazy { core.lyricsSources() }
+
+    suspend fun setIpFamily(mode: IpFamilyMode) = readable {
+        core.setIpFamily(mode.toChoice())
+        NatkiHttp.setIpFamily(mode)
+    }
+
+    suspend fun resetSession() = readable { core.resetSession() }
+
+    fun classifyError(raw: String): StreamErrorInfo {
+        val error = core.classifyError(raw)
+        return StreamErrorInfo(
+            kind = when (error.kind) {
+                ErrorKind.BOT_CHECK -> StreamErrorKindUi.BOT_CHECK
+                ErrorKind.RATE_LIMITED -> StreamErrorKindUi.RATE_LIMITED
+                ErrorKind.AUTH_EXPIRED -> StreamErrorKindUi.AUTH_EXPIRED
+                ErrorKind.PREMIUM_OR_AGE_RESTRICTED -> StreamErrorKindUi.PREMIUM_OR_AGE_RESTRICTED
+                ErrorKind.GEO_OR_UNAVAILABLE -> StreamErrorKindUi.GEO_OR_UNAVAILABLE
+                ErrorKind.CDN_FORBIDDEN -> StreamErrorKindUi.CDN_FORBIDDEN
+                ErrorKind.NETWORK -> StreamErrorKindUi.NETWORK
+                ErrorKind.OTHER -> StreamErrorKindUi.OTHER
+            },
+            message = raw.ifBlank { "Unable to stream this track right now." },
+            cooldownSecs = error.waitSecs?.toLong(),
+            bothIpBlocked = error.bothIpBlocked,
+        )
+    }
+
+    suspend fun home(): List<HomeSection> = readable { core.home().map { it.toSection() } }
+
+    suspend fun search(query: String, scope: SearchScope): List<HomeItem> = readable {
+        val kind = when (scope) {
+            SearchScope.SONGS -> SearchKind.SONGS
+            SearchScope.ALBUMS -> SearchKind.ALBUMS
+            SearchScope.PLAYLISTS -> SearchKind.PLAYLISTS
+        }
+        core.search(query, kind).map { it.toHomeItem() }
+    }
+
+    suspend fun collection(id: String, kind: CollectionKind): CollectionDetail = readable {
+        val page = if (kind == CollectionKind.YT_ALBUM) core.album(id) else core.playlist(id)
+        page.toDetail(id, kind)
+    }
+
+    suspend fun stream(videoId: String, highQuality: Boolean): ResolvedStream = readable {
+        val stream = core.stream(videoId, highQuality)
+        stream.url.toHttpUrlOrNull()?.let { NatkiHttp.bindStream(it.host, stream.ipFamily.toMode()) }
+        ResolvedStream(
+            url = stream.url,
+            codec = stream.codec,
+            formatLabel = stream.label,
+            isHls = stream.isHls,
+            approxDurationSecs = stream.durationSecs,
+            headers = stream.headers,
+        )
+    }
+
+    /** What each YouTube client answered for the last refused song, for the log. */
+    fun takeRefusalDetail(): String? = core.takeRefusalDetail()
+
+    suspend fun lyrics(track: Track, source: String?): LyricsData? = readable {
+        core.lyrics(track.toSong(), source)?.toData()
+    }
+
+    fun parseLyrics(raw: String): LyricsData? = core.parseLyrics(raw)?.toData()
+
+    /** The generated exception's message is a dump of its fields, the app shows and sorts by the text alone. */
+    private inline fun <T> readable(block: () -> T): T = try {
+        block()
+    } catch (e: CoreException.Failed) {
+        throw IOException(e.detail, e)
+    }
+}
+
+private object OkHttpSender : HttpSender {
+    override fun send(request: HttpRequest): HttpAnswer = try {
+        val answer = NatkiHttp.send(
+            method = request.method,
+            url = request.url,
+            headers = request.headers,
+            body = request.body,
+            family = request.family.toMode(),
+            timeoutMs = request.timeoutMs.toLong(),
+        )
+        HttpAnswer(answer.status.toUShort(), answer.retryAfter, answer.body, answer.family.toChoice())
+    } catch (e: InterruptedIOException) {
+        throw SendException.TimedOut()
+    } catch (e: Exception) {
+        throw SendException.Failed(e.message ?: e.javaClass.simpleName)
+    }
+}
+
+private fun IpFamilyMode.toChoice(): IpChoice = when (this) {
+    IpFamilyMode.AUTO -> IpChoice.AUTO
+    IpFamilyMode.V4 -> IpChoice.V4
+    IpFamilyMode.V6 -> IpChoice.V6
+}
+
+private fun IpChoice.toMode(): IpFamilyMode = when (this) {
+    IpChoice.AUTO -> IpFamilyMode.AUTO
+    IpChoice.V4 -> IpFamilyMode.V4
+    IpChoice.V6 -> IpFamilyMode.V6
+}
+
+private fun Song.toTrack() = Track(id, title, artist, album, durationSecs, thumbnail, explicit)
+
+private fun Track.toSong() = Song(id, title, artist, album, durationSecs, thumbnail, explicit)
+
+private fun Collection.toHomeItem() = HomeItem.Collection(
+    id = id,
+    title = title,
+    subtitle = subtitle,
+    thumbnail = thumbnail,
+    kind = if (isAlbum) CollectionKind.YT_ALBUM else CollectionKind.YT_PLAYLIST,
+)
+
+private fun Item.toHomeItem(): HomeItem = when (this) {
+    is Item.Track -> HomeItem.Song(song.toTrack())
+    is Item.Group -> collection.toHomeItem()
+}
+
+private fun HomeShelf.toSection() = HomeSection(id, title, items.map { it.toHomeItem() })
+
+private fun CollectionPage.toDetail(id: String, kind: CollectionKind) =
+    CollectionDetail(id, title, subtitle, thumbnail, kind, songs.map { it.toTrack() })
+
+private fun LyricsSheet.toData() = LyricsData(
+    providerName = source,
+    isSynced = isSynced,
+    lines = lines.map { LyricLineUi(it.timeMs, it.text) },
+)

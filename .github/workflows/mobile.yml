@@ -1,0 +1,67 @@
+# checks the android app and the rust it shares with the desktop, also before every mobile release
+
+name: Mobile CI
+
+on:
+  push:
+    branches: [ dev, main ]
+    paths: [ "mobile/**", "core/**", ".github/workflows/mobile*.yml" ]
+  pull_request:
+    paths: [ "mobile/**", "core/**", ".github/workflows/mobile*.yml" ]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            mobile/ffi
+
+      - name: Test the core the way the phone builds it
+        run: cargo test --locked --no-default-features --manifest-path core/Cargo.toml
+
+      - name: Test the bridge
+        run: cargo test --locked --manifest-path mobile/ffi/Cargo.toml
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up the Android build
+        uses: ./.github/actions/android
+
+      - name: Run the tests and build the app
+        working-directory: mobile/android
+        env:
+          NATKI_ABIS: arm64-v8a x86_64
+        run: gradle --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Upload the debug app
+        uses: actions/upload-artifact@v6
+        with:
+          name: natki-mobile-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

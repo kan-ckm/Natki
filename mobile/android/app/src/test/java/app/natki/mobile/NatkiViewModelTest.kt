@@ -1,0 +1,433 @@
+package app.natki.mobile
+
+import app.natki.mobile.core.AppPreferences
+import app.natki.mobile.core.CollectionDetail
+import app.natki.mobile.core.CollectionKind
+import app.natki.mobile.core.CoverPalette
+import app.natki.mobile.core.HomeItem
+import app.natki.mobile.core.HomeSection
+import app.natki.mobile.core.IpFamilyMode
+import app.natki.mobile.core.LyricsData
+import app.natki.mobile.core.NatkiCoreClient
+import app.natki.mobile.core.NatkiPrefsStore
+import app.natki.mobile.core.ResolvedStream
+import app.natki.mobile.core.SearchScope
+import app.natki.mobile.core.StreamErrorInfo
+import app.natki.mobile.core.StreamErrorKindUi
+import app.natki.mobile.core.Track
+import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.core.offline.DownloadOrigin
+import app.natki.mobile.core.offline.OfflineManager
+import app.natki.mobile.core.offline.OfflineSong
+import app.natki.mobile.core.offline.OfflineStatus
+import app.natki.mobile.core.offline.SmartConfig
+import app.natki.mobile.i18n.AppLanguage
+import app.natki.mobile.ui.NatkiViewModel
+import app.natki.mobile.update.AppUpdater
+import app.natki.mobile.update.AvailableUpdate
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class NatkiViewModelTest {
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun searchAndLikeSyncAcrossState() = runTest {
+        val sample = Track(id = "abc", title = "Night Drive", artist = "Natki")
+        val fake = FakeNatkiCoreClient(searchPool = listOf(sample))
+        val vm = NatkiViewModel(fake)
+        advanceUntilIdle()
+
+        vm.submitSearch("Night")
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.searchItems.size)
+        val first = vm.state.value.searchItems.first() as HomeItem.Song
+        assertEquals("abc", first.track.id)
+
+        vm.toggleLike(sample)
+        advanceUntilIdle()
+        assertTrue("abc" in vm.state.value.likedIds)
+        assertEquals(1, vm.state.value.likedSongs.size)
+
+        vm.toggleLike(sample)
+        advanceUntilIdle()
+        assertFalse("abc" in vm.state.value.likedIds)
+        assertTrue(vm.state.value.likedSongs.isEmpty())
+    }
+
+    @Test
+    fun downloadsSyncIntoStateAndSettingsAreSavedBeforeScheduling() = runTest {
+        val track = Track(id = "t1", title = "Rain", artist = "Artist")
+        val prefs = InMemoryPrefsStore()
+        val offline = FakeOfflineManager(savedPrefs = prefs::load)
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, offline = offline)
+        advanceUntilIdle()
+
+        vm.downloadTracks(listOf(track))
+        advanceUntilIdle()
+        assertEquals(listOf("t1"), vm.state.value.offlineSongs.map { it.track.id })
+        assertEquals("Added to downloads", vm.state.value.toast?.message)
+
+        vm.downloadTracks(listOf(track))
+        advanceUntilIdle()
+        assertEquals("Already downloaded", vm.state.value.toast?.message)
+
+        vm.setSmartDownloads(SmartConfig(enabled = true, maxMb = 512))
+        vm.setDownloadWifiOnly(false)
+        // Workers read the stored settings, so they must already be current when scheduling happens
+        assertEquals(SmartConfig(enabled = true, maxMb = 512), offline.prefsWhenApplied?.smartDownloads)
+        assertEquals(false, offline.prefsWhenApplied?.downloadWifiOnly)
+
+        vm.removeDownload("t1")
+        advanceUntilIdle()
+        assertTrue(vm.state.value.offlineSongs.isEmpty())
+    }
+
+    @Test
+    fun playlistCreateRenamePinReorderAndDeleteSyncOpenCollection() = runTest {
+        val t1 = Track(id = "t1", title = "Rain", artist = "Artist")
+        val t2 = Track(id = "t2", title = "Sun", artist = "Artist")
+        val fake = FakeNatkiCoreClient()
+        val vm = NatkiViewModel(fake)
+        advanceUntilIdle()
+
+        vm.createPlaylist("Focus")
+        advanceUntilIdle()
+        val pl = vm.state.value.playlists.first()
+        vm.openUserPlaylist(pl)
+
+        vm.addTrackToPlaylist(pl.id, t1)
+        vm.addTrackToPlaylist(pl.id, t2)
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.openCollection?.songs?.size)
+
+        vm.moveTrackInPlaylist(pl.id, 1, 0)
+        vm.renamePlaylist(pl.id, "Deep Focus")
+        vm.togglePinPlaylist(pl.id)
+        advanceUntilIdle()
+
+        assertEquals("Deep Focus", vm.state.value.openCollection?.title)
+        assertTrue(vm.state.value.openCollection?.isPinned == true)
+        assertEquals("t2", vm.state.value.openCollection?.songs?.first()?.id)
+
+        vm.removeTrackFromPlaylist(pl.id, "t2")
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.openCollection?.songs?.size)
+
+        vm.deletePlaylist(pl.id)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.playlists.isEmpty())
+    }
+
+    @Test
+    fun duplicatePlaylistAddAndSaveQueueAsPlaylistWorkCorrectly() = runTest {
+        val t1 = Track(id = "t1", title = "Đêm Mưa", artist = "An, Binh")
+        val t1Dup = Track(id = "t1-alt", title = "Dem Mua", artist = "An")
+        val t2 = Track(id = "t2", title = "Sunrise", artist = "Kai")
+        val fake = FakeNatkiCoreClient()
+        val vm = NatkiViewModel(fake)
+        advanceUntilIdle()
+
+        vm.createPlaylist("Mix")
+        advanceUntilIdle()
+        val pl = vm.state.value.playlists.first()
+
+        vm.addTrackToPlaylist(pl.id, t1)
+        advanceUntilIdle()
+        assertEquals("Added to playlist", vm.state.value.toast?.message)
+
+        vm.addTrackToPlaylist(pl.id, t1Dup)
+        advanceUntilIdle()
+        assertEquals("Already in playlist", vm.state.value.toast?.message)
+        assertEquals(1, vm.state.value.playlists.first().songCount)
+
+        vm.saveQueueAsPlaylist("Saved Queue", listOf(t1, t1Dup, t2))
+        advanceUntilIdle()
+        val saved = vm.state.value.playlists.first { it.name == "Saved Queue" }
+        assertEquals(2, saved.songCount)
+        assertEquals("Saved 2 songs to \"Saved Queue\"", vm.state.value.toast?.message)
+    }
+
+    @Test
+    fun selectLyricsProviderAndImportUrlUpdateState() = runTest {
+        val track = Track(id = "song-1", title = "Track", artist = "Artist")
+        val fake = FakeNatkiCoreClient()
+        val vm = NatkiViewModel(fake)
+        advanceUntilIdle()
+
+        vm.selectLyricsProvider(track, "LyricsPlus")
+        advanceUntilIdle()
+        assertEquals("LyricsPlus", vm.state.value.lyricsPreferredProvider)
+        assertEquals("LyricsPlus", fake.lastLyricsProvider)
+
+        vm.importLyricsFromUrl(track, "ftp://invalid")
+        advanceUntilIdle()
+        assertEquals("Enter a valid HTTP or HTTPS URL.", vm.state.value.toast?.message)
+
+        vm.importLyricsFromUrl(track, "https://example.com/song.lrc")
+        advanceUntilIdle()
+        assertEquals("https://example.com/song.lrc", fake.lastImportedLyricsUrl)
+        assertEquals("Custom lyrics saved", vm.state.value.toast?.message)
+    }
+
+    @Test
+    fun preferencesLanguageZenAndIpFamilyPersist() = runTest {
+        val prefs = InMemoryPrefsStore()
+        val fake = FakeNatkiCoreClient()
+        val vm = NatkiViewModel(fake, prefsStore = prefs, installedVersion = "beta-0.7")
+        advanceUntilIdle()
+
+        vm.setLanguage(AppLanguage.VI)
+        vm.setIpFamily(IpFamilyMode.V4)
+        vm.setCoverAccentEnabled(true)
+        vm.setReduceMotion(true)
+        vm.setHomeZenMode(true)
+        advanceUntilIdle()
+
+        assertEquals(AppLanguage.VI, vm.state.value.language)
+        assertEquals(IpFamilyMode.V4, vm.state.value.ipFamily)
+        assertTrue(vm.state.value.homeZenMode)
+        assertTrue(prefs.saved.coverAccentEnabled)
+        assertTrue(prefs.saved.reduceMotion)
+        assertTrue(prefs.saved.homeZenMode)
+    }
+
+    @Test
+    fun checkForUpdatesPublishesAvailableBetaRelease() = runTest {
+        val expected = AvailableUpdate(
+            tagName = "beta-0.7",
+            title = "Natki Mobile beta-0.7",
+            notes = "Pure Kotlin core",
+            apkName = "Natki-Mobile-beta-0.7.apk",
+            apkUrl = "https://example.com/beta-0.7.apk",
+            apkSizeBytes = 14_000_000L,
+            sha256Url = "https://example.com/SHA256SUMS.txt",
+        )
+        val fakeUpdater = object : AppUpdater {
+            override suspend fun checkForUpdate(
+                currentVersion: String,
+                includeBeta: Boolean,
+            ): Result<AvailableUpdate?> = Result.success(expected)
+
+            override suspend fun downloadAndVerify(
+                update: AvailableUpdate,
+                onProgress: (Float) -> Unit,
+            ): Result<File> = Result.failure(UnsupportedOperationException("Not used in JVM unit test"))
+        }
+
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), fakeUpdater, installedVersion = "beta-0.6")
+        advanceUntilIdle()
+
+        assertEquals("beta-0.7", vm.state.value.update.availableUpdate?.tagName)
+        assertEquals("beta-0.6", vm.state.value.version)
+    }
+
+    private class InMemoryPrefsStore : NatkiPrefsStore {
+        var saved = AppPreferences()
+        override fun load(): AppPreferences = saved
+        override fun save(prefs: AppPreferences) {
+            saved = prefs
+        }
+    }
+
+    private class FakeNatkiCoreClient(
+        private val searchPool: List<Track> = emptyList(),
+    ) : NatkiCoreClient {
+        private val liked = linkedMapOf<String, Track>()
+        private val recent = mutableListOf<Track>()
+        private val storedPlaylists = linkedMapOf<String, UserPlaylist>()
+        private val searches = mutableListOf<String>()
+        private var nextId = 1
+        var lastIpFamily: IpFamilyMode = IpFamilyMode.AUTO
+        var lastLyricsProvider: String? = null
+        var lastImportedLyricsUrl: String? = null
+
+        override suspend fun appVersion(): String = "beta-0.8"
+        override suspend fun coreVersion(): String = "natki-core"
+        override suspend fun setIpFamily(mode: IpFamilyMode): Result<Unit> {
+            lastIpFamily = mode
+            return Result.success(Unit)
+        }
+        override suspend fun currentIpFamily(): String = lastIpFamily.name
+        override suspend fun resetYouTubeSession() = Unit
+        override suspend fun classifyStreamError(rawError: String): StreamErrorInfo =
+            StreamErrorInfo(StreamErrorKindUi.OTHER, rawError)
+        override suspend fun extractCoverPalette(url: String): CoverPalette? = null
+        override suspend fun homeFeed(): Result<List<HomeSection>> = Result.success(emptyList())
+
+        override suspend fun search(query: String, scope: SearchScope): Result<List<HomeItem>> =
+            Result.success(
+                searchPool
+                    .filter { it.title.contains(query, ignoreCase = true) }
+                    .map { HomeItem.Song(it) },
+            )
+
+        override suspend fun searchSongs(query: String): Result<List<Track>> =
+            Result.success(searchPool.filter { it.title.contains(query, ignoreCase = true) })
+
+        override suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail> =
+            Result.success(CollectionDetail(id, "Test", "", "", kind, emptyList()))
+
+        override suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream> =
+            Result.failure(UnsupportedOperationException("Not needed in JVM unit test"))
+
+        override suspend fun getLyrics(track: Track, preferredProvider: String?): Result<LyricsData?> {
+            lastLyricsProvider = preferredProvider
+            return Result.success(null)
+        }
+
+        override fun lyricsSources(): List<String> = listOf("LrcLib", "Custom")
+
+        override suspend fun importLyricsFromUrl(songId: String, url: String): Result<Unit> {
+            lastImportedLyricsUrl = url
+            return Result.success(Unit)
+        }
+
+        override suspend fun saveCustomLyrics(songId: String, rawText: String) = Unit
+        override suspend fun updateLyricsOffset(songId: String, offsetMs: Long) = Unit
+        override suspend fun clearCustomLyrics(songId: String) = Unit
+
+        override suspend fun toggleLike(track: Track): Boolean {
+            return if (liked.containsKey(track.id)) {
+                liked.remove(track.id)
+                false
+            } else {
+                liked[track.id] = track
+                true
+            }
+        }
+
+        override suspend fun isLiked(songId: String): Boolean = liked.containsKey(songId)
+        override suspend fun likedSongs(): List<Track> = liked.values.toList()
+        override suspend fun recordPlay(track: Track): Long {
+            recent.add(0, track)
+            return 0L
+        }
+        override suspend fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean) = Unit
+        override suspend fun recentSongs(limit: Int): List<Track> = recent.take(limit)
+        override suspend fun playlists(): List<UserPlaylist> = storedPlaylists.values.toList()
+
+        override suspend fun createPlaylist(name: String): UserPlaylist {
+            val id = "pl-${nextId++}"
+            val pl = UserPlaylist(id = id, name = name, songCount = 0, songs = emptyList())
+            storedPlaylists[id] = pl
+            return pl
+        }
+
+        override suspend fun renamePlaylist(playlistId: String, newName: String) {
+            storedPlaylists[playlistId]?.let { storedPlaylists[playlistId] = it.copy(name = newName) }
+        }
+
+        override suspend fun togglePinPlaylist(playlistId: String): Boolean {
+            val existing = storedPlaylists[playlistId] ?: return false
+            val next = !existing.isPinned
+            storedPlaylists[playlistId] = existing.copy(isPinned = next)
+            return next
+        }
+
+        override suspend fun addSongToPlaylist(playlistId: String, track: Track): Boolean =
+            addSongsToPlaylist(playlistId, listOf(track)) > 0
+
+        override suspend fun addSongsToPlaylist(playlistId: String, tracks: List<Track>): Int {
+            val existing = storedPlaylists[playlistId] ?: return 0
+            val nextSongs = existing.songs.toMutableList()
+            var added = 0
+            for (track in tracks) {
+                val key = app.natki.mobile.core.TextFold.normalizeVi(track.title) +
+                    "|" +
+                    app.natki.mobile.core.TextFold.normalizeVi(
+                        track.artist.split(',', '&').firstOrNull().orEmpty(),
+                    )
+                val dup = nextSongs.any { s ->
+                    s.id == track.id ||
+                        (app.natki.mobile.core.TextFold.normalizeVi(s.title) +
+                            "|" +
+                            app.natki.mobile.core.TextFold.normalizeVi(
+                                s.artist.split(',', '&').firstOrNull().orEmpty(),
+                            )) == key
+                }
+                if (!dup) {
+                    nextSongs.add(track)
+                    added += 1
+                }
+            }
+            storedPlaylists[playlistId] = existing.copy(songCount = nextSongs.size, songs = nextSongs)
+            return added
+        }
+
+        override suspend fun removeSongFromPlaylist(playlistId: String, songId: String) {
+            val existing = storedPlaylists[playlistId] ?: return
+            val songs = existing.songs.filterNot { it.id == songId }
+            storedPlaylists[playlistId] = existing.copy(songCount = songs.size, songs = songs)
+        }
+
+        override suspend fun moveSongInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int) {
+            val existing = storedPlaylists[playlistId] ?: return
+            val list = existing.songs.toMutableList()
+            val item = list.removeAt(fromIndex)
+            list.add(toIndex, item)
+            storedPlaylists[playlistId] = existing.copy(songs = list)
+        }
+
+        override suspend fun deletePlaylist(playlistId: String) {
+            storedPlaylists.remove(playlistId)
+        }
+
+        override suspend fun recentSearches(limit: Int): List<String> = searches.take(limit)
+        override suspend fun recordSearch(query: String) {
+            searches.remove(query)
+            searches.add(0, query)
+        }
+        override suspend fun removeSearch(query: String) {
+            searches.remove(query)
+        }
+        override suspend fun clearSearches() {
+            searches.clear()
+        }
+    }
+
+    private class FakeOfflineManager(private val savedPrefs: () -> AppPreferences) : OfflineManager {
+        override val songs = MutableStateFlow<List<OfflineSong>>(emptyList())
+        override val progress = MutableStateFlow<Map<String, Float>>(emptyMap())
+        var prefsWhenApplied: AppPreferences? = null
+
+        override suspend fun download(tracks: List<Track>): Int {
+            val new = tracks.filter { t -> songs.value.none { it.track.id == t.id } }
+            songs.update { it + new.map { t -> OfflineSong(t, OfflineStatus.QUEUED, DownloadOrigin.MANUAL, 0L) } }
+            return new.size
+        }
+
+        override suspend fun remove(songId: String) = songs.update { list -> list.filterNot { it.track.id == songId } }
+        override suspend fun keepPermanently(songId: String) = Unit
+        override suspend fun clearSmart(): Int = 0
+        override fun protectQueue(songIds: Set<String>) = Unit
+        override fun applySettings(smart: SmartConfig, wifiOnly: Boolean) {
+            prefsWhenApplied = savedPrefs()
+        }
+    }
+}

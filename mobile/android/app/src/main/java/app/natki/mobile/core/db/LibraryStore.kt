@@ -1,0 +1,569 @@
+package app.natki.mobile.core.db
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import app.natki.mobile.core.Track
+import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.core.offline.ListeningSnapshot
+import app.natki.mobile.core.offline.PlayRecord
+import app.natki.mobile.core.TextFold
+import app.natki.mobile.playback.isSkip
+import java.util.UUID
+
+data class CustomLyricsRecord(
+    val songId: String,
+    val rawText: String,
+    val offsetMs: Long,
+)
+
+interface LibraryStore {
+    fun toggleLike(track: Track): Boolean
+    fun isLiked(songId: String): Boolean
+    fun likedSongs(): List<Track>
+    /** Returns the start time that identifies this play in [recordListen]. */
+    fun recordPlay(track: Track): Long
+    fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean)
+    fun listeningSnapshot(): ListeningSnapshot
+    fun recentSongs(limit: Int = 30): List<Track>
+    fun playlists(): List<UserPlaylist>
+    fun createPlaylist(name: String): UserPlaylist
+    fun renamePlaylist(playlistId: String, newName: String)
+    fun togglePinPlaylist(playlistId: String): Boolean
+    fun deletePlaylist(playlistId: String)
+    fun addSongToPlaylist(playlistId: String, track: Track): Boolean
+    fun addSongsToPlaylist(playlistId: String, tracks: List<Track>): Int
+    fun removeSongFromPlaylist(playlistId: String, songId: String)
+    fun moveSongInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int)
+    fun recentSearches(limit: Int = 12): List<String>
+    fun recordSearch(query: String)
+    fun removeSearch(query: String)
+    fun clearSearches()
+    fun getCustomLyrics(songId: String): CustomLyricsRecord?
+    fun saveCustomLyrics(songId: String, rawText: String)
+    fun updateLyricsOffset(songId: String, offsetMs: Long)
+    fun deleteCustomLyrics(songId: String)
+}
+
+class NatkiDatabaseHelper private constructor(private val context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE liked_songs (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL DEFAULT '',
+                duration_secs INTEGER,
+                thumbnail TEXT NOT NULL DEFAULT '',
+                explicit INTEGER NOT NULL DEFAULT 0,
+                liked_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE playlists (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE playlist_songs (
+                playlist_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                song_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL DEFAULT '',
+                duration_secs INTEGER,
+                thumbnail TEXT NOT NULL DEFAULT '',
+                explicit INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (playlist_id, song_id)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE play_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                song_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL DEFAULT '',
+                duration_secs INTEGER,
+                thumbnail TEXT NOT NULL DEFAULT '',
+                explicit INTEGER NOT NULL DEFAULT 0,
+                played_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE recent_searches (
+                query TEXT PRIMARY KEY,
+                searched_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE custom_lyrics (
+                song_id TEXT PRIMARY KEY,
+                raw_text TEXT NOT NULL DEFAULT '',
+                offset_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        upgradeToV2(db)
+        importOldLibrary(context, db)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) upgradeToV2(db)
+        if (oldVersion < 3) importOldLibrary(context, db)
+    }
+
+    /** beta-0.9: real listening time, skips, and the offline index. */
+    private fun upgradeToV2(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE play_events ADD COLUMN listened_ms INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX idx_play_events_played_at ON play_events (played_at)")
+        db.execSQL(
+            """
+            CREATE TABLE skips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                song_id TEXT NOT NULL,
+                skipped_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE offline_songs (
+                song_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL DEFAULT '',
+                duration_secs INTEGER,
+                thumbnail TEXT NOT NULL DEFAULT '',
+                explicit INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                origin TEXT NOT NULL,
+                added_at INTEGER NOT NULL,
+                downloaded_at INTEGER NOT NULL DEFAULT 0,
+                last_played_at INTEGER NOT NULL DEFAULT 0,
+                bytes INTEGER NOT NULL DEFAULT 0,
+                uri TEXT NOT NULL DEFAULT '',
+                is_hls INTEGER NOT NULL DEFAULT 0,
+                format_label TEXT NOT NULL DEFAULT '',
+                cache_keys TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent(),
+        )
+    }
+
+    companion object {
+        private const val DB_NAME = "natki_mobile.db"
+        private const val DB_VERSION = 3
+
+        @Volatile
+        private var instance: NatkiDatabaseHelper? = null
+
+        /** One helper per process: a second connection would hit "database is locked" during downloads. */
+        fun get(context: Context): NatkiDatabaseHelper = instance ?: synchronized(this) {
+            instance ?: NatkiDatabaseHelper(context.applicationContext).also { instance = it }
+        }
+    }
+}
+
+class SqliteLibraryStore(context: Context) : LibraryStore {
+    private val helper = NatkiDatabaseHelper.get(context)
+
+    override fun toggleLike(track: Track): Boolean {
+        val db = helper.writableDatabase
+        return if (isLiked(track.id)) {
+            db.delete("liked_songs", "id = ?", arrayOf(track.id))
+            false
+        } else {
+            db.insertWithOnConflict(
+                "liked_songs",
+                null,
+                ContentValues().apply {
+                    put("id", track.id)
+                    put("title", track.title)
+                    put("artist", track.artist)
+                    put("album", track.album)
+                    if (track.durationSecs != null) put("duration_secs", track.durationSecs) else putNull("duration_secs")
+                    put("thumbnail", track.thumbnail)
+                    put("explicit", if (track.explicit) 1 else 0)
+                    put("liked_at", System.currentTimeMillis())
+                },
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+            true
+        }
+    }
+
+    override fun isLiked(songId: String): Boolean {
+        helper.readableDatabase.rawQuery(
+            "SELECT 1 FROM liked_songs WHERE id = ? LIMIT 1",
+            arrayOf(songId),
+        ).use { c -> return c.moveToFirst() }
+    }
+
+    override fun likedSongs(): List<Track> {
+        val out = mutableListOf<Track>()
+        helper.readableDatabase.rawQuery(
+            "SELECT id, title, artist, album, duration_secs, thumbnail, explicit FROM liked_songs ORDER BY liked_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.readTrack(0))
+        }
+        return out
+    }
+
+    override fun recordPlay(track: Track): Long {
+        val startedAt = System.currentTimeMillis()
+        helper.writableDatabase.insert(
+            "play_events",
+            null,
+            ContentValues().apply {
+                put("song_id", track.id)
+                put("title", track.title)
+                put("artist", track.artist)
+                put("album", track.album)
+                if (track.durationSecs != null) put("duration_secs", track.durationSecs) else putNull("duration_secs")
+                put("thumbnail", track.thumbnail)
+                put("explicit", if (track.explicit) 1 else 0)
+                put("played_at", startedAt)
+            },
+        )
+        return startedAt
+    }
+
+    override fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean) {
+        val db = helper.writableDatabase
+        if (isSkip(track.durationSecs, listenedMs, reachedEnd)) {
+            db.insert(
+                "skips",
+                null,
+                ContentValues().apply {
+                    put("song_id", track.id)
+                    put("skipped_at", System.currentTimeMillis())
+                },
+            )
+            db.execSQL("DELETE FROM skips WHERE id NOT IN (SELECT id FROM skips ORDER BY id DESC LIMIT $MAX_SKIPS)")
+        }
+        if (listenedMs >= MIN_LISTEN_MS) {
+            db.update(
+                "play_events",
+                ContentValues().apply { put("listened_ms", listenedMs) },
+                "song_id = ? AND played_at = ?",
+                arrayOf(track.id, startedAtMs.toString()),
+            )
+        }
+    }
+
+    override fun listeningSnapshot(): ListeningSnapshot {
+        val db = helper.readableDatabase
+        val plays = mutableListOf<PlayRecord>()
+        db.rawQuery(
+            "SELECT song_id, title, artist, album, duration_secs, thumbnail, explicit, played_at " +
+                "FROM play_events ORDER BY played_at DESC LIMIT $MAX_SNAPSHOT_PLAYS",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) plays += PlayRecord(c.readTrack(0), c.getLong(7))
+        }
+        val skips = HashMap<String, Long>()
+        db.rawQuery("SELECT song_id, MAX(skipped_at) FROM skips GROUP BY song_id", null).use { c ->
+            while (c.moveToNext()) skips[c.getString(0)] = c.getLong(1)
+        }
+        return ListeningSnapshot(plays = plays, liked = likedSongs(), latestSkips = skips)
+    }
+
+    override fun recentSongs(limit: Int): List<Track> {
+        val seen = linkedSetOf<String>()
+        val out = mutableListOf<Track>()
+        helper.readableDatabase.rawQuery(
+            "SELECT song_id, title, artist, album, duration_secs, thumbnail, explicit FROM play_events ORDER BY played_at DESC LIMIT ?",
+            arrayOf((limit * 4).coerceAtLeast(30).toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val track = c.readTrack(0)
+                if (seen.add(track.id)) {
+                    out.add(track)
+                    if (out.size >= limit) break
+                }
+            }
+        }
+        return out
+    }
+
+    override fun playlists(): List<UserPlaylist> {
+        val out = mutableListOf<UserPlaylist>()
+        val db = helper.readableDatabase
+        db.rawQuery(
+            "SELECT id, name, pinned FROM playlists ORDER BY pinned DESC, created_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val name = c.getString(1)
+                val pinned = c.getInt(2) != 0
+                val songs = loadPlaylistSongs(db, id)
+                out.add(UserPlaylist(id = id, name = name, songCount = songs.size, songs = songs, isPinned = pinned))
+            }
+        }
+        return out
+    }
+
+    private fun loadPlaylistSongs(db: SQLiteDatabase, playlistId: String): List<Track> {
+        val songs = mutableListOf<Track>()
+        db.rawQuery(
+            "SELECT song_id, title, artist, album, duration_secs, thumbnail, explicit FROM playlist_songs WHERE playlist_id = ? ORDER BY position ASC",
+            arrayOf(playlistId),
+        ).use { c ->
+            while (c.moveToNext()) songs.add(c.readTrack(0))
+        }
+        return songs
+    }
+
+    override fun createPlaylist(name: String): UserPlaylist {
+        val safeName = name.trim().ifBlank { "New playlist" }
+        val id = UUID.randomUUID().toString()
+        helper.writableDatabase.insert(
+            "playlists",
+            null,
+            ContentValues().apply {
+                put("id", id)
+                put("name", safeName)
+                put("pinned", 0)
+                put("created_at", System.currentTimeMillis())
+            },
+        )
+        return UserPlaylist(id = id, name = safeName, songCount = 0, songs = emptyList(), isPinned = false)
+    }
+
+    override fun renamePlaylist(playlistId: String, newName: String) {
+        val safeName = newName.trim()
+        if (safeName.isEmpty()) return
+        helper.writableDatabase.update(
+            "playlists",
+            ContentValues().apply { put("name", safeName) },
+            "id = ?",
+            arrayOf(playlistId),
+        )
+    }
+
+    override fun togglePinPlaylist(playlistId: String): Boolean {
+        val db = helper.writableDatabase
+        var pinned = false
+        db.rawQuery("SELECT pinned FROM playlists WHERE id = ?", arrayOf(playlistId)).use { c ->
+            if (c.moveToFirst()) pinned = c.getInt(0) != 0
+        }
+        val next = !pinned
+        db.update(
+            "playlists",
+            ContentValues().apply { put("pinned", if (next) 1 else 0) },
+            "id = ?",
+            arrayOf(playlistId),
+        )
+        return next
+    }
+
+    override fun deletePlaylist(playlistId: String) {
+        val db = helper.writableDatabase
+        db.delete("playlist_songs", "playlist_id = ?", arrayOf(playlistId))
+        db.delete("playlists", "id = ?", arrayOf(playlistId))
+    }
+
+    override fun addSongToPlaylist(playlistId: String, track: Track): Boolean =
+        addSongsToPlaylist(playlistId, listOf(track)) > 0
+
+    override fun addSongsToPlaylist(playlistId: String, tracks: List<Track>): Int {
+        if (tracks.isEmpty()) return 0
+        val db = helper.writableDatabase
+        val existing = loadPlaylistSongs(db, playlistId)
+        val seenIds = existing.map { it.id }.toMutableSet()
+        val seenKeys = existing.map(::dedupeKey).toMutableSet()
+        var nextPos = -1
+        db.rawQuery(
+            "SELECT MAX(position) FROM playlist_songs WHERE playlist_id = ?",
+            arrayOf(playlistId),
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) nextPos = c.getInt(0)
+        }
+
+        var added = 0
+        db.beginTransaction()
+        try {
+            for (track in tracks) {
+                val key = dedupeKey(track)
+                if (track.id in seenIds || key in seenKeys) continue
+                nextPos += 1
+                val rowId = db.insertWithOnConflict(
+                    "playlist_songs",
+                    null,
+                    ContentValues().apply {
+                        put("playlist_id", playlistId)
+                        put("position", nextPos)
+                        put("song_id", track.id)
+                        put("title", track.title)
+                        put("artist", track.artist)
+                        put("album", track.album)
+                        if (track.durationSecs != null) put("duration_secs", track.durationSecs) else putNull("duration_secs")
+                        put("thumbnail", track.thumbnail)
+                        put("explicit", if (track.explicit) 1 else 0)
+                    },
+                    SQLiteDatabase.CONFLICT_IGNORE,
+                )
+                if (rowId != -1L) {
+                    seenIds.add(track.id)
+                    seenKeys.add(key)
+                    added += 1
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return added
+    }
+
+    private fun dedupeKey(track: Track): String {
+        val normTitle = TextFold.normalizeVi(track.title)
+        val primaryArtist = track.artist.split(',', '&', '×', '・', ';').firstOrNull().orEmpty()
+        val normArtist = TextFold.normalizeVi(primaryArtist)
+        return "$normTitle|$normArtist"
+    }
+
+    override fun removeSongFromPlaylist(playlistId: String, songId: String) {
+        helper.writableDatabase.delete(
+            "playlist_songs",
+            "playlist_id = ? AND song_id = ?",
+            arrayOf(playlistId, songId),
+        )
+    }
+
+    override fun moveSongInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int) {
+        val db = helper.writableDatabase
+        val songs = loadPlaylistSongs(db, playlistId).toMutableList()
+        if (fromIndex !in songs.indices || toIndex !in songs.indices || fromIndex == toIndex) return
+        val moved = songs.removeAt(fromIndex)
+        songs.add(toIndex, moved)
+        db.beginTransaction()
+        try {
+            songs.forEachIndexed { idx, track ->
+                db.update(
+                    "playlist_songs",
+                    ContentValues().apply { put("position", idx) },
+                    "playlist_id = ? AND song_id = ?",
+                    arrayOf(playlistId, track.id),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    override fun recentSearches(limit: Int): List<String> {
+        val out = mutableListOf<String>()
+        helper.readableDatabase.rawQuery(
+            "SELECT query FROM recent_searches ORDER BY searched_at DESC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        return out
+    }
+
+    override fun recordSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        helper.writableDatabase.insertWithOnConflict(
+            "recent_searches",
+            null,
+            ContentValues().apply {
+                put("query", trimmed)
+                put("searched_at", System.currentTimeMillis())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    override fun removeSearch(query: String) {
+        helper.writableDatabase.delete("recent_searches", "query = ?", arrayOf(query))
+    }
+
+    override fun clearSearches() {
+        helper.writableDatabase.delete("recent_searches", null, null)
+    }
+
+    override fun getCustomLyrics(songId: String): CustomLyricsRecord? {
+        helper.readableDatabase.rawQuery(
+            "SELECT song_id, raw_text, offset_ms FROM custom_lyrics WHERE song_id = ?",
+            arrayOf(songId),
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return CustomLyricsRecord(c.getString(0), c.getString(1), c.getLong(2))
+        }
+    }
+
+    override fun saveCustomLyrics(songId: String, rawText: String) {
+        val existingOffset = getCustomLyrics(songId)?.offsetMs ?: 0L
+        helper.writableDatabase.insertWithOnConflict(
+            "custom_lyrics",
+            null,
+            ContentValues().apply {
+                put("song_id", songId)
+                put("raw_text", rawText.trim())
+                put("offset_ms", existingOffset)
+                put("updated_at", System.currentTimeMillis())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    override fun updateLyricsOffset(songId: String, offsetMs: Long) {
+        val existingText = getCustomLyrics(songId)?.rawText.orEmpty()
+        helper.writableDatabase.insertWithOnConflict(
+            "custom_lyrics",
+            null,
+            ContentValues().apply {
+                put("song_id", songId)
+                put("raw_text", existingText)
+                put("offset_ms", offsetMs)
+                put("updated_at", System.currentTimeMillis())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    override fun deleteCustomLyrics(songId: String) {
+        helper.writableDatabase.delete("custom_lyrics", "song_id = ?", arrayOf(songId))
+    }
+
+    private fun Cursor.readTrack(startCol: Int): Track = Track(
+        id = getString(startCol),
+        title = getString(startCol + 1),
+        artist = getString(startCol + 2),
+        album = getString(startCol + 3),
+        durationSecs = if (isNull(startCol + 4)) null else getLong(startCol + 4),
+        thumbnail = getString(startCol + 5),
+        explicit = getInt(startCol + 6) != 0,
+    )
+
+    private companion object {
+        const val MAX_SKIPS = 200
+        const val MIN_LISTEN_MS = 5_000L
+        const val MAX_SNAPSHOT_PLAYS = 2_000
+    }
+}
