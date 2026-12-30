@@ -1233,11 +1233,11 @@ impl LinkHub {
                         Turned::Elsewhere => break,
                     },
                     Ok(r) => {
-                        self.note(format!("hello to {} at {host}:{port} answered {}", device.name, r.status()));
+                        self.note(format!("hello to {} at {host}:{port} answered {}", device.id, r.status()));
                         break;
                     }
                     Err(e) => {
-                        self.note(format!("hello to {} at {host}:{port} failed: {e}", device.name));
+                        self.note(format!("hello to {} at {host}:{port} failed: {e}", device.id));
                         break;
                     }
                 }
