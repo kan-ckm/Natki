@@ -33,6 +33,11 @@ impl LaunchSplash {
         Self::default()
     }
 
+    // a saved frame is of the page, so the greeting never covers it
+    pub(crate) fn skip(&mut self) {
+        self.done = true;
+    }
+
     // hides the static rail logo mark while the flying splash logo takes its place
     pub fn hides_corner_logo(&self) -> bool {
         !self.done
@@ -112,8 +117,8 @@ fn draw_logo_mark(ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, 
     ui.render(scene, text_system, mark, rect);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, time: f32, fallback_target: Rect) {
+pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, stage: super::WindowNow, fallback_target: Rect) {
+    let super::WindowNow { w, h, time } = stage;
     if shell.launch_splash.done {
         return;
     }

@@ -943,11 +943,31 @@ impl CanvasPlayer {
         );
         let _ = std::thread::Builder::new().name("natki-canvas".into()).spawn(move || {
             if let Some(mut decoder) = PureH264Loop::open(&clip_path) {
-                run_pure_h264(&mut decoder, width, height, &stop_bg, &visible_bg, &hib_bg, &wants_bg, &frames, &bgs, &wake);
+                run_pure_h264(&mut decoder, FrameOut {
+                        width,
+                        height,
+                        stop: &stop_bg,
+                        visible: &visible_bg,
+                        hibernate_now: &hib_bg,
+                        wants_bg: &wants_bg,
+                        frames: &frames,
+                        bgs: &bgs,
+                        wake: &wake,
+                    });
                 return;
             }
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            run_ffmpeg_pipe(&clip_path, width, height, &stop_bg, &visible_bg, &hib_bg, &wants_bg, &frames, &bgs, &wake);
+            run_ffmpeg_pipe(&clip_path, FrameOut {
+                    width,
+                    height,
+                    stop: &stop_bg,
+                    visible: &visible_bg,
+                    hibernate_now: &hib_bg,
+                    wants_bg: &wants_bg,
+                    frames: &frames,
+                    bgs: &bgs,
+                    wake: &wake,
+                });
         });
         Self { song_id, width, height, stop, visible, hibernate_now, background, latest, latest_bg, texture: None, bg_texture: None }
     }
@@ -1064,19 +1084,22 @@ impl Drop for CanvasPlayer {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_pure_h264(
-    decoder: &mut PureH264Loop,
+// where a decoder puts its frames and what tells it to hold on
+#[derive(Clone, Copy)]
+struct FrameOut<'s> {
     width: u32,
     height: u32,
-    stop: &AtomicBool,
-    visible: &AtomicBool,
-    hibernate_now: &AtomicBool,
-    wants_bg: &AtomicBool,
-    frames: &Mutex<FrameSlot>,
-    bgs: &Mutex<FrameSlot>,
-    wake: &Wake,
-) {
+    stop: &'s AtomicBool,
+    visible: &'s AtomicBool,
+    hibernate_now: &'s AtomicBool,
+    wants_bg: &'s AtomicBool,
+    frames: &'s Mutex<FrameSlot>,
+    bgs: &'s Mutex<FrameSlot>,
+    wake: &'s Wake,
+}
+
+fn run_pure_h264(decoder: &mut PureH264Loop, out: FrameOut<'_>) {
+    let FrameOut { width, height, stop, visible, hibernate_now, wants_bg, frames, bgs, wake } = out;
     let square = width == height;
     let frame_bytes = (width * height * 4) as usize;
     let bg_bytes = if square { (BG_SIZE * BG_SIZE * 4) as usize } else { 0 };
@@ -1145,19 +1168,8 @@ fn run_pure_h264(
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[allow(clippy::too_many_arguments)]
-fn run_ffmpeg_pipe(
-    clip_path: &PathBuf,
-    width: u32,
-    height: u32,
-    stop: &AtomicBool,
-    visible: &AtomicBool,
-    hibernate_now: &AtomicBool,
-    wants_bg: &AtomicBool,
-    frames: &Mutex<FrameSlot>,
-    bgs: &Mutex<FrameSlot>,
-    wake: &Wake,
-) {
+fn run_ffmpeg_pipe(clip_path: &PathBuf, out: FrameOut<'_>) {
+    let FrameOut { width, height, stop, visible, hibernate_now, wants_bg, frames, bgs, wake } = out;
     use std::io::Read;
     use std::process::{Child, ChildStdout, Command, Stdio};
     let Some(ffmpeg) = ffmpeg() else { return };
@@ -1319,15 +1331,6 @@ impl SoftBlur {
             out_rgba[o + 3] = 255;
         }
     }
-}
-
-// shrinks any decoded cover frame to 128px and box blurs it twice for the soft reflection behind the player
-#[allow(dead_code)]
-pub(crate) fn soft_copy(frame: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let mut blur = SoftBlur::new(BG_SIZE as usize);
-    let mut out = vec![0u8; (BG_SIZE * BG_SIZE * 4) as usize];
-    blur.render(frame, width, height, &mut out);
-    out
 }
 
 // one horizontal and one vertical box pass clamped at the edges using caller owned buffers

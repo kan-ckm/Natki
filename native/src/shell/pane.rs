@@ -206,7 +206,7 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     let animations = animations_enabled(&shell.settings);
     let can_reorder = shell.steer.is_none() && !shell.song_drag.is_active();
     let drag = if can_reorder {
-        let opts = HoldReorderOpts { hold_secs: 0.18, hold_slop: 8.0, drag_slop: 4.0, animations };
+        let opts = HoldReorderOpts { hold_secs: 0.18, hold_slop: 8.0, drag_slop: 4.0 };
         ui.reorder_hold(list_id, ahead, QUEUE_PITCH, opts, |k| id_at("queue-grip", after + k), |k| id_at("queue-row", after + k))
     } else {
         crate::ui::Reorder::default()

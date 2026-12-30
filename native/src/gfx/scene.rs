@@ -85,50 +85,6 @@ impl Mask {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum GlowMode {
-    // a soft copy in the glow colour underneath, like a text shadow
-    Under,
-    // the soft copy added on top, light that spills over what's around it
-    Add,
-    // only what's brighter than the threshold blurs and adds back, for neon text and bright covers
-    Bloom { threshold: f32 },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Glow {
-    pub radius: f32,
-    pub color: Color,
-    pub offset: (f32, f32),
-    // how hard the glow's alpha is pushed, thin text has little to blur so a gain above one keeps its glow visible
-    pub strength: f32,
-    pub mode: GlowMode,
-}
-
-impl Glow {
-    pub fn under(color: Color, radius: f32) -> Self {
-        Self { radius, color, offset: (0.0, 0.0), strength: 1.0, mode: GlowMode::Under }
-    }
-
-    pub fn add(color: Color, radius: f32) -> Self {
-        Self { mode: GlowMode::Add, ..Self::under(color, radius) }
-    }
-
-    pub fn bloom(radius: f32, threshold: f32) -> Self {
-        Self { mode: GlowMode::Bloom { threshold }, ..Self::under(Color::WHITE, radius) }
-    }
-
-    pub fn offset(mut self, dx: f32, dy: f32) -> Self {
-        self.offset = (dx, dy);
-        self
-    }
-
-    pub fn strength(mut self, strength: f32) -> Self {
-        self.strength = strength;
-        self
-    }
-}
-
 // a group drawn into its own picture first, then put back with effects, like a compose graphics layer
 #[derive(Clone)]
 pub struct Layer {
@@ -136,7 +92,6 @@ pub struct Layer {
     pub opacity: f32,
     pub blur: f32,
     pub shader: Option<ShaderEffect>,
-    pub glow: Option<Glow>,
     pub radii: [f32; 4],
     pub mask: Option<Mask>,
     pub scale: f32,
@@ -154,7 +109,6 @@ impl Layer {
             opacity: 1.0,
             blur: 0.0,
             shader: None,
-            glow: None,
             radii: [0.0; 4],
             mask: None,
             scale: 1.0,
@@ -180,38 +134,8 @@ impl Layer {
         self
     }
 
-    pub fn glow(mut self, glow: Glow) -> Self {
-        self.glow = Some(glow);
-        self
-    }
-
-    pub fn radius(mut self, r: f32) -> Self {
-        self.radii = [r; 4];
-        self
-    }
-
     pub fn mask(mut self, mask: Mask) -> Self {
         self.mask = Some(mask);
-        self
-    }
-
-    pub fn scale(mut self, s: f32) -> Self {
-        self.scale = s;
-        self
-    }
-
-    pub fn translate(mut self, dx: f32, dy: f32) -> Self {
-        self.translate = (dx, dy);
-        self
-    }
-
-    pub fn saturation(mut self, s: f32) -> Self {
-        self.saturation = s;
-        self
-    }
-
-    pub fn brightness(mut self, b: f32) -> Self {
-        self.brightness = b;
         self
     }
 }
@@ -219,9 +143,7 @@ impl Layer {
 // which edge a progressive blur is strongest at
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
-    Top,
     Bottom,
-    Left,
     Right,
 }
 
@@ -319,16 +241,6 @@ impl Backdrop {
         self
     }
 
-    pub fn brightness(mut self, b: f32) -> Self {
-        self.brightness = b;
-        self
-    }
-
-    pub fn opacity(mut self, o: f32) -> Self {
-        self.opacity = o;
-        self
-    }
-
     pub fn refract(mut self, strength: f32) -> Self {
         self.refract = strength.max(0.0);
         self
@@ -336,11 +248,6 @@ impl Backdrop {
 
     pub fn mask(mut self, mask: Mask) -> Self {
         self.mask = Some(mask);
-        self
-    }
-
-    pub fn shader(mut self, effect: ShaderEffect) -> Self {
-        self.shader = Some(effect);
         self
     }
 }
@@ -495,11 +402,6 @@ impl Scene {
             params: [KIND_IMAGE, 0.0, clip_radius, 0.0],
         };
         self.push_quad(quad, QuadTex::Image(image));
-    }
-
-    // an image faded in along up to two ramps, each from a point where it's clear to one where it's whole (scene units)
-    pub fn image_ramped(&mut self, image: ImageId, rect: Rect, opacity: f32, ramps: [Option<((f32, f32), (f32, f32))>; 2]) {
-        self.image_uv_ramped(image, rect, [0.0, 0.0, 1.0, 1.0], opacity, ramps);
     }
 
     // the same over a sub-region of the image, flipped when u0 > u1 or v0 > v1, like the player's mirrored cover
@@ -667,11 +569,6 @@ impl Scene {
         backdrop.clip = self.clip().0;
         self.backdrops.push(backdrop);
         self.cmds.push(Cmd::Backdrop(self.backdrops.len() - 1));
-    }
-
-    // fills rect with an agsl shader used as paint, the way a shader brush works on android
-    pub fn shader(&mut self, rect: Rect, effect: ShaderEffect) {
-        self.shader_scaled(rect, effect, 1.0);
     }
 
     // the same at a fraction of the resolution and scaled up, smooth backdrops look identical for a quarter of the work at half

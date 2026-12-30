@@ -63,6 +63,7 @@ impl SongItem {
         self.source.is_some()
     }
 
+    #[cfg(feature = "desktop")]
     pub fn is_remote_server(&self) -> bool {
         self.source
             .as_deref()

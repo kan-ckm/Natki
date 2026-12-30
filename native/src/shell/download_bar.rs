@@ -249,7 +249,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             .center()
             .no_shrink()
             .bg(WARN_AMBER)
-            .child(icon("info", 11.0, Color::BLACK))
+            .child(icon("info", 11.0, accent_ink()))
     } else {
         row()
             .size(20.0, 20.0)
@@ -257,7 +257,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             .center()
             .no_shrink()
             .bg(DONE_GREEN)
-            .child(icon("check", 11.0, Color::BLACK))
+            .child(icon("check", 11.0, accent_ink()))
     };
 
     let heading = crate::i18n::tr(

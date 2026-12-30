@@ -6,7 +6,7 @@ use super::settings_prefs::{animations_enabled, auto_update_check, blur_enabled,
 use super::Shell;
 use crate::backend::UpdateNews;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, surface, text_color, text_secondary, text_tertiary};
+use crate::theme::{accent, accent_ink, bold, font, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, surface, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, icon, id, row, text, El, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::updater::{Prepared, Release};
@@ -228,8 +228,8 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
         .radius(19.0)
         .center()
         .no_shrink()
-        .bg(Color::WHITE)
-        .child(icon("update", 17.0, Color::BLACK));
+        .bg(accent())
+        .child(icon("update", 17.0, accent_ink()));
 
     let mut version_line = format!("v{VERSION}  →  v{}", release.version);
     if let Some(size) = format_size(release.size) {
@@ -351,9 +351,9 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
         .radius(19.0)
         .center()
         .no_shrink()
-        .bg(Color::WHITE.with_alpha(0.92 + 0.08 * install_lit))
+        .bg(accent().with_alpha(0.92 + 0.08 * install_lit))
         .scale(install_press)
-        .child(text(crate::i18n::tr(install_label.into()), bold(13.5, Color::BLACK)));
+        .child(text(crate::i18n::tr(install_label.into()), bold(13.5, accent_ink())));
 
     foot = foot.child(install_btn);
 

@@ -168,7 +168,7 @@ impl Mp4Track {
                     .get(idx + 1)
                     .filter(|n| &n.kind == b"mdat")
                     .map(|n| n.file_offset + n.header_len);
-                parse_moof(b.payload, b.file_offset, next_mdat_payload, track_id, trex_dur, trex_size, data.len(), &mut samples);
+                parse_moof(b.payload, b.file_offset, next_mdat_payload, TrackDefaults { video_track_id: track_id, trex_dur, trex_size }, data.len(), &mut samples);
             }
         }
 
@@ -390,17 +390,16 @@ fn parse_stbl(stbl: &[u8]) -> (Option<Vec<u8>>, Vec<Sample>) {
     (avcc, out)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn parse_moof(
-    moof: &[u8],
-    moof_offset: usize,
-    next_mdat_payload: Option<usize>,
+// which track to read and what its samples are when a fragment does not say
+#[derive(Clone, Copy)]
+struct TrackDefaults {
     video_track_id: u32,
     trex_dur: u32,
     trex_size: u32,
-    file_len: usize,
-    out: &mut Vec<Sample>,
-) {
+}
+
+fn parse_moof(moof: &[u8], moof_offset: usize, next_mdat_payload: Option<usize>, track: TrackDefaults, file_len: usize, out: &mut Vec<Sample>) {
+    let TrackDefaults { video_track_id, trex_dur, trex_size } = track;
     for child in boxes(moof) {
         if &child.kind != b"traf" {
             continue;
@@ -1164,7 +1163,7 @@ fn parse_fragment_samples(data: &[u8], init: &MoovInit) -> Vec<Sample> {
             .get(idx + 1)
             .filter(|n| &n.kind == b"mdat")
             .map(|n| n.file_offset + n.header_len);
-        parse_moof(b.payload, b.file_offset, next_mdat, init.track_id, init.trex_dur, init.trex_size, data.len(), &mut samples);
+        parse_moof(b.payload, b.file_offset, next_mdat, TrackDefaults { video_track_id: init.track_id, trex_dur: init.trex_dur, trex_size: init.trex_size }, data.len(), &mut samples);
     }
     samples
 }
@@ -1307,7 +1306,18 @@ impl YoutubeVideoPlayer {
             latest_edges.clone(),
         );
         let _ = std::thread::Builder::new().name("natki-yt-video".into()).spawn(move || {
-            run_yt_video(stream, side, side, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &wake);
+            run_yt_video(stream, VideoOut {
+                    width: side,
+                    height: side,
+                    stop: &stop_bg,
+                    visible: &vis_bg,
+                    hibernate_now: &hib_bg,
+                    paused: &paused_bg,
+                    clock_ms: &clk_bg,
+                    frames: &frames,
+                    edges: &edges,
+                    wake: &wake,
+                });
         });
         Self {
             song_id,
@@ -1398,20 +1408,22 @@ impl Drop for YoutubeVideoPlayer {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_yt_video(
-    stream: VideoStreamInfo,
+// where the video puts its frames and what tells it to hold on
+struct VideoOut<'s> {
     width: u32,
     height: u32,
-    stop: &AtomicBool,
-    visible: &AtomicBool,
-    hibernate_now: &AtomicBool,
-    paused: &AtomicBool,
-    clock_ms: &AtomicU64,
-    frames: &Mutex<FrameSlot>,
-    edges: &Mutex<Option<VideoEdgeColors>>,
-    wake: &Wake,
-) {
+    stop: &'s AtomicBool,
+    visible: &'s AtomicBool,
+    hibernate_now: &'s AtomicBool,
+    paused: &'s AtomicBool,
+    clock_ms: &'s AtomicU64,
+    frames: &'s Mutex<FrameSlot>,
+    edges: &'s Mutex<Option<VideoEdgeColors>>,
+    wake: &'s Wake,
+}
+
+fn run_yt_video(stream: VideoStreamInfo, out: VideoOut<'_>) {
+    let VideoOut { width, height, stop, visible, hibernate_now, paused, clock_ms, frames, edges, wake } = out;
     let vid = &stream.video_id;
     let (Some(init_r), Some(idx_r)) = (stream.init_range, stream.index_range) else {
         crate::diag::log(&format!("[yt-video] missing init/index range for {vid}"));

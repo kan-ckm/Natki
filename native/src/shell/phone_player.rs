@@ -63,7 +63,7 @@ pub(super) fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
 
     top_bar(shell, ui, scene, text_system, w, top);
     if away < 0.999 {
-        cover_view(shell, ui, scene, text_system, w, head_y, controls_y, 1.0 - away);
+        cover_view(shell, ui, scene, text_system, CoverSpot { w, from_y: head_y, controls_y, shown: 1.0 - away });
     }
     if away > 0.001 {
         header(shell, ui, scene, text_system, w, head_y, away);
@@ -119,7 +119,7 @@ fn wash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, w: f32, h: f32, time:
     let full = Rect::new(0.0, 0.0, w, h);
     let url = shell.current.as_ref().map(|song| song.thumbnail.clone()).unwrap_or_default();
     let anim = animations_enabled(&shell.settings);
-    player::wash(shell, ui, scene, w, h, time, &url, anim);
+    player::wash(shell, ui, scene, super::WindowNow { w, h, time }, &url, anim);
     scene.fill(full, 0.0, Color::BLACK.with_alpha(WARP_SHADE + 0.08));
     let foot = Rect::new(0.0, h * 0.45, w, h * 0.55);
     scene.fill(foot, 0.0, Fill::Linear { from: (0.0, foot.y), to: (0.0, h), start: Color::TRANSPARENT, end: Color::BLACK.with_alpha(0.5) });
@@ -135,9 +135,17 @@ fn top_bar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     ui.render(scene, text_system, bar, Rect::new(0.0, top + 2.0, w, 38.0));
 }
 
+// where the cover sits between the header and the controls
+struct CoverSpot {
+    w: f32,
+    from_y: f32,
+    controls_y: f32,
+    shown: f32,
+}
+
 // the big cover that settles back a little while paused, then the song's name with the heart beside it
-#[allow(clippy::too_many_arguments)]
-fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, from_y: f32, controls_y: f32, shown: f32) {
+fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, spot: CoverSpot) {
+    let CoverSpot { w, from_y, controls_y, shown } = spot;
     let anim = animations_enabled(&shell.settings);
     let title_y = controls_y - 8.0 - TITLE_H;
     let room = (title_y - 20.0 - from_y).max(80.0);
@@ -199,7 +207,6 @@ fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
 }
 
 // the small cover and the song's name the lyrics and queue sit under, with the lyrics source to pick from
-#[allow(clippy::too_many_arguments)]
 fn header(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, y: f32, shown: f32) {
     let Some(song) = shell.current.clone() else { return };
     let cover = shell.covers(scene.scale()).get(&song.thumbnail, HEADER_H, HEADER_H);

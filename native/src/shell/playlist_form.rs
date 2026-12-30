@@ -7,7 +7,7 @@ use crate::backend::{CoverPick, PlaylistEdit};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::artwork::{self, Art, CoverChoice, CoverStyle, Shape};
 use crate::pages::library::parse_cover_choice;
-use crate::theme::{bold, font, surface, text_color, text_secondary};
+use crate::theme::{accent, accent_ink, text_tertiary, bold, font, surface, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, row, text, Curve, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::youtube::models::SongItem;
@@ -196,9 +196,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .h(BUTTON_H)
         .radius(BUTTON_H / 2.0)
         .center()
-        .bg(if ready { Color::WHITE.with_alpha(0.9 + 0.1 * save_lit) } else { surface() })
+        .bg(if ready { accent().with_alpha(0.92 + 0.08 * save_lit) } else { surface() })
         .scale(press)
-        .child(text(if editing { "Save" } else { "Create playlist" }, bold(14.0, if ready { Color::BLACK } else { Color::WHITE.with_alpha(0.4) })));
+        .child(text(if editing { "Save" } else { "Create playlist" }, bold(14.0, if ready { accent_ink() } else { text_tertiary() })));
     let body = col()
         .w_full()
         .child(head)

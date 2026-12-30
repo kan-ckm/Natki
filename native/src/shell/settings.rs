@@ -821,17 +821,18 @@ pub(super) fn bento_card_frame<'a>(me: Id, h: f32, active_border: bool, motif: B
         .child(content)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn bento_toggle_card<'a>(
-    ui: &mut Ui,
-    me: Id,
-    icon_name: &'static str,
-    title: &'static str,
-    subtitle: &'static str,
-    on: bool,
-    motif: BentoMotif,
-    tint: Color,
-) -> (El<'a>, bool) {
+// a switch drawn as a card
+pub(super) struct BentoToggle {
+    pub(super) icon_name: &'static str,
+    pub(super) title: &'static str,
+    pub(super) subtitle: &'static str,
+    pub(super) on: bool,
+    pub(super) motif: BentoMotif,
+    pub(super) tint: Color,
+}
+
+pub(super) fn bento_toggle_card<'a>(ui: &mut Ui, me: Id, card: BentoToggle) -> (El<'a>, bool) {
+    let BentoToggle { icon_name, title, subtitle, on, motif, tint } = card;
     let flipped = ui.clicked(me);
     let h = hover(ui, me);
     let inner = col()
@@ -1087,48 +1088,40 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         format!("{:+.2}s", offset_s)
     };
     let (r_offset, offset_changed) = slider_row(ui, id("np-ly-offset"), "Lyrics timing offset", offset_label, offset_s, -5.0, 5.0, 0.05);
-    let (r_rom, f_rom) = bento_toggle_card(
-        ui,
-        id("np-ly-rom"),
-        "lyrics",
-        "Romanise lyrics",
-        if romanize { "Phonetic readings" } else { "Original script" },
-        romanize,
-        BentoMotif::Pills,
-        MOTIF_SAGE,
-    );
+    let (r_rom, f_rom) = bento_toggle_card(ui, id("np-ly-rom"), BentoToggle {
+            icon_name: "lyrics",
+            title: "Romanise lyrics",
+            subtitle: if romanize { "Phonetic readings" } else { "Original script" },
+            on: romanize,
+            motif: BentoMotif::Pills,
+            tint: MOTIF_SAGE,
+        });
     let hangul = super::settings_prefs::hangul_readings(&shell.settings);
     let (r_hangul, f_hangul) = toggle_row(ui, id("np-ly-hangul"), Some("lyrics"), "Hangul pronunciation", hangul);
-    let (r_blur, f_blur) = bento_toggle_card(
-        ui,
-        id("np-ly-blur"),
-        "expand",
-        "Distance blur",
-        if shell.settings.lyrics_blur { "Soft focus (<= 2.4px)" } else { "Sharp lyrics" },
-        shell.settings.lyrics_blur,
-        BentoMotif::Arcs,
-        MOTIF_SLATE,
-    );
-    let (r_bloom, f_bloom) = bento_toggle_card(
-        ui,
-        id("np-ly-bloom"),
-        "lyrics",
-        "High quality bloom",
-        if high_bloom { "Active lyric glow" } else { "Minimal text" },
-        high_bloom,
-        BentoMotif::Blocks,
-        MOTIF_ROSE,
-    );
-    let (r_cov, f_cov) = bento_toggle_card(
-        ui,
-        id("np-anim-cov"),
-        "album",
-        "Animated covers",
-        if anim_covers { "Apple Music motion" } else { "Static covers" },
-        anim_covers,
-        BentoMotif::Grid,
-        MOTIF_AMBER,
-    );
+    let (r_blur, f_blur) = bento_toggle_card(ui, id("np-ly-blur"), BentoToggle {
+            icon_name: "expand",
+            title: "Distance blur",
+            subtitle: if shell.settings.lyrics_blur { "Soft focus (<= 2.4px)" } else { "Sharp lyrics" },
+            on: shell.settings.lyrics_blur,
+            motif: BentoMotif::Arcs,
+            tint: MOTIF_SLATE,
+        });
+    let (r_bloom, f_bloom) = bento_toggle_card(ui, id("np-ly-bloom"), BentoToggle {
+            icon_name: "lyrics",
+            title: "High quality bloom",
+            subtitle: if high_bloom { "Active lyric glow" } else { "Minimal text" },
+            on: high_bloom,
+            motif: BentoMotif::Blocks,
+            tint: MOTIF_ROSE,
+        });
+    let (r_cov, f_cov) = bento_toggle_card(ui, id("np-anim-cov"), BentoToggle {
+            icon_name: "album",
+            title: "Animated covers",
+            subtitle: if anim_covers { "Apple Music motion" } else { "Static covers" },
+            on: anim_covers,
+            motif: BentoMotif::Grid,
+            tint: MOTIF_AMBER,
+        });
     let hq_cov = pref_bool(&shell.settings, &["nowPlaying", "canvasBestQuality"], true);
     let (r_hq, f_hq) = toggle_row(ui, id("np-anim-hq"), Some("expand"), "High quality animated covers", hq_cov);
     let yt_vid = pref_bool(&shell.settings, &["nowPlaying", "ytVideoBackground"], false);
@@ -1617,66 +1610,54 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         )
         .child(pos_pills);
 
-    let (c_ca, f_ca) = bento_toggle_card(
-        ui,
-        id("ap-cover-accent"),
-        "album",
-        "Living cover accent",
-        if cover_accent { "Matches current song" } else { "Fixed theme accent" },
-        cover_accent,
-        BentoMotif::Arcs,
-        MOTIF_PLUM,
-    );
-    let (c_fi, f_fi) = bento_toggle_card(
-        ui,
-        id("ap-island"),
-        "expand",
-        "Floating player island",
-        if floating_island { "Floating frosted dock" } else { "Classic full-width bar" },
-        floating_island,
-        BentoMotif::Pills,
-        MOTIF_SLATE,
-    );
-    let (c_sq, f_sq) = bento_toggle_card(
-        ui,
-        id("ap-square"),
-        "album",
-        "Square player",
-        if sq { "16px cover card" } else { "Edge dissolve" },
-        sq,
-        BentoMotif::Blocks,
-        MOTIF_SLATE,
-    );
-    let (c_blur, f_blur) = bento_toggle_card(
-        ui,
-        id("ap-blur"),
-        "expand",
-        "Blur",
-        if blur { "Frosted glass (18px)" } else { "Solid matte" },
-        blur,
-        BentoMotif::Arcs,
-        MOTIF_SAGE,
-    );
-    let (c_anim, f_anim) = bento_toggle_card(
-        ui,
-        id("ap-anim"),
-        "play",
-        "Animations",
-        if anim { "Springs & motion" } else { "Reduced motion" },
-        anim,
-        BentoMotif::Pills,
-        MOTIF_PLUM,
-    );
-    let (c_amb, f_amb) = bento_toggle_card(
-        ui,
-        id("ap-amb"),
-        "expand",
-        "Ambient backdrop",
-        if amb { "Animated wash" } else { "Static backdrop" },
-        amb,
-        BentoMotif::Grid,
-        MOTIF_AMBER,
-    );
+    let (c_ca, f_ca) = bento_toggle_card(ui, id("ap-cover-accent"), BentoToggle {
+            icon_name: "album",
+            title: "Living cover accent",
+            subtitle: if cover_accent { "Matches current song" } else { "Fixed theme accent" },
+            on: cover_accent,
+            motif: BentoMotif::Arcs,
+            tint: MOTIF_PLUM,
+        });
+    let (c_fi, f_fi) = bento_toggle_card(ui, id("ap-island"), BentoToggle {
+            icon_name: "expand",
+            title: "Floating player island",
+            subtitle: if floating_island { "Floating frosted dock" } else { "Classic full-width bar" },
+            on: floating_island,
+            motif: BentoMotif::Pills,
+            tint: MOTIF_SLATE,
+        });
+    let (c_sq, f_sq) = bento_toggle_card(ui, id("ap-square"), BentoToggle {
+            icon_name: "album",
+            title: "Square player",
+            subtitle: if sq { "16px cover card" } else { "Edge dissolve" },
+            on: sq,
+            motif: BentoMotif::Blocks,
+            tint: MOTIF_SLATE,
+        });
+    let (c_blur, f_blur) = bento_toggle_card(ui, id("ap-blur"), BentoToggle {
+            icon_name: "expand",
+            title: "Blur",
+            subtitle: if blur { "Frosted glass (18px)" } else { "Solid matte" },
+            on: blur,
+            motif: BentoMotif::Arcs,
+            tint: MOTIF_SAGE,
+        });
+    let (c_anim, f_anim) = bento_toggle_card(ui, id("ap-anim"), BentoToggle {
+            icon_name: "play",
+            title: "Animations",
+            subtitle: if anim { "Springs & motion" } else { "Reduced motion" },
+            on: anim,
+            motif: BentoMotif::Pills,
+            tint: MOTIF_PLUM,
+        });
+    let (c_amb, f_amb) = bento_toggle_card(ui, id("ap-amb"), BentoToggle {
+            icon_name: "expand",
+            title: "Ambient backdrop",
+            subtitle: if amb { "Animated wash" } else { "Static backdrop" },
+            on: amb,
+            motif: BentoMotif::Grid,
+            tint: MOTIF_AMBER,
+        });
 
     let zoom = super::settings_prefs::ui_zoom(&shell.settings);
     const ZOOM_STEPS: [(&str, f32); 6] = [

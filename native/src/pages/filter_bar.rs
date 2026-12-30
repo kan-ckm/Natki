@@ -5,8 +5,8 @@ use crate::theme::{
     accent, accent_ink, bold, border_glass, border_subtle, font, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary,
     text_tertiary, GLASS_BLUR, GLASS_SATURATION,
 };
-use crate::ui::{col, droplet, icon, id_at, row, text, text_raw, DropletStyle, El, Id, Ui};
-use crate::widgets::{bounce, hover};
+use crate::ui::{col, droplet, icon, id_at, row, sub, text, text_raw, DropletStyle, El, Id, Ui};
+use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::youtube::models::SongItem;
 use natki_core::youtube::search::fold_phrase;
 
@@ -152,7 +152,7 @@ pub fn count_badge<'a>(ui: &mut Ui, badge_id: Id, shown: usize, total: usize) ->
     (vis > 0.01).then(|| text_raw(format!("{shown} / {total}"), font(11.5, text_tertiary()).tabular()).no_shrink().opacity(vis))
 }
 
-pub fn sort_pill<'a>(ui: &mut Ui, me: Id, label: &'static str, non_default: bool, desc: bool, menu_open: bool) -> El<'a> {
+fn sort_pill<'a>(ui: &mut Ui, me: Id, label: &'static str, non_default: bool, desc: bool, menu_open: bool) -> El<'a> {
     let lit_on = non_default || menu_open;
     let sort_t = ui.active_t(me, lit_on);
     let sort_lit = hover(ui, me);
@@ -174,19 +174,124 @@ pub fn sort_pill<'a>(ui: &mut Ui, me: Id, label: &'static str, non_default: bool
         .child(icon("list", 13.0, sort_fg))
 }
 
-pub struct SortMenuSpec<'a> {
-    pub menu_id: Id,
-    pub trigger_id: Id,
-    pub open_flag_id: Id,
-    pub drop_id: Id,
-    pub dir_drop_id: Id,
-    pub opt_prefix: &'static str,
-    pub asc_id: Id,
-    pub desc_id: Id,
-    pub options: &'a [&'static str],
-    pub active_idx: usize,
+// how one list is ordered, with the menu it's picked from
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ListSort<S> {
+    pub by: S,
     pub desc: bool,
-    pub open: bool,
+    pub menu_open: bool,
+}
+
+impl<S: Copy + PartialEq + Default> ListSort<S> {
+    pub fn is_default(&self) -> bool {
+        self.by == S::default() && !self.desc
+    }
+
+    // the pill opens and closes the menu, and picking the same order again turns it around
+    pub fn listen(&mut self, ui: &Ui, pill: Id, all: &[S]) {
+        if ui.clicked(pill) {
+            self.menu_open = !self.menu_open;
+        } else if self.menu_open {
+            if ui.clicked(sort_part(pill, SORT_ASC)) {
+                self.desc = false;
+            } else if ui.clicked(sort_part(pill, SORT_DESC)) {
+                self.desc = true;
+            } else if let Some(k) = (0..all.len()).find(|&k| ui.clicked(sort_part(pill, SORT_OPTIONS + k as u64))) {
+                if all[k] == self.by {
+                    self.desc = !self.desc;
+                } else {
+                    *self = Self { by: all[k], desc: false, menu_open: false };
+                }
+            } else if ui.input.escape || (ui.input.pressed && !ui.pointer_in(sort_part(pill, SORT_MENU)) && !ui.pointer_in(pill)) {
+                self.menu_open = false;
+            }
+        }
+    }
+
+    pub fn pill<'a>(&self, ui: &mut Ui, me: Id, label: &'static str) -> El<'a> {
+        sort_pill(ui, me, label, !self.is_default(), self.desc, self.menu_open)
+    }
+
+    pub fn menu<'a>(&self, ui: &mut Ui, pill: Id, all: &[S], label: impl Fn(S) -> &'static str, place: SortMenuPlace) -> Option<El<'a>> {
+        let options: Vec<&'static str> = all.iter().map(|&o| label(o)).collect();
+        let active_idx = all.iter().position(|&o| o == self.by).unwrap_or(0);
+        sort_popover(ui, pill, SortMenuSpec { options: &options, active_idx, desc: self.desc, open: self.menu_open && place.shown, place })
+    }
+}
+
+// a list narrowed by words, by one chip and by an order
+#[derive(Clone, Debug, Default)]
+pub struct ListTools<F, S> {
+    pub query: String,
+    pub filter: F,
+    pub sort: ListSort<S>,
+}
+
+impl<F: Copy + PartialEq + Default, S: Copy + PartialEq + Default> ListTools<F, S> {
+    pub fn is_default(&self) -> bool {
+        self.query.trim().is_empty() && self.filter == F::default() && self.sort.is_default()
+    }
+
+    // a second press on the lit chip goes back to everything, and so does a chip that isn't offered any more
+    pub fn listen_chips(&mut self, ui: &Ui, prefix: &str, offered: &[F]) {
+        for (k, &chip) in offered.iter().enumerate() {
+            if ui.clicked(id_at(prefix, k)) {
+                self.filter = if self.filter == chip { F::default() } else { chip };
+            }
+        }
+        if !offered.contains(&self.filter) {
+            self.filter = F::default();
+        }
+    }
+}
+
+pub fn search_field<'a>(ui: &mut Ui, me: Id, query: &mut String, placeholder: &'static str, width: f32) -> El<'a> {
+    let opts = TextFieldOpts {
+        placeholder,
+        max_len: 80,
+        height: 32.0,
+        radius: 16.0,
+        px: 12.0,
+        icon_size: 13.0,
+        icon: Some("search"),
+        clearable: false,
+        ..TextFieldOpts::default()
+    };
+    text_field(ui, me, query, opts).0.w(width).no_shrink()
+}
+
+// nothing matches, with the way back to the whole list
+pub fn no_matches<'a>(ui: &mut Ui, reset: Id, words: &'static str) -> El<'a> {
+    let lit = hover(ui, reset);
+    row().gap(10.0).align_center().child(text(words, font(14.0, text_tertiary()))).child(
+        row()
+            .id(reset)
+            .h(28.0)
+            .px(12.0)
+            .radius(14.0)
+            .center()
+            .no_shrink()
+            .bg(surface().lerp(surface_hover(), lit))
+            .stroke(1.0, border_subtle())
+            .child(text("Show all", bold(12.0, text_color()))),
+    )
+}
+
+// everything in a sort menu goes by the pill that opens it
+const SORT_MENU: u64 = 1;
+const SORT_OPEN: u64 = 2;
+const SORT_DROP: u64 = 3;
+const SORT_DIR_DROP: u64 = 4;
+const SORT_ASC: u64 = 5;
+const SORT_DESC: u64 = 6;
+const SORT_OPTIONS: u64 = 16;
+
+fn sort_part(pill: Id, part: u64) -> Id {
+    sub(pill, part)
+}
+
+pub struct SortMenuPlace {
+    pub shown: bool,
     pub width: f32,
     pub area: Rect,
     pub fallback_pos: (f32, f32),
@@ -194,23 +299,31 @@ pub struct SortMenuSpec<'a> {
     pub glass: bool,
 }
 
-pub fn sort_popover<'a>(ui: &mut Ui, spec: SortMenuSpec<'_>) -> Option<El<'a>> {
-    let menu_t = ui.flag(spec.open_flag_id, spec.open, if spec.animations { 0.16 } else { 0.0 });
+struct SortMenuSpec<'a> {
+    options: &'a [&'static str],
+    active_idx: usize,
+    desc: bool,
+    open: bool,
+    place: SortMenuPlace,
+}
+
+fn sort_popover<'a>(ui: &mut Ui, pill: Id, spec: SortMenuSpec<'_>) -> Option<El<'a>> {
+    let menu_t = ui.flag(sort_part(pill, SORT_OPEN), spec.open, if spec.place.animations { 0.16 } else { 0.0 });
     if menu_t <= 0.005 {
         return None;
     }
     let est_h = (60.0 + spec.options.len() as f32 * 36.0).max(160.0);
-    let trigger_rect = ui.rect(spec.trigger_id);
+    let trigger_rect = ui.rect(pill);
     let (menu_top, menu_left) = match trigger_rect {
         Some(r) => (
-            (r.bottom() - spec.area.y + 6.0).clamp(8.0, (spec.area.h - est_h).max(8.0)),
-            (r.right() - spec.area.x - spec.width).clamp(8.0, (spec.area.w - spec.width - 8.0).max(8.0)),
+            (r.bottom() - spec.place.area.y + 6.0).clamp(8.0, (spec.place.area.h - est_h).max(8.0)),
+            (r.right() - spec.place.area.x - spec.place.width).clamp(8.0, (spec.place.area.w - spec.place.width - 8.0).max(8.0)),
         ),
-        None => spec.fallback_pos,
+        None => spec.place.fallback_pos,
     };
 
-    let dir_active = if spec.desc { spec.desc_id } else { spec.asc_id };
-    let dir_drop = droplet(ui, spec.dir_drop_id, Some(dir_active), None, DropletStyle::accent(999.0));
+    let dir_active = if spec.desc { sort_part(pill, SORT_DESC) } else { sort_part(pill, SORT_ASC) };
+    let dir_drop = droplet(ui, sort_part(pill, SORT_DIR_DROP), Some(dir_active), None, DropletStyle::accent(999.0));
     let dir_btn = |ui: &mut Ui, btn_id: Id, glyph: &'static str, on: bool| -> El<'static> {
         let on_t = ui.active_t(btn_id, on);
         let lit = hover(ui, btn_id);
@@ -236,13 +349,13 @@ pub fn sort_popover<'a>(ui: &mut Ui, spec: SortMenuSpec<'_>) -> Option<El<'a>> {
         .bg(surface())
         .stroke(1.0, border_subtle())
         .child(dir_drop.layer)
-        .child(dir_btn(ui, spec.asc_id, "↑", !spec.desc))
-        .child(dir_btn(ui, spec.desc_id, "↓", spec.desc));
+        .child(dir_btn(ui, sort_part(pill, SORT_ASC), "↑", !spec.desc))
+        .child(dir_btn(ui, sort_part(pill, SORT_DESC), "↓", spec.desc));
 
-    let opt_drop = droplet(ui, spec.drop_id, Some(id_at(spec.opt_prefix, spec.active_idx)), None, DropletStyle::subtle(8.0));
+    let opt_drop = droplet(ui, sort_part(pill, SORT_DROP), Some(sort_part(pill, SORT_OPTIONS + spec.active_idx as u64)), None, DropletStyle::subtle(8.0));
     let mut opt_col = col().w_full().gap(2.0).child(opt_drop.layer);
     for (k, &label) in spec.options.iter().enumerate() {
-        let opt_id = id_at(spec.opt_prefix, k);
+        let opt_id = sort_part(pill, SORT_OPTIONS + k as u64);
         let active = k == spec.active_idx;
         let act_t = ui.active_t(opt_id, active);
         let lit = hover(ui, opt_id);
@@ -269,13 +382,13 @@ pub fn sort_popover<'a>(ui: &mut Ui, spec: SortMenuSpec<'_>) -> Option<El<'a>> {
     }
 
     let mut menu = col()
-        .id(spec.menu_id)
+        .id(sort_part(pill, SORT_MENU))
         .absolute(Some(menu_top), None, None, Some(menu_left))
-        .w(spec.width)
+        .w(spec.place.width)
         .p(6.0)
         .gap(4.0)
         .radius(12.0)
-        .bg(if spec.glass { glass_tint() } else { panel() })
+        .bg(if spec.place.glass { glass_tint() } else { panel() })
         .stroke(1.0, border_glass())
         .shadow(12.0, 32.0, Color::BLACK.with_alpha(0.5 * menu_t))
         .opacity(menu_t)
@@ -292,7 +405,7 @@ pub fn sort_popover<'a>(ui: &mut Ui, spec: SortMenuSpec<'_>) -> Option<El<'a>> {
                 .child(dir_switch),
         )
         .child(opt_col);
-    if spec.glass {
+    if spec.place.glass {
         menu = menu.glass(GLASS_BLUR, GLASS_SATURATION);
     }
     Some(menu)

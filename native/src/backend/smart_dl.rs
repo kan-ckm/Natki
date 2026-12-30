@@ -55,20 +55,8 @@ pub(super) struct SmartContext {
     pub(super) wake: Wake,
 }
 
-pub(super) async fn spawn_smart_cycle(
-    ctx: &SmartContext,
-    lock: &Arc<tokio::sync::Mutex<()>>,
-    active: &Arc<tokio::sync::Mutex<Option<AbortHandle>>>,
-) {
-    let Ok(guard) = lock.clone().try_lock_owned() else { return };
-    let ctx_run = ctx.clone();
-    let act_clear = active.clone();
-    let handle = tokio::spawn(async move {
-        let _guard = guard;
-        run_smart_download_cycle(ctx_run).await;
-        *act_clear.lock().await = None;
-    });
-    *active.lock().await = Some(handle.abort_handle());
+pub(super) async fn spawn_smart_cycle(ctx: &SmartContext, tasks: &TaskSlot) {
+    tasks.start(run_smart_download_cycle(ctx.clone())).await;
 }
 
 pub(super) async fn promote_smart_song_to_manual(song_id: &str, offline: &Arc<OfflineStore>) -> Result<bool, String> {

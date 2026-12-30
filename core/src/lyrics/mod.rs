@@ -1,3 +1,4 @@
+#[cfg(feature = "desktop")]
 pub mod embedded;
 pub mod models;
 pub mod parser;

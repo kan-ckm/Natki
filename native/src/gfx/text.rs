@@ -67,11 +67,6 @@ impl TextStyle {
         Self { size, weight, role: FontRole::Sans, color, line_height: 1.25, max_width: None, align: Align::Left, tracking: TRACKING, max_lines: None, tabular: false }
     }
 
-    pub fn role(mut self, role: FontRole) -> Self {
-        self.role = role;
-        self
-    }
-
     pub fn display(mut self) -> Self {
         self.role = FontRole::Display;
         self
@@ -95,11 +90,6 @@ impl TextStyle {
 
     pub fn line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
-        self
-    }
-
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
         self
     }
 

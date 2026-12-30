@@ -10,11 +10,11 @@ pub mod webdav;
 
 use crate::replaygain::ReplayGainInfo;
 use crate::romanize::transliterate_for_matching;
+use crate::storage::{self, WriteOptions};
 use crate::youtube::models::{AlbumItem, PlaylistItem, SongItem};
 use crate::youtube::search::fold_phrase;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -453,8 +453,8 @@ impl RemoteSources {
     pub fn new(data_dir: PathBuf) -> Self {
         let accounts_path = data_dir.join(REMOTE_SOURCES_FILE);
         let secrets_path = data_dir.join(REMOTE_SECRETS_FILE);
-        let accounts = read_json::<AccountsFile>(&accounts_path).map(|f| f.accounts).unwrap_or_default();
-        let secrets = read_json::<SecretsFile>(&secrets_path).map(|f| f.secrets).unwrap_or_default();
+        let accounts = storage::load_json::<AccountsFile>(&accounts_path, storage::salvage).0.accounts;
+        let secrets = storage::load_json::<SecretsFile>(&secrets_path, storage::salvage).0.secrets;
 
         let http_strict = build_client(false, Some(API_TIMEOUT), None);
         let http_insecure = build_client(true, Some(API_TIMEOUT), None);
@@ -539,8 +539,8 @@ impl RemoteSources {
             (summary, guard.accounts.clone(), guard.secrets.clone())
         };
 
-        write_json_atomic(&self.accounts_path, &AccountsFile { accounts: accounts_snap }, false)?;
-        write_json_atomic(&self.secrets_path, &SecretsFile { secrets: secrets_snap }, true)?;
+        save_store(&self.accounts_path, &AccountsFile { accounts: accounts_snap }, WriteOptions::BACKED_UP)?;
+        save_store(&self.secrets_path, &SecretsFile { secrets: secrets_snap }, WriteOptions::PRIVATE_BACKED_UP)?;
         self.clear_account_caches(&summary.account.id).await;
         Ok(summary)
     }
@@ -556,8 +556,8 @@ impl RemoteSources {
             }
             (guard.accounts.clone(), guard.secrets.clone())
         };
-        write_json_atomic(&self.accounts_path, &AccountsFile { accounts: accounts_snap }, false)?;
-        write_json_atomic(&self.secrets_path, &SecretsFile { secrets: secrets_snap }, true)?;
+        save_store(&self.accounts_path, &AccountsFile { accounts: accounts_snap }, WriteOptions::BACKED_UP)?;
+        save_store(&self.secrets_path, &SecretsFile { secrets: secrets_snap }, WriteOptions::PRIVATE_BACKED_UP)?;
         self.clear_account_caches(account_id).await;
         Ok(())
     }
@@ -1021,27 +1021,8 @@ fn build_client(allow_invalid_certs: bool, total_timeout: Option<Duration>, read
     builder.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T, private: bool) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Couldn't create data directory: {e}"))?;
-    }
-    let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("Couldn't encode server config: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &bytes).map_err(|e| format!("Couldn't write server config: {e}"))?;
-    #[cfg(unix)]
-    if private {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    fs::rename(&tmp, path).map_err(|e| format!("Couldn't save server config: {e}"))?;
-    Ok(())
+fn save_store<T: Serialize>(path: &Path, value: &T, options: WriteOptions) -> Result<(), String> {
+    storage::write_json(path, value, options).map_err(|e| format!("Couldn't save server config: {e}"))
 }
 
 #[cfg(test)]

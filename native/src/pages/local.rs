@@ -162,13 +162,13 @@ impl LocalPage {
     }
 
     // reads hold-or-grip drag for Local -> All songs and moves the track immediately on drop
-    pub fn reorder_songs(&mut self, ui: &mut Ui, animations: bool) -> (Reorder, Option<(String, String)>) {
+    pub fn reorder_songs(&mut self, ui: &mut Ui) -> (Reorder, Option<(String, String)>) {
         if !self.can_reorder() {
             return (Reorder::default(), None);
         }
         let count = self.tracks.len();
         let list_id = id("local-page");
-        let opts = HoldReorderOpts { animations, ..HoldReorderOpts::default() };
+        let opts = HoldReorderOpts::default();
         let drag = ui.reorder_hold(list_id, count, LOCAL_STRIDE, opts, |i| id_at("local-song-grip", i), |i| id_at("local-song", i));
         if drag.dragging.is_some() {
             if let (Some(list_rect), Some((_, py))) = (ui.rect(list_id), drag.pointer) {
@@ -560,7 +560,7 @@ impl LocalPage {
         });
 
         let drag_overlay = if reorder_here {
-            build_local_drag_overlay(ui, covers, tracks, frame, area, usable, drag, animations, glass)
+            build_local_drag_overlay(ui, covers, tracks, super::DragOverlayArgs { frame, area, width: usable, drag, animations, glass })
         } else {
             let pocket = ui.memory::<LocalPocketAnim>(id("local-pocket-y"));
             pocket.was_dragging = false;
@@ -922,18 +922,8 @@ fn track_list<'a>(
     list
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_local_drag_overlay<'a>(
-    ui: &mut Ui,
-    covers: &mut Covers<'_>,
-    tracks: &[LocalTrack],
-    frame: &Frame,
-    area: Rect,
-    width: f32,
-    drag: &Reorder,
-    animations: bool,
-    glass: bool,
-) -> Option<El<'a>> {
+fn build_local_drag_overlay<'a>(ui: &mut Ui, covers: &mut Covers<'_>, tracks: &[LocalTrack], args: super::DragOverlayArgs<'_>) -> Option<El<'a>> {
+    let super::DragOverlayArgs { frame, area, width, drag, animations, glass } = args;
     let Some((from, to, _)) = drag.dragging else {
         let pocket = ui.memory::<LocalPocketAnim>(id("local-pocket-y"));
         pocket.was_dragging = false;

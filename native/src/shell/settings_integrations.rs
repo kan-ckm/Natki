@@ -853,6 +853,5 @@ pub(super) fn accept(shell: &mut Shell, news: crate::backend::IntegrationNews) {
     }
 }
 
-#[allow(dead_code)]
 fn _uses(_: &Backend) {}
 

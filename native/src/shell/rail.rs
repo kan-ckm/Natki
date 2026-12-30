@@ -100,7 +100,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let nav_drop = droplet(ui, id("rail-nav-drop"), Some(active_nav_id), None, DropletStyle::subtle(10.0));
     let lib_drop_here = shell.song_drag.is_target_id(id("nav-library"));
     let lib_dwell = shell.song_drag.library_dwell_progress(ui.time());
-    let mut lib_row = nav_row(ui, id("nav-library"), "Library", if shell.tab == Tab::Library { "libraryFilled" } else { "library" }, shell.tab == Tab::Library, nav_drop.active_drawn, expanded, label_alpha);
+    let mut lib_row = nav_row(ui, id("nav-library"), "Library", if shell.tab == Tab::Library { "libraryFilled" } else { "library" }, shell.tab == Tab::Library, nav_drop.active_drawn, RailLook { expanded, label_alpha });
     if lib_drop_here {
         lib_row = lib_row
             .stroke(1.5, crate::theme::accent())
@@ -117,10 +117,10 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .w_full()
         .gap(4.0)
         .child(nav_drop.layer)
-        .child(nav_row(ui, id("nav-home"), "Home", if shell.tab == Tab::Home { "homeFilled" } else { "home" }, shell.tab == Tab::Home, nav_drop.active_drawn, expanded, label_alpha))
-        .child(nav_row(ui, id("nav-search"), "Search", if shell.tab == Tab::Search { "searchFilled" } else { "search" }, shell.tab == Tab::Search, nav_drop.active_drawn, expanded, label_alpha))
+        .child(nav_row(ui, id("nav-home"), "Home", if shell.tab == Tab::Home { "homeFilled" } else { "home" }, shell.tab == Tab::Home, nav_drop.active_drawn, RailLook { expanded, label_alpha }))
+        .child(nav_row(ui, id("nav-search"), "Search", if shell.tab == Tab::Search { "searchFilled" } else { "search" }, shell.tab == Tab::Search, nav_drop.active_drawn, RailLook { expanded, label_alpha }))
         .child(lib_row)
-        .child(nav_row(ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, nav_drop.active_drawn, expanded, label_alpha));
+        .child(nav_row(ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, nav_drop.active_drawn, RailLook { expanded, label_alpha }));
 
     let showing = shell.route.as_ref().map(|r| &r.opened.id).cloned();
     let entries = rail_playlists(shell);
@@ -269,19 +269,15 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
             } else {
                 Vec::new()
             };
-            folder_header_row(
-                ui,
-                f_id,
-                &folder.name,
-                members.len(),
-                open_t,
-                expanded,
-                label_alpha,
-                f_accept,
-                f_reorder,
-                f_dwell,
-                mosaic,
-            )
+            folder_header_row(ui, f_id, FolderHeader {
+                    name: &folder.name,
+                    count: members.len(),
+                    open_t,
+                    accept_here: f_accept,
+                    reorder_here: f_reorder,
+                    dwell: f_dwell,
+                    mosaic,
+                }, RailLook { expanded, label_alpha })
         };
 
         let f_drop = shell.song_drag.is_target_id(f_id);
@@ -360,17 +356,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
                     } else {
                         shell.song_drag.sidebar_drop_visual(me)
                     };
-                    members_col = members_col.child(playlist_button(
-                        ui,
-                        me,
-                        entry,
-                        art,
-                        showing.as_ref() == Some(&entry.collection_id),
-                        pl_drop.active_drawn,
-                        expanded,
-                        label_alpha,
-                        drop_vis,
-                    ));
+                    members_col = members_col.child(playlist_button(ui, me, PlaylistButton { p: entry, art, open: showing.as_ref() == Some(&entry.collection_id), drop_drawn: pl_drop.active_drawn, drop_vis }, RailLook { expanded, label_alpha }));
                 }
                 members.len() as f32 * 42.0 + members.len().saturating_sub(1) as f32 * 4.0
             };
@@ -439,7 +425,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         }
         let art = entry.art.as_deref().and_then(|u| shell.covers(scene.scale()).get(u, 34.0, 34.0));
         let drop_vis = shell.song_drag.sidebar_drop_visual(me);
-        playlists = playlists.child(playlist_button(ui, me, entry, art, showing.as_ref() == Some(&entry.collection_id), pl_drop.active_drawn, expanded, label_alpha, drop_vis));
+        playlists = playlists.child(playlist_button(ui, me, PlaylistButton { p: entry, art, open: showing.as_ref() == Some(&entry.collection_id), drop_drawn: pl_drop.active_drawn, drop_vis }, RailLook { expanded, label_alpha }));
     }
 
     if creating_now && expanded {
@@ -558,37 +544,19 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
                 .min_w(0.0)
                 .opacity(label_alpha)
         })
-        .child_if(expanded && sync_busy, || div().size(6.0, 6.0).radius(3.0).no_shrink().bg(Color::WHITE).opacity(label_alpha));
+        .child_if(expanded && sync_busy, || div().size(6.0, 6.0).radius(3.0).no_shrink().bg(accent()).opacity(label_alpha));
 
     let whats_new_lit = hover(ui, whats_new);
     let whats_new_on_t = ui.active_t(whats_new, whats_new_on);
     let whats_new_press = bounce(ui, whats_new, 1.0, 0.95);
     let whats_new_fg = text_secondary().lerp(text_color(), whats_new_on_t.max(whats_new_lit));
-    let whats_new_btn = footer_row(
-        whats_new,
-        expanded,
-        label_alpha,
-        foot_bg(whats_new, whats_new_on, whats_new_lit, whats_new_on_t),
-        whats_new_press,
-        icon("info", 16.0, whats_new_fg),
-        "What's new",
-        whats_new_fg,
-    );
+    let whats_new_btn = footer_row(whats_new, RailLook { expanded, label_alpha }, foot_bg(whats_new, whats_new_on, whats_new_lit, whats_new_on_t), whats_new_press, icon("info", 16.0, whats_new_fg), "What's new", whats_new_fg);
 
     let gear_lit = hover(ui, gear);
     let gear_on_t = ui.active_t(gear, gear_on);
     let gear_press = bounce(ui, gear, 1.0, 0.95);
     let gear_fg = text_secondary().lerp(text_color(), gear_on_t.max(gear_lit));
-    let gear_btn = footer_row(
-        gear,
-        expanded,
-        label_alpha,
-        foot_bg(gear, gear_on, gear_lit, gear_on_t),
-        gear_press,
-        icon("settings", 16.0, gear_fg),
-        "Settings",
-        gear_fg,
-    );
+    let gear_btn = footer_row(gear, RailLook { expanded, label_alpha }, foot_bg(gear, gear_on, gear_lit, gear_on_t), gear_press, icon("settings", 16.0, gear_fg), "Settings", gear_fg);
 
     let profile = id("rail-profile");
     let profile_lit = hover(ui, profile);
@@ -624,16 +592,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let cmd_on_t = ui.active_t(cmd, cmd_on);
     let cmd_press = bounce(ui, cmd, 1.0, 0.95);
     let cmd_fg = text_secondary().lerp(text_color(), cmd_on_t.max(cmd_lit));
-    let cmd_btn = footer_row(
-        cmd,
-        expanded,
-        label_alpha,
-        foot_bg(cmd, cmd_on, cmd_lit, cmd_on_t),
-        cmd_press,
-        icon("search", 16.0, cmd_fg),
-        "Commands",
-        cmd_fg,
-    );
+    let cmd_btn = footer_row(cmd, RailLook { expanded, label_alpha }, foot_bg(cmd, cmd_on, cmd_lit, cmd_on_t), cmd_press, icon("search", 16.0, cmd_fg), "Commands", cmd_fg);
 
     let footer = col().w_full().gap(4.0).child(foot_drop.layer).child(cmd_btn).child(sync_btn).child(whats_new_btn).child(gear_btn).child(profile_btn);
 
@@ -660,8 +619,15 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn nav_row<'a>(ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, selected: bool, drop_drawn: bool, expanded: bool, label_alpha: f32) -> El<'a> {
+// how far open the rail is, the same for every row in it
+#[derive(Clone, Copy)]
+struct RailLook {
+    expanded: bool,
+    label_alpha: f32,
+}
+
+fn nav_row<'a>(ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, selected: bool, drop_drawn: bool, rail: RailLook) -> El<'a> {
+    let RailLook { expanded, label_alpha } = rail;
     let h = hover(ui, me);
     let on_t = ui.active_t(me, selected);
     let press = bounce(ui, me, 1.0, 0.96);
@@ -689,8 +655,8 @@ fn nav_row<'a>(ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, se
         .child_if(expanded, || text(label, bold(13.0, fg).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn footer_row<'a>(me: Id, expanded: bool, label_alpha: f32, bg: Color, scale: f32, glyph: El<'a>, label: &'static str, fg: Color) -> El<'a> {
+fn footer_row<'a>(me: Id, rail: RailLook, bg: Color, scale: f32, glyph: El<'a>, label: &'static str, fg: Color) -> El<'a> {
+    let RailLook { expanded, label_alpha } = rail;
     row()
         .id(me)
         .w_full()
@@ -767,18 +733,18 @@ fn pointer_fraction_y(ui: &Ui, me: Id) -> f32 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn playlist_button<'a>(
-    ui: &mut Ui,
-    me: Id,
-    p: &RailPlaylist,
+// a playlist in the rail, and what a song held over it does to it
+struct PlaylistButton<'s> {
+    p: &'s RailPlaylist,
     art: Option<crate::gfx::ImageId>,
     open: bool,
     drop_drawn: bool,
-    expanded: bool,
-    label_alpha: f32,
     drop_vis: super::song_drag::SidebarDropVisual,
-) -> El<'a> {
+}
+
+fn playlist_button<'a>(ui: &mut Ui, me: Id, row_state: PlaylistButton<'_>, rail: RailLook) -> El<'a> {
+    let RailLook { expanded, label_alpha } = rail;
+    let PlaylistButton { p, art, open, drop_drawn, drop_vis } = row_state;
     let h = hover(ui, me);
     let on_t = ui.active_t(me, open);
     let press = bounce(ui, me, 1.0, 0.96);
@@ -797,9 +763,7 @@ fn playlist_button<'a>(
     };
     let face = face.stroke(1.5 * on_t, Color::WHITE.with_alpha(0.75 * on_t));
     let lit_inside = matches!(drop_vis, super::song_drag::SidebarDropVisual::SongInside | super::song_drag::SidebarDropVisual::GroupFolder);
-    let bg = if lit_inside {
-        pill_active()
-    } else if open && !drop_drawn {
+    let bg = if lit_inside || (open && !drop_drawn) {
         pill_active()
     } else if open {
         Color::TRANSPARENT
@@ -913,20 +877,20 @@ fn new_button<'a>(ui: &mut Ui, expanded: bool, label_alpha: f32, drop_here: bool
     r
 }
 
-#[allow(clippy::too_many_arguments)]
-fn folder_header_row<'a>(
-    ui: &mut Ui,
-    me: Id,
-    name: &str,
+// a folder in the rail, and what a playlist held over it does to it
+struct FolderHeader<'s> {
+    name: &'s str,
     count: usize,
     open_t: f32,
-    expanded: bool,
-    label_alpha: f32,
     accept_here: bool,
     reorder_here: bool,
     dwell: f32,
     mosaic: Vec<Option<crate::gfx::ImageId>>,
-) -> El<'a> {
+}
+
+fn folder_header_row<'a>(ui: &mut Ui, me: Id, folder: FolderHeader<'_>, rail: RailLook) -> El<'a> {
+    let RailLook { expanded, label_alpha } = rail;
+    let FolderHeader { name, count, open_t, accept_here, reorder_here, dwell, mosaic } = folder;
     let h = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.96);
     let open_fg = text_secondary().lerp(accent(), open_t).lerp(text_color(), h * (1.0 - open_t));

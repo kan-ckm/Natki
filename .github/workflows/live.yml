@@ -1,0 +1,41 @@
+# asks the real youtube every day, so a change on their side shows up here before listeners notice
+# it never holds a release back, since youtube often refuses github's own addresses
+
+name: Live YouTube
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # the player script and search work from any address, so those two failing means youtube changed something
+        test:
+          - live_player_script_deciphers_signature_and_n
+          - live_youtube_music_search_accuracy
+          - live_stream_link_after_a_fresh_start
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || github.ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Run ${{ matrix.test }}
+        run: cargo test --locked --manifest-path core/Cargo.toml --lib -- --ignored --nocapture ${{ matrix.test }}

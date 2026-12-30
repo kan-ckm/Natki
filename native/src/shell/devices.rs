@@ -4,7 +4,7 @@ use super::settings::{action_pill, back_button, card_group, light_badge, page_ti
 use super::settings_prefs::animations_enabled;
 use super::Shell;
 use crate::gfx::{Color, Rect};
-use crate::theme::{bold, font, text_color, text_secondary};
+use crate::theme::{accent, accent_ink, bold, font, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, paint, row, text, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use natki_core::link::DeviceView;
@@ -161,7 +161,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                 .py(7.0)
                 .radius(999.0)
                 .bg(if steering {
-                    Color::WHITE
+                    accent()
                 } else if dev.live && dev.remote_control {
                     Color::WHITE.with_alpha(0.12 + 0.08 * ch)
                 } else {
@@ -169,7 +169,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                 })
                 .child(text(
                     if steering { "Controlling" } else { "Control" },
-                    bold(12.0, if steering { Color::BLACK } else if dev.live && dev.remote_control { text_color() } else { text_secondary() }),
+                    bold(12.0, if steering { accent_ink() } else if dev.live && dev.remote_control { text_color() } else { text_secondary() }),
                 ));
             let row_el = row()
                 .w_full()

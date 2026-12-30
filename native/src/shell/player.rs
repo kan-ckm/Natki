@@ -272,7 +272,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
 
     // album and animated cover wash runs when youtube video isn't fully covering the backdrop
     if yt_fade < 0.999 {
-        wash(shell, ui, scene, w, h, time, &url, anim);
+        wash(shell, ui, scene, super::WindowNow { w, h, time }, &url, anim);
         scene.fill(full, 0.0, Color::BLACK.with_alpha(WARP_SHADE));
     }
     // youtube video uses calm edge colors sampled from the live video instead of a moving cover warp
@@ -558,8 +558,8 @@ fn dissolve_column(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 }
 
 // the soft cover warped over the whole window, the last song's wash staying underneath while the new one fades in over it
-#[allow(clippy::too_many_arguments)]
-pub(super) fn wash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, w: f32, h: f32, time: f32, url: &str, anim: bool) {
+pub(super) fn wash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, stage: super::WindowNow, url: &str, anim: bool) {
+    let super::WindowNow { w, h, time } = stage;
     let full = Rect::new(0.0, 0.0, w, h);
     let s = scene.scale();
     let soft = cover_fade::cover(ui, id("fp-wash"), url, anim, |u| shell.images.soft(&shell.backend, u));

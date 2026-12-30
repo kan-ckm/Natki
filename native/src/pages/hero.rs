@@ -268,6 +268,13 @@ pub struct Hero {
     built_signature: u64,
 }
 
+// what is playing while the hero is drawn
+struct HeroPlayback<'s> {
+    current: Option<&'s SongItem>,
+    playing: bool,
+    time: f32,
+}
+
 impl Hero {
     pub fn new(greeting: String) -> Self {
         Self {
@@ -849,7 +856,7 @@ impl Hero {
         } else {
             0.0
         };
-        let left_col = self.left_column(ui, covers, card, usable, current, playing, time);
+        let left_col = self.left_column(ui, covers, card, usable, HeroPlayback { current, playing, time });
         let body = row()
             .w_full()
             .h_full()
@@ -870,17 +877,8 @@ impl Hero {
             .child(body)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn left_column<'a>(
-        &self,
-        ui: &mut Ui,
-        covers: &mut Covers<'_>,
-        card: &HeroCard,
-        usable: f32,
-        current: Option<&SongItem>,
-        playing: bool,
-        time: f32,
-    ) -> El<'a> {
+    fn left_column<'a>(&self, ui: &mut Ui, covers: &mut Covers<'_>, card: &HeroCard, usable: f32, playback: HeroPlayback<'_>) -> El<'a> {
+        let HeroPlayback { current, playing, time } = playback;
         let title_size = (usable * 0.030).clamp(26.0, 36.0);
         let is_gacha = card.kind == CardKind::Gacha;
         let is_greeting = card.kind == CardKind::Greeting;

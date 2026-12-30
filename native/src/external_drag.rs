@@ -546,7 +546,7 @@ mod ole {
 #[cfg(windows)]
 mod win {
     use super::ole::{
-        self, DropSource, TextDataObject, DRAGDROP_S_DROP, DROPEFFECT_COPY, DROPEFFECT_LINK,
+        DropSource, TextDataObject, DRAGDROP_S_DROP, DROPEFFECT_COPY, DROPEFFECT_LINK,
         DROPEFFECT_NONE, S_FALSE, S_OK,
     };
     use super::{ExternalDragOutcome, ExternalDragPayload};

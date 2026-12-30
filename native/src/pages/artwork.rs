@@ -1,7 +1,6 @@
 // what picture each thing is drawn with and how it's cut, after the phone's Items.kt, LikedCover.kt and PlaylistCovers.kt
 
 // the pages pick these up as they're ported, so some sit unused for now
-#![allow(dead_code)]
 
 use super::Covers;
 use crate::gfx::{Color, Fill, Rect};
@@ -31,10 +30,6 @@ const LIKED_ANCHORS: [(f32, f32); QUARTERS] = [(0.1, 0.08), (0.94, 0.14), (0.06,
 
 // a drawn cover's title is near black on the light gradients and white on the dark backdrop
 const INK_DARK: Color = Color::hex(0x0b0b0c);
-
-// the playlist page's collapsed bar, a 17 rounded pill with a 9 rounded little cover, unless it's the capsule
-const PILL_RADIUS: f32 = 17.0;
-const MINI_RADIUS: f32 = 9.0;
 
 // how a picture is cut
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,63 +105,6 @@ pub enum Art<'s> {
     Liked([Option<&'s str>; QUARTERS]),
     // nothing to show, so the surface colour and a music note
     Placeholder,
-}
-
-impl<'s> Art<'s> {
-    // the one picture that stands for this art, for the wash's colours and the page it opens to start on
-    pub fn lead(self) -> Option<&'s str> {
-        match self {
-            Art::Picture(url) | Art::Custom(url) => Some(url),
-            Art::Mosaic(urls) | Art::Liked(urls) => urls[0],
-            Art::Generated { artwork, .. } => artwork,
-            Art::Placeholder => None,
-        }
-    }
-}
-
-// the playlist page's three looks, picked in the phone's settings (PlaylistStyle)
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PageStyle {
-    #[default]
-    Flow,
-    Classic,
-    Minimal,
-}
-
-// what the playlist page does with its cover, flow puts it in a band behind the list, classic frames it and minimal leaves it out
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PageCover {
-    pub band: bool,
-    pub framed: bool,
-    pub capsule: bool,
-}
-
-impl PageCover {
-    // the collapsed bar's little cover, a circle in the capsule and a rounded square otherwise
-    pub fn mini(self) -> Shape {
-        if self.capsule {
-            Shape::Round
-        } else {
-            Shape::Rounded(MINI_RADIUS)
-        }
-    }
-
-    pub fn pill_radius(self, h: f32) -> f32 {
-        if self.capsule {
-            h * 0.5
-        } else {
-            PILL_RADIUS
-        }
-    }
-}
-
-// the phone's PlaylistDetailScaffold rules, generated pages (library lists, mixes) have no cover of their own and always get the capsule
-pub fn page_cover(style: PageStyle, show_cover: bool, generated_page: bool) -> PageCover {
-    PageCover {
-        band: show_cover && (generated_page || style == PageStyle::Flow),
-        framed: show_cover && !generated_page && style == PageStyle::Classic,
-        capsule: generated_page || (show_cover && style == PageStyle::Minimal),
-    }
 }
 
 // a youtube item's own picture, and artists get the same picture cut round by shape
@@ -480,7 +418,6 @@ mod tests {
         let drawn = CoverChoice::Generated(CoverStyle::Bloom);
         let art = playlist_art(Some(&drawn), "Mix", "p", &songs);
         assert_eq!(art, Art::Generated { style: CoverStyle::Bloom, title: "Mix", seed: "p", artwork: Some("a") });
-        assert_eq!(art.lead(), Some("a"));
     }
 
     #[test]
@@ -546,16 +483,5 @@ mod tests {
         grid[20..24].copy_from_slice(&[0.7, 0.1, 0.1, 1.0]);
         let c = vibrant(&grid).unwrap();
         assert!(c.r > 0.8 && c.g < 0.2, "{c:?}");
-    }
-
-    #[test]
-    fn page_styles_place_the_cover_like_the_phone() {
-        assert_eq!(page_cover(PageStyle::Flow, true, false), PageCover { band: true, framed: false, capsule: false });
-        assert_eq!(page_cover(PageStyle::Classic, true, false), PageCover { band: false, framed: true, capsule: false });
-        assert_eq!(page_cover(PageStyle::Minimal, true, false), PageCover { band: false, framed: false, capsule: true });
-        let generated = page_cover(PageStyle::Classic, false, true);
-        assert!(generated.capsule && !generated.band && !generated.framed);
-        assert_eq!(generated.mini(), Shape::Round);
-        assert_eq!(page_cover(PageStyle::Flow, true, false).mini(), Shape::Rounded(MINI_RADIUS));
     }
 }

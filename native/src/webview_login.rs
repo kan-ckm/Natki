@@ -36,19 +36,7 @@ pub(crate) mod desktop {
 
     pub(crate) fn write_handoff(path: &str, capture: &Value) {
         let p = Path::new(path);
-        if let Some(parent) = p.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let Ok(bytes) = serde_json::to_vec(capture) else { return };
-        let tmp = p.with_extension("json.tmp");
-        if fs::write(&tmp, bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-            }
-            let _ = fs::rename(&tmp, p);
-        }
+        let _ = natki_core::storage::write_json(p, capture, natki_core::storage::WriteOptions::PRIVATE);
     }
 
     pub(crate) fn run_webview_login<S, FIpc, FTick>(

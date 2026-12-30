@@ -1124,7 +1124,7 @@ impl Shell {
             self.play.last_failure_was_bot_check = false;
         }
         let (position, duration, playing) = (self.player.position(), self.player.duration(), self.playing());
-        self.integrations.tick(&self.backend, &self.settings, self.current.as_ref(), position, duration, playing, now);
+        self.integrations.tick(&self.backend, &self.settings, crate::shell::integrations::Heard { song: self.current.as_ref(), position, duration, playing }, now);
     }
 
     // the next song's stream is fetched while this one still has a while to go, so it can fade in (or follow with no gap)

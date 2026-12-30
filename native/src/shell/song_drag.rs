@@ -293,9 +293,7 @@ impl SongDrag {
             }
         }
         if let Some(p) = &self.pending {
-            if !ui.input.down {
-                self.pending = None;
-            } else if ui.is_dragging_scrollbar() || ui.is_text_dragging() {
+            if !ui.input.down || ui.is_dragging_scrollbar() || ui.is_text_dragging() {
                 self.pending = None;
             } else if let Some(pos) = ui.input.pointer {
                 if (pos.0 - p.start.0).hypot(pos.1 - p.start.1) > DRAG_THRESHOLD {

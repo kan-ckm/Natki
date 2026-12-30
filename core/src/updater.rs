@@ -68,7 +68,7 @@ pub fn newer(a: &str, b: &str) -> bool {
 // the newest release later than the running one, or none when this is already the latest
 pub async fn check(http: &reqwest::Client, current: &str, previews: bool) -> Result<Option<Release>, String> {
     let response = http
-        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=15"))
+        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=100"))
         .header("User-Agent", "Natki")
         .header("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(15))
@@ -79,8 +79,12 @@ pub async fn check(http: &reqwest::Client, current: &str, previews: bool) -> Res
         return Err("GitHub didn't answer just now. Try again in a bit.".into());
     }
     let list: Value = response.json().await.map_err(|_| "GitHub sent something unexpected.".to_string())?;
+    Ok(newest(&list, current, previews))
+}
+
+fn newest(list: &Value, current: &str, previews: bool) -> Option<Release> {
     let words = platform_words();
-    let best = list
+    list
         .as_array()
         .into_iter()
         .flatten()
@@ -88,7 +92,12 @@ pub async fn check(http: &reqwest::Client, current: &str, previews: bool) -> Res
         .filter(|r| previews || r.get("prerelease").and_then(Value::as_bool) != Some(true))
         .filter_map(|r| {
             let tag = r.get("tag_name").and_then(Value::as_str)?;
-            let version = tag.trim_start_matches(['v', 'V']).to_string();
+            // the android app publishes in the same repository, under tags like mobile-beta-0.9
+            let version = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
+            if !version.starts_with(|c: char| c.is_ascii_digit()) {
+                return None;
+            }
+            let version = version.to_string();
             let assets: Vec<&Value> = r.get("assets").and_then(Value::as_array).into_iter().flatten().collect();
             let named = |word: &str| assets.iter().copied().find(|a| a.get("name").and_then(Value::as_str).is_some_and(|n| n.contains(word)));
             let asset = words.iter().find_map(|w| named(w));
@@ -102,8 +111,7 @@ pub async fn check(http: &reqwest::Client, current: &str, previews: bool) -> Res
             })
         })
         .filter(|r| newer(&r.version, current))
-        .max_by(|a, b| if newer(&a.version, &b.version) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less });
-    Ok(best)
+        .max_by(|a, b| if newer(&a.version, &b.version) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less })
 }
 
 // downloads the release's file for this computer and unpacks it, telling progress 0 to 1 as it goes
@@ -341,6 +349,18 @@ mod tests {
         assert!(newer("1.0.0.2", "1.0.0"));
         assert!(!newer("1.0.0", "1.0.0"));
         assert!(!newer("0.9", "1.0.0"));
+    }
+
+    #[test]
+    fn android_releases_are_never_offered_to_the_desktop() {
+        let list = serde_json::json!([
+            { "tag_name": "mobile-9.0.0", "assets": [] },
+            { "tag_name": "mobile-beta-0.9", "prerelease": true, "assets": [] },
+            { "tag_name": "v2.10.1", "assets": [] },
+            { "tag_name": "v2.10.0", "assets": [] }
+        ]);
+        assert_eq!(newest(&list, "2.10.0", true).unwrap().version, "2.10.1");
+        assert!(newest(&list, "2.10.1", true).is_none());
     }
 
     #[test]

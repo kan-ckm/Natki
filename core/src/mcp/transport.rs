@@ -266,14 +266,8 @@ fn random_hex_token() -> Result<String, String> {
 }
 
 fn write_tcp_meta(path: &Path, meta: &TcpEndpointMeta) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create MCP config dir: {e}"))?;
-    }
-    let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| format!("write MCP endpoint file: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("save MCP endpoint file: {e}"))?;
-    Ok(())
+    // it holds the token that lets a program in
+    crate::storage::write_json(path, meta, crate::storage::WriteOptions::PRIVATE).map_err(|e| format!("save MCP endpoint file: {e}"))
 }
 
 fn update_status(

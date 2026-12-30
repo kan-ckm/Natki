@@ -393,12 +393,6 @@ impl<'a> El<'a> {
         self
     }
 
-    // keeps the scrollbar's track clear of a band at the top and bottom of the view
-    pub fn scrollbar_clear(mut self, top: f32, bottom: f32) -> Self {
-        self.bar_clear = (top.max(0.0), bottom.max(0.0));
-        self
-    }
-
     // scrolls its children sideways like a shelf row, moved by trackpad swipes or shift with the wheel
     pub fn scroll_x(mut self, id: Id) -> Self {
         self.scroll = Some((id, Axis::X));
@@ -432,6 +426,12 @@ impl<'a> El<'a> {
         self.children.extend(els);
         self
     }
+}
+
+// what the pointer can land on and scroll, filled in while the frame is painted
+struct Reach<'s> {
+    hits: &'s mut Vec<Hit>,
+    scrolls: &'s mut HashMap<Id, Scroll>,
 }
 
 pub(crate) struct Engine {
@@ -477,7 +477,7 @@ impl Engine {
             return;
         }
         let everything = Rect::new(-1.0e6, -1.0e6, 2.0e6, 2.0e6);
-        self.paint(root, node, (rect.x, rect.y), everything, p, hits, scrolls);
+        self.paint(root, node, (rect.x, rect.y), everything, p, &mut Reach { hits, scrolls });
     }
 
     // how far a scroll view can move, plus room for its end to clear the floating foot when it runs under it
@@ -493,8 +493,7 @@ impl Engine {
         (reach + cover).max(0.0)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn paint(&self, el: El<'_>, node: NodeId, origin: (f32, f32), clip: Rect, p: &mut Painter<'_>, hits: &mut Vec<Hit>, scrolls: &mut HashMap<Id, Scroll>) {
+    fn paint(&self, el: El<'_>, node: NodeId, origin: (f32, f32), clip: Rect, p: &mut Painter<'_>, reach: &mut Reach<'_>) {
         let Ok(layout) = self.tree.layout(node) else { return };
         let rect = Rect::new(origin.0 + layout.location.x, origin.1 + layout.location.y, layout.size.width, layout.size.height);
         let look = el.look;
@@ -514,7 +513,7 @@ impl Engine {
         if look.clip && !on_screen && el.scroll.is_some() {
             // keep scroll bounds fresh even if scrolled off, without painting any children inside
             if let Some((id, axis)) = el.scroll {
-                let state = scrolls.entry(id).or_default();
+                let state = reach.scrolls.entry(id).or_default();
                 state.max = self.scroll_reach(layout, rect, axis);
                 state.target = state.target.min(state.max);
                 state.offset = state.offset.min(state.max);
@@ -556,11 +555,11 @@ impl Engine {
         }
 
         if let Some(id) = el.id {
-            hits.push(Hit { id, rect: visible, full: placed, scroll: None, passive: el.passive });
+            reach.hits.push(Hit { id, rect: visible, full: placed, scroll: None, passive: el.passive });
         }
         let mut child_origin = (rect.x, rect.y);
         if let Some((id, axis)) = el.scroll {
-            let state = scrolls.entry(id).or_default();
+            let state = reach.scrolls.entry(id).or_default();
             state.max = self.scroll_reach(layout, rect, axis);
             state.target = state.target.min(state.max);
             state.offset = state.offset.min(state.max);
@@ -568,7 +567,7 @@ impl Engine {
                 Axis::Y => child_origin.1 -= state.offset,
                 Axis::X => child_origin.0 -= state.offset,
             }
-            hits.push(Hit { id, rect: visible, full: placed, scroll: Some(axis), passive: true });
+            reach.hits.push(Hit { id, rect: visible, full: placed, scroll: Some(axis), passive: true });
         }
         let inner_clip = if look.clip { visible } else { clip };
         if !look.clip || !visible.is_empty() {
@@ -577,7 +576,7 @@ impl Engine {
             }
             for (i, child) in el.children.into_iter().enumerate() {
                 if let Ok(child_node) = self.tree.child_at_index(node, i) {
-                    self.paint(child, child_node, child_origin, inner_clip, p, hits, scrolls);
+                    self.paint(child, child_node, child_origin, inner_clip, p, reach);
                 }
             }
             if draw_self && look.clip {
@@ -586,8 +585,8 @@ impl Engine {
         }
         // a vertical scroll view that has somewhere to go shows a scrollbar along its right edge, on top of its content
         if let (true, Some((id, Axis::Y))) = (draw_self && el.scrollbar && !visible.is_empty(), el.scroll) {
-            if let Some(state) = scrolls.get_mut(&id) {
-                paint_scrollbar(p, hits, id, state, rect, visible, el.bar_clear);
+            if let Some(state) = reach.scrolls.get_mut(&id) {
+                paint_scrollbar(p, reach.hits, id, state, rect, visible, el.bar_clear);
             }
         }
         if layered {

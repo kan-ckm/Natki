@@ -1,0 +1,29 @@
+{
+  "hard-coded-colour": {
+    "native/src/shell/profiles.rs": 1
+  },
+  "long-parameter-list": {
+    "core/src/lyrics/models.rs": 1,
+    "core/src/mcp/transport.rs": 1,
+    "core/src/youtube/innertube/mod.rs": 1,
+    "core/src/youtube/innertube/streams.rs": 1,
+    "native/src/pages/hero.rs": 3,
+    "native/src/pages/home.rs": 1,
+    "native/src/shell/audiolab_pictures.rs": 3,
+    "native/src/shell/lyrics_anim.rs": 1,
+    "native/src/shell/mini_player.rs": 5,
+    "native/src/shell/music_sync.rs": 1,
+    "native/src/shell/onboarding.rs": 5,
+    "native/src/shell/pane.rs": 1,
+    "native/src/shell/pill.rs": 1,
+    "native/src/shell/player.rs": 2,
+    "native/src/shell/settings.rs": 1,
+    "native/src/shell/settings_audiolab.rs": 1,
+    "native/src/shell/song_details.rs": 1,
+    "native/src/video.rs": 1
+  },
+  "toast-without-vietnamese": {
+    "native/src/shell/island.rs": 1,
+    "native/src/shell/replies.rs": 1
+  }
+}

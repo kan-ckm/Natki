@@ -82,6 +82,15 @@ struct Recommended {
     music_videos: Vec<SongItem>,
 }
 
+// what decides whether the hero turns to its next card
+pub struct HeroTurn<'s> {
+    pub current: Option<&'s SongItem>,
+    pub playing: bool,
+    pub auto_turn: bool,
+    pub animations: bool,
+    pub time: f32,
+}
+
 impl Home {
     pub fn new() -> Self {
         Self {
@@ -166,14 +175,12 @@ impl Home {
     }
 
     // stores a new feed state and rebuilds the ordered rows once
-    #[allow(dead_code)]
     pub fn set_feed(&mut self, feed: Feed) {
         self.feed = feed;
         self.rebuild_rows();
     }
 
     // stores a fresh library snapshot and rebuilds the ordered rows once
-    #[allow(dead_code)]
     pub fn set_library(&mut self, snapshot: LibrarySnapshot) {
         self.library = Some(snapshot);
         self.rebuild_rows();
@@ -317,17 +324,8 @@ impl Home {
     }
 
     // updates the hero carousel cards, transitions, gacha spin, and swipe/click input
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_hero(
-        &mut self,
-        ui: &Ui,
-        viewport_h: f32,
-        current: Option<&SongItem>,
-        playing: bool,
-        auto_turn: bool,
-        animations: bool,
-        time: f32,
-    ) -> HeroAction {
+    pub fn update_hero(&mut self, ui: &Ui, viewport_h: f32, turn: HeroTurn<'_>) -> HeroAction {
+        let HeroTurn { current, playing, auto_turn, animations, time } = turn;
         let page = match &self.feed {
             Feed::Ready(p) => Some(p),
             _ => None,
@@ -355,7 +353,6 @@ impl Home {
     // the frameless hero banner owns the full-bleed ambient backdrop and dissolve into PANEL
     pub fn backdrop(&self, _scene: &mut Scene, _area: Rect, _tint: Option<Color>) {}
 
-    #[allow(clippy::too_many_arguments)]
     pub fn playlist_card_targets(&self) -> Vec<(crate::ui::Id, String)> {
         let Some(snap) = &self.library else { return Vec::new() };
         let is_reorderable = |pid: &str| {

@@ -60,14 +60,7 @@ fn fs_down(in: VOut) -> @location(0) vec4<f32> {
             }
         }
     }
-    var c = sum / n;
-    // bloom keeps only what's brighter than the threshold, eased in over the knee
-    let threshold = params.misc.z;
-    if (threshold > 0.0) {
-        let peak = max(c.r, max(c.g, c.b));
-        c *= smoothstep(threshold - params.misc.w, threshold + params.misc.w, peak);
-    }
-    return c;
+    return sum / n;
 }
 
 @fragment

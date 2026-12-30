@@ -370,7 +370,15 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
             }
             let rd = readings_for(part, size, look.romanize);
             let style = rd.as_ref().map_or_else(words, |rd| roomy(words(), rd));
-            sung_words(lead_text, side, style, frame, scale, bloom_shader.clone(), look.high_bloom, !look.compact, rd).w_full().min_w(0.0)
+            sung_words(lead_text, SungLook {
+                    side,
+                    style,
+                    row_scale: scale,
+                    bloom_shader: bloom_shader.clone(),
+                    high_bloom: look.high_bloom,
+                    glow: !look.compact,
+                    readings: rd,
+                }, frame).w_full().min_w(0.0)
         } else if let Some(rd) = readings_for(part, size, look.romanize) {
             read_line(lead_text, roomy(words(), &rd).align(side), rd).w_full().min_w(0.0)
         } else {
@@ -386,7 +394,15 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
             if mem.busy {
                 ui.keep_moving();
             }
-            let body = sung_words(Cow::Owned(bl.text.clone()), b_side, bold(b_size, Color::WHITE).line_height(1.2), frame, scale, None, false, false, None);
+            let body = sung_words(Cow::Owned(bl.text.clone()), SungLook {
+                    side: b_side,
+                    style: bold(b_size, Color::WHITE).line_height(1.2),
+                    row_scale: scale,
+                    bloom_shader: None,
+                    high_bloom: false,
+                    glow: false,
+                    readings: None,
+                }, frame);
             let wrap = div().w_full().margin(4.0 * backing_pres, 0.0, 0.0, 0.0).opacity(backing_pres).pivot(pivot_of(b_side), 0.0).child(body);
             // clipped only while it opens or folds, so a swelling word is never cut once it's fully there
             if backing_pres < 0.999 {
@@ -406,7 +422,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
                 if mem.busy {
                     ui.keep_moving();
                 }
-                sung_words(Cow::Borrowed(r), side, roman_style(), frame, scale, None, false, false, None).margin(6.0, 0.0, 0.0, 0.0).opacity(0.76 + 0.20 * wave_amp)
+                sung_words(Cow::Borrowed(r), SungLook { side, style: roman_style(), row_scale: scale, bloom_shader: None, high_bloom: false, glow: false, readings: None }, frame).margin(6.0, 0.0, 0.0, 0.0).opacity(0.76 + 0.20 * wave_amp)
             } else {
                 text_raw(r, font(r_size, Color::WHITE.with_alpha(0.66)).line_height(1.28).tracking(-0.01).align(side)).margin(6.0, 0.0, 0.0, 0.0)
             }
@@ -582,19 +598,20 @@ fn spread(parts: &[String], start: f64, end: f64) -> Vec<LyricWord> {
         .collect()
 }
 
-// the sung line and the one lingering out, with a springy rise and swell per letter, a thin glow behind the sweep and the phone's bloom on held notes
-#[allow(clippy::too_many_arguments)]
-fn sung_words<'a>(
-    lead: Cow<'a, str>,
+// how a sung line is drawn
+struct SungLook {
     side: Align,
     style: crate::gfx::TextStyle,
-    frame: KaraokeFrame,
     row_scale: f32,
     bloom_shader: Option<Rc<RuntimeShader>>,
     high_bloom: bool,
     glow: bool,
     readings: Option<Readings>,
-) -> El<'a> {
+}
+
+// the sung line and the one lingering out, with a springy rise and swell per letter, a thin glow behind the sweep and the phone's bloom on held notes
+fn sung_words<'a>(lead: Cow<'a, str>, look: SungLook, frame: KaraokeFrame) -> El<'a> {
+    let SungLook { side, style, row_scale, bloom_shader, high_bloom, glow, readings } = look;
     let style = style.align(side);
     let text_owned = lead.to_string();
     text_paint(lead, style, move |p, rect, style| {
@@ -626,7 +643,7 @@ fn sung_words<'a>(
                     .float("highQuality", if high_bloom { 1.0 } else { 0.0 })
                     .float("flowDir", 1.0);
                 let effect = if let Some(laid) = laid.as_deref() {
-                    let geom = bloom_geometry(&text_owned, &frame, laid, size, pad, eff_scale, line_pitch, shift);
+                    let geom = bloom_geometry(&text_owned, &frame, laid, BloomSpace { size, pad, scale: eff_scale, lh: line_pitch, shift });
                     effect
                         .float("headX", geom.head_x)
                         .float("sweepX", geom.sweep_x)
@@ -774,9 +791,18 @@ struct BloomGeom {
     pitch: f32,
 }
 
+// the room a line of words has for its glow
+struct BloomSpace {
+    size: f32,
+    pad: f32,
+    scale: f32,
+    lh: f32,
+    shift: f32,
+}
+
 // lh is the distance from one wrapped line to the next, and shift how far the words were moved up inside it
-#[allow(clippy::too_many_arguments)]
-fn bloom_geometry(text: &str, frame: &KaraokeFrame, laid: &crate::gfx::Laid, size: f32, pad: f32, scale: f32, lh: f32, shift: f32) -> BloomGeom {
+fn bloom_geometry(text: &str, frame: &KaraokeFrame, laid: &crate::gfx::Laid, space: BloomSpace) -> BloomGeom {
+    let BloomSpace { size, pad, scale, lh, shift } = space;
     let mut head_line = 0usize;
     let mut head_x_scene = 0.0f32;
     if let Some(w) = frame.spans.get(frame.head_word) {

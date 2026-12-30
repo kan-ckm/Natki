@@ -1,4 +1,4 @@
-// turns a recorded scene into gpu passes (layers, blurs, glows, glass), then runs them all from one command buffer
+// turns a recorded scene into gpu passes (layers, blurs, glass), then runs them all from one command buffer
 
 use super::agsl::{BUILTIN_BYTES, MAX_INPUTS};
 use super::arena::Arena;
@@ -8,7 +8,7 @@ use super::pipelines::Pipelines;
 use super::pool::{texture_bind, Pool};
 use super::progressive::BandPlan;
 use super::runtime::{RuntimeShader, ShaderEffect};
-use super::scene::{Backdrop, BackdropBlur, Cmd, Edge, Glow, GlowMode, Layer, Mask, QuadTex, Scene, ShaderFill};
+use super::scene::{Backdrop, BackdropBlur, Cmd, Edge, Layer, Mask, QuadTex, Scene, ShaderFill};
 use super::schedule::{schedule, PassInfo};
 use super::text::TextSystem;
 use super::{Gpu, LAYER_FORMAT};
@@ -20,8 +20,6 @@ use std::rc::Rc;
 
 const NO_CLIP: Rect = Rect::new(-1.0e6, -1.0e6, 2.0e6, 2.0e6);
 
-// how soft the bloom threshold is, in colour units either side of it
-const BLOOM_KNEE: f32 = 0.12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageId(u32);
@@ -209,6 +207,14 @@ pub struct Renderer {
     pub blur_quality: blur::BlurQuality,
 }
 
+// a blur that grows towards one edge
+struct ProgressiveBlur {
+    scale: f32,
+    radius: f32,
+    toward: Edge,
+    ramp: f32,
+}
+
 impl Renderer {
     pub fn new(gpu: &Gpu, text: &TextSystem) -> Self {
         let pipes = Pipelines::new(gpu);
@@ -247,26 +253,7 @@ impl Renderer {
     // premultiplied rgba8 pixels already prepared off-thread, uploaded straight with no main-thread copy
     pub fn upload_image_premul(&mut self, gpu: &Gpu, width: u32, height: u32, premul_rgba: &[u8]) -> ImageId {
         let tex = owned_texture(gpu, &self.pipes, width, height, LAYER_FORMAT, wgpu::TextureUsages::COPY_DST);
-        write_pixels(gpu, &tex.texture, 0, 0, width, height, 4, premul_rgba);
-        let slot = self.images.iter().position(Option::is_none).unwrap_or_else(|| {
-            self.images.push(None);
-            self.images.len() - 1
-        });
-        self.images[slot] = Some(tex);
-        ImageId(slot as u32)
-    }
-
-    // straight (not premultiplied) rgba8 pixels in, a picture the scene can draw out
-    pub fn upload_image(&mut self, gpu: &Gpu, width: u32, height: u32, rgba: &[u8]) -> ImageId {
-        let tex = owned_texture(gpu, &self.pipes, width, height, LAYER_FORMAT, wgpu::TextureUsages::COPY_DST);
-        let mut pixels = rgba.to_vec();
-        for p in pixels.chunks_mut(4) {
-            let a = p[3] as u32;
-            for c in &mut p[..3] {
-                *c = ((*c as u32 * a + 127) / 255) as u8;
-            }
-        }
-        write_pixels(gpu, &tex.texture, 0, 0, width, height, 4, &pixels);
+        write_pixels(gpu, &tex.texture, PixelRect { x: 0, y: 0, w: width, h: height }, 4, premul_rgba);
         let slot = self.images.iter().position(Option::is_none).unwrap_or_else(|| {
             self.images.push(None);
             self.images.len() - 1
@@ -369,7 +356,7 @@ impl Renderer {
         if tex.width != width || tex.height != height {
             return false;
         }
-        write_pixels(gpu, &tex.texture, 0, 0, width, height, 4, pixels);
+        write_pixels(gpu, &tex.texture, PixelRect { x: 0, y: 0, w: width, h: height }, 4, pixels);
         true
     }
 
@@ -562,7 +549,7 @@ impl Renderer {
         }
         for u in text.uploads.drain(..) {
             let (tex, bpp) = if u.color { (&self.glyph_color.texture, 4) } else { (&self.glyph_mask.texture, 1) };
-            write_pixels(gpu, tex, u.x, u.y, u.w, u.h, bpp, &u.data);
+            write_pixels(gpu, tex, PixelRect { x: u.x, y: u.y, w: u.w, h: u.h }, bpp, &u.data);
         }
     }
 
@@ -688,9 +675,8 @@ impl Renderer {
             img = self.run_effect(gpu, img, effect, (bounds.x, bounds.y));
         }
         if layer.blur > 0.5 {
-            img = self.blur(gpu, img, layer.blur * scale, 0.0);
+            img = self.blur(gpu, img, layer.blur * scale);
         }
-        let glow = layer.glow.map(|g| (g, self.glow_image(gpu, &img, &g, scale)));
 
         let pivot = (bounds.x + bounds.w * 0.5, bounds.y + bounds.h * 0.5);
         let (s, t) = (layer.scale, (layer.translate.0 * scale, layer.translate.1 * scale));
@@ -700,13 +686,6 @@ impl Renderer {
         let radii = if rounded { layer.radii.map(|r| r * scale * s) } else { [0.0; 4] };
         let mask = layer.mask.map(|m| scale_mask(m, scale));
 
-        if let Some((g, gimg)) = &glow {
-            if matches!(g.mode, GlowMode::Under) {
-                let dst = place(gimg.scene.translate(g.offset.0 * scale, g.offset.1 * scale));
-                let look = Look { opacity: layer.opacity, tint: Some(g.color.premul()), gain: g.strength, mask, dither: true, ..Look::default() };
-                self.composite(parent, gimg, dst, &look);
-            }
-        }
         let look = Look {
             clip,
             radii,
@@ -717,33 +696,7 @@ impl Renderer {
             ..Look::default()
         };
         self.composite(parent, &img, place(img.scene), &look);
-        if let Some((g, gimg)) = &glow {
-            let dst = place(gimg.scene.translate(g.offset.0 * scale, g.offset.1 * scale));
-            match g.mode {
-                GlowMode::Under => {}
-                GlowMode::Add => {
-                    let look = Look { opacity: layer.opacity, tint: Some(g.color.premul()), gain: g.strength, mask, add: true, dither: true, ..Look::default() };
-                    self.composite(parent, gimg, dst, &look);
-                }
-                GlowMode::Bloom { .. } => {
-                    let look = Look { opacity: layer.opacity * g.strength, mask, add: true, dither: true, ..Look::default() };
-                    self.composite(parent, gimg, dst, &look);
-                }
-            }
-            self.release(gimg);
-        }
         self.release(&img);
-    }
-
-    // the soft copy a glow is made of, blurred from the layer's finished picture without using it up
-    fn glow_image(&mut self, gpu: &Gpu, img: &Img, glow: &Glow, scale: f32) -> Img {
-        let source = Img { owned: false, ..*img };
-        let threshold = match glow.mode {
-            GlowMode::Bloom { threshold } => threshold.max(0.001),
-            _ => 0.0,
-        };
-        let radius = (glow.radius * scale).max(1.0);
-        self.blur(gpu, source, radius, threshold)
     }
 
     fn backdrop(&mut self, gpu: &Gpu, b: &Backdrop, surface: &Surface, scale: f32) {
@@ -760,7 +713,7 @@ impl Renderer {
                 }
                 let src = surface_img(surface, area);
                 // even with no blur it's copied, so the surface is never read while it's being drawn into
-                let mut img = if r > 0.5 { self.blur(gpu, src, r, 0.0) } else { self.downsample(gpu, src, 1, 0.0) };
+                let mut img = if r > 0.5 { self.blur(gpu, src, r) } else { self.downsample(gpu, src, 1) };
                 if let Some(effect) = &b.shader {
                     img = self.run_effect(gpu, img, effect, (shape.x, shape.y));
                 }
@@ -779,15 +732,14 @@ impl Renderer {
                 self.composite(surface, &img, img.scene, &look);
                 self.release(&img);
             }
-            BackdropBlur::Progressive { radius, toward, ramp } => self.progressive(gpu, b, surface, scale, radius * scale, toward, ramp),
+            BackdropBlur::Progressive { radius, toward, ramp } => self.progressive(gpu, b, surface, ProgressiveBlur { scale, radius: radius * scale, toward, ramp }),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn progressive(&mut self, gpu: &Gpu, b: &Backdrop, surface: &Surface, scale: f32, radius: f32, toward: Edge, ramp: f32) {
+    fn progressive(&mut self, gpu: &Gpu, b: &Backdrop, surface: &Surface, blur: ProgressiveBlur) {
+        let ProgressiveBlur { scale, radius, toward, ramp } = blur;
         let shape = b.rect.scaled(scale).snapped_out();
-        let across = matches!(toward, Edge::Left | Edge::Right);
-        let grow_down = matches!(toward, Edge::Bottom | Edge::Right);
+        let across = toward == Edge::Right;
         let length = if across { shape.w } else { shape.h };
         if length <= 0.0 || shape.is_empty() {
             return;
@@ -808,8 +760,8 @@ impl Renderer {
         // every band reads the untouched picture first, and k=1 skips a needless copy by running its horizontal pass straight off the surface
         let mut captures: [Option<(Rect, Img, bool)>; super::progressive::MAX_BANDS] = [None; super::progressive::MAX_BANDS];
         for (band, slot) in plan.bands[..plan.count].iter().zip(captures.iter_mut()) {
-            let from = if grow_down { band.capture_start } else { length - band.capture_end }.round();
-            let to = if grow_down { band.capture_end } else { length - band.capture_start };
+            let from = band.capture_start.round();
+            let to = band.capture_end;
             let capture = along(from, to).intersect(&surface.area).snapped_out();
             if capture.is_empty() {
                 continue;
@@ -817,19 +769,19 @@ impl Renderer {
             let src = surface_img(surface, capture);
             if band.k == 1 && band.pre_sigma <= 0.0 {
                 let band_origin = [capture.x - shape.x, capture.y - shape.y];
-                let shape_of = [max_radius, grow_down as u8 as f32, across as u8 as f32, ramp.clamp(0.01, 1.0)];
+                let shape_of = [max_radius, 1.0, across as u8 as f32, ramp.clamp(0.01, 1.0)];
                 let img = self.variable_pass(gpu, src, [1.0, 0.0], [band_origin[0], band_origin[1], shape.w, shape.h], shape_of, 0.0);
                 *slot = Some((capture, img, true));
             } else {
-                *slot = Some((capture, self.downsample(gpu, src, band.k, 0.0), false));
+                *slot = Some((capture, self.downsample(gpu, src, band.k), false));
             }
         }
 
         for (band, slot) in plan.bands[..plan.count].iter().zip(captures) {
             let Some((capture, mut img, did_horiz)) = slot else { continue };
             let k = band.k as f32;
-            let shown_from = if grow_down { band.start } else { length - band.end };
-            let shown_to = if grow_down { band.end } else { length - band.start };
+            let shown_from = band.start;
+            let shown_to = band.end;
             if band.pre_sigma > 0.0 {
                 let kernel = blur::gaussian(band.pre_sigma);
                 img = self.gauss_pass(gpu, img, &kernel, [1.0, 0.0]);
@@ -837,7 +789,7 @@ impl Renderer {
             }
             let band_origin = [(capture.x - shape.x) / k, (capture.y - shape.y) / k];
             let full = [shape.w / k, shape.h / k];
-            let shape_of = [max_radius / k, grow_down as u8 as f32, across as u8 as f32, ramp.clamp(0.01, 1.0)];
+            let shape_of = [max_radius / k, 1.0, across as u8 as f32, ramp.clamp(0.01, 1.0)];
             if !did_horiz {
                 img = self.variable_pass(gpu, img, [1.0, 0.0], [band_origin[0], band_origin[1], full[0], full[1]], shape_of, band.pre_sigma);
             }
@@ -856,21 +808,21 @@ impl Renderer {
         }
     }
 
-    // a full gaussian, shrink to the right resolution (thresholding for bloom on the way), then across and down
-    fn blur(&mut self, gpu: &Gpu, src: Img, radius: f32, threshold: f32) -> Img {
+    // a full gaussian, shrink to the right resolution then across and down
+    fn blur(&mut self, gpu: &Gpu, src: Img, radius: f32) -> Img {
         let sigma = blur::sigma_for(radius);
         let extra = ((blur::downscale_for(radius, self.blur_quality) as f32 / src.k()).round().max(1.0) as u32).next_power_of_two();
         let mut img = src;
         let mut downsampled = false;
         let first = extra.min(8);
-        if first > 1 || threshold > 0.0 {
-            img = self.downsample(gpu, img, first, threshold);
-            downsampled = first > 1;
+        if first > 1 {
+            img = self.downsample(gpu, img, first);
+            downsampled = true;
         }
         let mut left = extra / first;
         while left > 1 {
             let f = left.min(8);
-            img = self.downsample(gpu, img, f, 0.0);
+            img = self.downsample(gpu, img, f);
             left /= f;
         }
         let ks = blur::kernel_sigma(sigma, img.k(), downsampled);
@@ -882,7 +834,7 @@ impl Renderer {
         self.gauss_pass(gpu, img, &kernel, [0.0, 1.0])
     }
 
-    fn downsample(&mut self, gpu: &Gpu, img: Img, factor: u32, threshold: f32) -> Img {
+    fn downsample(&mut self, gpu: &Gpu, img: Img, factor: u32) -> Img {
         let f = factor.max(1) as f32;
         let (w, h) = ((img.width() / f).ceil().max(1.0), (img.height() / f).ceil().max(1.0));
         let (tex, size) = self.begin(gpu, w, h);
@@ -892,7 +844,7 @@ impl Renderer {
             src: img.area,
             map: [f, f, img.area[0], img.area[1]],
             tex: [img.size[0], img.size[1], 0.0, 0.0],
-            misc: [0.0, 0.0, threshold, BLOOM_KNEE],
+            misc: [0.0; 4],
             kernel: [[0.0; 4]; MAX_PAIRS / 2],
         };
         let params = self.arena.push(&params);
@@ -1324,11 +1276,9 @@ fn surface_img(surface: &Surface, area: Rect) -> Img {
     Img { tex: surface.tex, size: surface.size, area: [area.x - ox, area.y - oy, area.right() - ox, area.bottom() - oy], scene: area, owned: false }
 }
 
-// how far a layer's effects reach past its bounds, so its texture has room for the blur and glow to fade out
+// how far a layer's effects reach past its bounds, so its texture has room for the blur to fade out
 fn layer_reach(layer: &Layer, scale: f32) -> f32 {
-    let blur = blur::reach(layer.blur * scale);
-    let glow = layer.glow.map(|g| blur::reach(g.radius * scale) + g.offset.0.abs().max(g.offset.1.abs()) * scale).unwrap_or(0.0);
-    blur + glow + 1.0
+    blur::reach(layer.blur * scale) + 1.0
 }
 
 fn scale_mask(m: Mask, scale: f32) -> Mask {
@@ -1376,8 +1326,16 @@ fn retire_metal_work(gpu: &Gpu, wait: bool) {
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_pixels(gpu: &Gpu, texture: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32, bpp: u32, data: &[u8]) {
+// the part of a texture to write
+struct PixelRect {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+fn write_pixels(gpu: &Gpu, texture: &wgpu::Texture, at: PixelRect, bpp: u32, data: &[u8]) {
+    let PixelRect { x, y, w, h } = at;
     gpu.queue.write_texture(
         wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
         data,

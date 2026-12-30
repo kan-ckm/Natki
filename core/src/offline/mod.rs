@@ -5,6 +5,7 @@ pub mod smart;
 pub use smart::{smart_config_from_settings, SmartConfig, SmartSource, SMART_BATCH_CAP};
 
 use crate::local::is_audio_path;
+use crate::storage;
 use crate::youtube::models::SongItem;
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
@@ -15,7 +16,7 @@ use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -190,20 +191,7 @@ pub fn save_lyrics(data_dir: &Path, song_id: &str, raw: &str) -> Result<PathBuf,
         return Err("That lyrics file is too large.".into());
     }
     let path = lyrics_path(data_dir, song_id);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| "Couldn't save those lyrics.".to_string())?;
-    }
-    let tmp = path.with_extension("lrc.tmp");
-    let res = File::create(&tmp)
-        .and_then(|mut f| {
-            f.write_all(text.as_bytes())?;
-            f.sync_all()
-        })
-        .and_then(|_| fs::rename(&tmp, &path));
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return Err("Couldn't save those lyrics.".into());
-    }
+    storage::write_atomic(&path, text.as_bytes(), storage::WriteOptions::PLAIN).map_err(|_| "Couldn't save those lyrics.".to_string())?;
     Ok(path)
 }
 
@@ -621,13 +609,8 @@ fn resolve_path(base: &Path, stored: &str) -> PathBuf {
 }
 
 fn load_index(index_path: &Path) -> HashMap<String, OfflineEntry> {
-    let Ok(raw) = fs::read_to_string(index_path) else {
-        return HashMap::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<IndexFile>(&raw) else {
-        return HashMap::new();
-    };
-    parsed
+    storage::load_json::<IndexFile>(index_path, storage::salvage)
+        .0
         .entries
         .into_iter()
         .filter(|e| !e.song.id.is_empty())
@@ -636,30 +619,9 @@ fn load_index(index_path: &Path) -> HashMap<String, OfflineEntry> {
 }
 
 fn save_index_atomic(index_path: &Path, entries: &HashMap<String, OfflineEntry>) -> Result<(), String> {
-    if let Some(parent) = index_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Couldn't create index directory ({e})."))?;
-    }
     let mut list: Vec<OfflineEntry> = entries.values().cloned().collect();
     list.sort_by(|a, b| b.downloaded_at.cmp(&a.downloaded_at));
-    let raw = serde_json::to_vec_pretty(&IndexFile { entries: list })
-        .map_err(|e| format!("Couldn't encode offline index ({e})."))?;
-    let tmp = index_path.with_extension("json.tmp");
-    let mut file = File::create(&tmp).map_err(|e| format!("Couldn't write offline index ({e})."))?;
-    file.write_all(&raw).map_err(|e| format!("Couldn't write offline index ({e})."))?;
-    let _ = file.sync_all();
-    drop(file);
-    let mut last_err = None;
-    for delay_ms in [0u64, 25, 50, 100] {
-        if delay_ms > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-        }
-        match fs::rename(&tmp, index_path) {
-            Ok(()) => return Ok(()),
-            Err(e) => last_err = Some(e),
-        }
-    }
-    let _ = fs::remove_file(&tmp);
-    Err(format!("Couldn't commit offline index ({}).", last_err.map(|e| e.to_string()).unwrap_or_default()))
+    storage::write_json(index_path, &IndexFile { entries: list }, storage::WriteOptions::BACKED_UP).map_err(|e| format!("Couldn't write offline index ({e})."))
 }
 
 impl OfflineStore {

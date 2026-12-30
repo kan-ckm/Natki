@@ -33,10 +33,6 @@ impl Rect {
         Rect::new(self.x - d, self.y - d, self.w + d * 2.0, self.h + d * 2.0)
     }
 
-    pub fn inset(&self, d: f32) -> Rect {
-        self.outset(-d)
-    }
-
     pub fn translate(&self, dx: f32, dy: f32) -> Rect {
         Rect::new(self.x + dx, self.y + dy, self.w, self.h)
     }
@@ -91,10 +87,6 @@ impl Color {
 
     pub const fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
-    }
-
-    pub fn mul_alpha(self, k: f32) -> Self {
-        Self { a: self.a * k, ..self }
     }
 
     pub fn lerp(self, o: Color, t: f32) -> Self {

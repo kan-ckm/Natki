@@ -1,7 +1,6 @@
 // the toolkit on top of the engine, who's under the pointer, what's animating, what scrolled, and flexbox layout
 
 // the shell uses part of the toolkit so far, and the pages being ported will use the rest
-#![allow(dead_code)]
 
 mod anim;
 mod drag;
@@ -10,13 +9,11 @@ mod icons;
 mod input;
 mod layout;
 
-#[allow(unused_imports)]
 pub use anim::{damped_step, Curve, Spring};
 pub use drag::{HoldReorderOpts, Reorder};
 pub use droplet::{droplet, hover_droplet, DropletStyle};
 pub use icons::Icons;
 pub use input::{Input, TextOp};
-#[allow(unused_imports)]
 pub use layout::{col, div, icon, image, paint, row, text, text_paint, text_raw, El, IntoText, Painter};
 
 use crate::gfx::{Rect, Scene, TextSystem};
@@ -421,10 +418,6 @@ impl Ui {
         self.playlist_drag_active = active;
     }
 
-    pub fn is_folder_drag_active(&self) -> bool {
-        self.folder_drag_active
-    }
-
     pub fn set_folder_drag_active(&mut self, active: bool) {
         self.folder_drag_active = active;
     }
@@ -552,10 +545,6 @@ impl Ui {
         } else {
             0.0
         }
-    }
-
-    pub(crate) fn text_is_selected(&self, id: Id) -> bool {
-        self.focused == Some(id) && self.text_state.anchor.is_some_and(|a| a != self.text_state.cursor)
     }
 
     // focus, caret positioning, selection edits and enter for a one line text field, giving back whether it changed and whether it was submitted
@@ -735,11 +724,6 @@ impl Ui {
             self.swipe_spent = true;
             self.went_back = true;
         }
-    }
-
-    // whether the live pointer is over an interactive box, empty chrome drags the window instead
-    pub fn over_anything(&self) -> bool {
-        self.input.pointer.is_some_and(|(x, y)| self.over_interactive_at(x, y))
     }
 
     // checks coordinates directly against interactive boxes so quick clicks in the top strip never read stale hover

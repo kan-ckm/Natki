@@ -2,13 +2,14 @@
 // authenticated InnerTube library/playlist fetching, public playlist URL import, and picker helpers.
 
 use crate::integrations::spotify::{SpotifyTrack, UndoBatch};
+use crate::storage::{self, WriteOptions};
 use crate::youtube::client::YouTubeClient;
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::json::Json;
 use crate::youtube::models::{ArtistItem, SongItem, YTItem};
 use crate::youtube::renderers;
-use crate::youtube::session::YouTubeSessionAuth;
-use ring::digest;
+pub use crate::youtube::session::extract_sapisid;
+use crate::youtube::session::{sapisidhash_authorization_for_cookie, YouTubeSessionAuth};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -171,33 +172,10 @@ pub struct YouTubeMusicStore {
     data: Mutex<YouTubeMusicStoreData>,
 }
 
-fn recover_ytm_store(val: &Value) -> YouTubeMusicStoreData {
-    let opt_str = |k: &str| val.get(k).and_then(Value::as_str).map(str::to_string);
-    let config = val
-        .get("config")
-        .and_then(|v| serde_json::from_value::<YouTubeMusicConfig>(v.clone()).ok())
-        .unwrap_or_default();
-    YouTubeMusicStoreData {
-        cookie: opt_str("cookie"),
-        auth_user: opt_str("authUser"),
-        visitor_data: opt_str("visitorData"),
-        data_sync_id: opt_str("dataSyncId"),
-        page_id: opt_str("pageId"),
-        display_name: opt_str("displayName"),
-        needs_reconnect: val.get("needsReconnect").and_then(Value::as_bool).unwrap_or(false),
-        config,
-        playlist_map: super::recover_map(val, "playlistMap"),
-        synced_song_count: val.get("syncedSongCount").and_then(Value::as_u64).unwrap_or(0) as usize,
-        last_synced_at: val.get("lastSyncedAt").and_then(Value::as_i64),
-        last_undo: val.get("lastUndo").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        cached_playlists: super::recover_vec(val, "cachedPlaylists"),
-    }
-}
-
 impl YouTubeMusicStore {
     pub fn open(data_dir: &Path) -> Arc<Self> {
         let path = data_dir.join(STORE_FILE);
-        let data = super::load_store_resilient(&path, recover_ytm_store);
+        let data = storage::load_json(&path, storage::salvage).0;
         Arc::new(Self { path, data: Mutex::new(data) })
     }
 
@@ -206,7 +184,7 @@ impl YouTubeMusicStore {
     }
 
     fn save_locked(&self, data: &YouTubeMusicStoreData) {
-        let _ = super::atomic_write_json(&self.path, data);
+        let _ = storage::write_json(&self.path, data, WriteOptions::PRIVATE_BACKED_UP);
     }
 
     fn has_session(data: &YouTubeMusicStoreData) -> bool {
@@ -425,79 +403,6 @@ fn clean_cookie_header(raw: &str) -> String {
         trimmed
     };
     without_prefix.replace(['\r', '\n'], " ").trim().to_string()
-}
-
-pub fn extract_sapisid(cookie_header: &str) -> Option<String> {
-    let mut secure_3p = None;
-    let mut plain = None;
-    let mut secure_1p = None;
-    for part in cookie_header.split(';') {
-        let Some((name, val)) = part.trim().split_once('=') else { continue };
-        let name = name.trim();
-        let val = val.trim();
-        if val.is_empty() {
-            continue;
-        }
-        match name {
-            "__Secure-3PAPISID" => secure_3p = Some(val.to_string()),
-            "SAPISID" => plain = Some(val.to_string()),
-            "__Secure-1PAPISID" => secure_1p = Some(val.to_string()),
-            _ => {}
-        }
-    }
-    secure_3p.or(plain).or(secure_1p)
-}
-
-pub fn sapisidhash_header(sapisid: &str, unix_secs: u64, origin: &str) -> String {
-    sapisidhash_scheme("SAPISIDHASH", sapisid, unix_secs, origin)
-}
-
-fn sapisidhash_scheme(scheme: &str, sapisid: &str, unix_secs: u64, origin: &str) -> String {
-    let input = format!("{unix_secs} {sapisid} {origin}");
-    let sum = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, input.as_bytes());
-    let mut hex = String::with_capacity(sum.as_ref().len() * 2);
-    for b in sum.as_ref() {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    format!("{scheme} {unix_secs}_{hex}")
-}
-
-/// Builds a full `Authorization` header carrying `SAPISIDHASH`, `SAPISID1PHASH`,
-/// and `SAPISID3PHASH` for whichever SAPISID cookies are present.
-pub fn sapisidhash_authorization_for_cookie(
-    cookie_header: &str,
-    unix_secs: u64,
-    origin: &str,
-) -> Option<String> {
-    let mut plain = None;
-    let mut secure_1p = None;
-    let mut secure_3p = None;
-    for part in cookie_header.split(';') {
-        let Some((name, val)) = part.trim().split_once('=') else { continue };
-        let name = name.trim();
-        let val = val.trim();
-        if val.is_empty() {
-            continue;
-        }
-        match name {
-            "SAPISID" => plain = Some(val),
-            "__Secure-1PAPISID" => secure_1p = Some(val),
-            "__Secure-3PAPISID" => secure_3p = Some(val),
-            _ => {}
-        }
-    }
-    let mut parts = Vec::with_capacity(3);
-    if let Some(v) = plain.or(secure_3p).or(secure_1p) {
-        parts.push(sapisidhash_scheme("SAPISIDHASH", v, unix_secs, origin));
-    }
-    if let Some(v) = secure_1p {
-        parts.push(sapisidhash_scheme("SAPISID1PHASH", v, unix_secs, origin));
-    }
-    if let Some(v) = secure_3p {
-        parts.push(sapisidhash_scheme("SAPISID3PHASH", v, unix_secs, origin));
-    }
-    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 async fn ytm_post(
@@ -1128,34 +1033,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("natki-ytm-test-{tag}-{}", uuid::Uuid::new_v4()));
         let _ = fs::create_dir_all(&dir);
         dir
-    }
-
-    #[test]
-    fn extracts_sapisid_and_computes_sapisidhash() {
-        let cookie = "VISITOR_INFO1_LIVE=xyz; SAPISID=abc/123; __Secure-3PAPISID=pref/456";
-        assert_eq!(extract_sapisid(cookie).as_deref(), Some("pref/456"));
-        assert_eq!(extract_sapisid("SAPISID=only_plain; SID=s1").as_deref(), Some("only_plain"));
-        assert_eq!(extract_sapisid("__Secure-1PAPISID=one_p").as_deref(), Some("one_p"));
-        assert_eq!(extract_sapisid("SID=s1; HSID=h1"), None);
-
-        // SHA-1("1700000000 abc/123 https://music.youtube.com")
-        let hdr = sapisidhash_header("abc/123", 1_700_000_000, YTMUSIC_ORIGIN);
-        assert!(hdr.starts_with("SAPISIDHASH 1700000000_"));
-        assert_eq!(hdr.len(), "SAPISIDHASH 1700000000_".len() + 40);
-        // Deterministic for identical inputs
-        assert_eq!(hdr, sapisidhash_header("abc/123", 1_700_000_000, YTMUSIC_ORIGIN));
-
-        let multi = "SAPISID=plain_v; __Secure-1PAPISID=one_v; __Secure-3PAPISID=three_v";
-        let full_auth = sapisidhash_authorization_for_cookie(multi, 1_700_000_000, YTMUSIC_ORIGIN).unwrap();
-        let pieces: Vec<&str> = full_auth.split(' ').collect();
-        assert_eq!(pieces.len(), 6);
-        assert_eq!(pieces[0], "SAPISIDHASH");
-        assert_eq!(pieces[2], "SAPISID1PHASH");
-        assert_eq!(pieces[4], "SAPISID3PHASH");
-        assert_eq!(format!("{} {}", pieces[0], pieces[1]), sapisidhash_header("plain_v", 1_700_000_000, YTMUSIC_ORIGIN));
-        assert_eq!(format!("{} {}", pieces[2], pieces[3]), sapisidhash_scheme("SAPISID1PHASH", "one_v", 1_700_000_000, YTMUSIC_ORIGIN));
-        assert_eq!(format!("{} {}", pieces[4], pieces[5]), sapisidhash_scheme("SAPISID3PHASH", "three_v", 1_700_000_000, YTMUSIC_ORIGIN));
-        assert_eq!(sapisidhash_authorization_for_cookie("SID=only", 1_700_000_000, YTMUSIC_ORIGIN), None);
     }
 
     #[test]
