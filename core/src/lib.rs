@@ -14,6 +14,8 @@ pub mod library;
 pub mod link;
 #[cfg(feature = "desktop")]
 pub mod local;
+#[cfg(feature = "desktop")]
+pub mod logs;
 pub mod lyrics;
 #[cfg(feature = "desktop")]
 pub mod mcp;
