@@ -583,6 +583,10 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Preview, with a stand-in song", "Xem trước bằng bài hát mẫu"),
     // app behaviour
     ("Background restriction", "Giới hạn chạy nền"),
+    ("Use the built-in GPU", "Dùng GPU tích hợp"),
+    ("Natki can only use one graphics card here. Another one may be missing its driver.", "Natki chỉ dùng được một card đồ họa trên máy này. Card còn lại có thể đang thiếu driver."),
+    ("Quit Natki and open it again to apply", "Thoát hẳn Natki rồi mở lại để áp dụng"),
+    ("Lets the separate card rest. Motion may be less smooth.", "Để card rời được nghỉ. Chuyển động có thể kém mượt hơn."),
     ("Keep playing in tray when closed", "Thu xuống khay hệ thống khi đóng cửa sổ"),
     ("Show playback buttons in top bar", "Hiện nút điều khiển trên thanh trên"),
     ("Active in your GNOME top bar", "Đang hiện trên thanh trên GNOME"),

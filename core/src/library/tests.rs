@@ -1267,3 +1267,20 @@ fn compute_insights_tracks_periods_streak_hours_and_artist_cover() {
     let ins_g = compute_insights(&store, now_ms);
     assert_eq!(ins_g.week.top_genres[0].name, "Synthwave");
 }
+
+#[test]
+fn preferences_can_be_read_before_the_library_opens() {
+    let dir = std::env::temp_dir().join(format!("natki-peek-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Library.json");
+    assert!(prefs_in(&path).is_none());
+    let mut data = StoreData::default();
+    data.settings.prefs = serde_json::json!({ "behavior": { "lowPowerGpu": true } });
+    storage::write_json(&path, &data, WriteOptions::default()).unwrap();
+    assert_eq!(prefs_in(&path), Some(data.settings.prefs.clone()));
+    // a file cut short falls back to the copy next to it, the way the library does
+    fs::rename(&path, storage::backup_path(&path)).unwrap();
+    fs::write(&path, b"{\"settings\":").unwrap();
+    assert_eq!(prefs_in(&path), Some(data.settings.prefs));
+    fs::remove_dir_all(&dir).unwrap();
+}

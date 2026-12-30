@@ -230,6 +230,7 @@ pub struct Shell {
     pub(crate) mini_last_tab: mini_player::MiniTab,
     pub wayland: bool,
     pub main_transparent: bool,
+    pub(crate) cards: crate::gfx::Cards,
     mini_last_size: (f32, f32),
     mini_last_bar_size: (f32, f32),
     mini_last_square_size: (f32, f32),
@@ -414,7 +415,7 @@ struct PageSpot<'s> {
 }
 
 impl Shell {
-    pub fn new(_gpu: &Gpu, _renderer: &mut Renderer, wake: Wake) -> Result<Self, String> {
+    pub fn new(gpu: &Gpu, _renderer: &mut Renderer, wake: Wake) -> Result<Self, String> {
         let backend = Backend::start(wake.clone())?;
         backend.home();
         backend.library();
@@ -492,6 +493,7 @@ impl Shell {
             mini_last_tab: mini_player::MiniTab::Lyrics,
             wayland: false,
             main_transparent: false,
+            cards: crate::gfx::Cards::new(gpu),
             mini_last_size: settings_prefs::MINI_DEFAULT_BAR,
             mini_last_bar_size: settings_prefs::MINI_DEFAULT_BAR,
             mini_last_square_size: settings_prefs::MINI_DEFAULT_SQUARE,

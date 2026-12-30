@@ -4,6 +4,7 @@
 mod agsl;
 mod arena;
 mod blur;
+mod cards;
 mod geom;
 mod glass;
 mod keep;
@@ -17,6 +18,7 @@ mod schedule;
 mod text;
 
 pub use blur::BlurQuality;
+pub use cards::Cards;
 pub use geom::{Color, Rect};
 pub use renderer::{ImageId, Renderer};
 #[cfg(test)]
@@ -48,6 +50,7 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    pub low_power: bool,
 }
 
 // optional gpu overrides read from launch flags or environment variables
@@ -55,6 +58,8 @@ pub struct Gpu {
 pub struct GpuPrefs {
     pub backends: Option<wgpu::Backends>,
     pub software: bool,
+    // the setting that asks for the built-in card, WGPU_POWER_PREF still wins over it
+    pub low_power: bool,
 }
 
 impl GpuPrefs {
@@ -69,7 +74,11 @@ impl GpuPrefs {
             .ok()
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let software = env_sw || args.iter().any(|a| a == "--software");
-        Self { backends, software }
+        Self { backends, software, low_power: false }
+    }
+
+    fn power(&self) -> Option<wgpu::PowerPreference> {
+        wgpu::PowerPreference::from_env().or(self.low_power.then_some(wgpu::PowerPreference::LowPower))
     }
 }
 
@@ -81,8 +90,8 @@ struct GpuAttempt {
 }
 
 // picks a safe backend order per platform, preferring dx12 on windows so buggy legacy intel vulkan drivers are never loaded
-fn gpu_attempts(windows: bool, requested: Option<wgpu::Backends>, env_power: Option<wgpu::PowerPreference>, force_software: bool) -> Vec<GpuAttempt> {
-    let pref = env_power.unwrap_or(wgpu::PowerPreference::HighPerformance);
+fn gpu_attempts(windows: bool, requested: Option<wgpu::Backends>, power: Option<wgpu::PowerPreference>, force_software: bool) -> Vec<GpuAttempt> {
+    let pref = power.unwrap_or(wgpu::PowerPreference::HighPerformance);
     let alt = match pref {
         wgpu::PowerPreference::LowPower => wgpu::PowerPreference::HighPerformance,
         _ => wgpu::PowerPreference::LowPower,
@@ -148,7 +157,7 @@ impl Gpu {
         W: Into<wgpu::SurfaceTarget<'static>> + Clone,
     {
         let requested = prefs.backends.or_else(|| wgpu::Backends::from_env().filter(|b| !b.is_empty()));
-        let attempts = gpu_attempts(cfg!(target_os = "windows"), requested, wgpu::PowerPreference::from_env(), prefs.software);
+        let attempts = gpu_attempts(cfg!(target_os = "windows"), requested, prefs.power(), prefs.software);
         let mut last_err = String::from("No compatible graphics adapter found.");
         for attempt in attempts {
             let instance = instance_for(attempt.backends);
@@ -186,7 +195,7 @@ impl Gpu {
                 Ok((device, queue)) => {
                     let info = adapter.get_info();
                     log(&format!("gpu ready: {} ({:?}, {:?}, fallback={})", info.name, info.device_type, info.backend, attempt.fallback));
-                    return Ok((Self { instance, adapter, device, queue }, surface));
+                    return Ok((Self { instance, adapter, device, queue, low_power: prefs.low_power }, surface));
                 }
                 Err(e) => {
                     last_err = e.clone();
@@ -200,7 +209,7 @@ impl Gpu {
     // opens a gpu without a window for headless snapshots, benchmarks and audio checks
     pub fn open_headless(prefs: &GpuPrefs) -> Result<Self, String> {
         let requested = prefs.backends.or_else(|| wgpu::Backends::from_env().filter(|b| !b.is_empty()));
-        let attempts = gpu_attempts(cfg!(target_os = "windows"), requested, wgpu::PowerPreference::from_env(), prefs.software);
+        let attempts = gpu_attempts(cfg!(target_os = "windows"), requested, prefs.power(), prefs.software);
         let mut last_err = String::from("No compatible graphics adapter found.");
         for attempt in attempts {
             let instance = instance_for(attempt.backends);
@@ -217,7 +226,7 @@ impl Gpu {
                 }
             };
             match device_for(&adapter, Arc::new(|msg| eprintln!("{msg}"))) {
-                Ok((device, queue)) => return Ok(Self { instance, adapter, device, queue }),
+                Ok((device, queue)) => return Ok(Self { instance, adapter, device, queue, low_power: prefs.low_power }),
                 Err(e) => last_err = e,
             }
         }
@@ -254,6 +263,16 @@ mod tests {
         assert_eq!(sw.len(), 1);
         assert_eq!(sw[0].backends, wgpu::Backends::DX12);
         assert!(sw[0].fallback);
+    }
+
+    #[test]
+    fn saving_power_tries_the_built_in_card_first_and_still_falls_back() {
+        for windows in [true, false] {
+            let plan = gpu_attempts(windows, None, Some(wgpu::PowerPreference::LowPower), false);
+            assert_eq!(plan[0].power, wgpu::PowerPreference::LowPower);
+            assert_eq!(plan[1].power, wgpu::PowerPreference::HighPerformance);
+            assert!(plan.last().unwrap().fallback);
+        }
     }
 
     #[test]

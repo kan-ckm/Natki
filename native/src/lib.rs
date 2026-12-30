@@ -147,7 +147,7 @@ pub fn run() {
         }
         return;
     }
-    let gpu_prefs = gfx::GpuPrefs::from_args(&args);
+    let mut gpu_prefs = gfx::GpuPrefs::from_args(&args);
     if args.iter().any(|a| a == "--audio-check") {
         if let Err(e) = audio_check(&gpu_prefs) {
             eprintln!("{e}");
@@ -170,6 +170,7 @@ pub fn run() {
         }
     };
     diag::init();
+    gpu_prefs.low_power = shell::settings_prefs::saved_low_power_gpu();
     let startup_demo = StartupDemo::from_args(&args);
     run_window(
         EventLoop::with_user_event().build(),

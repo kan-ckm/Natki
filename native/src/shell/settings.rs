@@ -582,7 +582,6 @@ pub(super) fn toggle_row<'a>(
     toggle_row_inner(ui, me, icon_name, title, None, on)
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn toggle_row_note<'a>(
     ui: &mut Ui,
     me: Id,
@@ -1356,6 +1355,8 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         .child(row_divider())
         .child(r_bg)
         .child(row_divider())
+        .child(low_power_row(shell, ui, dirty))
+        .child(row_divider())
         .child(r_exp)
         .child(row_divider())
         .child(r_ai);
@@ -1409,6 +1410,30 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         .child(page_title("App behaviour"))
         .child(group)
         .child_opt(ai_card)
+}
+
+// which graphics card draws the app, locked when there is only one to draw with
+fn low_power_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    let on = super::settings_prefs::low_power_gpu_enabled(&shell.settings);
+    let wake = shell.wake.clone();
+    // left on it can still be turned off, so a card that went away never traps the setting
+    let locked = !on && shell.cards.has_choice(move || wake()) == Some(false);
+    let note = if locked {
+        "Natki can only use one graphics card here. Another one may be missing its driver."
+    } else if on != shell.cards.low_power {
+        "Quit Natki and open it again to apply"
+    } else {
+        "Lets the separate card rest. Motion may be less smooth."
+    };
+    let (row, flipped) = toggle_row_note(ui, id("bh-low-power"), Some("swap"), "Use the built-in GPU", (note, text_secondary()), on);
+    if locked {
+        return row.opacity(0.5);
+    }
+    if flipped {
+        super::settings_prefs::set_low_power_gpu(&mut shell.settings, !on);
+        *dirty = true;
+    }
+    row
 }
 
 // keep playing in the tray, and the gnome top bar buttons when gnome is the desktop

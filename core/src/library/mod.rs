@@ -832,6 +832,27 @@ fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
+// the saved preferences straight from the open profile's file, for what has to be known before the library itself opens
+pub fn saved_prefs() -> Option<serde_json::Value> {
+    prefs_in(&crate::profiles::active_data_dir().join("Library.json"))
+}
+
+fn prefs_in(path: &Path) -> Option<serde_json::Value> {
+    #[derive(Deserialize)]
+    struct Settings {
+        prefs: serde_json::Value,
+    }
+    // everything else in the file is skipped over without being built
+    #[derive(Deserialize)]
+    struct Peek {
+        settings: Settings,
+    }
+    [path.to_path_buf(), storage::backup_path(path)]
+        .iter()
+        .find_map(|p| serde_json::from_slice::<Peek>(&fs::read(p).ok()?).ok())
+        .map(|peek| peek.settings.prefs)
+}
+
 pub struct Library {
     path: PathBuf,
     data: RwLock<StoreData>,

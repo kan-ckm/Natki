@@ -162,6 +162,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Language", keywords: "language english vietnamese tiếng việt ngon ngu ngôn ngữ", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Background restriction", keywords: "background ram memory battery sleep light low power", cat: Category::Behavior, sub: None },
+    SearchEntry { title: "Use the built-in GPU", keywords: "gpu graphics card battery laptop integrated nvidia amd intel power", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Hide explicit songs", keywords: "explicit filter home", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Filter AI-generated music", keywords: "ai filter generated slop music home radio", cat: Category::Behavior, sub: None },
     #[cfg(target_os = "linux")]
@@ -759,6 +760,22 @@ pub(crate) fn auto_update_check(s: &AppSettings) -> bool {
 // frees gpu and memory while the window sits hidden or unfocused in the background
 pub(crate) fn background_restriction_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["behavior", "backgroundRestriction"], true)
+}
+
+const LOW_POWER_GPU: [&str; 2] = ["behavior", "lowPowerGpu"];
+
+// draws with the built-in graphics card instead of the separate one, off so nobody's lyrics get less smooth on their own
+pub(crate) fn low_power_gpu_enabled(s: &AppSettings) -> bool {
+    pref_bool(s, &LOW_POWER_GPU, false)
+}
+
+pub(crate) fn set_low_power_gpu(s: &mut AppSettings, on: bool) {
+    set_pref(s, &LOW_POWER_GPU, json!(on));
+}
+
+// read ahead of the library, the card is picked before anything else is loaded
+pub(crate) fn saved_low_power_gpu() -> bool {
+    natki_core::library::saved_prefs().and_then(|p| dig(&p, &LOW_POWER_GPU)?.as_bool()).unwrap_or(false)
 }
 
 pub(crate) const MINI_DEFAULT_BAR: (f32, f32) = (304.0, 74.0);
