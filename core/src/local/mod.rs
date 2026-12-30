@@ -643,7 +643,9 @@ mod tests {
             PathBuf::from("/Users/test/Music/ArtistB/02.mp3"),
             PathBuf::from("/Users/test/Downloads/track.m4a"),
         ];
-        assert_eq!(summarize_folders(&files, &roots), vec!["/Users/test/Downloads", "/Users/test/Music"]);
+        // compared as paths, since windows joins them with a backslash
+        let found: Vec<PathBuf> = summarize_folders(&files, &roots).into_iter().map(PathBuf::from).collect();
+        assert_eq!(found, [PathBuf::from("/Users/test/Downloads"), PathBuf::from("/Users/test/Music")]);
     }
 
     #[tokio::test]
