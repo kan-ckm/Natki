@@ -369,10 +369,14 @@ impl Ctx {
         Some(Reply::Integration(lastfm_sign_in(&innertube.http, &key, &secret).await))
     }
 
-    pub(in crate::backend) async fn video_stream(self, song: SongItem, high_quality: bool) -> Option<Reply> {
+    pub(in crate::backend) async fn video_stream(self, song: SongItem, picked: Option<String>, high_quality: bool) -> Option<Reply> {
         let Ctx { innertube, .. } = self;
         let song_id = song.id.clone();
-        let stream = match innertube.find_music_video_id(&song).await {
+        let found = match picked {
+            Some(vid) => Some(vid),
+            None => innertube.find_music_video_id(&song).await,
+        };
+        let stream = match found {
             Some(vid) => match innertube.video_stream(&vid, high_quality).await {
                 Ok(info) => {
                     crate::diag::log(&format!(

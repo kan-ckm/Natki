@@ -825,16 +825,13 @@ impl Shell {
         if !force && !self.player_showing() {
             return;
         }
-        let Some(mut song) = self.current.clone() else { return };
-        if let Some(edit) = self.song_edits.get(&song.id) {
-            if edit.no_video {
-                self.yt_video = None;
-                self.yt_video_image = None;
-                return;
-            }
-            if let Some(ref vid) = edit.video_id {
-                song.id = vid.clone();
-            }
+        let Some(song) = self.current.clone() else { return };
+        let edit = self.song_edits.get(&song.id);
+        // the song keeps its own id, the answer is matched to the playing song by it
+        let picked = edit.and_then(|e| e.video_id.clone());
+        if edit.is_some_and(|e| e.no_video) {
+            self.drop_video();
+            return;
         }
         let hq = settings_prefs::canvas_high_quality(&self.settings);
         if !force {
@@ -846,7 +843,17 @@ impl Shell {
             }
         }
         self.yt_video_asked = Some((song.id.clone(), hq));
-        self.backend.video_stream(song, hq);
+        self.backend.video_stream(song, picked, hq);
+    }
+
+    // stops the video, and its last frame leaves the gpu with the next drawn one
+    pub(super) fn drop_video(&mut self) {
+        if let Some(mut old) = self.yt_video.take() {
+            self.retired_images.extend(old.stop_and_take_textures());
+        }
+        self.yt_video_image = None;
+        self.yt_ambient.reset();
+        self.yt_video_asked = None;
     }
 
     pub(crate) fn take_pending_recap_export(&mut self) -> Option<crate::pages::insights::InsightsPeriod> {

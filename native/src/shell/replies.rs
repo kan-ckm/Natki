@@ -705,9 +705,7 @@ impl Shell {
         }
         self.backend.set_song_edit(song_id.clone(), normalized);
         if self.current.as_ref().is_some_and(|s| s.id == song_id) {
-            self.yt_video_asked = None;
-            self.yt_video = None;
-            self.yt_video_image = None;
+            self.drop_video();
             self.maybe_request_yt_video(true);
         }
     }

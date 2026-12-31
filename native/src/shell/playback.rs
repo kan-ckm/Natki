@@ -487,14 +487,9 @@ impl Shell {
         if let Some(mut old) = self.canvas.take() {
             self.retired_images.extend(old.stop_and_take_textures());
         }
-        if let Some(mut old) = self.yt_video.take() {
-            self.retired_images.extend(old.stop_and_take_textures());
-        }
         self.canvas_image = None;
         self.canvas_bg = None;
-        self.yt_video_image = None;
-        self.yt_ambient.reset();
-        self.yt_video_asked = None;
+        self.drop_video();
         if self.hidden {
             self.lyrics = LyricsState::Nothing;
         } else {

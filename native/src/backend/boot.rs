@@ -517,7 +517,7 @@ impl Ctx {
             Request::ArtistEditorial { id, name } => self.artist_editorial(id, name).await,
             Request::ArtistClip { id, url, high_quality } => self.artist_clip(id, url, high_quality).await,
             Request::SongAbout(song) => self.song_about(song).await,
-            Request::VideoStream { song, high_quality } => self.video_stream(song, high_quality).await,
+            Request::VideoStream { song, picked, high_quality } => self.video_stream(song, picked, high_quality).await,
             Request::SaveRecapPng { width, height, pixels, filename } => self.save_recap_png(width, height, pixels, filename).await,
             Request::Modules => self.modules().await,
             Request::ModuleAdd(link) => self.module_add(link).await,
