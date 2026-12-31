@@ -154,13 +154,13 @@ impl Shell {
                 }
             }
             Reply::CollectionCanvas { key, clip } => {
-                if covers && self.route.as_ref().is_some_and(|p| format!("{:?}", p.opened.id) == key) {
+                if covers && self.pages.collection.get().is_some_and(|p| format!("{:?}", p.opened.id) == key) {
                     self.moving.collection.stop(renderer);
                     self.moving.collection.player = clip.map(|path| CanvasPlayer::start(key, path, hq, self.wake.clone()));
                 }
             }
             Reply::ArtistClip { id, clip } => {
-                if covers && self.artist.as_ref().is_some_and(|a| a.id == id) {
+                if covers && self.pages.artist.get().is_some_and(|a| a.id == id) {
                     self.moving.artist.stop(renderer);
                     let (bw, bh) = if hq { crate::canvas::BANNER_HQ } else { crate::canvas::BANNER_LQ };
                     self.moving.artist.player = clip.map(|path| CanvasPlayer::start_sized(id, path, bw, bh, self.wake.clone()));
@@ -214,7 +214,7 @@ impl Shell {
 
         let collection = &mut self.moving.collection;
         let open = covers && !self.full_open && collection.player.is_some();
-        if open && self.route.as_ref().is_some_and(|r| collection.is_for(&format!("{:?}", r.opened.id))) {
+        if open && self.pages.collection.get().is_some_and(|r| collection.is_for(&format!("{:?}", r.opened.id))) {
             collection.show(awake, false, gpu, renderer);
         } else {
             collection.stop(renderer);
@@ -222,8 +222,8 @@ impl Shell {
 
         // the artist's banner moves only while their page and hero are on screen
         let artist = &mut self.moving.artist;
-        if covers && self.artist.as_ref().is_some_and(|a| artist.is_for(&a.id)) {
-            let visible = awake && !self.full_open && self.route.is_none() && self.artist_banner_visible;
+        if covers && self.pages.artist.get().is_some_and(|a| artist.is_for(&a.id)) {
+            let visible = awake && !self.full_open && !self.pages.collection.is_open() && self.pages.banner_visible;
             artist.show(visible, false, gpu, renderer);
         } else {
             artist.stop(renderer);

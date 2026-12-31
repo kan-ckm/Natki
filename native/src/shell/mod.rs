@@ -32,6 +32,7 @@ mod mini_player;
 mod mpris_bridge;
 mod music_sync;
 mod onboarding;
+mod open_pages;
 mod pane;
 mod pill;
 mod play_on;
@@ -263,11 +264,7 @@ pub struct Shell {
     unshuffled: Option<Vec<SongItem>>,
     // single reusable slot for inline previews (e.g. Needs review candidates) so previewing never wipes the queue
     preview_song_id: Option<String>,
-    // an album or playlist page open over the tab, its closing copy while shrinking back, and the card rect it grew from
-    pub route: Option<CollectionPage>,
-    closing_route: Option<CollectionPage>,
-    route_from: Option<Rect>,
-    pub route_progress: Option<f32>,
+    pub(crate) pages: open_pages::OpenPages,
     // compiled lazily when the full player or lyrics first open so startup doesn't pay for them
     warp: Option<Rc<RuntimeShader>>,
     pub(crate) lyrics_bloom: Option<Rc<RuntimeShader>>,
@@ -304,11 +301,6 @@ pub struct Shell {
     pub(crate) search: SearchPage,
     // the search field takes the keyboard the next time the search page draws
     focus_search: bool,
-    // an artist's page over the tab (albums open over it), its closing copy, where it grew from, and whether its banner is in view
-    pub(crate) artist: Option<ArtistView>,
-    closing_artist: Option<ArtistView>,
-    artist_from: Option<Rect>,
-    artist_banner_visible: bool,
     release_check_busy: bool,
     pub(crate) backend: Backend,
     pub(crate) images: Images,
@@ -459,10 +451,7 @@ impl Shell {
             island: island::IslandState::default(),
             unshuffled: None,
             preview_song_id: None,
-            route: None,
-            closing_route: None,
-            route_from: None,
-            route_progress: None,
+            pages: open_pages::OpenPages::default(),
             warp: None,
             lyrics_bloom: None,
             moving: moving_art::MovingArt::default(),
@@ -491,10 +480,6 @@ impl Shell {
             local: LocalPage::new(),
             search: SearchPage::default(),
             focus_search: false,
-            artist: None,
-            closing_artist: None,
-            artist_from: None,
-            artist_banner_visible: true,
             release_check_busy: false,
             backend,
             images: Images::default(),
@@ -817,9 +802,7 @@ impl Shell {
     // opens an album or playlist page over the current tab, morphing smoothly out of the clicked card's rect
     pub fn open(&mut self, opened: Opened, from: Option<Rect>) {
         self.backend.collection(opened.id.clone());
-        self.closing_route = None;
-        self.route_from = from;
-        self.route = Some(CollectionPage::new(opened));
+        self.pages.collection.open(CollectionPage::new(opened), from);
     }
 
     // an artist's page over whatever tab is showing, and an album page open on top of it goes away first
@@ -834,15 +817,11 @@ impl Shell {
         if !name.trim().is_empty() {
             self.backend.artist_editorial(&id, &name);
         }
-        self.closing_artist = None;
-        self.artist_from = from;
-        self.artist = Some(ArtistView::new(id, name));
+        self.pages.artist.open(ArtistView::new(id, name), from);
     }
 
     pub(crate) fn close_artist(&mut self) {
-        if let Some(view) = self.artist.take() {
-            self.closing_artist = Some(view);
-        }
+        self.pages.artist.close();
     }
 
     // what someone asked for on a page, a song to play, an album to open, an artist or a song's menu
@@ -865,9 +844,7 @@ impl Shell {
     }
 
     pub fn close_route(&mut self) {
-        if let Some(page) = self.route.take() {
-            self.closing_route = Some(page);
-        }
+        self.pages.collection.close();
     }
 
     // a genre row's header on home opens that genre the way its tile in search does
@@ -880,7 +857,7 @@ impl Shell {
     }
 
     pub fn route_waiting(&self) -> bool {
-        self.route.as_ref().is_some_and(|r| r.loaded.is_none()) || self.artist.as_ref().is_some_and(|a| a.loaded.is_none()) || self.search.loading
+        self.pages.is_loading() || self.search.loading
     }
 
     pub fn frame(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32) {
@@ -1100,8 +1077,7 @@ impl Shell {
     fn home_hero_accepts_arrows(&self) -> bool {
         self.tab == Tab::Home
             && !self.full_open
-            && self.route.is_none()
-            && self.artist.is_none()
+            && !self.pages.any_open()
             && !self.settings_ui.open
             && !self.palette_ui.open
             && !self.insights_ui.open
@@ -1139,7 +1115,7 @@ impl Shell {
 // maps main into the morphing card rect without adding a spurious main.x/main.y shift when main is inset by the sidebar
 impl Shell {
     fn active_select_context(&self) -> Option<String> {
-        if let Some(route) = &self.route {
+        if let Some(route) = self.pages.collection.get() {
             return match &route.opened.id {
                 CollectionId::Album(id) => Some(format!("alb:{id}")),
                 CollectionId::Playlist(id) => Some(format!("pl:{id}")),

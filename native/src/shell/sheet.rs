@@ -798,7 +798,7 @@ fn with_songs(shell: &mut Shell, target: &Target, then: Then) {
         Target::Batch(songs) => return finish(shell, songs.clone(), then),
     };
     if let Waiting::Collection(cid) = &waiting {
-        let open = shell.route.as_ref().filter(|r| r.opened.id == *cid).and_then(|r| r.loaded.as_ref()).and_then(|l| l.as_ref().ok());
+        let open = shell.pages.collection.get().filter(|r| r.opened.id == *cid).and_then(|r| r.loaded.as_ref()).and_then(|l| l.as_ref().ok());
         if let Some(songs) = open.map(|c| c.songs.clone()) {
             return finish(shell, songs, then);
         }

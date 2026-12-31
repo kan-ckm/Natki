@@ -6,26 +6,26 @@ impl Shell {
     pub(super) fn page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, spot: PageSpot<'_>) {
         let PageSpot { main, content_x, m, time } = spot;
         // close on back click before reading the route or artist flags so the closing transition starts on this frame
-        if self.route.is_some() && ui.clicked(id("collection-back")) {
+        if self.pages.collection.is_open() && ui.clicked(id("collection-back")) {
             self.close_route();
-        } else if self.closing_route.is_none() && self.route.is_none() && self.artist.is_some() && ui.clicked(id("artist-back")) {
+        } else if !self.pages.collection.is_drawn() && self.pages.artist.is_open() && ui.clicked(id("artist-back")) {
             self.close_artist();
         }
-        let page_state = (self.route.is_some(), self.artist.is_some(), self.search.category.is_some());
+        let page_state = (self.pages.collection.is_open(), self.pages.artist.is_open(), self.search.category.is_some());
 
         let anim = settings_prefs::animations_enabled(&self.settings);
         let dur = if !anim {
             0.0
-        } else if self.route.is_some() {
+        } else if self.pages.collection.is_open() {
             0.54
         } else {
             0.40
         };
-        let route_open = self.route_progress.unwrap_or_else(|| ui.flag(id("route-open"), self.route.is_some(), dur));
+        let route_open = self.pages.pinned.unwrap_or_else(|| ui.flag(id("route-open"), self.pages.collection.is_open(), dur));
         if route_open <= 0.001 {
-            self.closing_route = None;
+            self.pages.collection.drop_closed();
         }
-        let has_route_layer = route_open > 0.001 && (self.route.is_some() || self.closing_route.is_some());
+        let has_route_layer = route_open > 0.001 && self.pages.collection.is_drawn();
 
         // draw the underlying tab whenever no collection page covers it (or while the card morph is mid-flight)
         if !has_route_layer || route_open < 0.999 {
@@ -44,26 +44,16 @@ impl Shell {
         if has_route_layer {
             let moving = route_open < 0.999;
             if moving {
-                let fallback = Rect::new(main.x + main.w * 0.5 - 90.0, main.y + main.h * 0.5 - 90.0, 180.0, 180.0);
-                let from = self.route_from.unwrap_or(fallback);
-                let lerp = |a: f32, b: f32| a + (b - a) * route_open;
-                let rect = Rect::new(lerp(from.x, main.x), lerp(from.y, main.y), lerp(from.w, main.w), lerp(from.h, main.h));
-                let radius = 16.0 * (1.0 - route_open) + 28.0 * (std::f32::consts::PI * route_open).sin();
-                let (scale, offset) = morph_transform(main, rect);
-                scene.push_clip(rect, radius);
-                scene.push_transform(scale, (0.0, 0.0), offset);
-                scene.push_opacity((route_open * 2.8).min(1.0));
+                open_pages::begin_morph(scene, main, self.pages.collection.card(main), 16.0, route_open);
             }
             self.collection_page(ui, scene, text, main, content_x, m);
             if moving {
-                scene.pop_opacity();
-                scene.pop_transform();
-                scene.pop_clip();
+                open_pages::end_morph(scene);
             }
         }
 
         // keep redrawing if drawing a page opened or closed a layer after its flag was read
-        if (self.route.is_some(), self.artist.is_some(), self.search.category.is_some()) != page_state {
+        if (self.pages.collection.is_open(), self.pages.artist.is_open(), self.search.category.is_some()) != page_state {
             ui.keep_moving();
         }
     }
@@ -72,12 +62,12 @@ impl Shell {
     pub(super) fn base_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, spot: PageSpot<'_>) {
         let PageSpot { main, content_x, m, time } = spot;
         let anim = settings_prefs::animations_enabled(&self.settings);
-        let dur = if !anim { 0.0 } else if self.artist.is_some() { 0.54 } else { 0.40 };
-        let open = self.route_progress.filter(|_| self.artist.is_some()).unwrap_or_else(|| ui.flag(id("artist-open"), self.artist.is_some(), dur));
+        let dur = if !anim { 0.0 } else if self.pages.artist.is_open() { 0.54 } else { 0.40 };
+        let open = self.pages.pinned.filter(|_| self.pages.artist.is_open()).unwrap_or_else(|| ui.flag(id("artist-open"), self.pages.artist.is_open(), dur));
         if open <= 0.001 {
-            self.closing_artist = None;
+            self.pages.artist.drop_closed();
         }
-        let layer = open > 0.001 && (self.artist.is_some() || self.closing_artist.is_some());
+        let layer = open > 0.001 && self.pages.artist.is_drawn();
         if !layer || open < 0.999 {
             let moving = layer;
             if moving {
@@ -94,21 +84,13 @@ impl Shell {
         }
         let moving = open < 0.999;
         if moving {
-            let fallback = Rect::new(main.x + main.w * 0.5 - 90.0, main.y + main.h * 0.5 - 90.0, 180.0, 180.0);
-            let from = self.artist_from.unwrap_or(fallback);
-            let lerp = |a: f32, b: f32| a + (b - a) * open;
-            let rect = Rect::new(lerp(from.x, main.x), lerp(from.y, main.y), lerp(from.w, main.w), lerp(from.h, main.h));
-            let radius = from.w.min(from.h) * 0.5 * (1.0 - open) + 28.0 * (std::f32::consts::PI * open).sin();
-            let (scale, offset) = morph_transform(main, rect);
-            scene.push_clip(rect, radius);
-            scene.push_transform(scale, (0.0, 0.0), offset);
-            scene.push_opacity((open * 2.8).min(1.0));
+            // artist cards are round
+            let card = self.pages.artist.card(main);
+            open_pages::begin_morph(scene, main, card, card.w.min(card.h) * 0.5, open);
         }
         self.artist_page(ui, scene, text, main, content_x, m);
         if moving {
-            scene.pop_opacity();
-            scene.pop_transform();
-            scene.pop_clip();
+            open_pages::end_morph(scene);
         }
     }
 
@@ -140,11 +122,10 @@ impl Shell {
 
     pub(super) fn artist_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics) {
         let scale = scene.scale();
-        let closing = self.artist.is_none();
-        let Some(view) = (if closing { self.closing_artist.take() } else { self.artist.take() }) else { return };
+        let Some((view, closing)) = self.pages.artist.take() else { return };
         scene.fill(main, 0.0, panel());
         let live = self.moving.artist.image;
-        self.artist_banner_visible = ui.scroll_offset(id("artist")) < ArtistView::hero_height(main.h, self.page_frame(main, content_x, m).lift);
+        self.pages.banner_visible = ui.scroll_offset(id("artist")) < ArtistView::hero_height(main.h, self.page_frame(main, content_x, m).lift);
         let fade_id = sub(id("artist-canvas-fade"), id(&view.id));
         let fade = ui.flag(fade_id, live.is_some(), if settings_prefs::animations_enabled(&self.settings) { 0.6 } else { 0.0 });
         let clicked_rect = ui.clicked_rect();
@@ -175,16 +156,15 @@ impl Shell {
         };
         let songs = view.songs();
         let reload = view.id.clone();
+        self.pages.artist.put_back(view, closing);
         if closing {
-            self.closing_artist = Some(view);
             return;
         }
-        self.artist = Some(view);
         match action {
             ArtistAction::None => {}
             ArtistAction::Back => self.close_artist(),
             ArtistAction::Retry => {
-                if let Some(a) = self.artist.as_mut() {
+                if let Some(a) = self.pages.artist.get_mut() {
                     a.loaded = None;
                 }
                 self.backend.artist(&reload);
@@ -201,7 +181,7 @@ impl Shell {
             ArtistAction::TogglePlay => self.toggle_play(),
             ArtistAction::ToggleShuffle => self.set_shuffle(!self.shuffle),
             ArtistAction::ToggleFollow => {
-                if let Some(a) = &self.artist {
+                if let Some(a) = self.pages.artist.get() {
                     let (name, thumbnail, subscribers) = match &a.loaded {
                         Some(Ok(d)) => (
                             d.page.artist.title.clone(),
@@ -552,8 +532,7 @@ impl Shell {
     // an album or playlist page with a subtle theme wash at the top and a full-width track table
     pub(super) fn collection_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics) {
         let scale = scene.scale();
-        let is_closing = self.route.is_none();
-        let Some(mut page) = (if is_closing { self.closing_route.take() } else { self.route.take() }) else { return };
+        let Some((mut page, closing)) = self.pages.collection.take() else { return };
         let target = page.cover().and_then(|url| self.images.theme(url)).unwrap_or(surface());
         let fade = |ui: &mut Ui, part: u64, v: f32| ui.anim(sub(id("collection-theme"), part), v, 0.6, Curve::Ease);
         let theme = Color::rgba(fade(ui, 0, target.r), fade(ui, 1, target.g), fade(ui, 2, target.b), 1.0);
@@ -603,16 +582,15 @@ impl Shell {
         };
         let songs = page.songs().to_vec();
         let reload = page.opened.id.clone();
-        if is_closing {
-            self.closing_route = Some(page);
+        self.pages.collection.put_back(page, closing);
+        if closing {
             return;
         }
-        self.route = Some(page);
         match action {
             Action::None => {}
             Action::Back => self.close_route(),
             Action::Retry => {
-                if let Some(r) = self.route.as_mut() {
+                if let Some(r) = self.pages.collection.get_mut() {
                     r.loaded = None;
                 }
                 self.backend.collection(reload);

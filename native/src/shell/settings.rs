@@ -1153,10 +1153,10 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         if let Some(song) = shell.current.clone() {
             shell.backend.canvas(song, hq);
         }
-        if let Some((aid, url)) = shell.artist.as_ref().and_then(|a| Some((a.id.clone(), a.video()?.to_string()))) {
+        if let Some((aid, url)) = shell.pages.artist.get().and_then(|a| Some((a.id.clone(), a.video()?.to_string()))) {
             shell.backend.artist_clip(&aid, &url, hq);
         }
-        if let Some(page) = shell.route.as_ref() {
+        if let Some(page) = shell.pages.collection.get() {
             if let Some(Ok(col_data)) = &page.loaded {
                 let key = format!("{:?}", page.opened.id);
                 let is_album = matches!(page.opened.id, crate::backend::CollectionId::Album(_));

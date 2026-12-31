@@ -126,7 +126,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .child(lib_row)
         .child(nav_row(ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, nav_drop.active_drawn, RailLook { expanded, label_alpha }));
 
-    let showing = shell.route.as_ref().map(|r| &r.opened.id).cloned();
+    let showing = shell.pages.collection.get().map(|r| &r.opened.id).cloned();
     let entries = rail_playlists(shell);
     let active_pl_id = entries.iter().position(|e| showing.as_ref() == Some(&e.collection_id)).map(|i| id_at("rail-playlist", i));
     let pl_drop = droplet(ui, id("rail-pl-drop"), active_pl_id, Some(id("rail-scroll")), DropletStyle::subtle(10.0));

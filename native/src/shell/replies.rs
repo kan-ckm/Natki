@@ -206,7 +206,7 @@ impl Shell {
             Reply::More { seed, result } => self.accept_more(seed, result),
             Reply::Collection { id, result } => {
                 sheet::collection_arrived(self, &id, result.as_ref().ok().map(|c| c.songs.clone()));
-                if let Some(page) = self.route.as_mut().filter(|p| p.opened.id == id) {
+                if let Some(page) = self.pages.collection.get_mut().filter(|p| p.opened.id == id) {
                     if let Ok(col_data) = &result {
                         if settings_prefs::animated_covers_enabled(&self.settings) {
                             let key = format!("{:?}", id);
@@ -460,7 +460,7 @@ impl Shell {
                         });
                     }
                 }
-                if let Some(view) = self.artist.as_mut().filter(|a| a.id == id) {
+                if let Some(view) = self.pages.artist.get_mut().filter(|a| a.id == id) {
                     if let Ok(data) = &result {
                         view.name = data.page.artist.title.clone();
                     }
@@ -474,7 +474,7 @@ impl Shell {
                 }
             }
             Reply::ArtistEditorial { id, apple } => {
-                if let Some(view) = self.artist.as_mut().filter(|a| a.id == id) {
+                if let Some(view) = self.pages.artist.get_mut().filter(|a| a.id == id) {
                     if apple.is_some() {
                         view.apple = apple;
                     }
@@ -549,7 +549,7 @@ impl Shell {
                     self.dress_queue();
                     self.apply_song_tuning();
                     // cross-view sync: refresh an already-open local playlist or Liked Songs page when the library changes
-                    if let Some(CollectionId::Playlist(pid)) = self.route.as_ref().map(|r| &r.opened.id) {
+                    if let Some(CollectionId::Playlist(pid)) = self.pages.collection.get().map(|r| &r.opened.id) {
                         if pid == crate::backend::LOCAL_LIKED_ID || snapshot.playlists.iter().any(|p| p.id == *pid) {
                             self.backend.collection(CollectionId::Playlist(pid.clone()));
                         }

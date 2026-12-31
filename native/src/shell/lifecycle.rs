@@ -193,10 +193,9 @@ impl Shell {
             }
             return None;
         }
-        let closing_page = self.route_progress.is_none() && (self.closing_route.is_some() || (self.closing_artist.is_some() && self.route.is_none()));
         // the full player covers the island, which then stops stepping and would never report itself settled
         let island_moving = self.island.is_animating() && !self.full_open;
-        if island_moving || self.onboarding.needs_frames(settings_prefs::animations_enabled(&self.settings)) || self.tour.is_animating() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
+        if island_moving || self.onboarding.needs_frames(settings_prefs::animations_enabled(&self.settings)) || self.tour.is_animating() || !self.pending_images.is_empty() || self.full_progress.is_some() || self.pages.is_closing() {
             return Some(Duration::ZERO);
         }
         if self.buffering() {
@@ -224,7 +223,7 @@ impl Shell {
                 push(Duration::from_secs_f32(left));
             }
         }
-        if !self.full_open && self.tab == Tab::Home && self.route.is_none() {
+        if !self.full_open && self.tab == Tab::Home && !self.pages.collection.is_open() {
             if matches!(self.home.feed, Feed::Loading) {
                 return Some(Duration::ZERO);
             }

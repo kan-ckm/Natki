@@ -126,9 +126,9 @@ impl Shell {
             self.full_open = false;
         } else if self.island.expanded {
             self.island.expanded = false;
-        } else if self.route.is_some() {
+        } else if self.pages.collection.is_open() {
             self.close_route();
-        } else if self.artist.is_some() {
+        } else if self.pages.artist.is_open() {
             self.close_artist();
         } else if self.search.category.is_some() && self.tab == Tab::Search {
             self.search.category = None;

@@ -90,7 +90,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
         if pick && !picked && !shell.waiting() && !shell.route_waiting() {
             if borrowed {
                 picked = shell.play_route();
-                shell.route = None;
+                shell.leave_route();
                 if !picked {
                     eprintln!("nothing on the home page could be played");
                     break;
@@ -115,7 +115,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
     let flag = |name: &str| args.iter().any(|a| a == name);
     if flag("--open") {
         if shell.open_first() {
-            shell.route_progress = Some(1.0);
+            shell.pages.pinned = Some(1.0);
         } else {
             eprintln!("this time youtube's home has no albums or playlists on it to open");
         }
