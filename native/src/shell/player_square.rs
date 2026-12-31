@@ -57,7 +57,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let lift = card.lift_room * controls_vis;
     let rect = Rect::new(card.x, card.y - lift, side, side);
     let still = cover_fade::cover(ui, id("fp-cover"), url, anim, |u| shell.images.get(&shell.backend, u, side, side, s));
-    let live = shell.yt_video_image.or(shell.canvas_image);
+    let live = shell.moving.playing();
     let live_fade = ui.flag(sub(id("fp-canvas-fade"), song), live.is_some(), if anim { 0.45 } else { 0.0 });
     scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.45));
     if super::settings_prefs::player_visualizer_enabled(&shell.settings) {

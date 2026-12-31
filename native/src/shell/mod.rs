@@ -54,6 +54,7 @@ mod settings_modules;
 mod settings_sources;
 pub(crate) mod settings_prefs;
 mod playlist_form;
+mod moving_art;
 mod multi_select;
 mod sheet;
 mod song_drag;
@@ -180,8 +181,6 @@ pub struct Shell {
     restricted: bool,
     // a track changed while hidden or restricted, so lyrics and animated covers load when the window comes back
     bg_media_pending: bool,
-    // gpu texture ids retired while the renderer was not in scope
-    retired_images: Vec<crate::gfx::ImageId>,
     // the pane's tab while it slides shut, so its content doesn't vanish halfway out
     shown_pane: PaneTab,
     // the song playing (or loading), what's queued around it, and where it sits in that queue
@@ -288,18 +287,7 @@ pub struct Shell {
     // compiled lazily when the full player or lyrics first open so startup doesn't pay for them
     warp: Option<Rc<RuntimeShader>>,
     pub(crate) lyrics_bloom: Option<Rc<RuntimeShader>>,
-    // live animated cover streams (full player + open album/playlist page)
-    canvas: Option<crate::canvas::CanvasPlayer>,
-    pub(crate) canvas_image: Option<crate::gfx::ImageId>,
-    // a small blurred copy of the canvas's newest frame, mirrored to the right of the cover behind the player
-    pub(crate) canvas_bg: Option<crate::gfx::ImageId>,
-    // live youtube music video synced to the audio playhead and its eased edge colors for the player backdrop
-    yt_video: Option<crate::video::YoutubeVideoPlayer>,
-    pub(crate) yt_video_image: Option<crate::gfx::ImageId>,
-    yt_video_asked: Option<(String, bool)>,
-    yt_ambient: player::VideoAmbient,
-    col_canvas: Option<crate::canvas::CanvasPlayer>,
-    col_canvas_image: Option<crate::gfx::ImageId>,
+    moving: moving_art::MovingArt,
     pub(crate) wake: Wake,
     // the full player's controls hide after a while of no movement during playback and come back on hover or move
     pub(crate) fp_last_pointer: Option<(f32, f32)>,
@@ -332,12 +320,10 @@ pub struct Shell {
     pub(crate) search: SearchPage,
     // the search field takes the keyboard the next time the search page draws
     focus_search: bool,
-    // an artist's page over the tab (albums open over it), its closing copy, where it grew from, and its moving banner
+    // an artist's page over the tab (albums open over it), its closing copy, where it grew from, and whether its banner is in view
     pub(crate) artist: Option<ArtistView>,
     closing_artist: Option<ArtistView>,
     artist_from: Option<Rect>,
-    artist_canvas: Option<crate::canvas::CanvasPlayer>,
-    artist_canvas_image: Option<crate::gfx::ImageId>,
     artist_banner_visible: bool,
     release_check_busy: bool,
     pub(crate) backend: Backend,
@@ -423,7 +409,6 @@ impl Shell {
             main_hidden: false,
             restricted: false,
             bg_media_pending: false,
-            retired_images: Vec::new(),
             shown_pane: PaneTab::Lyrics,
             current: None,
             queue: Vec::new(),
@@ -509,15 +494,7 @@ impl Shell {
             route_progress: None,
             warp: None,
             lyrics_bloom: None,
-            canvas: None,
-            canvas_image: None,
-            canvas_bg: None,
-            yt_video: None,
-            yt_video_image: None,
-            yt_video_asked: None,
-            yt_ambient: player::VideoAmbient::default(),
-            col_canvas: None,
-            col_canvas_image: None,
+            moving: moving_art::MovingArt::default(),
             wake,
             fp_last_pointer: None,
             fp_controls_at: 0.0,
@@ -546,8 +523,6 @@ impl Shell {
             artist: None,
             closing_artist: None,
             artist_from: None,
-            artist_canvas: None,
-            artist_canvas_image: None,
             artist_banner_visible: true,
             release_check_busy: false,
             backend,
@@ -787,60 +762,6 @@ impl Shell {
 
     pub(crate) fn player_showing(&self) -> bool {
         self.full_open || self.full_progress.is_some()
-    }
-
-    // an open player whose song is ready and hasn't been asked about yet gets its video
-    pub(super) fn want_video_for_open_player(&mut self) {
-        let Some(song) = self.current.as_ref() else { return };
-        let asked = self.yt_video_asked.as_ref().is_some_and(|(id, _)| *id == song.id);
-        let kept_off = self.song_edits.get(&song.id).is_some_and(|e| e.no_video);
-        if self.player_showing() && !asked && !kept_off && self.play.want_now.is_none() && self.stream_meta.is_some() {
-            self.maybe_request_yt_video(false);
-        }
-    }
-
-    // deduplicates video stream requests per (song_id, high_quality) so alt-tab/settings never spam /player
-    pub(crate) fn maybe_request_yt_video(&mut self, force: bool) {
-        if !settings_prefs::yt_video_enabled(&self.settings) {
-            return;
-        }
-        if self.hidden || self.restricted {
-            self.bg_media_pending = true;
-            return;
-        }
-        // nobody sees a video while the player is closed, so it's asked for once the player opens
-        if !force && !self.player_showing() {
-            return;
-        }
-        let Some(song) = self.current.clone() else { return };
-        let edit = self.song_edits.get(&song.id);
-        // the song keeps its own id, the answer is matched to the playing song by it
-        let picked = edit.and_then(|e| e.video_id.clone());
-        if edit.is_some_and(|e| e.no_video) {
-            self.drop_video();
-            return;
-        }
-        let hq = settings_prefs::canvas_high_quality(&self.settings);
-        if !force {
-            if self.yt_video.as_ref().is_some_and(|v| v.song_id() == song.id) {
-                return;
-            }
-            if self.yt_video_asked.as_ref() == Some(&(song.id.clone(), hq)) {
-                return;
-            }
-        }
-        self.yt_video_asked = Some((song.id.clone(), hq));
-        self.backend.video_stream(song, picked, hq);
-    }
-
-    // stops the video, and its last frame leaves the gpu with the next drawn one
-    pub(super) fn drop_video(&mut self) {
-        if let Some(mut old) = self.yt_video.take() {
-            self.retired_images.extend(old.stop_and_take_textures());
-        }
-        self.yt_video_image = None;
-        self.yt_ambient.reset();
-        self.yt_video_asked = None;
     }
 
     pub(crate) fn take_pending_recap_export(&mut self) -> Option<crate::pages::insights::InsightsPeriod> {

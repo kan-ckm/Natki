@@ -253,9 +253,9 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     );
 
     let song = id(shell.current.as_ref().map(|s| s.id.as_str()).unwrap_or(""));
-    let yt_active = shell.yt_video_image.is_some();
+    let yt_active = shell.moving.video.image.is_some();
     let yt_fade = ui.flag(sub(id("fp-yt-bg-fade"), song), yt_active, if anim { 0.55 } else { 0.0 });
-    let (edge_left, edge_right, edge_bottom) = shell.yt_ambient.colors(time);
+    let (edge_left, edge_right, edge_bottom) = shell.moving.video.ambient.colors(time);
 
     // step lock-free audio-reactive visualizer tap (zero CPU when off/paused/restricted)
     let vis_pref = player_visualizer_enabled(&shell.settings);
@@ -460,11 +460,11 @@ fn dissolve_column(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     // the artwork column, a sharp square cover (or live video) dissolving smoothly into the backdrop
     let glare = shell.images.glare(url);
     let still = cover_fade::cover(ui, id("fp-cover"), url, anim, |u| shell.images.get(&shell.backend, u, cw, cw, s));
-    let live_canvas = shell.yt_video_image.or(shell.canvas_image);
+    let live_canvas = shell.moving.playing();
     let canvas_fade = ui.flag(sub(id("fp-canvas-fade"), song), live_canvas.is_some(), if anim { 0.45 } else { 0.0 });
     let sq = cw.min(h * 0.74);
     if yt_fade < 0.999 {
-        if let Some(soft) = shell.canvas_bg {
+        if let Some(soft) = shell.moving.cover.behind {
             draw_mirror(scene, soft, cw, sq, w, h, MIRROR_STRENGTH * canvas_fade * (1.0 - yt_fade));
         }
     }

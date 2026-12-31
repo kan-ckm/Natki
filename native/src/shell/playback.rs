@@ -483,13 +483,7 @@ impl Shell {
     // everything that follows a new song, whether it was picked or the speaker moved on to it by itself
     fn begin_song(&mut self, song: SongItem) {
         self.pending_seek = None;
-        // stop the old song's video decoders right away so background track skips never leave worker threads running
-        if let Some(mut old) = self.canvas.take() {
-            self.retired_images.extend(old.stop_and_take_textures());
-        }
-        self.canvas_image = None;
-        self.canvas_bg = None;
-        self.drop_video();
+        self.moving.drop_song();
         if self.hidden {
             self.lyrics = LyricsState::Nothing;
         } else {

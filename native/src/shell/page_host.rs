@@ -143,7 +143,7 @@ impl Shell {
         let closing = self.artist.is_none();
         let Some(view) = (if closing { self.closing_artist.take() } else { self.artist.take() }) else { return };
         scene.fill(main, 0.0, panel());
-        let live = self.artist_canvas_image;
+        let live = self.moving.artist.image;
         self.artist_banner_visible = ui.scroll_offset(id("artist")) < ArtistView::hero_height(main.h, self.page_frame(main, content_x, m).lift);
         let fade_id = sub(id("artist-canvas-fade"), id(&view.id));
         let fade = ui.flag(fade_id, live.is_some(), if settings_prefs::animations_enabled(&self.settings) { 0.6 } else { 0.0 });

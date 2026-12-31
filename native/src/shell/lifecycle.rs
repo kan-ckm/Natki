@@ -31,7 +31,7 @@ impl Shell {
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
         if hidden {
-            self.pause_decoders();
+            self.moving.rest();
         } else {
             self.images.reset_inflight();
             self.resume_foreground_media();
@@ -45,7 +45,7 @@ impl Shell {
     pub fn set_main_hidden(&mut self, hidden: bool) {
         self.main_hidden = hidden;
         if hidden {
-            self.pause_decoders();
+            self.moving.rest();
         } else if !self.hidden && !self.restricted {
             self.resume_foreground_media();
         }
@@ -60,16 +60,12 @@ impl Shell {
     }
 
     pub fn has_cached_images(&self) -> bool {
-        self.images.has_ready() || !self.retired_images.is_empty()
+        self.images.has_ready() || self.moving.has_retired()
     }
 
     // sweeps expired cover textures, retired video textures and the idle japanese dictionary
     pub fn sweep_idle(&mut self, renderer: &mut Renderer) -> bool {
-        let mut freed = false;
-        for id in self.retired_images.drain(..) {
-            renderer.remove_image(id);
-            freed = true;
-        }
+        let mut freed = self.moving.free_retired(renderer);
         freed |= self.images.sweep(renderer);
         freed |= romanize::sweep_idle();
         freed
@@ -78,7 +74,7 @@ impl Shell {
     pub fn set_restricted(&mut self, restricted: bool) {
         self.restricted = restricted;
         if restricted {
-            self.pause_decoders();
+            self.moving.rest();
         } else if !self.hidden {
             self.resume_foreground_media();
         }
@@ -88,7 +84,7 @@ impl Shell {
     pub fn enter_background(&mut self, renderer: &mut Renderer) {
         self.hidden = true;
         self.restricted = true;
-        self.release_video_gpu(renderer);
+        self.moving.release(renderer);
         self.pending_images.clear();
         self.pending_images.shrink_to_fit();
         self.images.trim_background(renderer);
@@ -98,41 +94,9 @@ impl Shell {
     // trims video decoders, offscreen covers and the dictionary while unfocused so the app stays light behind other windows
     pub fn trim_unfocused(&mut self, renderer: &mut Renderer) {
         self.restricted = true;
-        self.release_video_gpu(renderer);
+        self.moving.release(renderer);
         self.images.trim_offscreen(renderer, Duration::from_secs(5));
         romanize::unload_dictionary();
-    }
-
-    pub(super) fn pause_decoders(&self) {
-        for canvas in [self.canvas.as_ref(), self.col_canvas.as_ref(), self.artist_canvas.as_ref()].into_iter().flatten() {
-            canvas.set_visible(false);
-        }
-        if let Some(yt) = self.yt_video.as_ref() {
-            yt.set_visible(false);
-        }
-    }
-
-    pub(super) fn release_video_gpu(&mut self, renderer: &mut Renderer) {
-        for id in self.retired_images.drain(..) {
-            renderer.remove_image(id);
-        }
-        if let Some(c) = self.canvas.as_mut() {
-            c.release_gpu(renderer);
-        }
-        if let Some(c) = self.col_canvas.as_mut() {
-            c.release_gpu(renderer);
-        }
-        if let Some(c) = self.artist_canvas.as_mut() {
-            c.release_gpu(renderer);
-        }
-        if let Some(yt) = self.yt_video.as_mut() {
-            yt.release_gpu(renderer);
-        }
-        self.canvas_image = None;
-        self.canvas_bg = None;
-        self.col_canvas_image = None;
-        self.artist_canvas_image = None;
-        self.yt_video_image = None;
     }
 
     // fetches lyrics and animated media skipped while a track changed in the background
@@ -154,7 +118,7 @@ impl Shell {
         }
         self.bg_media_pending = false;
         let hq = settings_prefs::canvas_high_quality(&self.settings);
-        if settings_prefs::animated_covers_enabled(&self.settings) && self.canvas.as_ref().is_none_or(|c| c.song_id() != song.id) {
+        if settings_prefs::animated_covers_enabled(&self.settings) && !self.moving.cover.is_for(&song.id) {
             self.backend.canvas(song.clone(), hq);
         }
         self.maybe_request_yt_video(false);
@@ -238,7 +202,7 @@ impl Shell {
         if self.buffering() {
             return Some(Duration::ZERO);
         }
-        if self.lyrics_flowing() || (self.full_open && self.yt_ambient.is_fading(time)) {
+        if self.lyrics_flowing() || (self.full_open && self.moving.video.ambient.is_fading(time)) {
             return Some(Duration::ZERO);
         }
         let mut soonest: Option<Duration> = None;
@@ -250,7 +214,7 @@ impl Shell {
         };
         if self.full_open {
             // the backdrop warp drifts gently over a 48px cover, so 30hz playing and 20hz paused look just as liquid at half the gpu cost
-            if self.settings.animated_backgrounds && self.yt_video_image.is_none() {
+            if self.settings.animated_backgrounds && self.moving.video.image.is_none() {
                 push(Duration::from_millis(if self.playing() { 33 } else { 50 }));
             }
             if let Some(left) = player::controls_hide_in(self, time) {
