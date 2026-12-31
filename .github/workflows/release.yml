@@ -224,6 +224,7 @@ jobs:
           cp native/target/release/natki-native "$pkg_dir/natki"
           chmod +x "$pkg_dir/natki"
           cp native/assets/app-icons/icon.png "$pkg_dir/natki.png"
+          install -m 755 scripts/linux-install.sh "$pkg_dir/install.sh"
 
           cat > "$pkg_dir/natki.desktop" <<'EOF'
           [Desktop Entry]

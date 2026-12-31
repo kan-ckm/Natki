@@ -72,6 +72,8 @@ Download from [kan-ckm/Natki/releases/latest](https://github.com/kan-ckm/Natki/r
 
 **Android** is in beta and lives in [`mobile/`](./mobile/README.md), sharing its core with the desktop app.
 
+The Windows installer also gets Microsoft Edge WebView2 when it's missing, and the distro packages bring their own dependencies. From the Linux tarball, unpack it and run `./install.sh`: it asks before installing any missing libraries and puts Natki in `~/.local`.
+
 Windows installer and Linux tarball update via **Settings → Advanced → Updates**. Distro packages show package-manager guidance instead of overwriting `/usr/bin`. Optional animated covers use `ffmpeg`.
 
 ---
