@@ -116,6 +116,11 @@ impl ClientTryError {
         self.anon_bot_check_hits > 0 || self.auth_bot_check_hits > 0
     }
 
+    // youtube gave links that stop after the start, which comes and goes with the visitor it handed out
+    fn half_served(&self) -> bool {
+        self.partial_hits > 0 && !self.has_bot_check()
+    }
+
     fn should_record_anon_bot_cooldown(&self) -> bool {
         self.anon_bot_check_hits > 0 && self.partial_hits == 0
     }
@@ -239,6 +244,8 @@ struct IpFamilyState {
     pinned: IpFamily,
     active: IpFamily,
     last_player_family: Option<IpFamily>,
+    // the family a song last really played over
+    played_over: Option<IpFamily>,
     flip_cooldown_until: Option<std::time::Instant>,
     // kept apart so a flaky connection never takes away the flip that gets past a bot check
     network_flip_cooldown_until: Option<std::time::Instant>,
@@ -250,6 +257,7 @@ impl Default for IpFamilyState {
             pinned: IpFamily::Auto,
             active: IpFamily::Auto,
             last_player_family: None,
+            played_over: None,
             flip_cooldown_until: None,
             network_flip_cooldown_until: None,
         }

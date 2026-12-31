@@ -1178,3 +1178,64 @@ function nWire(a){var b;if((b=a.get("n"))&&(b=nTransform(b),a.set("n",b))){}}
         assert!(result.is_ok());
         assert_eq!(*it.visitor_data.read().await, None);
     }
+
+    fn half_song() -> ClientTryError {
+        let mut tally = ClientTally::default();
+        tally.only_partial(&YouTubeClient::VISION_OS, "only serves the start");
+        tally.into_error("nothing")
+    }
+
+    #[tokio::test]
+    async fn a_half_served_song_gets_several_visitors_on_the_other_family() {
+        let it = InnerTube::new();
+        it.ip_family.lock().unwrap().last_player_family = Some(IpFamily::V6);
+        let (result, families) =
+            recover_with(&it, vec![Err(half_song()), Err(half_song()), Ok(song_stream("https://d"))]).await;
+        assert!(result.is_ok());
+        assert_eq!(families, vec![IpFamily::Auto, IpFamily::V4, IpFamily::V4]);
+        // the songs after it start out where this one played
+        assert_eq!(it.active_ip_family(), IpFamily::V4);
+    }
+
+    #[tokio::test]
+    async fn bad_luck_with_one_song_never_locks_the_next_ones_out_of_the_other_family() {
+        let it = InnerTube::new();
+        it.ip_family.lock().unwrap().last_player_family = Some(IpFamily::V6);
+        let (result, families) = recover_with(&it, (0..5).map(|_| Err(half_song())).collect()).await;
+        assert!(result.is_err());
+        assert_eq!(families, vec![IpFamily::Auto, IpFamily::V4, IpFamily::V4, IpFamily::V4, IpFamily::Auto]);
+        it.ip_family.lock().unwrap().last_player_family = Some(IpFamily::V6);
+        assert_eq!(it.next_alternate_family(), Some(IpFamily::V4));
+    }
+
+    #[tokio::test]
+    async fn a_family_that_plays_songs_is_not_left_over_one_bad_visitor() {
+        let it = InnerTube::new();
+        it.switch_ip_family(IpFamily::V4).await;
+        it.ip_family.lock().unwrap().played_over = Some(IpFamily::V4);
+        let (result, families) = recover_with(&it, vec![Err(half_song()), Ok(song_stream("https://e"))]).await;
+        assert!(result.is_ok());
+        assert_eq!(families, vec![IpFamily::V4, IpFamily::V4]);
+    }
+
+    #[tokio::test]
+    async fn a_family_with_no_way_through_is_dropped_at_once() {
+        let it = InnerTube::new();
+        it.ip_family.lock().unwrap().last_player_family = Some(IpFamily::V6);
+        let (result, families) =
+            recover_with(&it, vec![Err(half_song()), Err(failure(RESET)), Ok(song_stream("https://f"))]).await;
+        assert!(result.is_ok());
+        assert_eq!(families, vec![IpFamily::Auto, IpFamily::V4, IpFamily::Auto]);
+        it.ip_family.lock().unwrap().last_player_family = Some(IpFamily::V6);
+        assert_eq!(it.next_alternate_family(), None);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_ip_version_is_kept_and_only_the_visitor_changes() {
+        let it = InnerTube::new();
+        it.apply_network_config(YouTubeNetworkConfig { ip_family: IpFamily::V4, ..Default::default() }).await.unwrap();
+        let (result, families) =
+            recover_with(&it, vec![Err(half_song()), Err(half_song()), Ok(song_stream("https://g"))]).await;
+        assert!(result.is_ok());
+        assert_eq!(families, vec![IpFamily::V4; 3]);
+    }

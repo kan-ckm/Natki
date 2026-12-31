@@ -165,13 +165,17 @@ impl InnerTube {
                 let all_partial = partial_hits > 0 && partial_hits == reason_count;
                 let is_bot_check = Self::is_bot_check_error(&err);
                 if is_bot_check || all_partial {
-                    if let Some(alt) = self.next_alternate_family() {
+                    // a video never moves the connection away from where songs play
+                    if let Some(alt) = self.next_alternate_family().filter(|_| !self.plays_over_current_family()) {
                         let prev = self.active_ip_family();
                         self.switch_ip_family(alt).await;
                         match self.try_video_clients(video_id, max_height).await {
                             Ok(info) => return Ok(info),
-                            Err((alt_err, _, _)) => {
-                                self.cool_down_ip_flips();
+                            Err((alt_err, alt_partial, alt_reasons)) => {
+                                // half a video is the visitor's bad luck, and songs still need the way over
+                                if alt_partial == 0 || alt_partial < alt_reasons {
+                                    self.cool_down_ip_flips();
+                                }
                                 self.switch_ip_family(prev).await;
                                 // Video fetches must never escalate the global audio bot_cooldown
                                 if Self::is_bot_check_error(&alt_err) {
