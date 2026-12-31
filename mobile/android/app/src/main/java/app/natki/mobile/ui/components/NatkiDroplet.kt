@@ -57,6 +57,7 @@ fun <T> NatkiDropletSegmentedBar(
     style: DropletStyle = DropletStyle.PILL,
     containerHeight: Dp = 44.dp,
     cornerRadius: Dp = 14.dp,
+    onReselect: (() -> Unit)? = null,
     itemContent: (@Composable (item: T, isSelected: Boolean, contentColor: Color) -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
@@ -168,6 +169,8 @@ fun <T> NatkiDropletSegmentedBar(
                                 if (!isSelected) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelect(item)
+                                } else {
+                                    onReselect?.invoke()
                                 }
                             },
                         ),

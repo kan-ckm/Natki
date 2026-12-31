@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,6 +45,8 @@ import app.natki.mobile.core.SearchScope
 import app.natki.mobile.core.Track
 import app.natki.mobile.ui.components.DropletStyle
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
+import app.natki.mobile.ui.components.PlanetLoading
+import app.natki.mobile.ui.components.PlanetNote
 import app.natki.mobile.ui.theme.NatkiTheme
 
 @Composable
@@ -85,7 +86,9 @@ fun SearchScreen(
             value = state.searchQuery,
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text(strings.searchPlaceholder, color = colors.textTertiary) },
+            placeholder = {
+                Text(strings.searchPlaceholder, color = colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Outlined.Search,
@@ -135,14 +138,7 @@ fun SearchScreen(
         )
 
         if (state.isSearching) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 36.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp)
-            }
+            PlanetLoading()
         } else if (state.searchError != null) {
             Box(modifier = Modifier.padding(top = 16.dp)) {
                 SurfaceCard {
@@ -218,18 +214,7 @@ fun SearchScreen(
                     }
                 }
             } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 48.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (state.searchQuery.isBlank()) strings.searchEmptyIdle else strings.searchEmptyReady,
-                        color = colors.textTertiary,
-                        fontSize = 13.sp,
-                    )
-                }
+                PlanetNote(title = if (state.searchQuery.isBlank()) strings.searchEmptyIdle else strings.searchEmptyReady)
             }
         } else {
             val songPool = state.searchItems.filterIsInstance<HomeItem.Song>().map { it.track }

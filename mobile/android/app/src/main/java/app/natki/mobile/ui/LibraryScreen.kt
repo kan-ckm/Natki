@@ -1,5 +1,6 @@
 package app.natki.mobile.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
@@ -39,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.background
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,6 +46,7 @@ import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.ui.components.DropletStyle
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
+import app.natki.mobile.ui.components.PlanetNote
 import app.natki.mobile.ui.theme.NatkiTheme
 
 private enum class LibraryFilter {
@@ -69,7 +69,6 @@ fun LibraryScreen(
     onAddToQueue: (Track) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onImportLink: () -> Unit,
-    onDeletePlaylist: (String) -> Unit,
 ) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
@@ -121,7 +120,7 @@ fun LibraryScreen(
             onSelect = { filter = it },
             label = { entry ->
                 when (entry) {
-                    LibraryFilter.LIKED -> strings.filterLiked
+                    LibraryFilter.LIKED -> strings.screens.likedTab
                     LibraryFilter.PLAYLISTS -> strings.filterPlaylists
                     LibraryFilter.RECENT -> strings.filterHistory
                     LibraryFilter.DOWNLOADS -> strings.downloads.tab
@@ -189,13 +188,7 @@ fun LibraryScreen(
                     }
                     if (state.likedSongs.isEmpty()) {
                         item {
-                            SurfaceCard {
-                                Text(
-                                    text = strings.emptyLikedHint,
-                                    color = colors.textSecondary,
-                                    fontSize = 13.sp,
-                                )
-                            }
+                            PlanetNote(title = strings.emptyLikedHint)
                         }
                     } else {
                         itemsIndexed(state.likedSongs, key = { _, t -> t.id }) { index, track ->
@@ -215,13 +208,7 @@ fun LibraryScreen(
                 LibraryFilter.RECENT -> {
                     if (state.recentSongs.isEmpty()) {
                         item {
-                            SurfaceCard {
-                                Text(
-                                    text = strings.emptyHistoryHint,
-                                    color = colors.textSecondary,
-                                    fontSize = 13.sp,
-                                )
-                            }
+                            PlanetNote(title = strings.emptyHistoryHint)
                         }
                     } else {
                         itemsIndexed(state.recentSongs, key = { idx, t -> "${t.id}-$idx" }) { index, track ->
@@ -252,27 +239,15 @@ fun LibraryScreen(
                 LibraryFilter.PLAYLISTS -> {
                     if (state.playlists.isEmpty()) {
                         item {
-                            SurfaceCard {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(
-                                        text = strings.emptyPlaylistsTitle,
-                                        color = colors.textPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = strings.emptyPlaylistsHint,
-                                        color = colors.textSecondary,
-                                        fontSize = 13.sp,
-                                    )
-                                    Button(
-                                        onClick = { showCreateDialog = true },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = colors.accent,
-                                            contentColor = colors.accentInk,
-                                        ),
-                                    ) {
-                                        Text(strings.createPlaylist)
-                                    }
+                            PlanetNote(title = strings.emptyPlaylistsTitle, hint = strings.emptyPlaylistsHint) {
+                                Button(
+                                    onClick = { showCreateDialog = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.accent,
+                                        contentColor = colors.accentInk,
+                                    ),
+                                ) {
+                                    Text(strings.createPlaylist)
                                 }
                             }
                         }
@@ -316,32 +291,20 @@ fun LibraryScreen(
                                             fontSize = 12.sp,
                                         )
                                     }
-                                    Row {
-                                        IconButton(
-                                            onClick = {
-                                                if (playlist.songs.isNotEmpty()) {
-                                                    onPlayQueue(playlist.songs, 0)
-                                                }
-                                            },
-                                            enabled = playlist.songs.isNotEmpty(),
-                                            modifier = Modifier.size(48.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.PlayArrow,
-                                                contentDescription = strings.playPlaylistAction,
-                                                tint = if (playlist.songs.isNotEmpty()) colors.accent else colors.textTertiary,
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onDeletePlaylist(playlist.id) },
-                                            modifier = Modifier.size(48.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.DeleteOutline,
-                                                contentDescription = strings.deletePlaylistAction,
-                                                tint = colors.textSecondary,
-                                            )
-                                        }
+                                    IconButton(
+                                        onClick = {
+                                            if (playlist.songs.isNotEmpty()) {
+                                                onPlayQueue(playlist.songs, 0)
+                                            }
+                                        },
+                                        enabled = playlist.songs.isNotEmpty(),
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.PlayArrow,
+                                            contentDescription = strings.playPlaylistAction,
+                                            tint = if (playlist.songs.isNotEmpty()) colors.accent else colors.textTertiary,
+                                        )
                                     }
                                 }
                             }

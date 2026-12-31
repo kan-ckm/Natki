@@ -3,7 +3,6 @@ package app.natki.mobile.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,26 +11,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shuffle
-import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,8 +55,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
-import app.natki.mobile.core.Track
 import app.natki.mobile.core.TextFold
+import app.natki.mobile.core.Track
+import app.natki.mobile.ui.components.PlanetLoading
+import app.natki.mobile.ui.components.PlanetNote
+import app.natki.mobile.ui.components.editRows
+import app.natki.mobile.ui.components.rememberRowOrder
 import app.natki.mobile.ui.theme.NatkiTheme
 
 private enum class TrackSort {
@@ -92,7 +92,6 @@ fun CollectionDetailScreen(
     onRemoveSong: (String, String) -> Unit,
     onMoveSong: (String, Int, Int) -> Unit,
 ) {
-    BackHandler(onBack = onBack)
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
     val isUserPlaylist = detail.kind == CollectionKind.USER_PLAYLIST
@@ -125,7 +124,12 @@ fun CollectionDetailScreen(
         if (sortDesc && sortMode != TrackSort.DEFAULT) sorted.reversed() else sorted
     }
 
-    val canReorder = isUserPlaylist && filterQuery.isBlank() && sortMode == TrackSort.DEFAULT
+    // Every song in its own order, moving one within a filtered or sorted list would land it somewhere else
+    var editing by remember(detail.id) { mutableStateOf(false) }
+    var confirmDelete by remember(detail.id) { mutableStateOf(false) }
+    val list = rememberLazyListState()
+    val order = rememberRowOrder(detail.songs, list) { from, to -> onMoveSong(detail.id, from, to) }
+    BackHandler { if (editing) editing = false else onBack() }
 
     Column(
         modifier = Modifier
@@ -148,37 +152,43 @@ fun CollectionDetailScreen(
             }
             if (isUserPlaylist) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onTogglePin(detail.id) }, modifier = Modifier.size(48.dp)) {
+                    if (!editing) IconButton(onClick = { onTogglePin(detail.id) }, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.PushPin,
                             contentDescription = if (detail.isPinned) strings.unpinFromHome else strings.pinToHome,
                             tint = if (detail.isPinned) colors.accent else colors.textSecondary,
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            renameDraft = detail.title
-                            showRenameDialog = true
-                        },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = strings.renamePlaylist,
-                            tint = colors.textSecondary,
-                        )
+                    if (editing) {
+                        IconButton(
+                            onClick = {
+                                renameDraft = detail.title
+                                showRenameDialog = true
+                            },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DriveFileRenameOutline,
+                                contentDescription = strings.renamePlaylist,
+                                tint = colors.textSecondary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { confirmDelete = true },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = strings.deletePlaylistAction,
+                                tint = colors.textSecondary,
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = {
-                            onDeletePlaylist(detail.id)
-                            onBack()
-                        },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = strings.deletePlaylistAction,
-                            tint = colors.textSecondary,
+                    TextButton(onClick = { editing = !editing }) {
+                        Text(
+                            text = if (editing) strings.screens.done else strings.screens.edit,
+                            color = colors.accent,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -186,9 +196,10 @@ fun CollectionDetailScreen(
         }
 
         LazyColumn(
+            state = list,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 164.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             item {
                 Column(
@@ -244,7 +255,7 @@ fun CollectionDetailScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!editing) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = {
                                 if (displayedSongs.isNotEmpty()) onPlayQueue(displayedSongs, 0, false)
@@ -278,7 +289,7 @@ fun CollectionDetailScreen(
                 }
             }
 
-            if (detail.songs.size > 1) {
+            if (detail.songs.size > 1 && !editing) {
                 item {
                     Row(
                         modifier = Modifier
@@ -370,16 +381,7 @@ fun CollectionDetailScreen(
             }
 
             if (isLoading) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 40.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp)
-                    }
-                }
+                item { PlanetLoading() }
             } else if (error != null) {
                 item {
                     SurfaceCard {
@@ -398,77 +400,21 @@ fun CollectionDetailScreen(
                     }
                 }
             } else if (displayedSongs.isEmpty()) {
-                item {
-                    SurfaceCard {
-                        Text(strings.collectionEmpty, color = colors.textSecondary, fontSize = 13.sp)
-                    }
-                }
+                item { PlanetNote(title = strings.collectionEmpty) }
+            } else if (editing) {
+                editRows(order) { _, track -> onRemoveSong(detail.id, track.id) }
             } else {
                 itemsIndexed(displayedSongs, key = { idx, t -> "${t.id}-$idx" }) { index, track ->
-                    Column {
-                        TrackRow(
-                            track = track,
-                            isActive = track.id == currentTrackId,
-                            isLiked = track.id in likedIds,
-                            onPlay = { onPlayQueue(displayedSongs, index, false) },
-                            onToggleLike = { onToggleLike(track) },
-                            onAddToPlaylist = if (!isUserPlaylist) { { onAddToPlaylist(track) } } else null,
-                            onPlayNext = { onPlayNext(track) },
-                            onAddToQueue = { onAddToQueue(track) },
-                        )
-                        if (isUserPlaylist) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 8.dp),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (canReorder && index > 0) {
-                                    IconButton(
-                                        onClick = { onMoveSong(detail.id, index, index - 1) },
-                                        modifier = Modifier.size(38.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.ArrowUpward,
-                                            contentDescription = strings.moveUp,
-                                            tint = colors.textTertiary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                                if (canReorder && index < displayedSongs.lastIndex) {
-                                    IconButton(
-                                        onClick = { onMoveSong(detail.id, index, index + 1) },
-                                        modifier = Modifier.size(38.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.ArrowDownward,
-                                            contentDescription = strings.moveDown,
-                                            tint = colors.textTertiary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { onRemoveSong(detail.id, track.id) }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.RemoveCircleOutline,
-                                        contentDescription = null,
-                                        tint = colors.textTertiary,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(strings.removeFromPlaylist, color = colors.textTertiary, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
+                    TrackRow(
+                        track = track,
+                        isActive = track.id == currentTrackId,
+                        isLiked = track.id in likedIds,
+                        onPlay = { onPlayQueue(displayedSongs, index, false) },
+                        onToggleLike = { onToggleLike(track) },
+                        onAddToPlaylist = { onAddToPlaylist(track) },
+                        onPlayNext = { onPlayNext(track) },
+                        onAddToQueue = { onAddToQueue(track) },
+                    )
                 }
                 if (detail.more != null) {
                     item(key = "more-songs") {
@@ -490,6 +436,27 @@ fun CollectionDetailScreen(
                 }
             }
         }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = colors.surface,
+            title = { Text(strings.deletePlaylistAction, color = colors.textPrimary) },
+            text = { Text(detail.title, color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDeletePlaylist(detail.id)
+                    onBack()
+                }) {
+                    Text(strings.delete, color = colors.errorText)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text(strings.cancel, color = colors.textSecondary) }
+            },
+        )
     }
 
     if (showRenameDialog) {

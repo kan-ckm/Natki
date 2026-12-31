@@ -751,7 +751,7 @@ class NatkiViewModel(
     }
 
     fun updateCoverPaletteFor(track: Track?) {
-        if (!_state.value.coverAccentEnabled || track == null || track.thumbnail.isBlank()) {
+        if (track == null || track.thumbnail.isBlank()) {
             _state.update { it.copy(currentCoverPalette = null) }
             return
         }

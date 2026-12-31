@@ -1,5 +1,9 @@
 package app.natki.mobile.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,11 +50,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.core.IpFamilyMode
@@ -64,9 +70,10 @@ import app.natki.mobile.ui.components.Backdrop
 import app.natki.mobile.ui.components.DropletStyle
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.NatkiToastHost
+import app.natki.mobile.ui.components.ToastTone
 import app.natki.mobile.ui.components.backdropSource
 import app.natki.mobile.ui.components.rememberBackdrop
-import app.natki.mobile.ui.components.ToastTone
+import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.update.ApkInstaller
 import app.natki.mobile.update.InstallLaunchResult
@@ -215,8 +222,11 @@ private fun NatkiAppContent(
         viewModel.postToast(strings.addedToQueue)
     }
 
+    val playerOpen = showNowPlaying && playback.currentTrack != null
     val backdrop = rememberBackdrop()
     Scaffold(
+        // A screen reader would otherwise go on reading the page behind the player
+        modifier = if (playerOpen) Modifier.clearAndSetSemantics {} else Modifier,
         containerColor = colors.canvas,
     ) { padding ->
         Box(
@@ -274,6 +284,7 @@ private fun NatkiAppContent(
                             onPlayNext = onPlayNext,
                             onAddToQueue = onAddToQueue,
                             onRefresh = viewModel::refreshAll,
+                            onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) },
                         )
                         AppTab.SEARCH -> SearchScreen(
                             state = ui,
@@ -302,10 +313,10 @@ private fun NatkiAppContent(
                             onAddToQueue = onAddToQueue,
                             onCreatePlaylist = viewModel::createPlaylist,
                             onImportLink = { viewModel.showImportLink() },
-                            onDeletePlaylist = viewModel::deletePlaylist,
                         )
                         AppTab.SETTINGS -> SettingsScreen(
                             state = ui,
+                            onBack = { viewModel.selectTab(AppTab.HOME) },
                             onHighQualityChange = viewModel::setHighQualityAudio,
                             onLanguageChange = viewModel::setLanguage,
                             onCoverAccentChange = { enabled ->
@@ -326,6 +337,24 @@ private fun NatkiAppContent(
                 }
             }
 
+            // Songs melt away under the dock instead of showing again between it and the system's buttons
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(DOCK_FADE),
+            ) {
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to colors.canvas.copy(alpha = 0f), 0.75f to colors.canvas)))
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(colors.canvas)
+                    .navigationBarsPadding(),
+            )
+
             // Floating functional layer: toast above ONE unified glass dock (never double-stacked glass)
             Column(
                 modifier = Modifier
@@ -335,14 +364,12 @@ private fun NatkiAppContent(
                     .padding(bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                NatkiToastHost(
-                    toast = ui.toast,
-                    onDismiss = viewModel::dismissToast,
-                )
+                if (!playerOpen) NatkiToastHost(toast = ui.toast, onDismiss = viewModel::dismissToast)
                 UnifiedFloatingDock(
                     backdrop = backdrop,
                     selectedTab = ui.selectedTab,
                     onSelectTab = { tab ->
+                        // Also when it is the tab already open, which goes back to its first page
                         if (ui.openCollection != null) viewModel.closeCollection()
                         viewModel.selectTab(tab)
                     },
@@ -358,6 +385,61 @@ private fun NatkiAppContent(
                     },
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
+            }
+        }
+    }
+
+    val slideMs = if (NatkiTheme.reduceMotion) 0 else 1
+    AnimatedVisibility(
+        visible = playerOpen,
+        enter = slideInVertically(tween(NatkiMotion.SHEET_OPEN_MS * slideMs, easing = NatkiMotion.IosEasing)) { it },
+        exit = slideOutVertically(tween(NatkiMotion.SHEET_CLOSE_MS * slideMs, easing = NatkiMotion.IosEasing)) { it },
+    ) {
+        val isThisSong = ui.lyricsTrackId == playback.currentTrack?.id
+        Box {
+            NowPlayingScreen(
+                playback = playback,
+                isLiked = playback.currentTrack?.id in ui.likedIds,
+                coverPalette = ui.currentCoverPalette,
+                lyrics = LyricsUi(
+                    lyrics = ui.lyrics.takeIf { isThisSong },
+                    isLoading = ui.isLoadingLyrics,
+                    sources = remember { viewModel.lyricsSources() },
+                    preferredSource = ui.lyricsPreferredProvider.takeIf { isThisSong },
+                ),
+                actions = remember(playbackController, viewModel) {
+                    PlayerActions(
+                        close = { showNowPlaying = false },
+                        togglePlayPause = playbackController::togglePlayPause,
+                        seek = playbackController::seekTo,
+                        previous = playbackController::skipPrevious,
+                        next = playbackController::skipNext,
+                        cycleRepeat = playbackController::cycleRepeatMode,
+                        toggleShuffle = playbackController::toggleShuffle,
+                        jumpTo = playbackController::jumpToQueueIndex,
+                        moveInQueue = playbackController::moveQueueItem,
+                        removeFromQueue = playbackController::removeFromQueue,
+                        clearUpcoming = playbackController::clearUpcomingQueue,
+                        saveQueue = viewModel::saveQueueAsPlaylist,
+                        openSleepTimer = { showSleepTimer = true },
+                        openFocus = { showFocusMode = true },
+                        toggleLike = viewModel::toggleLike,
+                    )
+                },
+                lyricsActions = remember(viewModel, strings) {
+                    LyricsActions(
+                        load = { viewModel.loadLyricsFor(it) },
+                        selectSource = viewModel::selectLyricsProvider,
+                        importUrl = viewModel::importLyricsFromUrl,
+                        saveCustom = viewModel::saveCustomLyrics,
+                        adjustOffset = viewModel::adjustLyricsOffset,
+                        clearCustom = viewModel::clearCustomLyrics,
+                        importFailed = { viewModel.postToast(strings.lyricsImportFailed, tone = ToastTone.ERROR) },
+                    )
+                },
+            )
+            Box(modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 72.dp)) {
+                NatkiToastHost(toast = ui.toast, onDismiss = viewModel::dismissToast)
             }
         }
     }
@@ -402,42 +484,6 @@ private fun NatkiAppContent(
             onPrevious = playbackController::skipPrevious,
             onNext = playbackController::skipNext,
             onOpenSleepTimer = { showSleepTimer = true },
-        )
-    }
-
-    if (showNowPlaying && playback.currentTrack != null) {
-        NowPlayingSheet(
-            playback = playback,
-            isLiked = playback.currentTrack.id in ui.likedIds,
-            isLoadingLyrics = ui.isLoadingLyrics,
-            lyrics = if (ui.lyricsTrackId == playback.currentTrack.id) ui.lyrics else null,
-            coverPalette = if (ui.coverAccentEnabled) ui.currentCoverPalette else null,
-            lyricsSources = remember { viewModel.lyricsSources() },
-            preferredLyricsProvider = if (ui.lyricsTrackId == playback.currentTrack.id) ui.lyricsPreferredProvider else null,
-            onDismiss = { showNowPlaying = false },
-            onTogglePlayPause = playbackController::togglePlayPause,
-            onSeek = playbackController::seekTo,
-            onPrevious = playbackController::skipPrevious,
-            onNext = playbackController::skipNext,
-            onCycleRepeat = playbackController::cycleRepeatMode,
-            onToggleShuffle = playbackController::toggleShuffle,
-            onJumpToQueueIndex = playbackController::jumpToQueueIndex,
-            onMoveQueueItem = playbackController::moveQueueItem,
-            onRemoveQueueAt = playbackController::removeFromQueue,
-            onClearUpcoming = playbackController::clearUpcomingQueue,
-            onSaveQueueAsPlaylist = viewModel::saveQueueAsPlaylist,
-            onOpenSleepTimer = { showSleepTimer = true },
-            onOpenFocusMode = { showFocusMode = true },
-            onToggleLike = viewModel::toggleLike,
-            onLoadLyrics = { track -> viewModel.loadLyricsFor(track) },
-            onSelectLyricsProvider = viewModel::selectLyricsProvider,
-            onImportLyricsFromUrl = viewModel::importLyricsFromUrl,
-            onSaveCustomLyrics = viewModel::saveCustomLyrics,
-            onAdjustLyricsOffset = viewModel::adjustLyricsOffset,
-            onClearCustomLyrics = viewModel::clearCustomLyrics,
-            onNotifyLyricsImportError = {
-                viewModel.postToast(strings.lyricsImportFailed, tone = ToastTone.ERROR)
-            },
         )
     }
 
@@ -599,6 +645,11 @@ private fun NatkiAppContent(
     }
 }
 
+private val DOCK_FADE = 72.dp
+
+/** Settings open from Home and belong to it. */
+private val DOCK_TABS = listOf(AppTab.HOME, AppTab.SEARCH, AppTab.LIBRARY)
+
 @Composable
 private fun UnifiedFloatingDock(
     backdrop: Backdrop?,
@@ -612,6 +663,7 @@ private fun UnifiedFloatingDock(
 ) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
+    val tab = if (selectedTab == AppTab.SETTINGS) AppTab.HOME else selectedTab
 
     GlassSurface(
         modifier = modifier.fillMaxWidth(),
@@ -630,10 +682,10 @@ private fun UnifiedFloatingDock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClick = onOpenPlayer)
-                        .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
+                        .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ArtworkBox(url = current.thumbnail, size = 40.dp, cornerRadius = 8.dp)
+                    ArtworkBox(url = current.thumbnail, size = 38.dp, cornerRadius = 9.dp)
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -687,29 +739,23 @@ private fun UnifiedFloatingDock(
             }
 
             NatkiDropletSegmentedBar(
-                items = AppTab.entries,
-                selected = selectedTab,
+                items = DOCK_TABS,
+                selected = tab,
                 onSelect = onSelectTab,
-                label = { tab ->
-                    when (tab) {
-                        AppTab.HOME -> strings.navHome
-                        AppTab.SEARCH -> strings.navSearch
-                        AppTab.LIBRARY -> strings.navLibrary
-                        AppTab.SETTINGS -> strings.navSettings
-                    }
-                },
+                onReselect = { onSelectTab(tab) },
+                label = { it.name },
                 style = DropletStyle.SUBTLE,
-                containerHeight = 56.dp,
+                containerHeight = 48.dp,
                 cornerRadius = 20.dp,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                itemContent = { tab, isSelected, contentColor ->
-                    val icon = when (tab) {
+                modifier = Modifier.padding(horizontal = 4.dp),
+                itemContent = { item, isSelected, contentColor ->
+                    val icon = when (item) {
                         AppTab.HOME -> Icons.Outlined.Home
                         AppTab.SEARCH -> Icons.Outlined.Search
                         AppTab.LIBRARY -> Icons.Outlined.LibraryMusic
                         AppTab.SETTINGS -> Icons.Outlined.Settings
                     }
-                    val labelText = when (tab) {
+                    val labelText = when (item) {
                         AppTab.HOME -> strings.navHome
                         AppTab.SEARCH -> strings.navSearch
                         AppTab.LIBRARY -> strings.navLibrary
@@ -717,7 +763,7 @@ private fun UnifiedFloatingDock(
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
                         Icon(
                             imageVector = icon,

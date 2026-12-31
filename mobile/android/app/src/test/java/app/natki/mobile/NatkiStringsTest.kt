@@ -53,6 +53,7 @@ class NatkiStringsTest {
                 s.importLink.doubtful(2), s.importLink.missing(1), s.importLink.missing(2), s.importLink.openPlaylist, s.importLink.view,
                 s.importLink.heldBack, s.importLink.allowBackground,
                 s.moreSongsError,
+                s.screens.edit, s.screens.done, s.screens.dragToReorder, s.screens.likedTab, s.screens.seekBar,
             )
             samples.forEach { text ->
                 assertTrue("Expected non-blank localized text", text.isNotBlank())

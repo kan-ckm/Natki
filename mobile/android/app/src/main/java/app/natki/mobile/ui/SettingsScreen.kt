@@ -1,5 +1,6 @@
 package app.natki.mobile.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,9 +17,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -41,10 +46,12 @@ import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.ui.components.DropletStyle
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.theme.NatkiTheme
+import app.natki.mobile.ui.theme.NatkiTypography
 
 @Composable
 fun SettingsScreen(
     state: NatkiUiState,
+    onBack: () -> Unit,
     onHighQualityChange: (Boolean) -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
     onCoverAccentChange: (Boolean) -> Unit,
@@ -59,6 +66,7 @@ fun SettingsScreen(
     onOpenUpdateDialog: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
+    BackHandler(onBack = onBack)
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
     val logEntries by NatkiLog.entries.collectAsState()
@@ -73,14 +81,12 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Text(
-                text = strings.settingsTitle,
-                color = colors.textPrimary,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.5).sp,
-                modifier = Modifier.padding(bottom = 4.dp),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = strings.back, tint = colors.textPrimary)
+                }
+                Text(text = strings.settingsTitle, style = NatkiTypography.display(26f, colors.textPrimary))
+            }
         }
 
         item {

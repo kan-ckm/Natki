@@ -129,6 +129,9 @@ object NatkiColors {
     val ErrorText = MonochromeDarkScheme.errorText
 }
 
+/** The colour a page can take from a cover, whether or not controls are tinted with it. */
+fun coverColor(palette: CoverPalette): Color = rgbToColor(palette.accentRgb)
+
 private fun rgbToColor(rgb: Int): Color = Color(0xFF000000.toInt() or (rgb and 0x00FFFFFF))
 
 @Composable

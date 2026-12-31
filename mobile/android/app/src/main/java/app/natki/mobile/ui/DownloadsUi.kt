@@ -41,6 +41,7 @@ import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.core.offline.SmartSource
 import app.natki.mobile.ui.components.DropletStyle
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
+import app.natki.mobile.ui.components.PlanetNote
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.update.formatBytesMb
 
@@ -163,10 +164,10 @@ fun LazyListScope.downloadsContent(
     item(key = "downloads-summary") {
         val colors = NatkiTheme.colors
         val strings = NatkiTheme.strings.downloads
-        SurfaceCard {
-            if (songs.isEmpty()) {
-                Text(strings.emptyDownloadsHint, color = colors.textSecondary, fontSize = 13.sp)
-            } else {
+        if (songs.isEmpty()) {
+            PlanetNote(title = strings.emptyDownloadsHint)
+        } else {
+            SurfaceCard {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val ready = songs.filter { it.status == OfflineStatus.READY }
                     val pending = songs.count {
