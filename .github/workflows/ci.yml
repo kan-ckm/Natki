@@ -100,4 +100,4 @@ jobs:
 
       # the taskbar's player buttons hang off a real window and explorer's own interface
       - name: Press the taskbar buttons
-        run: cargo test --locked --manifest-path native/Cargo.toml --lib -- thumb_bar::
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib -- thumb_bar
