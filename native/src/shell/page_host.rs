@@ -113,14 +113,29 @@ impl Shell {
     }
 
     pub(super) fn page_frame(&self, main: Rect, content_x: f32, m: &Metrics) -> Frame {
-        let top = if self.mac {
+        let clear = if self.mac {
             PAGE_PAD_TOP
         } else {
             (window_controls::BOTTOM - OUTER_GAP + 6.0).max(PAGE_PAD_TOP)
         };
         let has_controls = !self.mac;
         let sticky_right = sticky_bar_right_inset(main.right(), m.width, has_controls, m.gutter);
-        Frame { content_x, gutter: m.gutter, sticky_right, width: main.w, top, bottom: 32.0 }
+        // with the bar above, the page starts under it and is already past the window buttons
+        let t = self.dock.page;
+        let (under, lift) = if settings_prefs::floating_island_enabled(&self.settings) {
+            (dock::HEAD_GAP + DOCK_H + 16.0, dock::HEAD_GAP + DOCK_H + 4.0)
+        } else {
+            (PAGE_PAD_TOP, 0.0)
+        };
+        Frame {
+            content_x,
+            gutter: m.gutter,
+            sticky_right: sticky_right + (m.gutter - sticky_right) * t,
+            width: main.w,
+            top: clear + (under - clear) * t,
+            lift: lift * t,
+            bottom: 32.0,
+        }
     }
 
     pub(super) fn artist_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics) {
@@ -129,7 +144,7 @@ impl Shell {
         let Some(view) = (if closing { self.closing_artist.take() } else { self.artist.take() }) else { return };
         scene.fill(main, 0.0, panel());
         let live = self.artist_canvas_image;
-        self.artist_banner_visible = ui.scroll_offset(id("artist")) < ArtistView::hero_height(main.h);
+        self.artist_banner_visible = ui.scroll_offset(id("artist")) < ArtistView::hero_height(main.h, self.page_frame(main, content_x, m).lift);
         let fade_id = sub(id("artist-canvas-fade"), id(&view.id));
         let fade = ui.flag(fade_id, live.is_some(), if settings_prefs::animations_enabled(&self.settings) { 0.6 } else { 0.0 });
         let clicked_rect = ui.clicked_rect();

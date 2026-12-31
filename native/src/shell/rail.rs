@@ -13,6 +13,9 @@ use natki_core::library::{PlaylistFolder, SavedCollectionKind};
 use natki_core::youtube::models::YTItem;
 use std::collections::HashSet;
 
+// the natki mark at the top. the planet only fills the middle of its square, so it needs most of the 60px
+pub(super) const MARK: f32 = 48.0;
+
 #[derive(Default)]
 pub(crate) struct RailFolderUi {
     pub creating: bool,
@@ -68,10 +71,10 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .justify_center()
         .child(
             div()
-                .size(22.0, 22.0)
+                .size(MARK, MARK)
                 .no_shrink()
                 .sensor(id("corner-logo-mark"))
-                .child_if(!shell.launch_splash.hides_corner_logo(), || crate::widgets::logo(22.0, 1.0)),
+                .child_if(!shell.launch_splash.hides_corner_logo() && !shell.onboarding.flying(), || crate::widgets::logo(MARK, 1.0)),
         )
         .child_if(label_alpha > 0.02, || text("Natki", bold(15.0, text_color()).lines(1)).opacity(label_alpha));
 

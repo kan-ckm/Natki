@@ -25,7 +25,6 @@ pub(crate) enum MiniTab {
     Queue,
 }
 
-const CAPSULE_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, 0.78);
 const LYRICS_OPEN_SECS: f32 = 0.50;
 const LYRICS_CLOSE_SECS: f32 = 0.38;
 const VOL_HUD_SECS: f32 = 1.25;
@@ -437,7 +436,7 @@ fn draw_square(
     let time_dur = if duration > 0.0 { clock(duration) } else { "0:00".to_string() };
 
     let glass_on = blur_enabled(&shell.settings);
-    let chip_bg = if glass_on { glass_tint() } else { CAPSULE_BG };
+    let chip_bg = glass_tint();
 
     scene.push_clip(full, radius);
     scene.fill(full, radius, surface());
@@ -864,7 +863,7 @@ fn draw_volume_hud(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         .gap(6.0)
         .center()
         .radius(pill_h * 0.5)
-        .bg(if glass_on { glass_tint() } else { CAPSULE_BG })
+        .bg(glass_tint())
         .stroke(1.0, border_glass())
         .shadow(6.0, 16.0, Color::BLACK.with_alpha(0.38 * vis))
         .opacity(vis)

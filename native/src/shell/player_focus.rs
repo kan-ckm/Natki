@@ -2,8 +2,9 @@
 
 use super::cover_fade;
 use super::player::{clock, seek_line, Stage};
-use super::settings_prefs::{blur_enabled, player_visualizer_enabled};
-use super::{lyrics, sheet, Shell};
+use super::settings_prefs::{blur_enabled, element_blur_enabled, player_visualizer_enabled};
+use super::lyrics_peek::{self, PeekLook};
+use super::{sheet, Shell};
 use crate::audio::spectrum::BANDS;
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{
@@ -13,6 +14,9 @@ use crate::theme::{
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, droplet, icon, id, id_at, paint, row, text, text_raw, DropletStyle, Painter, Ui};
 use crate::widgets::{bounce, hover};
+
+// what the buttons down the right edge take, kept clear on both sides so the lyric stays centred
+const SIDE_DOCK: f32 = 76.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FocusPreset {
@@ -442,8 +446,9 @@ pub(super) fn draw(
         .h(34.0)
     });
 
-    // subtle 1-line live lyric preview
-    let lyric_line = lyrics::sung_text(&shell.lyrics, shell.lyrics_clock()).map(str::to_string);
+    // the line being sung, on its own
+    let peek = PeekLook { id: id("fp-focus-lyric"), width: (w - SIDE_DOCK * 2.0).clamp(240.0, 760.0), animations: anim, blur: element_blur_enabled(&shell.settings) };
+    let lyric_line = lyrics_peek::draw(ui, text_system, &shell.lyrics, &peek, shell.lyrics_clock());
 
     // compact centered now-playing dock reusing fp-seek / fp-prev / fp-play / fp-next
     let dock_w = (w - 48.0).clamp(300.0, 520.0);
@@ -459,7 +464,6 @@ pub(super) fn draw(
         row().radius(9.0).center().bg(surface()).child(icon("music", 16.0, text_tertiary())),
     );
     let (position, duration) = (shell.shown_position(), shell.duration());
-    let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     let prev_id = id("fp-prev");
     let play_id = id("fp-play");
     let next_id = id("fp-next");
@@ -531,7 +535,7 @@ pub(super) fn draw(
                 .gap(8.0)
                 .align_center()
                 .child(text_raw(clock(position), mono(10.5, text_tertiary()).lines(1)).no_shrink())
-                .child(div().grow(1.0).min_w(0.0).child(seek_line(ui, progress, anim)))
+                .child(div().grow(1.0).min_w(0.0).child(seek_line(shell, ui, 20.0)))
                 .child(text_raw(clock(duration), mono(10.5, text_tertiary()).lines(1)).no_shrink()),
         );
     if glass_on {
@@ -554,10 +558,7 @@ pub(super) fn draw(
         )
         .child(focus_card)
         .child_opt(vis_strip)
-        .child_opt(lyric_line.map(|line| {
-            text_raw(line, font(13.5, text_secondary()).align(Align::Center).lines(1))
-                .max_w(dock_w)
-        }))
+        .child_opt(lyric_line)
         .child(dock);
 
     ui.render(scene, text_system, root, Rect::new(0.0, 0.0, w, h));

@@ -1,6 +1,6 @@
 // the full player's volume, a speaker disc that opens into a tall pill slider when it's tapped or dragged, with the level beside it
 
-use super::settings_prefs::blur_enabled;
+use super::settings_prefs::{self, blur_enabled};
 use super::Shell;
 use crate::gfx::Color;
 use crate::theme::{bold, accent, border_glass, GLASS_BLUR, GLASS_SATURATION, glass_tint, surface, surface_hover, text_color, text_secondary};
@@ -69,6 +69,9 @@ impl Shell {
             return;
         }
         self.volume.restored = true;
+        if settings_prefs::keep_loudness_on_usual_curve(&mut self.settings) {
+            self.backend.update_settings(self.settings.clone());
+        }
         self.player.set_volume(self.settings.player_volume as f32);
     }
 

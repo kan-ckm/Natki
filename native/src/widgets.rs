@@ -23,14 +23,9 @@ pub fn hover(ui: &mut Ui, me: Id) -> f32 {
     ui.anim(sub(me, 2), if on { 1.0 } else { 0.0 }, dur, Curve::Ease)
 }
 
-// the natki mark in its own colours. its svg only holds the light tones, so tinting it like an icon turns the face
-// dark on a pale surface and stains it with the accent, the shape behind keeps the dark parts dark anywhere
+// the natki mark, the planet at rest
 pub fn logo<'a>(size: f32, alpha: f32) -> El<'a> {
-    div()
-        .size(size, size)
-        .no_shrink()
-        .child(icon("natkiShape", size, Color::hex(0x09090d).with_alpha(alpha)).absolute(Some(0.0), None, None, Some(0.0)))
-        .child(icon("natki", size, Color::WHITE.with_alpha(0.94 * alpha)).absolute(Some(0.0), None, None, Some(0.0)))
+    paint(move |p, r| crate::planet::draw(p.scene, r, crate::planet::Look::STILL, alpha)).size(size, size).no_shrink()
 }
 
 pub fn coming_soon_pill<'a>() -> El<'a> {

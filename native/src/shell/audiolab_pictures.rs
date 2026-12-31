@@ -546,7 +546,7 @@ pub(crate) fn volume_curve_picture<'a>(
     volume: f32,
     ctx: StageCtx,
 ) -> El<'a> {
-    let exp_target = if params.enabled { params.exponent } else { 1.0 };
+    let exp_target = if params.enabled { params.exponent } else { crate::audio::VolumeCurveParams::USUAL };
     let lim_target = if params.enabled { params.limit } else { 1.0 };
     let exp_t = ui.anim(id, exp_target, if ctx.anim { 0.26 } else { 0.0 }, Curve::Ios);
     let lim_t = ui.anim(crate::ui::sub(id, 1), lim_target, if ctx.anim { 0.24 } else { 0.0 }, Curve::Ios);

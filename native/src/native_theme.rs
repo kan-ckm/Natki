@@ -167,6 +167,28 @@ mod tests {
         assert_eq!(p.text, Palette::OBSIDIAN.text);
     }
 
+    // a new wallpaper rewrites the file while the app is open
+    #[test]
+    fn a_rewritten_file_is_picked_up_and_a_removed_one_let_go() {
+        let path = std::env::temp_dir().join(format!("natki-colors-{}.json", std::process::id()));
+        let at = path.to_str().expect("utf-8 temp path").to_string();
+        let mut loader = NativeThemeLoader::default();
+        std::fs::write(&path, r##"{"primary": "#ff8800"}"##).expect("write");
+        assert_eq!(loader.poll(&at, false).map(|p| p.accent), Some(Color::hex(0xff8800)));
+
+        std::fs::write(&path, r##"{"primary": "#0088ff"}"##).expect("rewrite");
+        let later = SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(later)).expect("touch");
+        assert_eq!(loader.poll(&at, false).map(|p| p.accent), Some(Color::hex(0xff8800)), "still inside the wait");
+        loader.last_checked = None;
+        assert_eq!(loader.poll(&at, false).map(|p| p.accent), Some(Color::hex(0x0088ff)));
+
+        std::fs::remove_file(&path).expect("remove");
+        loader.last_checked = None;
+        assert_eq!(loader.poll(&at, false), None);
+        assert!(!loader.loaded);
+    }
+
     #[test]
     fn rejects_invalid_json_and_hex() {
         assert_eq!(parse_hex_color("not-a-hex"), None);

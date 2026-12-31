@@ -528,7 +528,7 @@ pub(super) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
 }
 
 pub(super) fn logo_badge<'a>() -> El<'a> {
-    badge(crate::widgets::logo(20.0, 1.0))
+    badge(crate::widgets::logo(32.0, 1.0))
 }
 
 fn badge<'a>(mark: El<'a>) -> El<'a> {
@@ -1478,7 +1478,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
 fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let panel_r = super::settings_prefs::panel_radius(&shell.settings);
     let mode = super::settings_prefs::theme_mode(&shell.settings).to_string();
-    let cover_accent = super::settings_prefs::cover_accent_enabled(&shell.settings);
+    let cover_accent = super::settings_prefs::follows_cover(&shell.settings);
     let floating_island = super::settings_prefs::floating_island_enabled(&shell.settings);
     let blur = blur_enabled(&shell.settings);
     let el_blur = element_blur_enabled(&shell.settings);
@@ -1486,7 +1486,10 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let sq = square_player(&shell.settings);
     let amb = shell.settings.animated_backgrounds;
 
-    let theme_opts = [("obsidian", "Obsidian"), ("native", "Native"), ("monochrome", "Monochrome")];
+    let mut theme_opts = vec![("monochrome", "Monochrome"), ("cover", "Cover colors")];
+    if shell.offers_native_theme() {
+        theme_opts.push(("native", "Native"));
+    }
     let active_theme_id = theme_opts.iter().position(|(val, _)| *val == mode).map(|idx| id_at("ap-theme", idx));
     let theme_drop = droplet(ui, id("ap-theme-drop"), active_theme_id, None, DropletStyle::accent(999.0));
     let mut theme_pills = row().gap(6.0).wrap().justify_end().child(theme_drop.layer);
@@ -1523,12 +1526,12 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         if shell.theme.native_loaded {
             "Synced with colors.json"
         } else {
-            "colors.json not found — using Obsidian"
+            "colors.json not found, using the usual colors"
         }
     } else if mode == "monochrome" {
-        "Classic neutral dark palette"
+        "Pure black and white"
     } else {
-        "Deep obsidian surfaces"
+        "The whole app takes the color of the song playing"
     };
     let theme_row = row()
         .w_full()
@@ -1583,18 +1586,30 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .min_w(0.0)
                 .gap(2.0)
                 .child(text("Up next songs shown", font(13.5, text_color()).lines(1)))
-                .child(text("In the open floating player, scroll for up to 10", font(11.5, text_tertiary()).lines(1))),
+                .child(text("In the open floating player, scroll for up to 10", font(11.5, text_tertiary()).lines(2))),
         )
-        .child(rows_pills);
+        .child(rows_pills.no_shrink());
 
+    // cover colours always follow the song and monochrome never does, so the switch rests in both and keeps its choice.
+    // it still answers for the old blue look someone had kept still, and turning it on there picks cover colours
+    let tintable = mode == "native" || (mode == "cover" && !cover_accent);
     let (c_ca, f_ca) = bento_toggle_card(ui, id("ap-cover-accent"), BentoToggle {
             icon_name: "album",
             title: "Living cover accent",
-            subtitle: if cover_accent { "Matches current song" } else { "Fixed theme accent" },
+            subtitle: if mode == "monochrome" {
+                "Not used in Monochrome"
+            } else if !tintable {
+                "Always on with Cover colors"
+            } else if cover_accent {
+                "Matches current song"
+            } else {
+                "Fixed theme accent"
+            },
             on: cover_accent,
             motif: BentoMotif::Arcs,
             tint: MOTIF_PLUM,
         });
+    let c_ca = if tintable { c_ca } else { c_ca.opacity(0.68) };
     let (c_fi, f_fi) = bento_toggle_card(ui, id("ap-island"), BentoToggle {
             icon_name: "expand",
             title: "Floating player island",
@@ -1732,8 +1747,9 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let bento_home = super::settings_prefs::home_bento_enabled(&shell.settings);
     let (r_bento, f_bento) = toggle_row(ui, id("ap-bento"), Some("grid"), "Quick Resume Bento", bento_home);
 
-    if f_ca {
-        set_pref(&mut shell.settings, &["appearance", "coverAccent"], json!(!cover_accent));
+    if f_ca && tintable {
+        let (key, value) = if mode == "native" { ("coverAccent", json!(!cover_accent)) } else { ("themeMode", json!("cover")) };
+        set_pref(&mut shell.settings, &["appearance", key], value);
         *dirty = true;
     }
     if f_fi {
@@ -1809,7 +1825,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
 }
 
 // a row of pills where one is picked, and which other one was just clicked
-fn choice_pills<'a>(ui: &mut Ui, group: &'static str, labels: &[&'static str], active: Option<usize>) -> (El<'a>, Option<usize>) {
+pub(super) fn choice_pills<'a>(ui: &mut Ui, group: &'static str, labels: &[&'static str], active: Option<usize>) -> (El<'a>, Option<usize>) {
     let drop = droplet(ui, id_at(group, usize::MAX), active.map(|i| id_at(group, i)), None, DropletStyle::accent(999.0));
     let mut pills = row().gap(6.0).wrap().justify_end().child(drop.layer);
     let mut picked = None;
@@ -1844,6 +1860,17 @@ fn choice_pills<'a>(ui: &mut Ui, group: &'static str, labels: &[&'static str], a
     (pills, picked)
 }
 
+// switches the app's language and whatever on screen depends on it, saving is left to the caller
+pub(super) fn set_language(shell: &mut Shell, value: &str) {
+    set_pref(&mut shell.settings, &["behavior", "language"], json!(value));
+    crate::i18n::set_choice(value);
+    // korean lyrics drop their romanised line in korean, so the song playing now loads its lyrics again
+    if let (Some(song), super::LyricsState::Found(_)) = (shell.current.clone(), &shell.lyrics) {
+        let pick = crate::backend::LyricsPick::from_source(shell.lyrics_source.as_ref());
+        shell.backend.lyrics(song, pick);
+    }
+}
+
 // the app's language: the computer's own, or one of ours whatever the computer uses
 fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let opts = crate::i18n::CHOICES;
@@ -1854,13 +1881,7 @@ fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
     for (idx, (value, label)) in opts.into_iter().enumerate() {
         let me = id_at("bh-lang", idx);
         if ui.clicked(me) && value != current {
-            set_pref(&mut shell.settings, &["behavior", "language"], json!(value));
-            crate::i18n::set_choice(value);
-            // korean lyrics drop their romanised line in korean, so the song playing now loads its lyrics again
-            if let (Some(song), super::LyricsState::Found(_)) = (shell.current.clone(), &shell.lyrics) {
-                let pick = crate::backend::LyricsPick::from_source(shell.lyrics_source.as_ref());
-                shell.backend.lyrics(song, pick);
-            }
+            set_language(shell, value);
             *dirty = true;
         }
         let active = value == current;
@@ -2033,8 +2054,9 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let stat_box = |label: &'static str, value: String| {
         col()
             .grow(1.0)
-            .min_w(0.0)
-            .p(16.0)
+            .w(0.0)
+            .min_w(132.0)
+            .p(14.0)
             .radius(22.0)
             .bg(surface())
             .gap(4.0)
@@ -2048,7 +2070,9 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         format!("{} · {}", st.offline_tracks, format_bytes(st.offline_bytes))
     };
 
-    let stats_row = row()
+    // as tall as each other, whichever label takes two lines
+    let stats_row = div()
+        .flex_row()
         .w_full()
         .wrap()
         .gap(10.0)

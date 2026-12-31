@@ -3,7 +3,7 @@
 use super::cover_fade;
 use super::player_focus;
 use super::player_square::{self, Card};
-use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, player_visualizer_enabled, pref_bool, romanize_enabled, square_player};
+use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, floating_island_enabled, high_bloom_enabled, player_visualizer_enabled, pref_bool, romanize_enabled, square_player};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
 use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, glass_tint, surface, surface_hover, text_color, text_secondary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, HOVER};
@@ -720,9 +720,8 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
     let pad_x = (cw * 0.11).clamp(36.0, 96.0);
     let title_size = (cw * 0.042).clamp(22.0, 34.0);
     let (position, duration) = (shell.shown_position(), shell.duration());
-    let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
 
-    let line = seek_line_with_dur(ui, progress, duration, animations_enabled(&shell.settings));
+    let line = seek_line(shell, ui, SEEK_H);
     let times = time_row(position, duration);
 
     // move both title/seek and transport down in lockstep so the seek bar can never overlap the buttons mid-transition
@@ -876,16 +875,81 @@ pub(super) fn seek_lit(ui: &mut Ui, seek: Id, anim: bool) -> f32 {
     ui.anim(sub(seek, 2), if engaged { 1.0 } else { 0.0 }, if anim { HOVER } else { 0.0 }, Curve::Ease)
 }
 
-// the seek line with hover timestamp preview pill, thicker under the pointer or while dragging
-pub(super) fn seek_line<'a>(ui: &mut Ui, progress: f32, anim: bool) -> El<'a> {
-    let seek = id("fp-seek");
-    let lit = seek_lit(ui, seek, anim);
-    seek_track(seek, 16.0, 4.0, 2.0, progress, lit, 0.28, 1.0)
+// how tall the full player's own seek line is
+pub(super) const SEEK_H: f32 = 26.0;
+
+// how a seek wave is drawn in one place, pulse is how hard the bar at the playhead beats with the bass
+pub(super) struct WaveLook {
+    pub height: f32,
+    pub idle: Color,
+    // the colour of what has played
+    pub sung: Color,
+    pub lit: f32,
+    pub pulse: f32,
 }
 
-pub(super) fn seek_line_with_dur<'a>(ui: &mut Ui, progress: f32, duration: f64, anim: bool) -> El<'a> {
+// a wide bar gets more bars instead of fatter gaps, about this far apart
+const WAVE_BARS: usize = 44;
+const WAVE_STEP: f32 = 6.2;
+
+fn wave_bars(width: f32) -> usize {
+    ((width / WAVE_STEP).round() as usize).max(WAVE_BARS)
+}
+
+// a song's own silhouette, always the same for the same id, low at both ends
+fn wave_height(seed: u32, i: usize, bars: usize) -> f32 {
+    let mut x = seed ^ (i as u32).wrapping_mul(0x9e37_79b9);
+    x = (x ^ (x >> 16)).wrapping_mul(0x7feb_352d);
+    x = (x ^ (x >> 15)).wrapping_mul(0x846c_a68b);
+    let rnd = ((x ^ (x >> 16)) >> 16) as f32 / 65535.0;
+    let arch = 0.55 + 0.45 * (i as f32 / (bars - 1).max(1) as f32 * PI).sin();
+    (0.28 + rnd * 0.72) * arch
+}
+
+fn song_seed(song: &str) -> u32 {
+    song.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+}
+
+// the song as a waveform to scrub through, the same one in the dock and the full player
+pub(super) fn seek_wave<'a>(seek: Id, song: &str, progress: f32, look: WaveLook) -> El<'a> {
+    let seed = song_seed(song);
+    let progress = progress.clamp(0.0, 1.0);
+    let WaveLook { height, idle, sung, lit, pulse } = look;
+    paint(move |p: &mut Painter<'_>, r: Rect| {
+        let bars = wave_bars(r.w);
+        let step = r.w / bars as f32;
+        let bw = (step - 2.0).clamp(1.2, 3.0 + (height - 16.0).max(0.0) * 0.06);
+        let max_h = (r.h - 2.0).max(6.0);
+        let head = progress * bars as f32;
+        for i in 0..bars {
+            // the bar under the playhead fills up as it passes instead of flipping colour
+            let filled = (head - i as f32).clamp(0.0, 1.0);
+            let beat = if filled > 0.0 && filled < 1.0 { 1.0 + 0.24 * pulse.clamp(0.0, 1.0) } else { 1.0 };
+            let bh = (max_h * wave_height(seed, i, bars) * (0.86 + 0.14 * lit) * beat).clamp(2.5, r.h);
+            let x = r.x + i as f32 * step + (step - bw) * 0.5;
+            p.scene.fill(Rect::new(x, r.y + (r.h - bh) * 0.5, bw, bh), bw * 0.5, idle.lerp(sung, filled));
+        }
+        if lit > 0.01 {
+            let hx = (r.x + r.w * progress).clamp(r.x + 1.0, r.right() - 1.0);
+            p.scene.fill(Rect::new(hx - 1.0, r.y, 2.0, r.h), 1.0, text_color().with_alpha(0.9 * lit));
+        }
+    })
+    .id(seek)
+    .h(height)
+}
+
+// the full player's seek line, a wave when the dock under it shows one, with the time under the pointer in a pill over it
+pub(super) fn seek_line<'a>(shell: &Shell, ui: &mut Ui, height: f32) -> El<'a> {
+    let (position, duration) = (shell.shown_position(), shell.duration());
+    let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     let seek = id("fp-seek");
-    let lit = seek_lit(ui, seek, anim);
+    let lit = seek_lit(ui, seek, animations_enabled(&shell.settings));
+    let bar = if floating_island_enabled(&shell.settings) {
+        let look = WaveLook { height, idle: Color::WHITE.with_alpha(0.26 + 0.12 * lit), sung: accent(), lit, pulse: shell.visualizer.bass };
+        seek_wave(seek, shell.current.as_ref().map_or("idle", |s| s.id.as_str()), progress, look).w_full()
+    } else {
+        seek_track(seek, 16.0, 4.0, 2.0, progress, lit, 0.28, 1.0)
+    };
     let preview = (lit > 0.05 && duration > 0.0)
         .then(|| {
             let r = ui.rect(seek)?;
@@ -907,7 +971,7 @@ pub(super) fn seek_line_with_dur<'a>(ui: &mut Ui, progress: f32, duration: f64, 
             )
         })
         .flatten();
-    div().w_full().child(seek_track(seek, 16.0, 4.0, 2.0, progress, lit, 0.28, 1.0)).child_opt(preview)
+    div().w_full().child(bar).child_opt(preview)
 }
 
 // how far in the song is and how long it runs, at either end of the seek line

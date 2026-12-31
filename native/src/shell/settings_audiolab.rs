@@ -582,7 +582,7 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let vc_sub = if vc.enabled {
         format!("x^{:.1} · {}%", vc.exponent, (vc.limit * 100.0).round() as i32)
     } else {
-        crate::i18n::tr_str("Linear").to_string()
+        crate::i18n::tr_str("Standard curve").to_string()
     };
 
     let eq_stage = stage_frame(60.0, eq_on, eq_stage_picture(ui, eq, ctx, false));
@@ -785,7 +785,7 @@ fn render_volume_curve<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> 
                         if vc.enabled {
                             format!("{:.0}% → {:.0}%", vol * 100.0, vc.gain(vol) * 100.0)
                         } else {
-                            "Linear (bypassed)".into()
+                            "Standard curve".into()
                         },
                         font(11.5, text_secondary()),
                     ),

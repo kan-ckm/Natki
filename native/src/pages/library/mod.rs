@@ -496,7 +496,7 @@ impl LibraryPage {
         let toolbar_h = remembered_height(ui, "lib-toolbar-box", "lib-toolbar-h", 30.0, 38.0);
         let bar_h = remembered_height(ui, "lib-pl-bar-box", "lib-pl-bar-h", 28.0, 34.0);
         let scroll_y = ui.scroll_offset(id("library"));
-        let (tab_threshold, sub_bar_threshold) = tab_sticky_thresholds(frame.top);
+        let (tab_threshold, sub_bar_threshold) = tab_sticky_thresholds(frame.top - frame.lift);
         let reveal_span = tab_threshold.min(56.0);
         let reveal_t = sticky_progress(scroll_y, (tab_threshold - reveal_span).max(0.0), reveal_span, animations);
         let toolbar_sticky = scroll_y >= tab_threshold;
@@ -615,7 +615,7 @@ impl LibraryPage {
 
             // ONE unified glass surface across all docked sticky rows eliminates the horizontal blur seam
             let expanding_h = sticky_expanding_height(
-                STICKY_COMPACT_H,
+                frame.lift + STICKY_COMPACT_H,
                 &[
                     (toolbar_sticky, toolbar_h + STICKY_TAB_PAD_TOP + STICKY_TAB_PAD_BOTTOM, tab_bg_t),
                     (sub_bar_sticky, bar_h + STICKY_SUB_PAD_TOP + STICKY_SUB_PAD_BOTTOM, sub_bg_t),
@@ -626,6 +626,7 @@ impl LibraryPage {
             col()
                 .absolute(Some(0.0), Some(0.0), None, Some(0.0))
                 .w_full()
+                .pad(frame.lift, 0.0, 0.0, 0.0)
                 .child(sticky_bg)
                 .child(compact_row)
                 .child_opt(tab_section)

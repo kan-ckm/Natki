@@ -371,7 +371,7 @@ impl LocalPage {
             _ => None,
         };
         let in_detail = detail_title.is_some();
-        let (tab_threshold, toolbar_threshold) = tab_sticky_thresholds(frame.top);
+        let (tab_threshold, toolbar_threshold) = tab_sticky_thresholds(frame.top - frame.lift);
         let reveal_span = tab_threshold.min(56.0);
         let reveal_t = if !in_detail {
             sticky_progress(scroll_y, (tab_threshold - reveal_span).max(0.0), reveal_span, animations)
@@ -383,7 +383,7 @@ impl LocalPage {
         let show_toolbar = !tracks.is_empty() && filter != 3 && !in_detail;
         let toolbar_sticky = show_toolbar && scroll_y >= toolbar_threshold;
         let toolbar_bg_t = if toolbar_sticky { sticky_progress(scroll_y, toolbar_threshold, 28.0, animations) } else { 0.0 };
-        let detail_t = if in_detail { sticky_progress(scroll_y, frame.top + 112.0, 56.0, animations) } else { 0.0 };
+        let detail_t = if in_detail { sticky_progress(scroll_y, frame.top - frame.lift + 112.0, 56.0, animations) } else { 0.0 };
         let detail_sticky_on = detail_t > 0.005;
 
         let header = col()
@@ -462,7 +462,7 @@ impl LocalPage {
 
             // ONE unified glass surface across all docked sticky rows eliminates the horizontal blur seam
             let expanding_h = sticky_expanding_height(
-                STICKY_COMPACT_H,
+                frame.lift + STICKY_COMPACT_H,
                 &[
                     (tab_sticky, cached_filterbar_h + STICKY_TAB_PAD_TOP + STICKY_TAB_PAD_BOTTOM, tab_bg_t),
                     (toolbar_sticky, cached_toolbar_h + STICKY_SUB_PAD_TOP + STICKY_SUB_PAD_BOTTOM, toolbar_bg_t),
@@ -474,6 +474,7 @@ impl LocalPage {
                 col()
                     .absolute(Some(0.0), Some(0.0), None, Some(0.0))
                     .w_full()
+                    .pad(frame.lift, 0.0, 0.0, 0.0)
                     .child(sticky_bg)
                     .child(compact_row)
                     .child_opt(tab_section)
@@ -1527,6 +1528,7 @@ fn detail_sticky_bar<'a>(ui: &mut Ui, opts: StickyBarOpts<'_>) -> El<'a> {
     col()
         .absolute(Some(0.0), Some(0.0), None, Some(0.0))
         .w_full()
+        .pad(frame.lift, 0.0, 0.0, 0.0)
         .child(bg)
         .child(
             row()

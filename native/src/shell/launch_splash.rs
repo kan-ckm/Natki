@@ -1,10 +1,11 @@
-// branded launch splash holding the Natki logo and greeting briefly before flying the logo into the top-left rail
+// the launch splash: the moon takes a lap of the natki planet, lighting its ring, over a greeting, then flies into the top-left rail
 
 use super::settings_prefs::{animations_enabled, profile_name};
 use super::Shell;
 use crate::gfx::{Align, Color, Fill, Rect, Scene, TextSystem};
 use crate::pages::home::Feed;
-use crate::theme::{accent, bg, bold, text_color};
+use crate::planet::{self, Look};
+use crate::theme::{bg, bold, text_color};
 use crate::ui::{div, id, row, text_raw, Curve, Ui};
 
 const MIN_HOLD_SECS: f32 = 1.55;
@@ -18,7 +19,16 @@ const MORPH_DELAY_SECS: f32 = 0.18;
 const MORPH_DUR_SECS: f32 = 0.64;
 const EXIT_TOTAL_SECS: f32 = MORPH_DELAY_SECS + MORPH_DUR_SECS;
 
-const LOGO_START_SIZE: f32 = 72.0;
+const LOGO_START_SIZE: f32 = 224.0;
+// how far above the middle of the window it hangs, with the greeting under it
+const LOGO_UP: f32 = 46.0;
+// how long the moon's lap takes, just under the shortest hold so it's seen to finish. the first run opens with it too
+pub(super) const LAP_SECS: f32 = 1.5;
+
+// where the logo stands before it goes anywhere. the first run picks the planet up from here
+pub(super) fn logo_box(w: f32, h: f32) -> Rect {
+    Rect::new((w - LOGO_START_SIZE) * 0.5, h * 0.5 - LOGO_UP - LOGO_START_SIZE * 0.5, LOGO_START_SIZE, LOGO_START_SIZE)
+}
 
 #[derive(Default)]
 pub(crate) struct LaunchSplash {
@@ -56,7 +66,7 @@ struct SplashVisual {
 }
 
 fn splash_visual(elapsed: f32, text_age: Option<f32>, exit_age: Option<f32>, w: f32, h: f32, target: Rect) -> SplashVisual {
-    let (cx0, cy0) = (w * 0.5, h * 0.5 - 24.0);
+    let (cx0, cy0) = (w * 0.5, h * 0.5 - LOGO_UP);
     let logo_in = Curve::Ios.at((elapsed / LOGO_IN_SECS).clamp(0.0, 1.0));
     let logo_scale_in = 0.84 + 0.16 * logo_in;
     let start_size = LOGO_START_SIZE * logo_scale_in;
@@ -105,18 +115,6 @@ fn greeting_line(name: &str) -> String {
     }
 }
 
-fn draw_logo_mark(ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, alpha: f32) {
-    if alpha <= 0.01 {
-        return;
-    }
-    let mark = row()
-        .w_full()
-        .h_full()
-        .center()
-        .child(crate::widgets::logo(rect.w, alpha));
-    ui.render(scene, text_system, mark, rect);
-}
-
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, stage: super::WindowNow, fallback_target: Rect) {
     let super::WindowNow { w, h, time } = stage;
     if shell.launch_splash.done {
@@ -128,7 +126,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         ui.keep_moving();
         if !shell.onboarding.open && !shell.profiles.gate {
             let target = ui.rect(id("corner-logo-mark")).unwrap_or(fallback_target);
-            draw_logo_mark(ui, scene, text_system, target, 1.0);
+            planet::draw(scene, target, Look::STILL, 1.0);
         }
         return;
     }
@@ -156,7 +154,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         shell.launch_splash.done = true;
         // rail::sidebar ran earlier this frame with done == false, so keep painting the landed mark and request one handoff frame.
         ui.keep_moving();
-        draw_logo_mark(ui, scene, text_system, vis.logo_rect, vis.logo_alpha);
+        planet::draw(scene, vis.logo_rect, Look::STILL, vis.logo_alpha);
         return;
     }
 
@@ -171,9 +169,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             full,
             0.0,
             Fill::Radial {
-                center: (w * 0.5, h * 0.5 - 24.0),
-                radius: (220.0, 170.0),
-                inner: accent().with_alpha(0.14 * vis.glow_alpha),
+                center: (w * 0.5, h * 0.5 - LOGO_UP),
+                radius: (260.0, 200.0),
+                inner: planet::GLOW.with_alpha(0.18 * vis.glow_alpha),
                 outer: Color::TRANSPARENT,
                 eased: true,
             },
@@ -185,7 +183,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     if vis.text_alpha > 0.01 {
         let label = greeting_line(&profile_name(&shell.settings));
-        let text_rect = Rect::new(24.0, h * 0.5 + 30.0, (w - 48.0).max(120.0), 40.0);
+        let text_rect = Rect::new(24.0, h * 0.5 + 44.0, (w - 48.0).max(120.0), 40.0);
         let greeting = row()
             .w_full()
             .h_full()
@@ -196,7 +194,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         ui.render(scene, text_system, greeting, text_rect);
     }
 
-    draw_logo_mark(ui, scene, text_system, vis.logo_rect, vis.logo_alpha);
+    let look = Look::lap(Curve::Ease.at((elapsed / LAP_SECS).clamp(0.0, 1.0)), planet::REST, elapsed);
+    planet::draw(scene, vis.logo_rect, look, vis.logo_alpha);
 }
 
 #[cfg(test)]

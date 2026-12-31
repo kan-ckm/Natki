@@ -26,6 +26,7 @@ mod native_theme;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris;
 mod pages;
+mod planet;
 mod shell;
 #[cfg(target_os = "windows")]
 mod smtc;
@@ -833,6 +834,7 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::ArrowRight) => "right".to_string(),
                     Key::Named(NamedKey::ArrowLeft) => "left".to_string(),
                     Key::Named(NamedKey::Escape) => "escape".to_string(),
+                    Key::Named(NamedKey::Enter) => "enter".to_string(),
                     _ => return,
                 };
                 if r.shell.shortcut(&key, cmd, alt) {

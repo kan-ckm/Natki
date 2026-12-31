@@ -9,6 +9,10 @@ impl Shell {
         if self.profiles.gate {
             return false;
         }
+        // the first run tries some of these keys out itself, and nothing under it may answer them. media keys still play
+        if self.onboarding.active() && key != "escape" && !key.starts_with("media_") {
+            return !self.backup_ui.is_open() && !alt && self.onboarding.key(key, cmd, self.clock_at);
+        }
         match (key, cmd, alt) {
             (",", true, false) => {
                 if self.settings_ui.open {
@@ -98,12 +102,7 @@ impl Shell {
                 }
                 self.onboarding.phone_modal = onboarding::PhoneModal::Closed;
             } else {
-                match self.onboarding.step {
-                    onboarding::Step::Welcome => self.onboarding.go(onboarding::Step::Profile, self.clock_at),
-                    onboarding::Step::Profile => self.onboarding.go(onboarding::Step::Importer, self.clock_at),
-                    onboarding::Step::Importer => self.onboarding.go(onboarding::Step::FirstTime, self.clock_at),
-                    _ => self.onboarding.open = false,
-                }
+                self.onboarding.back(self.clock_at);
             }
         } else if self.palette_ui.open {
             self.palette_ui.close();

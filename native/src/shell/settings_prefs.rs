@@ -171,7 +171,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Show playback buttons in top bar", keywords: "tray panel gnome top bar pill buttons controls", cat: Category::Behavior, sub: None },
     //some olaceholder for corner sadius
     SearchEntry { title: "Cover rounding", keywords: "corner radius artwork", cat: Category::Appearance, sub: None },
-    SearchEntry { title: "Theme", keywords: "obsidian native matugen monochrome colors palette", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Theme", keywords: "cover colors obsidian native matugen monochrome black white palette", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Native theme", keywords: "dotfiles quickshell hyprland matugen material you colors.json", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Living cover accent", keywords: "dynamic accent album artwork color", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Floating player island", keywords: "dock bottom bar glass island", cat: Category::Appearance, sub: None },
@@ -830,11 +830,32 @@ pub(crate) fn player_bar_position(s: &AppSettings) -> &str {
     }
 }
 
-pub(crate) fn theme_mode(s: &AppSettings) -> &str {
-    match pref_str(s, &["appearance", "themeMode"], "obsidian") {
+pub(crate) fn theme_mode(s: &AppSettings) -> &'static str {
+    match pref_str(s, &["appearance", "themeMode"], "cover") {
         "native" => "native",
         "monochrome" => "monochrome",
-        _ => "obsidian",
+        // "obsidian" too, the still blue look this one grew out of
+        _ => "cover",
+    }
+}
+
+// whether the colours follow the cover. someone who had turned that off in the old blue look keeps it still until they
+// pick cover colours themselves
+pub(crate) fn follows_cover(s: &AppSettings) -> bool {
+    match theme_mode(s) {
+        "monochrome" => false,
+        "native" => cover_accent_enabled(s),
+        _ => pref_str(s, &["appearance", "themeMode"], "") == "cover" || cover_accent_enabled(s),
+    }
+}
+
+// what someone new starts with. it's written down only for them, so nobody already listening sees their app change
+pub(crate) fn set_newcomer_defaults(s: &mut AppSettings) {
+    let start = [(["appearance", "themeMode"], json!("monochrome")), (["nowPlaying", "ytVideoBackground"], json!(true))];
+    for (path, value) in start {
+        if s.prefs.pointer(&format!("/{}/{}", path[0], path[1])).is_none() {
+            set_pref(s, &path, value);
+        }
     }
 }
 
@@ -1041,6 +1062,20 @@ pub(crate) fn volume_curve_params(s: &AppSettings) -> crate::audio::VolumeCurveP
         limit: pref_f32(s, &["audioLab", "volumeCurve", "limit"], 1.0),
     }
     .clamped()
+}
+
+// levels saved while the slider was straight are moved once to where the usual curve sounds the same, so nobody's music
+// changes loudness with an update. true when there's something to save
+pub(crate) fn keep_loudness_on_usual_curve(s: &mut AppSettings) -> bool {
+    let done = ["audioLab", "volumeCurve", "usual"];
+    if pref_bool(s, &done, false) {
+        return false;
+    }
+    if !volume_curve_params(s).enabled {
+        s.player_volume = s.player_volume.clamp(0.0, 1.0).powf(1.0 / crate::audio::VolumeCurveParams::USUAL as f64);
+    }
+    set_pref(s, &done, json!(true));
+    true
 }
 
 pub(crate) fn module_lossless_mode(s: &AppSettings) -> &str {
@@ -1791,9 +1826,51 @@ mod tests {
     }
 
     #[test]
+    fn newcomers_start_in_black_and_white_with_videos_and_nobody_else_changes() {
+        let old = AppSettings::default();
+        assert!(theme_mode(&old) == "cover" && !yt_video_enabled(&old));
+        let mut new = AppSettings::default();
+        set_newcomer_defaults(&mut new);
+        assert!(theme_mode(&new) == "monochrome" && yt_video_enabled(&new));
+        // a choice made before is never written over
+        let mut chosen = AppSettings::default();
+        set_pref(&mut chosen, &["appearance", "themeMode"], json!("native"));
+        set_pref(&mut chosen, &["nowPlaying", "ytVideoBackground"], json!(false));
+        set_newcomer_defaults(&mut chosen);
+        assert!(theme_mode(&chosen) == "native" && !yt_video_enabled(&chosen));
+    }
+
+    #[test]
+    fn the_old_blue_look_becomes_cover_colours_but_keeps_a_choice_to_stay_still() {
+        let mut s = AppSettings::default();
+        set_pref(&mut s, &["appearance", "themeMode"], json!("obsidian"));
+        assert!(theme_mode(&s) == "cover" && follows_cover(&s));
+        set_pref(&mut s, &["appearance", "coverAccent"], json!(false));
+        assert!(!follows_cover(&s));
+        set_pref(&mut s, &["appearance", "themeMode"], json!("cover"));
+        assert!(follows_cover(&s));
+        set_pref(&mut s, &["appearance", "themeMode"], json!("monochrome"));
+        assert!(!follows_cover(&s));
+    }
+
+    #[test]
+    fn a_saved_volume_sounds_the_same_on_the_usual_curve() {
+        let mut s = AppSettings { player_volume: 0.15, ..AppSettings::default() };
+        assert!(keep_loudness_on_usual_curve(&mut s));
+        let moved = s.player_volume;
+        assert!((volume_curve_params(&s).gain(moved as f32) - 0.15).abs() < 1e-4);
+        // only once
+        assert!(!keep_loudness_on_usual_curve(&mut s) && s.player_volume == moved);
+        // a curve of one's own stays exactly as it was
+        let mut own = AppSettings { player_volume: 0.15, ..AppSettings::default() };
+        set_pref(&mut own, &["audioLab", "volumeCurve", "enabled"], json!(true));
+        assert!(keep_loudness_on_usual_curve(&mut own) && own.player_volume == 0.15);
+    }
+
+    #[test]
     fn appearance_theme_prefs_default_and_clamp() {
         let mut s = AppSettings::default();
-        assert_eq!(theme_mode(&s), "obsidian");
+        assert_eq!(theme_mode(&s), "cover");
         assert!(cover_accent_enabled(&s));
         assert!(floating_island_enabled(&s));
         assert_eq!(panel_radius(&s), crate::theme::PANEL_RADIUS);

@@ -12,6 +12,8 @@ mod layout;
 pub use anim::{damped_step, Curve, Spring};
 pub use drag::{HoldReorderOpts, Reorder};
 pub use droplet::{droplet, hover_droplet, DropletStyle};
+#[cfg(windows)]
+pub use icons::icon_mask;
 pub use icons::Icons;
 pub use input::{Input, TextOp};
 pub use layout::{col, div, icon, image, paint, row, text, text_paint, text_raw, El, IntoText, Painter};

@@ -125,6 +125,8 @@ impl Shell {
             uploaded += 1;
         }
         // manage synced youtube music video playback and edge color adaptation when enabled in the player menu
+        self.want_video_for_open_player();
+        let player_up = self.player_showing();
         let yt_pos = self.position();
         let yt_paused = !self.playing();
         let want_yt = !self.main_hidden
@@ -137,7 +139,7 @@ impl Shell {
                 self.yt_ambient.reset();
             }
         } else if let Some(yt) = self.yt_video.as_mut() {
-            let showing = (self.full_open || self.full_progress.is_some()) && !self.hidden && !self.restricted;
+            let showing = player_up && !self.hidden && !self.restricted;
             yt.sync_clock(yt_pos, yt_paused);
             yt.set_visible(showing);
             if showing {

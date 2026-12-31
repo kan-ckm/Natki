@@ -121,9 +121,9 @@ fn static_entries() -> Vec<PaletteEntry> {
     push("Toggle Queue Pane", "View", "queue", "queue hang doi", PaletteAction::TogglePane(PaneTab::Queue));
     push("Save queue as playlist", "Queue", "playlistAdd", "save queue playlist luu hang cho danh sach phat", PaletteAction::SaveQueueAsPlaylist);
 
-    push("Theme: Obsidian", "Appearance", "grid", "theme obsidian dark default", PaletteAction::SetTheme("obsidian"));
+    push("Theme: Cover colors", "Appearance", "album", "theme cover colors obsidian mau anh bia", PaletteAction::SetTheme("cover"));
     push("Theme: Native", "Appearance", "grid", "theme native matugen dotfiles quickshell hyprland", PaletteAction::SetTheme("native"));
-    push("Theme: Monochrome", "Appearance", "grid", "theme monochrome classic black", PaletteAction::SetTheme("monochrome"));
+    push("Theme: Monochrome", "Appearance", "grid", "theme monochrome classic black white trang den", PaletteAction::SetTheme("monochrome"));
     push("Toggle Living Cover Accent", "Appearance", "album", "accent cover color dynamic", PaletteAction::ToggleCoverAccent);
     push("Toggle Floating Player Island", "Appearance", "expand", "island dock floating bottom bar", PaletteAction::ToggleFloatingIsland);
     push("Zoom in", "Appearance", "plus", "zoom in bigger scale dpi ctrl plus phong to", PaletteAction::Zoom(1));
@@ -194,6 +194,14 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
 
     let mut all = static_entries();
+    let native = shell.offers_native_theme();
+    // the other two looks settle this by themselves, one always takes the cover's colour and one never does
+    let tintable = super::settings_prefs::theme_mode(&shell.settings) == "native";
+    all.retain(|e| match e.action {
+        PaletteAction::SetTheme("native") => native,
+        PaletteAction::ToggleCoverAccent => tintable,
+        _ => true,
+    });
     for pl in super::rail::rail_playlists(shell) {
         let name = pl.name.clone();
         all.push(PaletteEntry {

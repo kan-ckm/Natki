@@ -13,6 +13,9 @@ use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, icon, id, paint, row, text_raw, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover};
 
+// how far the middle of the cover is from the bar's left end
+const COVER_MID: f32 = 14.0 + 4.0 + 23.0;
+
 pub(super) fn draw(
     shell: &mut Shell,
     ui: &mut Ui,
@@ -33,6 +36,9 @@ pub(super) fn draw(
     let floating = super::settings_prefs::floating_island_enabled(&shell.settings);
     let playing = shell.playing();
     let art_size = if floating { 46.0 } else { 44.0 };
+    // on its way to the other edge only the cover stays, the rest goes first and comes back last
+    let small = island_frame.map_or(0.0, |f| f.small);
+    let rest = (1.0 - small * 2.4).clamp(0.0, 1.0);
     let art_r = if floating { 12.0 } else { 8.0 };
     let (url, scale, anim) = (song.as_ref().map_or("", |s| s.thumbnail.as_str()), scene.scale(), animations_enabled(&shell.settings));
     let cover = cover_fade::cover(ui, id("pill-cover"), url, anim, |u| shell.images.get(&shell.backend, u, art_size, art_size, scale));
@@ -102,6 +108,16 @@ pub(super) fn draw(
                 .stroke(1.0, border_subtle())
                 .child(text_raw(tag, mono(8.5, accent().with_alpha(0.92)).lines(1)))
         }));
+    // on the cover, so the title keeps the room beside it
+    if has_song && chip_lit > 0.01 {
+        art = art.child(
+            row()
+                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .bg(Color::BLACK.with_alpha(chip_lit * 0.45))
+                .child(icon("expand", 14.0, Color::WHITE.with_alpha(chip_lit))),
+        );
+    }
     let chip = row()
         .id(chip_id)
         .min_w(0.0)
@@ -116,10 +132,10 @@ pub(super) fn draw(
             col()
                 .min_w(0.0)
                 .gap(2.0)
+                .opacity(rest)
                 .child(text_raw(title, bold(13.0, title_color).lines(1)))
                 .child(sub_line),
-        )
-        .child_if(has_song && !m.compact, || icon("expand", 11.5, text_secondary().with_alpha(chip_lit * 0.85)));
+        );
 
     let like_id = id("pill-like");
     let like_lit = hover(ui, like_id);
@@ -168,10 +184,11 @@ pub(super) fn draw(
         .opacity(if has_song { 1.0 } else { 0.35 })
         .child(icon(dl_icon, 15.0, dl_tint));
 
-    let left_actions = row().gap(4.0).align_center().no_shrink().child(like_btn).child(dl_btn);
+    let left_actions = row().opacity(rest).gap(4.0).align_center().no_shrink().child(like_btn).child(dl_btn);
     let tight = rect.w < 760.0;
     let compact_right = m.compact || rect.w < 960.0;
-    let hide_volume = m.compact || rect.w < 700.0;
+    // the island's own button takes the volume's room in a short bar
+    let hide_volume = m.compact || rect.w < if island_frame.is_some() { 760.0 } else { 700.0 };
     let side_min = if hide_volume {
         136.0
     } else if compact_right {
@@ -245,7 +262,8 @@ pub(super) fn draw(
     let seek_lit = super::player::seek_lit(ui, seek, anim);
     let seed = song.as_ref().map_or("idle", |s| s.id.as_str());
     let seek_bar = if floating {
-        waveform_seek(seek, seed, progress, seek_lit, spec_bass, playing && anim).grow(1.0).min_w(72.0)
+        let look = super::player::WaveLook { height: 16.0, idle: text_color().with_alpha(0.18 + 0.14 * seek_lit), sung: accent(), lit: seek_lit, pulse: if playing && anim { spec_bass } else { 0.0 } };
+        super::player::seek_wave(seek, seed, progress, look).grow(1.0).min_w(72.0)
     } else {
         super::player::seek_track(seek, 14.0, 3.0, 2.0, progress, seek_lit, 0.14, 0.92).grow(1.0).min_w(60.0)
     };
@@ -266,6 +284,7 @@ pub(super) fn draw(
         .child(text_raw(time_dur, time_style_l).w(time_w).no_shrink());
 
     let center = col()
+        .opacity(rest)
         .grow(1.25)
         .w(0.0)
         .min_w(if tight { 180.0 } else { 220.0 })
@@ -375,6 +394,7 @@ pub(super) fn draw(
     });
 
     let right = row()
+        .opacity(rest)
         .grow(1.0)
         .w(0.0)
         .min_w(if hide_volume {
@@ -410,12 +430,17 @@ pub(super) fn draw(
         panel()
     };
 
-    let transport_row = if island_frame.is_some() {
+    let transport_row = if let Some(f) = island_frame {
+        // the grabber's side is the tighter one
+        let (above, below) = if f.down { (2.0, 8.0) } else { (8.0, 2.0) };
+        // the drawn-in bar has the cover in its middle
+        let (dx, dy) = ((f.rect.w * 0.5 - COVER_MID) * small, ((f.rect.h - DOCK_H - above + below) * 0.5) * small);
         row()
-            .w_full()
+            .w(f.full_w)
             .h(DOCK_H)
             .no_shrink()
-            .pad(8.0, 14.0, 2.0, 14.0)
+            .pad(above, 14.0, below, 14.0)
+            .offset(dx, dy)
             .gap(12.0)
             .align_center()
             .child(left)
@@ -441,14 +466,16 @@ pub(super) fn draw(
                 .w_full()
                 .h(1.0)
                 .no_shrink()
-                .bg(border_subtle().with_alpha(iframe.bay_alpha * 0.9))
+                .bg(border_subtle())
+                .opacity(iframe.bay_alpha)
         });
         let grab_id = id("island-toggle");
         let grab_lit = hover(ui, grab_id);
         let grab_w = 30.0 + 12.0 * grab_lit + if shell.island.expanded { 8.0 } else { 0.0 };
         let grabber = row()
             .id(grab_id)
-            .absolute(Some(2.0), Some(0.0), None, Some(0.0))
+            .absolute((!iframe.down).then_some(2.0), Some(0.0), iframe.down.then_some(2.0), Some(0.0))
+            .opacity(rest)
             .h(8.0)
             .justify_center()
             .align_center()
@@ -458,18 +485,16 @@ pub(super) fn draw(
                     .radius(1.25)
                     .bg(text_tertiary().lerp(text_color(), grab_lit * 0.7).with_alpha(0.26 + 0.50 * grab_lit)),
             );
-        col()
+        let bar = col()
             .id(id("pill-body"))
             .w_full()
             .h_full()
             .radius(bar_r)
             .bg(bar_bg)
             .stroke(1.0, bar_stroke)
-            .clip()
-            .child_opt(bay)
-            .child_opt(bay_line)
-            .child(transport_row)
-            .child(grabber)
+            .clip();
+        let bar = if iframe.down { bar.child(transport_row).child_opt(bay_line).child_opt(bay) } else { bar.child_opt(bay).child_opt(bay_line).child(transport_row) };
+        bar.child(grabber)
     } else {
         transport_row
             .id(id("pill-body"))
@@ -640,49 +665,6 @@ fn micro_vu<'a>(bands: [f32; crate::audio::spectrum::BANDS], active: bool) -> El
     })
     .size(13.0, 10.0)
     .no_shrink()
-}
-
-// deterministic waveform scrubber hashed from song id, reactive playhead pulse when active
-fn waveform_seek<'a>(me: Id, seed: &str, progress: f32, lit: f32, bass: f32, playing: bool) -> El<'a> {
-    let mut hash = 0x811c_9dc5u32;
-    for b in seed.bytes() {
-        hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
-    }
-    const BARS: usize = 44;
-    let mut heights = [0.4f32; BARS];
-    let mut st = hash;
-    for (i, h) in heights.iter_mut().enumerate() {
-        st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let rnd = ((st >> 16) as f32 / 65535.0).clamp(0.0, 1.0);
-        let arch = 0.55 + 0.45 * ((i as f32 / (BARS - 1) as f32) * std::f32::consts::PI).sin();
-        *h = (0.20 + rnd * 0.80) * arch;
-    }
-    let progress = progress.clamp(0.0, 1.0);
-    let active_idx = (progress * BARS as f32).floor() as usize;
-    let fill_col = accent();
-    let idle_col = text_color().with_alpha(0.18 + 0.14 * lit);
-    let bass_k = if playing { bass.clamp(0.0, 1.0) } else { 0.0 };
-    paint(move |p: &mut Painter<'_>, r: Rect| {
-        let gap = 2.0;
-        let step = (r.w / BARS as f32).max(2.0);
-        let bw = (step - gap).clamp(1.2, 3.0);
-        let max_h = (r.h - 2.0).max(6.0);
-        for (i, &amp) in heights.iter().enumerate() {
-            let x = r.x + i as f32 * step + (step - bw) * 0.5;
-            let boost = if i == active_idx && playing { 1.0 + 0.24 * bass_k } else { 1.0 };
-            let bh = (max_h * amp * (0.86 + 0.14 * lit) * boost).clamp(2.5, r.h);
-            let y = r.y + (r.h - bh) * 0.5;
-            let frac = (i as f32 + 0.5) / BARS as f32;
-            let color = if frac <= progress { fill_col } else { idle_col };
-            p.scene.fill(Rect::new(x, y, bw, bh), bw * 0.5, color);
-        }
-        if lit > 0.01 {
-            let hx = (r.x + r.w * progress).clamp(r.x + 1.0, r.right() - 1.0);
-            p.scene.fill(Rect::new(hx - 1.0, r.y, 2.0, r.h), 1.0, text_color().with_alpha(0.9 * lit));
-        }
-    })
-    .id(me)
-    .h(16.0)
 }
 
 fn draw_tooltip(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, bar: Rect, anchor: Rect, label: &'static str, alpha: f32) {

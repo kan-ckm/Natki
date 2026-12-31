@@ -1212,6 +1212,8 @@ impl Shell {
         // a run of failures or a bot-check stops here instead of skipping through the whole queue
         let in_a_row = self.play.failures >= FAILURES_BEFORE_STOP;
         let auto_skip = should_auto_skip(self.play.failures, pref_bool(&self.settings, &["playback", "disableAutoSkip"], false), &message);
+        // worded in the app's language before other sentences join it, a joined text only matches as a whole
+        let message = crate::i18n::tr(message.into()).into_owned();
         self.alert_song = Some(self.index);
         let actions = alert_actions_for_failure(
             &kind,

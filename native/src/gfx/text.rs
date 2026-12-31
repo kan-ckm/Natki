@@ -609,13 +609,22 @@ impl TextSystem {
 
         let mut glyphs = Vec::new();
         let (mut width, mut height) = (0.0f32, 0.0f32);
+        let mut paragraph = None;
         for (line, run) in buffer.layout_runs().enumerate() {
+            // with a limit on lines the space a line broke at is kept at the start of the next one, which would indent it
+            let wrapped = paragraph.replace(run.line_i) == Some(run.line_i);
+            let space = run.glyphs.first().filter(|g| wrapped && run.text[g.start..g.end].trim().is_empty()).map_or(0.0, |g| g.w);
+            let indent = match style.align {
+                Align::Left => space,
+                Align::Center => space * 0.5,
+                Align::Right => 0.0,
+            };
             width = width.max(run.line_w);
             height = height.max(run.line_top + run.line_height);
             let baseline = (run.line_y * scale).round() as i32;
             for g in run.glyphs {
-                let physical = g.physical((0.0, 0.0), scale);
-                glyphs.push(PlacedGlyph { key: physical.cache_key, x: physical.x, y: physical.y + baseline, start: g.start, line, left: g.x, advance: g.w });
+                let physical = g.physical((-indent * scale, 0.0), scale);
+                glyphs.push(PlacedGlyph { key: physical.cache_key, x: physical.x, y: physical.y + baseline, start: g.start, line, left: g.x - indent, advance: g.w });
             }
         }
         Laid { glyphs, width, height }
@@ -947,6 +956,20 @@ mod tests {
             }
             let total = ts.measure(sample, &style).0;
             assert!(stops.last().unwrap().1 >= total - 0.5, "last stop should reach measured width for {sample:?}");
+        }
+    }
+
+    #[test]
+    fn wrapped_lines_start_at_the_edge() {
+        let mut ts = TextSystem::new();
+        let words = "Natki draws every wrapped line of a long sentence from the same left edge, however it was broken";
+        for lines in 2..5 {
+            let style = TextStyle::new(13.0, Weight::SemiBold, Color::WHITE).wrap(150.0).lines(lines);
+            let laid = ts.layout(words, &style, 1.0);
+            for line in 1..lines {
+                let first = laid.glyphs.iter().find(|g| g.line == line && !words[g.start..].starts_with(' ')).unwrap();
+                assert!(first.left.abs() < 0.5, "line {line} of {lines} starts at {}", first.left);
+            }
         }
     }
 

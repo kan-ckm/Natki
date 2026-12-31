@@ -14,12 +14,14 @@ pub(crate) mod backup_sheet;
 mod command_palette;
 mod cover_fade;
 mod devices;
+mod dock;
 mod download_bar;
 pub(crate) mod integrations;
 mod island;
 mod launch_splash;
 mod lyrics;
 mod lyrics_anim;
+mod lyrics_peek;
 mod lyrics_menu;
 mod mcp;
 mod mini_player;
@@ -113,6 +115,9 @@ pub enum PaneTab {
     Lyrics,
 }
 
+// how long a song keeps the colour of the one before while its own cover loads
+const COVER_WAIT_SECS: f32 = 4.0;
+
 pub(crate) struct ThemeState {
     loader: crate::native_theme::NativeThemeLoader,
     from: crate::theme::Palette,
@@ -120,7 +125,15 @@ pub(crate) struct ThemeState {
     target: crate::theme::Palette,
     anim_start: f32,
     anim_dur: f32,
+    // how long the ground takes to follow the accent, longer for a song than for a look that was picked
+    ground_dur: f32,
+    // the last cover's colour and when the song it belonged to went, held while the next cover is on its way
+    cover: Option<crate::gfx::Color>,
+    cover_missing_since: Option<f32>,
+    mode: &'static str,
     pub native_loaded: bool,
+    // whether settings or the command palette was up last frame
+    asked: bool,
     initialized: bool,
 }
 
@@ -133,7 +146,12 @@ impl Default for ThemeState {
             target: crate::theme::Palette::DEFAULT,
             anim_start: 0.0,
             anim_dur: 0.0,
+            ground_dur: 0.0,
+            cover: None,
+            cover_missing_since: None,
+            mode: "",
             native_loaded: false,
+            asked: false,
             initialized: false,
         }
     }
@@ -271,6 +289,7 @@ pub struct Shell {
     pub full_progress: Option<f32>,
     // where the pill was last drawn, which is where the full player grows from
     pill_rect: Option<Rect>,
+    dock: dock::Dock,
     // the queue as it was before shuffle, so turning shuffle off puts it back
     unshuffled: Option<Vec<SongItem>>,
     // single reusable slot for inline previews (e.g. Needs review candidates) so previewing never wipes the queue
@@ -523,6 +542,7 @@ impl Shell {
             clock_at: 0.0,
             full_progress: None,
             pill_rect: None,
+            dock: dock::Dock::default(),
             island: island::IslandState::default(),
             unshuffled: None,
             preview_song_id: None,
@@ -639,13 +659,25 @@ impl Shell {
     }
 
     pub fn launch_onboarding(&mut self) {
-        self.onboarding.launch(&self.settings);
+        let native = self.native_theme_found();
+        self.onboarding.launch(&self.settings, native);
+    }
+
+    // the desktop's own colours, read once so the first run knows whether to offer them
+    fn native_theme_found(&mut self) -> bool {
+        self.theme.loader.poll(settings_prefs::native_theme_path(&self.settings), true).is_some()
+    }
+
+    // offered where it would do something, and kept in sight while it's the one picked
+    pub(crate) fn offers_native_theme(&self) -> bool {
+        self.theme.loader.loaded || settings_prefs::theme_mode(&self.settings) == "native"
     }
 
     pub fn open_onboarding(&mut self, step: Option<&str>, modal: Option<&str>) {
-        let s = step.and_then(onboarding::Step::from_str).unwrap_or(onboarding::Step::Splash);
+        let s = step.and_then(onboarding::Step::from_str).unwrap_or(onboarding::Step::Hello);
         let m = modal.and_then(onboarding::PhoneModal::from_str).unwrap_or(onboarding::PhoneModal::Closed);
-        self.onboarding.launch_at(s, m, &self.settings);
+        let native = self.native_theme_found();
+        self.onboarding.launch_at(s, m, &self.settings, native);
     }
 
     pub fn open_tour(&mut self) {
@@ -671,7 +703,9 @@ impl Shell {
         let Some(empty) = self.library_empty else { return };
         self.onboarding.auto_checked = true;
         if empty && !settings_prefs::onboarding_completed(&self.settings) {
-            self.onboarding.launch(&self.settings);
+            settings_prefs::set_newcomer_defaults(&mut self.settings);
+            self.backend.update_settings(self.settings.clone());
+            self.launch_onboarding();
         }
     }
 
@@ -710,7 +744,29 @@ impl Shell {
         }
     }
 
+    // the playing cover's colour. between songs the last one stays, or every skip would flash through the plain look
+    fn cover_color(&mut self, time: f32) -> Option<crate::gfx::Color> {
+        let url = self.current.as_ref().map(|s| s.thumbnail.as_str()).filter(|u| !u.is_empty());
+        let theme = &mut self.theme;
+        match url.map(|u| self.images.theme(u)) {
+            Some(Some(found)) => {
+                theme.cover = Some(found);
+                theme.cover_missing_since = None;
+            }
+            // a cover that never comes doesn't leave another song's colour behind for good
+            Some(None) if time - *theme.cover_missing_since.get_or_insert(time) < COVER_WAIT_SECS => {}
+            _ => theme.cover = None,
+        }
+        theme.cover
+    }
+
     fn tick_theme(&mut self, ui: &mut Ui, time: f32) {
+        // the places that offer the desktop's own colours look for them once as they open
+        let asked = self.settings_ui.open || self.palette_ui.open;
+        if asked && !self.theme.asked {
+            self.native_theme_found();
+        }
+        self.theme.asked = asked;
         let mode = settings_prefs::theme_mode(&self.settings);
         let mut desired = match mode {
             "native" => {
@@ -728,16 +784,15 @@ impl Shell {
                 crate::theme::Palette::OBSIDIAN
             }
         };
-        if settings_prefs::cover_accent_enabled(&self.settings) && mode != "monochrome" {
-            if let Some(url) = self.current.as_ref().map(|s| s.thumbnail.as_str()).filter(|u| !u.is_empty()) {
-                if let Some(cover) = self.images.theme(url) {
-                    desired = desired.with_cover_accent(cover);
-                }
-            }
+        let picked = self.theme.mode != mode;
+        self.theme.mode = mode;
+        if let Some(cover) = self.cover_color(time).filter(|_| settings_prefs::follows_cover(&self.settings)) {
+            desired = if mode == "cover" { desired.with_cover(cover) } else { desired.with_cover_accent(cover) };
         }
         let anim = settings_prefs::animations_enabled(&self.settings);
-        if !self.theme.initialized {
-            self.theme.initialized = true;
+        // nothing fades in from a look that was never picked, before the settings are read
+        if !self.theme.initialized || !self.settings_loaded {
+            self.theme.initialized = self.settings_loaded;
             self.theme.from = desired;
             self.theme.current = desired;
             self.theme.target = desired;
@@ -746,13 +801,18 @@ impl Shell {
             self.theme.from = self.theme.current;
             self.theme.target = desired;
             self.theme.anim_start = time;
-            self.theme.anim_dur = if anim { 0.45 } else { 0.0 };
+            // a new song's colour reaches the buttons first and then seeps into the rest
+            (self.theme.anim_dur, self.theme.ground_dur) = match (anim, picked) {
+                (false, _) => (0.0, 0.0),
+                (true, true) => (0.45, 0.45),
+                (true, false) => (0.60, 1.20),
+            };
         }
         if self.theme.anim_dur > 0.0 {
-            let raw = ((time - self.theme.anim_start) / self.theme.anim_dur).clamp(0.0, 1.0);
-            let t = Curve::Ease.at(raw);
-            self.theme.current = self.theme.from.lerp(self.theme.target, t);
-            if raw < 1.0 {
+            let age = time - self.theme.anim_start;
+            let part = |secs: f32| Curve::Ease.at((age / secs).clamp(0.0, 1.0));
+            self.theme.current = self.theme.from.cross(self.theme.target, part(self.theme.ground_dur), part(self.theme.anim_dur));
+            if age < self.theme.ground_dur {
                 ui.keep_moving();
             } else {
                 self.theme.anim_dur = 0.0;
@@ -808,6 +868,20 @@ impl Shell {
         }
     }
 
+    pub(crate) fn player_showing(&self) -> bool {
+        self.full_open || self.full_progress.is_some()
+    }
+
+    // an open player whose song is ready and hasn't been asked about yet gets its video
+    pub(super) fn want_video_for_open_player(&mut self) {
+        let Some(song) = self.current.as_ref() else { return };
+        let asked = self.yt_video_asked.as_ref().is_some_and(|(id, _)| *id == song.id);
+        let kept_off = self.song_edits.get(&song.id).is_some_and(|e| e.no_video);
+        if self.player_showing() && !asked && !kept_off && self.play.want_now.is_none() && self.stream_meta.is_some() {
+            self.maybe_request_yt_video(false);
+        }
+    }
+
     // deduplicates video stream requests per (song_id, high_quality) so alt-tab/settings never spam /player
     pub(crate) fn maybe_request_yt_video(&mut self, force: bool) {
         if !settings_prefs::yt_video_enabled(&self.settings) {
@@ -815,6 +889,10 @@ impl Shell {
         }
         if self.hidden || self.restricted {
             self.bg_media_pending = true;
+            return;
+        }
+        // nobody sees a video while the player is closed, so it's asked for once the player opens
+        if !force && !self.player_showing() {
             return;
         }
         let Some(mut song) = self.current.clone() else { return };
@@ -1044,9 +1122,10 @@ impl Shell {
         }
         let anim = settings_prefs::animations_enabled(&self.settings);
         let floating = settings_prefs::floating_island_enabled(&self.settings);
-        let bar_pos = settings_prefs::player_bar_position(&self.settings);
-        let bar_top = bar_pos == "top";
-        let seamless = floating && !bar_top;
+        self.dock.step(ui, settings_prefs::player_bar_position(&self.settings), self.settings_loaded, anim);
+        // the floating bar lies over the page at either edge, only the full-width one takes its own strip of the window
+        let seamless = floating;
+        let page_down = self.dock.page;
         let rail_t = ui.flag(id("rail"), self.sidebar_open && m.rail_allowed, if anim { 0.24 } else { 0.0 });
         let rail_w = RAIL_W_COMPACT + (RAIL_W_EXPANDED - RAIL_W_COMPACT) * rail_t;
         let pane = ui.flag(id("pane"), self.pane.is_some(), if !anim { 0.0 } else if self.pane.is_some() { 0.36 } else { 0.28 });
@@ -1055,17 +1134,11 @@ impl Shell {
         }
         let body_y = if seamless {
             0.0
-        } else if bar_top {
-            OUTER_GAP + BOTTOM_BAR_H + OUTER_GAP
         } else {
-            OUTER_GAP
+            OUTER_GAP + (BOTTOM_BAR_H + OUTER_GAP) * page_down
         };
         let body_h = if seamless {
             m.height
-        } else if bar_top {
-            (m.height - body_y - OUTER_GAP).max(200.0)
-        } else if floating {
-            (m.height - OUTER_GAP * 2.0).max(200.0)
         } else {
             (m.height - BOTTOM_BAR_H - OUTER_GAP * 3.0).max(200.0)
         };
@@ -1086,34 +1159,14 @@ impl Shell {
         } else {
             Rect::new(m.width - if seamless { 0.0 } else { OUTER_GAP } - m.pane_w * pane, body_y, m.pane_w, body_h)
         };
-        let bottom_bar_rect = if bar_top {
-            let right_clear = if !self.mac { window_controls::LEFT_FROM_RIGHT + 12.0 } else { 0.0 };
-            let avail_w = (m.width - OUTER_GAP * 2.0 - right_clear).max(320.0);
-            if floating {
-                let island_w = (avail_w - 24.0).clamp(440.0, 920.0).min(avail_w);
-                Rect::new(OUTER_GAP + (avail_w - island_w) * 0.5, OUTER_GAP, island_w, DOCK_H)
-            } else {
-                Rect::new(OUTER_GAP, OUTER_GAP, avail_w, BOTTOM_BAR_H)
-            }
-        } else if floating {
-            let island_w = (main_w - 48.0).clamp(440.0, 880.0).min((main_w - 20.0).max(320.0)).max(320.0);
-            let x = match bar_pos {
-                "bottom-left" => main.x + 18.0,
-                "bottom-right" => (main.right() - island_w - 18.0).max(main.x + 10.0),
-                _ => main.x + (main.w - island_w) * 0.5,
-            };
-            Rect::new(x, m.height - DOCK_H - 16.0, island_w, DOCK_H)
-        } else {
-            Rect::new(OUTER_GAP, m.height - BOTTOM_BAR_H - OUTER_GAP, (m.width - OUTER_GAP * 2.0).max(320.0), BOTTOM_BAR_H)
-        };
+        let (bar_rect, longer) = self.dock.rect(&dock::Room { main, m: &m, mac: self.mac, floating });
         let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
         let full = self.full_progress.unwrap_or(full);
 
-        let island_on = island::is_active(self, floating, bar_top);
+        let island_on = island::is_active(self, floating);
         let mut island_frame: Option<island::IslandFrame> = None;
         if island_on {
             island::handle_clicks(self, ui, time);
-            let anim = settings_prefs::animations_enabled(&self.settings);
             let playing = self.playing();
             let restricted = self.restricted;
             let has_toast = self.toast.is_some();
@@ -1130,12 +1183,16 @@ impl Shell {
                     playing,
                     rows: settings_prefs::island_rows(&self.settings),
                     upcoming: self.queue.len().saturating_sub(self.index + 1),
-                    base_rect: bottom_bar_rect,
+                    base_rect: bar_rect,
                     main,
+                    down: self.dock.opens_down(),
                 },
             ));
+            island_frame = island_frame.map(|f| self.dock.shape(f, longer));
         }
-        let dock_top_y = island_frame.map_or(bottom_bar_rect.y, |f| f.rect.y);
+        let down = self.dock.opens_down();
+        // what floats beside the bar keeps clear of it on whichever side it opens to
+        let bar_edge = island_frame.map_or(if down { bar_rect.bottom() } else { bar_rect.y }, |f| if down { f.rect.bottom() } else { f.rect.y });
 
         scene.background = if self.main_transparent { bg().with_alpha(0.84) } else { bg() };
         if !self.onboarding.covers_app() {
@@ -1144,11 +1201,12 @@ impl Shell {
                 let main_r = if seamless { 0.0 } else { panel_radius() };
                 scene.fill(main, main_r, if seamless { bg() } else { panel() });
                 scene.push_clip(main, main_r);
-                if floating && !bar_top {
-                    ui.set_floating_foot(Some(bottom_bar_rect.y - 14.0));
+                if floating {
+                    let clear = m.height - dock::bottom_clear();
+                    ui.set_floating_foot(Some(clear + (m.height - clear) * page_down));
                 }
                 self.page(ui, scene, text, PageSpot { main, content_x: PAGE_PAD_X, m: &m, time });
-                if floating && !bar_top {
+                if floating {
                     ui.set_floating_foot(None);
                 }
                 scene.pop_clip();
@@ -1161,19 +1219,20 @@ impl Shell {
                 if m.pane_beside && pane > 0.001 {
                     pane::draw(self, ui, scene, text, &m, right_pane_rect, pane, seamless);
                 }
-                pill::draw(self, ui, scene, text, bottom_bar_rect, &m, island_frame);
-                self.pill_rect = Some(bottom_bar_rect);
+                pill::draw(self, ui, scene, text, bar_rect, &m, island_frame);
+                self.pill_rect = Some(bar_rect);
                 if !m.pane_beside && pane > 0.001 {
                     pane::draw(self, ui, scene, text, &m, right_pane_rect, pane, seamless);
                 }
             }
             if full > 0.001 {
-                let from = self.pill_rect.unwrap_or(bottom_bar_rect);
+                let from = self.pill_rect.unwrap_or(bar_rect);
                 player::draw(self, ui, scene, text, m.width, m.height, full, from, time);
             }
             if !self.full_open && !self.onboarding.active() {
-                let dl_bounds = if floating && !bar_top {
-                    Rect::new(main.x, main.y, main.w, (dock_top_y - main.y - 8.0).max(0.0))
+                let dl_bounds = if floating {
+                    let foot = if down { m.height } else { bar_edge };
+                    Rect::new(main.x, main.y, main.w, (foot - main.y - 8.0).max(0.0))
                 } else {
                     main
                 };
@@ -1187,19 +1246,19 @@ impl Shell {
             crate::pages::insights::draw(self, ui, scene, text, m.width, m.height, time);
             command_palette::draw(self, ui, scene, text, m.width, m.height);
         }
-        onboarding::draw(self, ui, scene, text, m.width, m.height, time);
+        onboarding::draw(self, ui, scene, text, WindowNow { w: m.width, h: m.height, time });
         backup_sheet::draw(self, ui, scene, text, m.width, m.height);
         update::draw_sheet(self, ui, scene, text, m.width, m.height);
         tour::draw(self, ui, scene, text, m.width, m.height, time);
         alert::draw(self, ui, scene, text, m.width, m.height);
         // the toast floats just above the bottom player bar
-        let toast_at = if self.full_open || bar_top { m.height - 12.0 } else { bottom_bar_rect.y + 12.0 };
+        let toast_at = if self.full_open || down { m.height - 12.0 } else { bar_rect.y + 12.0 };
         let toast_bounds = Rect::new(0.0, 0.0, m.width, m.height);
         if !island_on {
-            let ms_bottom = if self.full_open || bar_top {
+            let ms_bottom = if self.full_open || down {
                 24.0
             } else {
-                (m.height - bottom_bar_rect.y + 14.0).max(24.0)
+                (m.height - bar_rect.y + 14.0).max(24.0)
             };
             multi_select::draw_bar(self, ui, scene, text, m.width, m.height, ms_bottom);
         }
@@ -1210,7 +1269,7 @@ impl Shell {
         }
         profiles::draw_gate(self, ui, scene, text, m.width, m.height);
         let top_pad = if self.mac { 36.0 } else { 12.0 };
-        let fallback_logo = Rect::new(rail_rect.x + (rail_rect.w - 22.0) * 0.5, rail_rect.y + top_pad + 5.0, 22.0, 22.0);
+        let fallback_logo = Rect::new(rail_rect.x + (rail_rect.w - rail::MARK) * 0.5, rail_rect.y + top_pad + 21.0 - rail::MARK * 0.5, rail::MARK, rail::MARK);
         launch_splash::draw(self, ui, scene, text, WindowNow { w: m.width, h: m.height, time }, fallback_logo);
         window_controls::draw(self, ui, scene, text, m.width);
         self.push_player_mirror(false);

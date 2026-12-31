@@ -212,6 +212,6 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         chip = chip.glass(GLASS_BLUR, GLASS_SATURATION);
     }
     let x = (pill.right() - 64.0).max(OUTER_GAP);
-    let y = (pill.y - 38.0).max(OUTER_GAP);
+    let y = if shell.dock.opens_down() { pill.bottom() + 8.0 } else { (pill.y - 38.0).max(OUTER_GAP) };
     ui.render(scene, text_system, row().child(chip), Rect::new(x, y, 60.0, 30.0));
 }

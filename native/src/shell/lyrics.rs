@@ -84,7 +84,7 @@ fn follow_id(look: &LyricsLook) -> Id {
     sub(look.view, 1)
 }
 
-fn visible(lines: &[LyricLine]) -> impl Iterator<Item = &LyricLine> {
+pub(super) fn visible(lines: &[LyricLine]) -> impl Iterator<Item = &LyricLine> {
     lines.iter().filter(|l| !l.text.trim().is_empty())
 }
 
@@ -216,7 +216,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         LyricsState::Found(found) => found,
     };
     let lines: Vec<&'a LyricLine> = visible(&found.lines).collect();
-    let (parts, mirrored) = split_lines(ui, look, found, &lines);
+    let (parts, mirrored) = split_lines(ui, look.view, found, &lines);
     let lags: Vec<f32> = ui.memory::<Follow>(follow_id(look)).lags.iter().map(|l| l.0).collect();
     let lag = |i: usize| lags.get(i).copied().unwrap_or(0.0);
     let size = look.size;
@@ -490,10 +490,10 @@ struct SplitMemo {
     mirrored: bool,
 }
 
-fn split_lines(ui: &mut Ui, look: &LyricsLook, found: &Lyrics, lines: &[&LyricLine]) -> (Rc<Vec<LineParts>>, bool) {
+pub(super) fn split_lines(ui: &mut Ui, view: Id, found: &Lyrics, lines: &[&LyricLine]) -> (Rc<Vec<LineParts>>, bool) {
     let words: usize = found.lines.iter().map(|l| l.words.len()).sum();
     let key = (found.lines.as_ptr() as usize, lines.len(), words);
-    let memo = ui.memory::<SplitMemo>(sub(look.view, 3));
+    let memo = ui.memory::<SplitMemo>(sub(view, 3));
     if memo.key != key || memo.parts.len() != lines.len() {
         let parts = lines
             .iter()
@@ -868,7 +868,7 @@ fn sweep_edge(text: &str, frame: &KaraokeFrame, laid: &crate::gfx::Laid) -> Opti
 }
 
 // horizontal bounding center of each timed word per wrapped line, computed from laid glyphs
-fn word_centers(spans: &[WordSpan], laid: &crate::gfx::Laid) -> Vec<(usize, usize, f32)> {
+pub(super) fn word_centers(spans: &[WordSpan], laid: &crate::gfx::Laid) -> Vec<(usize, usize, f32)> {
     let mut bounds: Vec<(usize, usize, f32, f32)> = Vec::with_capacity(spans.len());
     for g in &laid.glyphs {
         let Some(wi) = spans.iter().rposition(|s| s.start_byte <= g.start && g.start < s.end_byte) else {
@@ -885,7 +885,7 @@ fn word_centers(spans: &[WordSpan], laid: &crate::gfx::Laid) -> Vec<(usize, usiz
     bounds.into_iter().map(|(wi, line, lo, hi)| (wi, line, (lo + hi) * 0.5)).collect()
 }
 
-fn glyph_look(text: &str, frame: &KaraokeFrame, size: f32, word_centers: &[(usize, usize, f32)], g: &GlyphAt) -> GlyphLook {
+pub(super) fn glyph_look(text: &str, frame: &KaraokeFrame, size: f32, word_centers: &[(usize, usize, f32)], g: &GlyphAt) -> GlyphLook {
     let dim = Color::WHITE.with_alpha(UNSUNG_ALPHA);
     if !frame.timed {
         // line synced lyrics, the whole line rises smoothly on a soft critically damped spring
