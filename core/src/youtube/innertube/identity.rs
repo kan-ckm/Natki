@@ -10,6 +10,9 @@ impl InnerTube {
             .unwrap_or_default()
             .as_secs() as i64;
         if let Some(saved) = load_persisted_session(&path, now_unix) {
+            if saved.over_ipv4 {
+                self.start_over_ipv4();
+            }
             if let Some(vd) = saved.visitor_data {
                 *self.visitor_data.write().await = Some(vd);
             }
@@ -50,6 +53,7 @@ impl InnerTube {
         let session = PersistedYouTubeSession {
             visitor_data,
             own_visitor_ids,
+            over_ipv4: self.chose_ipv4_by_itself(),
             updated_at_unix,
         };
         let _ = save_persisted_session(&path, &session);

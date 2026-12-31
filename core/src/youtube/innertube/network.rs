@@ -80,6 +80,23 @@ impl InnerTube {
             .unwrap_or(IpFamily::Auto)
     }
 
+    // automatic, and moved to ipv4 because ipv6 didn't work out
+    pub(super) fn chose_ipv4_by_itself(&self) -> bool {
+        self.ip_family.lock().is_ok_and(|g| g.pinned == IpFamily::Auto && g.active == IpFamily::V4)
+    }
+
+    // begins where the last run ended up, a family or proxy someone chose comes first
+    pub(super) fn start_over_ipv4(&self) {
+        if self.current_proxy_config().is_some() {
+            return;
+        }
+        match self.ip_family.lock() {
+            Ok(mut guard) if guard.pinned == IpFamily::Auto => guard.active = IpFamily::V4,
+            _ => return,
+        }
+        self.rebuild_all_yt_clients(IpFamily::V4, None);
+    }
+
     pub(super) fn rebuild_all_yt_clients(&self, family: IpFamily, proxy: Option<&ProxyConfig>) {
         if let Ok(fresh_yt) = Self::build_http_client(family, proxy, false, 4) {
             if let Ok(mut client) = self.yt_http.write() {

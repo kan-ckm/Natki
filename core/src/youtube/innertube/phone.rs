@@ -210,6 +210,27 @@ https://m.example/video.m3u8"#;
     }
 
     #[tokio::test]
+    async fn reopening_the_app_starts_over_the_ip_family_that_played() {
+        let dir = std::env::temp_dir().join(format!("natki-ip-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (phone, _) = youtube_without_v6(OverV6::RefusedPieces);
+        phone.attach_session_store(&dir).await;
+        phone.stream("song", true).await.unwrap();
+
+        let (reopened, asked) = youtube_without_v6(OverV6::RefusedPieces);
+        reopened.attach_session_store(&dir).await;
+        reopened.stream("song", true).await.unwrap();
+        assert!(asked.lock().unwrap().iter().all(|r| r.family == IpFamily::V4));
+
+        // a family someone chose is left alone
+        let (chosen, _) = youtube_without_v6(OverV6::RefusedPieces);
+        chosen.apply_network_config(YouTubeNetworkConfig { ip_family: IpFamily::V6, ..Default::default() }).await.unwrap();
+        chosen.attach_session_store(&dir).await;
+        assert_eq!(chosen.current_ip_family_label(), "V6");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_phone_kept_on_a_refused_ip_family_says_so_instead_of_giving_a_dead_link() {
         let (phone, _) = youtube_without_v6(OverV6::RefusedPieces);
         phone.apply_network_config(YouTubeNetworkConfig { ip_family: IpFamily::V6, ..Default::default() }).await.unwrap();

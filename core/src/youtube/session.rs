@@ -340,6 +340,9 @@ pub struct PersistedYouTubeSession {
     pub visitor_data: Option<String>,
     #[serde(default)]
     pub own_visitor_ids: HashMap<String, String>,
+    // the visitor ids were given out over ipv4 after ipv6 was turned away, so the next start goes there right away
+    #[serde(default)]
+    pub over_ipv4: bool,
     #[serde(default)]
     pub updated_at_unix: i64,
 }
@@ -639,6 +642,7 @@ mod tests {
         let saved = PersistedYouTubeSession {
             visitor_data: Some("CgtWeb".to_string()),
             own_visitor_ids: own,
+            over_ipv4: true,
             updated_at_unix: 1_000_000,
         };
         assert!(save_persisted_session(&path, &saved));
