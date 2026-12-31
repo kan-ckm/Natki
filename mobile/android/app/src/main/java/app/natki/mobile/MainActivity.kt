@@ -17,6 +17,7 @@ import androidx.lifecycle.ViewModelProvider
 import app.natki.mobile.ui.NatkiApp
 import app.natki.mobile.ui.NatkiViewModel
 import app.natki.mobile.update.GitHubAppUpdater
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val requestNotifications = registerForActivityResult(
@@ -63,6 +64,7 @@ class MainActivity : ComponentActivity() {
                 prefsStore = app.prefsStore,
                 offline = app.offline,
                 importer = app.linkImporter,
+                avatars = app.avatars,
             ),
         )[NatkiViewModel::class.java]
 

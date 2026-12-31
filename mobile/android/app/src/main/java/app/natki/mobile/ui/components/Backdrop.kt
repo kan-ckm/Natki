@@ -1,6 +1,8 @@
 package app.natki.mobile.ui.components
 
 import android.os.Build
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -14,6 +16,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -21,6 +24,8 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.ceil
 
 /** The content floating glass sits on, recorded once as it draws so the glass can draw it again blurred. */
 @Stable
@@ -51,16 +56,22 @@ fun Modifier.backdropSource(backdrop: Backdrop?, canvas: Color): Modifier =
             }
     }
 
+/** Blurred this many times smaller and drawn back up: what the blur hides anyway isn't worked out first. */
+private const val GLASS_SHRINK = 4f
+
 @Composable
 fun Modifier.blurredBackdrop(backdrop: Backdrop, radius: Dp): Modifier {
     val blurred = rememberGraphicsLayer()
     var origin by remember { mutableStateOf(Offset.Zero) }
     return onGloballyPositioned { origin = it.positionInWindow() }
         .drawBehind {
-            blurred.renderEffect = BlurEffect(radius.toPx(), radius.toPx(), TileMode.Clamp)
-            blurred.record {
-                translate(backdrop.origin.x - origin.x, backdrop.origin.y - origin.y) { drawLayer(backdrop.layer) }
+            val soft = radius.toPx() / GLASS_SHRINK
+            blurred.renderEffect = BlurEffect(soft, soft, TileMode.Clamp)
+            blurred.record(size = IntSize(ceil(size.width / GLASS_SHRINK).toInt(), ceil(size.height / GLASS_SHRINK).toInt())) {
+                scale(1f / GLASS_SHRINK, pivot = Offset.Zero) {
+                    translate(backdrop.origin.x - origin.x, backdrop.origin.y - origin.y) { drawLayer(backdrop.layer) }
+                }
             }
-            drawLayer(blurred)
+            scale(GLASS_SHRINK, pivot = Offset.Zero) { drawLayer(blurred) }
         }
 }

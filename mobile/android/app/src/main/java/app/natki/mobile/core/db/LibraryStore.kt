@@ -4,12 +4,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.compose.foundation.layout.size
+import app.natki.mobile.core.TextFold
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.offline.ListeningSnapshot
 import app.natki.mobile.core.offline.PlayRecord
-import app.natki.mobile.core.TextFold
 import app.natki.mobile.playback.isSkip
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import java.util.UUID
 
 data class CustomLyricsRecord(
@@ -26,6 +29,8 @@ interface LibraryStore {
     fun recordPlay(track: Track): Long
     fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean)
     fun listeningSnapshot(): ListeningSnapshot
+    /** Every play that lasted, newest first. */
+    fun listens(): List<PlayRecord>
     fun recentSongs(limit: Int = 30): List<Track>
     fun playlists(): List<UserPlaylist>
     fun createPlaylist(name: String): UserPlaylist
@@ -326,6 +331,15 @@ class SqliteLibraryStore(context: Context) : LibraryStore {
             while (c.moveToNext()) skips[c.getString(0)] = c.getLong(1)
         }
         return ListeningSnapshot(plays = plays, liked = likedSongs(), latestSkips = skips)
+    }
+
+    override fun listens(): List<PlayRecord> = buildList {
+        helper.readableDatabase.rawQuery(
+            "SELECT song_id, $SONG_COLUMNS, played_at, listened_ms FROM play_events WHERE listened_ms > 0 ORDER BY played_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) add(PlayRecord(c.readSong(), c.getLong(7), c.getLong(8)))
+        }
     }
 
     override fun recentSongs(limit: Int): List<Track> {

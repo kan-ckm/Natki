@@ -5,6 +5,7 @@ import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.core.offline.SmartSource
 import app.natki.mobile.i18n.AppLanguage
 import java.util.Locale
+import kotlin.random.Random
 
 data class AppPreferences(
     val highQualityAudio: Boolean = true,
@@ -16,6 +17,7 @@ data class AppPreferences(
     val ipFamily: IpFamilyMode = IpFamilyMode.AUTO,
     val downloadWifiOnly: Boolean = true,
     val smartDownloads: SmartConfig = SmartConfig(),
+    val profile: Profile = Profile(),
 )
 
 interface NatkiPrefsStore {
@@ -23,7 +25,7 @@ interface NatkiPrefsStore {
     fun save(prefs: AppPreferences)
 }
 
-class SharedPreferencesNatkiPrefsStore(context: Context) : NatkiPrefsStore {
+class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPrefsStore {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     override fun load(): AppPreferences {
@@ -52,6 +54,25 @@ class SharedPreferencesNatkiPrefsStore(context: Context) : NatkiPrefsStore {
                     ?: SmartSource.BOTH,
                 maxMb = prefs.getInt(KEY_SMART_MAX_MB, SmartConfig().maxMb),
             ),
+            profile = loadProfile(),
+        )
+    }
+
+    /** The number and the date are given once and never change after that. */
+    @Synchronized
+    private fun loadProfile(): Profile {
+        if (!prefs.contains(KEY_PROFILE_NUMBER)) {
+            val installed = attempt { context.packageManager.getPackageInfo(context.packageName, 0).firstInstallTime }
+            prefs.edit()
+                .putString(KEY_PROFILE_NUMBER, Random.nextLong(10_000_000_000L, 100_000_000_000L).toString())
+                .putLong(KEY_PROFILE_JOINED, installed.getOrDefault(System.currentTimeMillis()))
+                .apply()
+        }
+        return Profile(
+            name = prefs.getString(KEY_PROFILE_NAME, null).orEmpty(),
+            photo = prefs.getString(KEY_PROFILE_PHOTO, null).orEmpty(),
+            cardNumber = prefs.getString(KEY_PROFILE_NUMBER, null).orEmpty(),
+            joinedAtMs = prefs.getLong(KEY_PROFILE_JOINED, 0L),
         )
     }
 
@@ -68,6 +89,8 @@ class SharedPreferencesNatkiPrefsStore(context: Context) : NatkiPrefsStore {
             .putBoolean(KEY_SMART_ENABLED, prefs.smartDownloads.enabled)
             .putString(KEY_SMART_SOURCE, prefs.smartDownloads.source.name)
             .putInt(KEY_SMART_MAX_MB, prefs.smartDownloads.maxMb)
+            .putString(KEY_PROFILE_NAME, prefs.profile.name)
+            .putString(KEY_PROFILE_PHOTO, prefs.profile.photo)
             .apply()
     }
 
@@ -84,5 +107,9 @@ class SharedPreferencesNatkiPrefsStore(context: Context) : NatkiPrefsStore {
         const val KEY_SMART_ENABLED = "smart_downloads_enabled"
         const val KEY_SMART_SOURCE = "smart_downloads_source"
         const val KEY_SMART_MAX_MB = "smart_downloads_max_mb"
+        const val KEY_PROFILE_NAME = "profile_name"
+        const val KEY_PROFILE_PHOTO = "profile_photo"
+        const val KEY_PROFILE_NUMBER = "profile_card_number"
+        const val KEY_PROFILE_JOINED = "profile_joined_at"
     }
 }

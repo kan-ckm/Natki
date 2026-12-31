@@ -1,0 +1,8 @@
+# What the phone compiles ahead of time instead of while the first screens are already moving
+HSPLapp/natki/mobile/ui/**->**(**)**
+HSPLapp/natki/mobile/playback/**->**(**)**
+HSPLapp/natki/mobile/i18n/**->**(**)**
+SPLapp/natki/mobile/*;->**(**)**
+SPLapp/natki/mobile/core/**->**(**)**
+Lapp/natki/mobile/**;
+HSPLcoil/**->**(**)**

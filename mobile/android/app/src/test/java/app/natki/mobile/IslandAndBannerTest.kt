@@ -1,0 +1,75 @@
+package app.natki.mobile
+
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import app.natki.mobile.core.CollectionKind
+import app.natki.mobile.core.HomeItem
+import app.natki.mobile.core.HomeSection
+import app.natki.mobile.core.Track
+import app.natki.mobile.i18n.AppLanguage
+import app.natki.mobile.i18n.stringsFor
+import app.natki.mobile.ui.BannerKind
+import app.natki.mobile.ui.bannerCards
+import app.natki.mobile.ui.components.IslandPath
+import app.natki.mobile.ui.reelDistance
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class IslandAndBannerTest {
+    private val words = stringsFor(AppLanguage.EN).screens
+    private fun song(id: String) = Track(id = id, title = id, artist = "Artist", thumbnail = "https://covers/$id")
+    private fun shelf(id: String, vararg items: HomeItem) = HomeSection(id, "Shelf $id", items.toList())
+
+    @Test
+    fun theIslandGrowsOutOfTheBarAndLandsSquareOnTheScreen() {
+        val bar = Rect(12f, 600f, 348f, 730f)
+        val screen = Size(360f, 800f)
+        assertEquals(bar, IslandPath.frame(bar, screen, 0f))
+        assertEquals(Rect(0f, 0f, 360f, 800f), IslandPath.frame(bar, screen, 1f))
+        val past = IslandPath.frame(bar, screen, 1.05f)
+        assertTrue("Past the end it still covers every edge", past.left < 0f && past.top < 0f && past.right > 360f && past.bottom > 800f)
+        assertEquals(24f, IslandPath.corner(24f, 34f, 0f), 0.01f)
+        assertEquals(0f, IslandPath.corner(24f, 34f, 1f), 0.01f)
+        assertTrue("Rounds out on the way", IslandPath.corner(24f, 34f, 0.5f) > 24f)
+        assertTrue("A spring that shoots over the end keeps a drawable corner", IslandPath.corner(24f, 34f, 1.05f) >= 0f)
+    }
+
+    @Test
+    fun lettingGoDecidesByFlickFirstAndPlaceSecond() {
+        assertTrue(IslandPath.opensOnRelease(wasOpen = false, progress = 0.05f, velocity = -2000f, flick = 700f))
+        assertFalse(IslandPath.opensOnRelease(wasOpen = true, progress = 0.95f, velocity = 2000f, flick = 700f))
+        assertTrue(IslandPath.opensOnRelease(wasOpen = true, progress = 0.9f, velocity = 0f, flick = 700f))
+        assertFalse(IslandPath.opensOnRelease(wasOpen = true, progress = 0.7f, velocity = 0f, flick = 700f))
+        assertFalse(IslandPath.opensOnRelease(wasOpen = false, progress = 0.1f, velocity = 0f, flick = 700f))
+    }
+
+    @Test
+    fun theBannerGoesFromResumeToRandomToOnePickPerShelf() {
+        val pool = listOf("a", "b", "c", "d").map(::song)
+        val album = HomeItem.Collection("al", "Album", "Artist", "https://covers/al", CollectionKind.YT_PLAYLIST)
+        val cards = bannerCards(
+            words, hour = 9, resume = listOf(song("a")), pool = pool,
+            shelves = listOf(shelf("1", HomeItem.Song(song("a")), HomeItem.Song(song("b"))), shelf("2", album), shelf("3", album)),
+        )
+        assertEquals(listOf(BannerKind.RESUME, BannerKind.RANDOM, BannerKind.PICK, BannerKind.PICK), cards.map { it.kind })
+        assertEquals(words.goodMorning, cards[0].title)
+        assertEquals("The song to resume is not offered again", "b", cards[2].song?.id)
+        assertEquals("An album is shown once", album, cards[3].collection)
+    }
+
+    @Test
+    fun aNewLibraryHasNoBannerAndABigHomeStopsAtSix() {
+        assertTrue(bannerCards(words, 9, emptyList(), emptyList(), emptyList()).isEmpty())
+        val shelves = (1..20).map { shelf("$it", HomeItem.Song(song("s$it"))) }
+        assertEquals(6, bannerCards(words, 23, listOf(song("a")), shelves.map { song(it.id) }, shelves).size)
+    }
+
+    @Test
+    fun theReelTakesTheShortWayRound() {
+        assertEquals(0f, reelDistance(3, 11f, 8), 0.001f)
+        assertEquals(-1f, reelDistance(7, 8f, 8), 0.001f)
+        assertEquals(1.5f, reelDistance(1, 7.5f, 8), 0.001f)
+    }
+}

@@ -1,60 +1,245 @@
 package app.natki.mobile.ui
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
-import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
-import androidx.compose.material.icons.automirrored.outlined.QueueMusic
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.natki.mobile.R
 import app.natki.mobile.core.Track
 import app.natki.mobile.ui.components.Backdrop
 import app.natki.mobile.ui.components.blurredBackdrop
+import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
+import app.natki.mobile.ui.theme.NatkiTypography
 import app.natki.mobile.ui.theme.formatDurationMs
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import java.util.Locale
+
+/** Rows carry 8dp of their own, so their covers line up with plain text at [TEXT_EDGE]. */
+val PAGE_EDGE = 12.dp
+val TEXT_EDGE = 20.dp
+
+/** What a list leaves free under its last row for the dock that floats over it. */
+val DOCK_ROOM = 190.dp
+
+/** One of the icons shared with the desktop app. */
+@Composable
+fun Glyph(@DrawableRes icon: Int, label: String?, tint: Color, size: Dp, modifier: Modifier = Modifier) {
+    Icon(painter = painterResource(icon), contentDescription = label, tint = tint, modifier = modifier.size(size))
+}
+
+@Composable
+fun GlyphButton(
+    @DrawableRes icon: Int,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = NatkiTheme.colors.textPrimary,
+    size: Dp = 20.dp,
+    enabled: Boolean = true,
+) {
+    val press = rememberPress(0.86f)
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .then(press.modifier)
+            .alpha(if (enabled) 1f else 0.38f)
+            .clip(CircleShape)
+            .clickable(press.source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Glyph(icon, label, tint, size) }
+}
+
+enum class PillTone { QUIET, MAIN, DANGER }
+
+/** The one button shape of the app: filled for the main action of a page, quiet for the rest. Without [label] it is round. */
+@Composable
+fun NatkiPill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    @DrawableRes icon: Int? = null,
+    iconLabel: String? = null,
+    tone: PillTone = PillTone.QUIET,
+    enabled: Boolean = true,
+) {
+    val colors = NatkiTheme.colors
+    val (ink, fill) = when (tone) {
+        PillTone.QUIET -> colors.textPrimary to colors.surfaceHover
+        PillTone.MAIN -> colors.accentInk to colors.accent
+        PillTone.DANGER -> colors.errorText to colors.errorSurface
+    }
+    val press = rememberPress()
+    Row(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .then(press.modifier)
+            .alpha(if (enabled) 1f else 0.45f)
+            .height(40.dp)
+            .clip(CircleShape)
+            .background(fill)
+            .clickable(press.source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = if (label == null) 12.dp else 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+    ) {
+        if (icon != null) Glyph(icon, iconLabel, ink, if (label == null) 16.dp else 14.dp)
+        if (label != null) Text(label, color = ink, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
+fun NatkiSwitch(checked: Boolean) {
+    val colors = NatkiTheme.colors
+    val ms = if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS
+    val track by animateColorAsState(
+        if (checked) colors.accent else colors.surfaceHover,
+        tween(ms, easing = NatkiMotion.IosEasing),
+        label = "switchTrack",
+    )
+    val knob by animateColorAsState(
+        if (checked) colors.accentInk else colors.textPrimary.copy(alpha = 0.85f),
+        tween(ms, easing = NatkiMotion.IosEasing),
+        label = "switchKnob",
+    )
+    val place by animateDpAsState(if (checked) 21.dp else 3.dp, tween(ms, easing = NatkiMotion.IosEasing), label = "switchPlace")
+    Box(modifier = Modifier.size(width = 44.dp, height = 26.dp).clip(CircleShape).background(track)) {
+        Box(modifier = Modifier.offset(x = place, y = 3.dp).size(20.dp).clip(CircleShape).background(knob))
+    }
+}
+
+/** A line to type in. With an [icon] it is the round search field, without one a box in a dialog. */
+@Composable
+fun NatkiField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    @DrawableRes icon: Int? = null,
+    singleLine: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val colors = NatkiTheme.colors
+    // Starts behind the last letter, a plain string would put the cursor in front of the first
+    var typed by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    val shown = if (typed.text == value) typed else TextFieldValue(value, TextRange(value.length))
+    val shape = if (icon != null) CircleShape else RoundedCornerShape(14.dp)
+    BasicTextField(
+        value = shown,
+        onValueChange = {
+            typed = it
+            if (it.text != value) onValueChange(it.text)
+        },
+        singleLine = singleLine,
+        textStyle = LocalTextStyle.current.copy(color = colors.textPrimary, fontSize = 15.sp),
+        cursorBrush = SolidColor(colors.accent),
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        modifier = modifier.fillMaxWidth(),
+        decorationBox = { field ->
+            Row(
+                modifier = Modifier
+                    .clip(shape)
+                    .background(colors.surface)
+                    .border(1.dp, colors.borderSubtle, shape)
+                    .padding(start = 16.dp, end = if (trailing != null) 0.dp else 16.dp),
+                verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (icon != null) Glyph(icon, null, colors.textSecondary, 16.dp)
+                Box(modifier = Modifier.weight(1f).padding(vertical = 14.dp)) {
+                    if (value.isEmpty()) {
+                        Text(placeholder, color = colors.textTertiary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    field()
+                }
+                trailing?.invoke()
+            }
+        },
+    )
+}
+
+@Composable
+fun PageTitle(title: String, modifier: Modifier = Modifier, summary: String? = null) {
+    val colors = NatkiTheme.colors
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = NatkiTypography.display(28f, colors.textPrimary))
+        if (summary != null) Text(summary, style = NatkiTypography.mono(12f, colors.textTertiary), maxLines = 1)
+    }
+}
+
+/** The name over a shelf, with its place on the page above it. */
+@Composable
+fun ShelfTitle(index: Int, title: String, modifier: Modifier = Modifier) {
+    val colors = NatkiTheme.colors
+    Column(modifier = modifier) {
+        Text(String.format(java.util.Locale.US, "%02d", index), style = NatkiTypography.mono(10.5f, colors.accent.copy(alpha = 0.76f)))
+        Text(
+            text = title,
+            style = NatkiTypography.display(20.5f, colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
 
 @Composable
 fun ArtworkBox(
@@ -65,15 +250,13 @@ fun ArtworkBox(
 ) {
     val colors = NatkiTheme.colors
     val reduceMotion = NatkiTheme.reduceMotion
-    val shape = RoundedCornerShape(cornerRadius)
     val context = LocalContext.current
 
     Box(
         modifier = modifier
             .size(size)
-            .clip(shape)
-            .background(colors.surface)
-            .border(1.dp, colors.borderSubtle, shape),
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(colors.surface),
         contentAlignment = Alignment.Center,
     ) {
         if (url.isNotBlank()) {
@@ -90,13 +273,25 @@ fun ArtworkBox(
                 modifier = Modifier.matchParentSize(),
             )
         } else {
-            Icon(
-                imageVector = Icons.Outlined.MusicNote,
-                contentDescription = null,
-                tint = colors.textTertiary,
-                modifier = Modifier.size(size * 0.42f),
-            )
+            Glyph(R.drawable.ic_music, null, colors.textTertiary, size * 0.38f)
         }
+    }
+}
+
+/** Liked songs have a heart of their own, so they never borrow the cover of whichever song comes first. */
+@Composable
+fun LikedCover(size: Dp, cornerRadius: Dp) {
+    val colors = NatkiTheme.colors
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(colors.surfaceHover, colors.surface)))
+            .border(1.dp, colors.borderSubtle, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(R.drawable.ic_heart_filled, null, colors.textPrimary, size * 0.38f)
     }
 }
 
@@ -109,7 +304,7 @@ fun SurfaceCard(
     content: @Composable () -> Unit,
 ) {
     val colors = NatkiTheme.colors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(18.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -122,7 +317,7 @@ fun SurfaceCard(
     }
 }
 
-private val GLASS_BLUR = 24.dp
+private val GLASS_BLUR = 28.dp
 
 /**
  * Translucent functional-layer surface reserved strictly for floating chrome
@@ -150,161 +345,130 @@ fun GlassSurface(
     }
 }
 
+/** A cover with two lines next to it: a playlist, an album, or the song a sheet is about. */
 @Composable
-fun TrackRow(
-    track: Track,
-    isActive: Boolean,
-    isLiked: Boolean,
-    onPlay: () -> Unit,
-    onToggleLike: () -> Unit,
-    onAddToPlaylist: (() -> Unit)? = null,
-    onPlayNext: (() -> Unit)? = null,
-    onAddToQueue: (() -> Unit)? = null,
+fun CoverRow(
+    title: String,
+    detail: String,
     modifier: Modifier = Modifier,
+    pinned: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    cover: @Composable () -> Unit,
 ) {
     val colors = NatkiTheme.colors
-    val strings = NatkiTheme.strings
-    val reduceMotion = NatkiTheme.reduceMotion
-    val haptics = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(12.dp)
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    val animMs = if (reduceMotion) 0 else NatkiMotion.TOGGLE_MS
-    val rowBg by animateColorAsState(
-        targetValue = if (isActive) colors.surfaceHover else Color.Transparent,
-        animationSpec = tween(animMs, easing = NatkiMotion.IosEasing),
-        label = "trackRowBg",
-    )
-    val rowBorder by animateColorAsState(
-        targetValue = if (isActive) colors.borderGlass else Color.Transparent,
-        animationSpec = tween(animMs, easing = NatkiMotion.IosEasing),
-        label = "trackRowBorder",
-    )
-    val titleColor by animateColorAsState(
-        targetValue = if (isActive) colors.accent else colors.textPrimary,
-        animationSpec = tween(animMs, easing = NatkiMotion.IosEasing),
-        label = "trackRowTitle",
-    )
-    val likeColor by animateColorAsState(
-        targetValue = if (isLiked) colors.accent else colors.textSecondary,
-        animationSpec = tween(animMs, easing = NatkiMotion.IosEasing),
-        label = "trackRowLike",
-    )
-
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(rowBg)
-            .border(1.dp, rowBorder, shape)
-            .clickable(onClick = onPlay)
-            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        cover()
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = colors.textPrimary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (pinned) Glyph(R.drawable.ic_pin, NatkiTheme.strings.pinnedLabel, colors.textSecondary, 11.dp)
+                Text(detail, color = colors.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        trailing?.invoke()
+    }
+}
+
+/** What the menu of a song needs to know beyond the song. */
+data class SongMenu(
+    val track: Track,
+    val fromPlayer: Boolean = false,
+    /** Takes the song out of the playlist it was opened in. */
+    val onRemove: (() -> Unit)? = null,
+)
+
+/** Every list of songs needs these, so they travel here rather than through each screen. */
+@Immutable
+data class SongRowsUi(
+    val currentId: String? = null,
+    val likedIds: Set<String> = emptySet(),
+    val openMenu: (SongMenu) -> Unit = {},
+)
+
+val LocalSongRows = compositionLocalOf { SongRowsUi() }
+
+/** Tap plays, the dots or a long press open everything else. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, onRemove: (() -> Unit)? = null) {
+    val colors = NatkiTheme.colors
+    val strings = NatkiTheme.strings
+    val haptics = LocalHapticFeedback.current
+    val rows = LocalSongRows.current
+    val isCurrent = rows.currentId == track.id
+    val openMenu = { rows.openMenu(SongMenu(track, onRemove = onRemove)) }
+    val fill by animateColorAsState(
+        targetValue = if (isCurrent) colors.pillActive else colors.pillActive.copy(alpha = 0f),
+        animationSpec = tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS, easing = NatkiMotion.IosEasing),
+        label = "trackRow",
+    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(fill)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClickLabel = strings.moreOptions,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openMenu()
+                },
+            )
+            .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ArtworkBox(url = track.thumbnail, size = 48.dp, cornerRadius = 8.dp)
+        Box(contentAlignment = Alignment.Center) {
+            ArtworkBox(url = track.thumbnail, size = 46.dp, cornerRadius = 8.dp)
+            if (isCurrent) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.artworkScrim.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(R.drawable.ic_volume, null, colors.textPrimary, 17.dp)
+                }
+            }
+        }
         Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = track.title,
-                color = titleColor,
-                fontSize = 14.sp,
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (isCurrent) colors.accent else colors.textPrimary,
+                fontSize = 14.5.sp,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val meta = buildString {
-                append(track.artist.ifBlank { strings.unknownArtist })
-                track.durationSecs?.takeIf { it > 0L }?.let { secs ->
-                    append(" · ")
-                    append(formatDurationMs(secs * 1000L))
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 OfflineBadge(track.id)
                 Text(
-                    text = meta,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    text = track.artist.ifBlank { strings.unknownArtist },
                     color = colors.textSecondary,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        IconButton(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleLike()
-            },
-            modifier = Modifier.size(48.dp),
-        ) {
-            Icon(
-                imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                contentDescription = if (isLiked) strings.unlike else strings.like,
-                tint = likeColor,
-                modifier = Modifier.size(20.dp),
+        track.durationSecs?.takeIf { it > 0L }?.let {
+            Text(
+                text = formatDurationMs(it * 1000L),
+                style = NatkiTypography.mono(11.5f, colors.textTertiary),
+                modifier = Modifier.padding(start = 10.dp),
             )
         }
-        if (onAddToPlaylist != null || onPlayNext != null || onAddToQueue != null) {
-            Box {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = strings.moreOptions,
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = colors.surfaceHover,
-                ) {
-                    if (onPlayNext != null) {
-                        DropdownMenuItem(
-                            text = { Text(strings.playNext, color = colors.textPrimary) },
-                            leadingIcon = {
-                                Icon(Icons.AutoMirrored.Outlined.PlaylistPlay, contentDescription = null, tint = colors.textSecondary)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onPlayNext()
-                            },
-                        )
-                    }
-                    if (onAddToQueue != null) {
-                        DropdownMenuItem(
-                            text = { Text(strings.addToQueue, color = colors.textPrimary) },
-                            leadingIcon = {
-                                Icon(Icons.AutoMirrored.Outlined.QueueMusic, contentDescription = null, tint = colors.textSecondary)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToQueue()
-                            },
-                        )
-                    }
-                    if (onAddToPlaylist != null) {
-                        DropdownMenuItem(
-                            text = { Text(strings.addToPlaylist, color = colors.textPrimary) },
-                            leadingIcon = {
-                                Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, tint = colors.textSecondary)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToPlaylist()
-                            },
-                        )
-                    }
-                    OfflineMenuItems(track, onDone = { menuExpanded = false })
-                }
-            }
-        }
+        GlyphButton(R.drawable.ic_more, strings.moreOptions, openMenu, tint = colors.textSecondary, size = 16.dp)
     }
 }

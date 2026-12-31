@@ -1,6 +1,7 @@
 package app.natki.mobile
 
 import app.natki.mobile.core.AppPreferences
+import app.natki.mobile.core.AvatarStore
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.CoverPalette
@@ -14,6 +15,7 @@ import app.natki.mobile.core.MatchStep
 import app.natki.mobile.core.MoreSongs
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
+import app.natki.mobile.core.Profile
 import app.natki.mobile.core.ResolvedStream
 import app.natki.mobile.core.SearchScope
 import app.natki.mobile.core.StreamErrorInfo
@@ -24,6 +26,7 @@ import app.natki.mobile.core.offline.DownloadOrigin
 import app.natki.mobile.core.offline.OfflineManager
 import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.OfflineStatus
+import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.stringsFor
@@ -44,8 +47,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -119,6 +122,34 @@ class NatkiViewModelTest {
         vm.removeDownload("t1")
         advanceUntilIdle()
         assertTrue(vm.state.value.offlineSongs.isEmpty())
+    }
+
+    @Test
+    fun theProfileIsKeptAndAnUnreadablePhotoLeavesTheOldOne() = runTest {
+        val prefs = InMemoryPrefsStore()
+        prefs.save(AppPreferences(profile = Profile(name = "An", photo = "old.jpg", cardNumber = "12345678901", joinedAtMs = 5L)))
+        val forgotten = mutableListOf<String>()
+        val avatars = object : AvatarStore {
+            override suspend fun keep(photo: String): String? = null
+            override suspend fun forget(path: String) { forgotten += path }
+        }
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, avatars = avatars)
+        advanceUntilIdle()
+
+        vm.setProfileName("  " + "B".repeat(40) + " ")
+        assertEquals("B".repeat(32), prefs.load().profile.name)
+        assertEquals("The number stays when the name changes", "12345678901", prefs.load().profile.cardNumber)
+
+        vm.setProfilePhoto("content://gone")
+        advanceUntilIdle()
+        assertEquals("old.jpg", vm.state.value.profile.photo)
+        assertEquals(stringsFor(AppLanguage.EN).screens.profile.photoFailed, vm.state.value.toast?.message)
+        assertTrue(forgotten.isEmpty())
+
+        vm.setProfilePhoto(null)
+        advanceUntilIdle()
+        assertEquals("", prefs.load().profile.photo)
+        assertEquals(listOf("old.jpg"), forgotten)
     }
 
     @Test
@@ -446,6 +477,7 @@ class NatkiViewModelTest {
             return 0L
         }
         override suspend fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean) = Unit
+        override suspend fun listens(): List<PlayRecord> = emptyList()
         override suspend fun recentSongs(limit: Int): List<Track> = recent.take(limit)
         override suspend fun playlists(): List<UserPlaylist> = storedPlaylists.values.toList()
 

@@ -1,5 +1,6 @@
 package app.natki.mobile.core
 
+import app.natki.mobile.core.offline.PlayRecord
 import kotlinx.coroutines.flow.Flow
 
 enum class IpFamilyMode {
@@ -187,6 +188,8 @@ interface NatkiCoreClient {
     suspend fun likedSongs(): List<Track>
     suspend fun recordPlay(track: Track): Long
     suspend fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean)
+    /** Every play that lasted, newest first. */
+    suspend fun listens(): List<PlayRecord>
     suspend fun recentSongs(limit: Int = 30): List<Track>
     suspend fun playlists(): List<UserPlaylist>
     suspend fun createPlaylist(name: String): UserPlaylist

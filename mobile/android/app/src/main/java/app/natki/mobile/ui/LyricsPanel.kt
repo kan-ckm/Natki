@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -17,30 +18,19 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.FileOpen
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,22 +40,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.natki.mobile.R
 import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.lyrics.LyricsLoader
+import app.natki.mobile.ui.components.NatkiDialog
+import app.natki.mobile.ui.components.NatkiSheet
 import app.natki.mobile.ui.components.PlanetLoading
 import app.natki.mobile.ui.components.PlanetNote
+import app.natki.mobile.ui.components.SheetGroup
+import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.components.fadeEdges
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
-import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 data class LyricsUi(
     val lyrics: LyricsData?,
@@ -94,7 +91,6 @@ private suspend fun LazyListState.showLine(index: Int, animate: Boolean) {
 @Composable
 fun LyricsPanel(
     track: Track,
-    positionMs: Long,
     ui: LyricsUi,
     actions: LyricsActions,
     onSeek: (Long) -> Unit,
@@ -123,129 +119,19 @@ fun LyricsPanel(
     val strings = NatkiTheme.strings
     val reduceMotion = NatkiTheme.reduceMotion
     val animMs = if (reduceMotion) 0 else NatkiMotion.TOGGLE_MS
-    var providerMenuOpen by remember { mutableStateOf(false) }
-    var importMenuOpen by remember { mutableStateOf(false) }
+    var showOptions by remember { mutableStateOf(false) }
+    var showSources by remember { mutableStateOf(false) }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { actions.adjustOffset(track, -250L) }) {
-                    Text("-0.25s", style = NatkiTypography.mono(11f, colors.textSecondary))
-                }
-                Text(
-                    text = strings.lyricsOffsetLabel(lyrics?.offsetMs ?: 0L),
-                    style = NatkiTypography.mono(11f, colors.textTertiary),
-                )
-                TextButton(onClick = { actions.adjustOffset(track, 250L) }) {
-                    Text("+0.25s", style = NatkiTypography.mono(11f, colors.textSecondary))
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    val activeProviderLabel = ui.preferredSource
-                        ?: lyrics?.providerName
-                        ?: strings.lyricsProviderAuto
-                    TextButton(onClick = { providerMenuOpen = true }) {
-                        Text(
-                            text = activeProviderLabel,
-                            style = NatkiTypography.mono(11f, colors.textSecondary),
-                            maxLines = 1,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = providerMenuOpen,
-                        onDismissRequest = { providerMenuOpen = false },
-                        containerColor = colors.surfaceHover,
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = strings.lyricsProviderAuto,
-                                    color = if (ui.preferredSource == null) colors.accent else colors.textPrimary,
-                                )
-                            },
-                            onClick = {
-                                providerMenuOpen = false
-                                actions.selectSource(track, null)
-                            },
-                        )
-                        ui.sources.forEach { provider ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = provider,
-                                        color = if (ui.preferredSource == provider) colors.accent else colors.textPrimary,
-                                    )
-                                },
-                                onClick = {
-                                    providerMenuOpen = false
-                                    actions.selectSource(track, provider)
-                                },
-                            )
-                        }
-                    }
-                }
-
-                Box {
-                    IconButton(
-                        onClick = { importMenuOpen = true },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = strings.moreOptions,
-                            tint = colors.textSecondary,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = importMenuOpen,
-                        onDismissRequest = { importMenuOpen = false },
-                        containerColor = colors.surfaceHover,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(strings.pasteLyrics, color = colors.textPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.EditNote, contentDescription = null, tint = colors.textSecondary) },
-                            onClick = {
-                                importMenuOpen = false
-                                lyricsDraft = lyrics?.lines?.joinToString("\n") { it.text }.orEmpty()
-                                showPasteLyricsDialog = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(strings.importLyricsFile, color = colors.textPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.FileOpen, contentDescription = null, tint = colors.textSecondary) },
-                            onClick = {
-                                importMenuOpen = false
-                                openLyricsFileLauncher.launch(arrayOf("text/*", "application/octet-stream"))
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(strings.importLyricsUrl, color = colors.textPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null, tint = colors.textSecondary) },
-                            onClick = {
-                                importMenuOpen = false
-                                lyricsUrlDraft = ""
-                                showImportUrlDialog = true
-                            },
-                        )
-                        if (lyrics?.isCustom == true) {
-                            DropdownMenuItem(
-                                text = { Text(strings.resetLyrics, color = colors.textPrimary) },
-                                leadingIcon = { Icon(Icons.Outlined.RestartAlt, contentDescription = null, tint = colors.textSecondary) },
-                                onClick = {
-                                    importMenuOpen = false
-                                    actions.clearCustom(track)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = ui.preferredSource ?: lyrics?.providerName ?: strings.lyricsProviderAuto,
+                style = NatkiTypography.mono(11f, colors.textSecondary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            GlyphButton(R.drawable.ic_settings, strings.screens.lyricsOptions, { showOptions = true }, tint = colors.textSecondary, size = 17.dp)
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -254,11 +140,13 @@ fun LyricsPanel(
             } else if (lyrics == null || lyrics.lines.isEmpty()) {
                 PlanetNote(title = strings.noLyricsAvailable)
             } else {
-                val effectivePos = (positionMs + lyrics.offsetMs).coerceAtLeast(0L)
-                val activeIndex = if (lyrics.isSynced) {
-                    lyrics.lines.indexOfLast { it.timeMs <= effectivePos }.coerceAtLeast(0)
-                } else {
-                    -1
+                val clock = LocalSongClock.current
+                // The page only has to look again when the song reaches another line
+                val activeIndex by remember(lyrics, clock) {
+                    derivedStateOf {
+                        val place = (clock() + lyrics.offsetMs).coerceAtLeast(0L)
+                        if (lyrics.isSynced) lyrics.lines.indexOfLast { it.timeMs <= place }.coerceAtLeast(0) else -1
+                    }
                 }
                 val listState = rememberLazyListState()
                 var userPausedAutoScroll by remember { mutableStateOf(false) }
@@ -341,68 +229,112 @@ fun LyricsPanel(
         }
     }
 
-    if (showPasteLyricsDialog) {
-        AlertDialog(
-            onDismissRequest = { showPasteLyricsDialog = false },
-            containerColor = colors.surface,
-            title = { Text(strings.pasteLyrics, color = colors.textPrimary) },
-            text = {
-                OutlinedTextField(
-                    value = lyricsDraft,
-                    onValueChange = { lyricsDraft = it },
-                    placeholder = { Text(strings.pasteLyricsHint, color = colors.textTertiary) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 140.dp, max = 260.dp)
-                        .imePadding(),
+    if (showOptions) {
+        NatkiSheet({ showOptions = false }, title = strings.lyrics) { close ->
+            if (lyrics?.isSynced == true) {
+                SheetGroup {
+                    SettingRow(icon = null, title = strings.screens.lyricsTiming, note = strings.lyricsOffsetLabel(lyrics.offsetMs)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NatkiPill(onClick = { actions.adjustOffset(track, -250L) }, label = "-0.25s")
+                            NatkiPill(onClick = { actions.adjustOffset(track, 250L) }, label = "+0.25s")
+                        }
+                    }
+                }
+            }
+            SheetGroup {
+                SheetRow(
+                    icon = R.drawable.ic_lyrics,
+                    label = strings.lyricsSourceLabel,
+                    onClick = { close { showSources = true } },
+                    badge = ui.preferredSource ?: strings.lyricsProviderAuto,
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    actions.saveCustom(track, lyricsDraft)
-                    showPasteLyricsDialog = false
-                }) {
-                    Text(strings.saveLyrics, color = colors.accent)
+            }
+            SheetGroup {
+                SheetRow(
+                    icon = R.drawable.ic_edit,
+                    label = strings.pasteLyrics,
+                    onClick = {
+                        close {
+                            lyricsDraft = lyrics?.lines?.joinToString("\n") { it.text }.orEmpty()
+                            showPasteLyricsDialog = true
+                        }
+                    },
+                )
+                SheetRow(
+                    icon = R.drawable.ic_folder,
+                    label = strings.importLyricsFile,
+                    onClick = { close { openLyricsFileLauncher.launch(arrayOf("text/*", "application/octet-stream")) } },
+                )
+                SheetRow(
+                    icon = R.drawable.ic_link,
+                    label = strings.importLyricsUrl,
+                    onClick = {
+                        close {
+                            lyricsUrlDraft = ""
+                            showImportUrlDialog = true
+                        }
+                    },
+                )
+                if (lyrics?.isCustom == true) {
+                    SheetRow(R.drawable.ic_update, strings.resetLyrics, { close { actions.clearCustom(track) } })
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPasteLyricsDialog = false }) {
-                    Text(strings.cancel, color = colors.textSecondary)
+            }
+        }
+    }
+
+    if (showSources) {
+        NatkiSheet({ showSources = false }, title = strings.lyricsSourceLabel) { close ->
+            SheetGroup {
+                (listOf(null) + ui.sources).forEach { source ->
+                    SheetRow(
+                        icon = null,
+                        label = source ?: strings.lyricsProviderAuto,
+                        onClick = { close { actions.selectSource(track, source) } },
+                        isOn = ui.preferredSource == source,
+                    )
                 }
+            }
+        }
+    }
+
+    if (showPasteLyricsDialog) {
+        NatkiDialog(
+            title = strings.pasteLyrics,
+            onDismiss = { showPasteLyricsDialog = false },
+            confirm = strings.saveLyrics,
+            onConfirm = {
+                actions.saveCustom(track, lyricsDraft)
+                showPasteLyricsDialog = false
             },
-        )
+        ) {
+            NatkiField(
+                value = lyricsDraft,
+                onValueChange = { lyricsDraft = it },
+                placeholder = strings.pasteLyricsHint,
+                modifier = Modifier.heightIn(min = 140.dp, max = 260.dp),
+                singleLine = false,
+            )
+        }
     }
 
     if (showImportUrlDialog) {
-        AlertDialog(
-            onDismissRequest = { showImportUrlDialog = false },
-            containerColor = colors.surface,
-            title = { Text(strings.importLyricsUrl, color = colors.textPrimary) },
-            text = {
-                OutlinedTextField(
-                    value = lyricsUrlDraft,
-                    onValueChange = { lyricsUrlDraft = it },
-                    singleLine = true,
-                    placeholder = { Text(strings.lyricsUrlPlaceholder, color = colors.textTertiary) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .imePadding(),
-                )
+        NatkiDialog(
+            title = strings.importLyricsUrl,
+            onDismiss = { showImportUrlDialog = false },
+            confirm = strings.importAction,
+            onConfirm = {
+                actions.importUrl(track, lyricsUrlDraft)
+                showImportUrlDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    actions.importUrl(track, lyricsUrlDraft)
-                    showImportUrlDialog = false
-                }) {
-                    Text(strings.importAction, color = colors.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showImportUrlDialog = false }) {
-                    Text(strings.cancel, color = colors.textSecondary)
-                }
-            },
-        )
+            confirmEnabled = lyricsUrlDraft.isNotBlank(),
+        ) {
+            NatkiField(
+                value = lyricsUrlDraft,
+                onValueChange = { lyricsUrlDraft = it },
+                placeholder = strings.lyricsUrlPlaceholder,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            )
+        }
     }
 }
 

@@ -3,21 +3,24 @@ package app.natki.mobile.core
 import android.content.Context
 import android.graphics.drawable.BitmapDrawable
 import android.util.LruCache
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.items
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
 import app.natki.mobile.core.db.LibraryStore
-import app.natki.mobile.core.offline.ListeningSnapshot
 import app.natki.mobile.core.lyrics.LyricsLoader
+import app.natki.mobile.core.offline.ListeningSnapshot
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import app.natki.mobile.offline.OfflineRepository
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /**
@@ -280,6 +283,8 @@ class MobileCoreClient(
         withContext(Dispatchers.IO) {
             store.recordListen(track, startedAtMs, listenedMs, reachedEnd)
         }
+
+    override suspend fun listens() = withContext(Dispatchers.IO) { store.listens() }
 
     suspend fun listeningSnapshot(): ListeningSnapshot = withContext(Dispatchers.IO) {
         store.listeningSnapshot()

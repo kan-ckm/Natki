@@ -3,6 +3,8 @@ package app.natki.mobile
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import androidx.compose.runtime.getValue
+import app.natki.mobile.core.FileAvatarStore
 import app.natki.mobile.core.MobileCoreClient
 import app.natki.mobile.core.SharedPreferencesNatkiPrefsStore
 import app.natki.mobile.core.db.NatkiDatabaseHelper
@@ -34,6 +36,7 @@ class NatkiApplication : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val prefsStore by lazy { SharedPreferencesNatkiPrefsStore(this) }
+    val avatars by lazy { FileAvatarStore(this) }
 
     val offline by lazy {
         OfflineRepository(

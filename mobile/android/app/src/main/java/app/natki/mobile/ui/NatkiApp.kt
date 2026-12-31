@@ -2,43 +2,27 @@ package app.natki.mobile.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SkipNext
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -49,13 +33,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,18 +48,25 @@ import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.playback.PlaybackController
 import app.natki.mobile.playback.PlaybackUiState
 import app.natki.mobile.playback.SleepTimerOption
-import app.natki.mobile.ui.components.Backdrop
-import app.natki.mobile.ui.components.DropletStyle
-import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
+import app.natki.mobile.playback.withoutPlace
+import app.natki.mobile.ui.components.Island
+import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiToastHost
+import app.natki.mobile.ui.components.ToastTimer
 import app.natki.mobile.ui.components.ToastTone
 import app.natki.mobile.ui.components.backdropSource
 import app.natki.mobile.ui.components.rememberBackdrop
+import app.natki.mobile.ui.components.rememberIslandState
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
+import app.natki.mobile.ui.theme.NatkiTypography
 import app.natki.mobile.update.ApkInstaller
+import app.natki.mobile.update.AvailableUpdate
 import app.natki.mobile.update.InstallLaunchResult
 import app.natki.mobile.update.formatBytesMb
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 @Composable
 fun NatkiApp(
@@ -85,7 +74,10 @@ fun NatkiApp(
     playbackController: PlaybackController,
 ) {
     val ui by viewModel.state.collectAsState()
-    val playback by playbackController.state.collectAsState()
+    val steady = remember(playbackController) { playbackController.state.map { it.withoutPlace() }.distinctUntilChanged() }
+    val playback by steady.collectAsState(remember { playbackController.state.value.withoutPlace() })
+    val place = playbackController.state.collectAsState()
+    val clock = remember { { place.value.positionMs } }
 
     NatkiTheme(
         coverPalette = if (ui.coverAccentEnabled) ui.currentCoverPalette else null,
@@ -102,7 +94,7 @@ fun NatkiApp(
         val offlineUi = remember(ui.offlineSongs, ui.downloadProgress) {
             OfflineUi(ui.offlineSongs.associateBy { it.track.id }, ui.downloadProgress, offlineActions)
         }
-        CompositionLocalProvider(LocalOfflineUi provides offlineUi) {
+        CompositionLocalProvider(LocalOfflineUi provides offlineUi, LocalSongClock provides clock) {
             NatkiAppContent(
                 ui = ui,
                 playback = playback,
@@ -125,11 +117,13 @@ private fun NatkiAppContent(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
 
-    var showNowPlaying by remember { mutableStateOf(false) }
+    val island = rememberIslandState()
     var showSleepTimer by remember { mutableStateOf(false) }
     var showFocusMode by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var songMenu by remember { mutableStateOf<SongMenu?>(null) }
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
+    var newPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     var lastCompletedFocusCount by remember { mutableStateOf(playback.focusTimer.completedSessions) }
 
     LaunchedEffect(playback.focusTimer.completedSessions) {
@@ -213,126 +207,139 @@ private fun NatkiAppContent(
         playbackController.clearError()
     }
 
-    val onPlayNext: (Track) -> Unit = { track ->
-        playbackController.playNext(track)
-        viewModel.postToast(strings.willPlayNext)
+    val songActions = remember(viewModel, playbackController, strings) {
+        SongActions(
+            toggleLike = viewModel::toggleLike,
+            playNext = {
+                playbackController.playNext(it)
+                viewModel.postToast(strings.willPlayNext)
+            },
+            addToQueue = {
+                playbackController.addToQueue(it)
+                viewModel.postToast(strings.addedToQueue)
+            },
+            addToPlaylist = { playlistPickerTrack = it },
+            openSleepTimer = { showSleepTimer = true },
+            openFocus = { showFocusMode = true },
+        )
     }
-    val onAddToQueue: (Track) -> Unit = { track ->
-        playbackController.addToQueue(track)
-        viewModel.postToast(strings.addedToQueue)
+    val songRows = remember(playback.currentTrack?.id, ui.likedIds) {
+        SongRowsUi(playback.currentTrack?.id, ui.likedIds, openMenu = { songMenu = it })
     }
+    val playQueue: (List<Track>, Int) -> Unit = { songs, index -> playbackController.playFromQueue(songs, index) }
 
-    val playerOpen = showNowPlaying && playback.currentTrack != null
+    val playerOpen = island.isOpen && playback.currentTrack != null
+    // Without a song there is nothing for the player to show, and the next song shouldn't throw it open
+    LaunchedEffect(playback.currentTrack == null) { if (playback.currentTrack == null) island.close() }
+    ToastTimer(ui.toast, viewModel::dismissToast)
     val backdrop = rememberBackdrop()
     Scaffold(
         // A screen reader would otherwise go on reading the page behind the player
-        modifier = if (playerOpen) Modifier.clearAndSetSemantics {} else Modifier,
+        modifier = (if (playerOpen) Modifier.clearAndSetSemantics {} else Modifier)
+            // Under the open player nothing of the page can be seen, so it isn't drawn either
+            .drawWithContent { if (!island.isFull) drawContent() },
         containerColor = colors.canvas,
     ) { padding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = padding.calculateTopPadding()),
+                // Held sideways, the system's buttons and the camera take a strip off the sides
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
         ) {
-            val currentTrackId = playback.currentTrack?.id
             val openCol = ui.openCollection
-            Box(modifier = Modifier.fillMaxSize().backdropSource(backdrop, colors.canvas)) {
-                if (openCol != null) {
-                    CollectionDetailScreen(
-                        detail = openCol,
-                        isLoading = ui.isLoadingCollection,
-                        isLoadingMore = ui.isLoadingMoreSongs,
-                        error = ui.collectionError,
-                        currentTrackId = currentTrackId,
-                        likedIds = ui.likedIds,
-                        onBack = viewModel::closeCollection,
-                        onRetry = {
-                            viewModel.openCollection(openCol.id, openCol.kind, openCol.title, openCol.thumbnail)
-                        },
-                        onRetryMore = viewModel::retryRemainingSongs,
-                        onPlayQueue = { songs, startIdx, shuffle ->
-                            if (shuffle && !playback.shuffleEnabled) {
-                                playbackController.toggleShuffle()
-                            } else if (!shuffle && playback.shuffleEnabled) {
-                                playbackController.toggleShuffle()
-                            }
-                            // A filtered or sorted list is the user's own pick, later songs don't belong in it
-                            playbackController.playFromQueue(songs, startIdx, openCol.id.takeIf { songs == openCol.songs })
-                        },
-                        onToggleLike = viewModel::toggleLike,
-                        onAddToPlaylist = { playlistPickerTrack = it },
-                        onPlayNext = onPlayNext,
-                        onAddToQueue = onAddToQueue,
-                        onRenamePlaylist = viewModel::renamePlaylist,
-                        onTogglePin = viewModel::togglePinPlaylist,
-                        onDeletePlaylist = viewModel::deletePlaylist,
-                        onRemoveSong = viewModel::removeTrackFromPlaylist,
-                        onMoveSong = viewModel::moveTrackInPlaylist,
-                    )
-                } else {
-                    when (ui.selectedTab) {
-                        AppTab.HOME -> HomeScreen(
-                            state = ui,
-                            currentTrackId = currentTrackId,
-                            onSetZenMode = viewModel::setHomeZenMode,
-                            onPlayQueue = { songs, index -> playbackController.playFromQueue(songs, index) },
-                            onOpenLiked = viewModel::openLikedCollection,
-                            onOpenUserPlaylist = viewModel::openUserPlaylist,
-                            onOpenCollection = viewModel::openCollection,
-                            onToggleLike = viewModel::toggleLike,
-                            onAddToPlaylist = { playlistPickerTrack = it },
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                            onRefresh = viewModel::refreshAll,
-                            onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) },
+            val topInset = padding.calculateTopPadding()
+            // Home's banner runs up behind the clock, the other pages start under it
+            val isHome = openCol == null && ui.selectedTab == AppTab.HOME
+            Box(modifier = Modifier.fillMaxSize().backdropSource(backdrop, colors.canvas).padding(top = if (isHome) 0.dp else topInset)) {
+                CompositionLocalProvider(LocalSongRows provides songRows) {
+                    if (openCol != null) {
+                        CollectionDetailScreen(
+                            detail = openCol,
+                            isLoading = ui.isLoadingCollection,
+                            isLoadingMore = ui.isLoadingMoreSongs,
+                            error = ui.collectionError,
+                            actions = CollectionActions(
+                                back = viewModel::closeCollection,
+                                retry = { viewModel.openCollection(openCol.id, openCol.kind, openCol.title, openCol.thumbnail) },
+                                retryMore = viewModel::retryRemainingSongs,
+                                play = { songs, start, shuffle ->
+                                    if (shuffle != playback.shuffleEnabled) playbackController.toggleShuffle()
+                                    // A filtered or sorted list is the user's own pick, later songs don't belong in it
+                                    playbackController.playFromQueue(songs, start, openCol.id.takeIf { songs == openCol.songs })
+                                },
+                                rename = { viewModel.renamePlaylist(openCol.id, it) },
+                                togglePin = { viewModel.togglePinPlaylist(openCol.id) },
+                                delete = {
+                                    viewModel.deletePlaylist(openCol.id)
+                                    viewModel.closeCollection()
+                                },
+                                removeSong = { viewModel.removeTrackFromPlaylist(openCol.id, it.id) },
+                                moveSong = { from, to -> viewModel.moveTrackInPlaylist(openCol.id, from, to) },
+                            ),
                         )
-                        AppTab.SEARCH -> SearchScreen(
-                            state = ui,
-                            currentTrackId = currentTrackId,
-                            onQueryChange = viewModel::onSearchQueryChange,
-                            onScopeChange = viewModel::setSearchScope,
-                            onSubmitSearch = viewModel::submitSearch,
-                            onRemoveRecentSearch = viewModel::removeRecentSearch,
-                            onClearRecentSearches = viewModel::clearRecentSearches,
-                            onPlayQueue = { songs, index -> playbackController.playFromQueue(songs, index) },
-                            onOpenCollection = viewModel::openCollection,
-                            onToggleLike = viewModel::toggleLike,
-                            onAddToPlaylist = { playlistPickerTrack = it },
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                        )
-                        AppTab.LIBRARY -> LibraryScreen(
-                            state = ui,
-                            currentTrackId = currentTrackId,
-                            onPlayQueue = { songs, index -> playbackController.playFromQueue(songs, index) },
-                            onOpenLiked = viewModel::openLikedCollection,
-                            onOpenPlaylist = viewModel::openUserPlaylist,
-                            onToggleLike = viewModel::toggleLike,
-                            onAddToPlaylist = { playlistPickerTrack = it },
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                            onCreatePlaylist = viewModel::createPlaylist,
-                            onImportLink = { viewModel.showImportLink() },
-                        )
-                        AppTab.SETTINGS -> SettingsScreen(
-                            state = ui,
-                            onBack = { viewModel.selectTab(AppTab.HOME) },
-                            onHighQualityChange = viewModel::setHighQualityAudio,
-                            onLanguageChange = viewModel::setLanguage,
-                            onCoverAccentChange = { enabled ->
-                                viewModel.setCoverAccentEnabled(enabled, playback.currentTrack)
-                            },
-                            onReduceMotionChange = viewModel::setReduceMotion,
-                            onIpFamilyChange = { mode -> viewModel.setIpFamily(mode, notify = true) },
-                            onResetYouTubeSession = viewModel::resetYouTubeSession,
-                            onDownloadWifiOnlyChange = viewModel::setDownloadWifiOnly,
-                            onSmartDownloadsChange = viewModel::setSmartDownloads,
-                            onClearSmartDownloads = viewModel::clearSmartDownloads,
-                            onIncludeBetaChange = viewModel::setIncludeBetaUpdates,
-                            onCheckForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
-                            onOpenUpdateDialog = viewModel::reopenUpdateDialog,
-                            onOpenDiagnostics = { showDiagnostics = true },
-                        )
+                    } else {
+                        when (ui.selectedTab) {
+                            AppTab.HOME -> HomeScreen(
+                                state = ui,
+                                listening = remember(playback.currentTrack, playback.isPlaying, island.isShown) {
+                                    Listening(playback.currentTrack, playback.isPlaying, isCovered = island.isShown)
+                                },
+                                topInset = topInset,
+                                actions = remember(viewModel, playbackController) {
+                                    HomeActions(
+                                        playQueue = { songs, at -> playbackController.playFromQueue(songs, at) },
+                                        togglePlay = playbackController::togglePlayPause,
+                                        openLiked = viewModel::openLikedCollection,
+                                        openUserPlaylist = viewModel::openUserPlaylist,
+                                        openCollection = viewModel::openCollection,
+                                        refresh = viewModel::refreshAll,
+                                    )
+                                },
+                            )
+                            AppTab.SEARCH -> SearchScreen(
+                                state = ui,
+                                onQueryChange = viewModel::onSearchQueryChange,
+                                onScopeChange = viewModel::setSearchScope,
+                                onSubmitSearch = viewModel::submitSearch,
+                                onRemoveRecentSearch = viewModel::removeRecentSearch,
+                                onClearRecentSearches = viewModel::clearRecentSearches,
+                                onPlayQueue = playQueue,
+                                onOpenCollection = viewModel::openCollection,
+                            )
+                            AppTab.LIBRARY -> LibraryScreen(
+                                state = ui,
+                                onPlayQueue = playQueue,
+                                onOpenLiked = viewModel::openLikedCollection,
+                                onOpenPlaylist = viewModel::openUserPlaylist,
+                                onCreatePlaylist = { viewModel.createPlaylist(it) },
+                                onImportLink = { viewModel.showImportLink() },
+                            )
+                            AppTab.SETTINGS -> SettingsScreen(
+                                state = ui,
+                                actions = SettingsActions(
+                                    back = { viewModel.selectTab(AppTab.HOME) },
+                                    setHighQuality = viewModel::setHighQualityAudio,
+                                    profile = remember(viewModel, playbackController) {
+                                        ProfileActions(viewModel::setProfileName, viewModel::setProfilePhoto, viewModel::listens) { songs, at ->
+                                            playbackController.playFromQueue(songs, at)
+                                        }
+                                    },
+                                    setLanguage = viewModel::setLanguage,
+                                    setCoverAccent = { viewModel.setCoverAccentEnabled(it, playback.currentTrack) },
+                                    setOwnMusicOnly = viewModel::setHomeZenMode,
+                                    setReduceMotion = viewModel::setReduceMotion,
+                                    setIpFamily = { viewModel.setIpFamily(it, notify = true) },
+                                    resetSession = viewModel::resetYouTubeSession,
+                                    setWifiOnly = viewModel::setDownloadWifiOnly,
+                                    setSmartDownloads = viewModel::setSmartDownloads,
+                                    clearSmartDownloads = viewModel::clearSmartDownloads,
+                                    setIncludeBeta = viewModel::setIncludeBetaUpdates,
+                                    checkForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
+                                    openUpdate = viewModel::reopenUpdateDialog,
+                                    openLogs = { showDiagnostics = true },
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -355,61 +362,61 @@ private fun NatkiAppContent(
                     .navigationBarsPadding(),
             )
 
-            // Floating functional layer: toast above ONE unified glass dock (never double-stacked glass)
-            Column(
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
             ) {
-                if (!playerOpen) NatkiToastHost(toast = ui.toast, onDismiss = viewModel::dismissToast)
-                UnifiedFloatingDock(
+                FloatingDock(
+                    island = island,
                     backdrop = backdrop,
                     selectedTab = ui.selectedTab,
-                    onSelectTab = { tab ->
-                        // Also when it is the tab already open, which goes back to its first page
-                        if (ui.openCollection != null) viewModel.closeCollection()
-                        viewModel.selectTab(tab)
-                    },
                     playback = playback,
-                    onOpenPlayer = { showNowPlaying = true },
-                    onTogglePlayPause = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        playbackController.togglePlayPause()
+                    isLiked = playback.currentTrack?.id in ui.likedIds,
+                    toast = ui.toast.takeIf { !playerOpen },
+                    actions = remember(viewModel, playbackController) {
+                        DockActions(
+                            selectTab = { tab ->
+                                // Also when it is the tab already open, which goes back to its first page
+                                if (viewModel.state.value.openCollection != null) viewModel.closeCollection()
+                                viewModel.selectTab(tab)
+                            },
+                            togglePlayPause = playbackController::togglePlayPause,
+                            next = playbackController::skipNext,
+                            seek = playbackController::seekTo,
+                            toggleLike = viewModel::toggleLike,
+                            dismissToast = viewModel::dismissToast,
+                        )
                     },
-                    onNext = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        playbackController.skipNext()
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
                 )
             }
         }
     }
 
-    val slideMs = if (NatkiTheme.reduceMotion) 0 else 1
-    AnimatedVisibility(
-        visible = playerOpen,
-        enter = slideInVertically(tween(NatkiMotion.SHEET_OPEN_MS * slideMs, easing = NatkiMotion.IosEasing)) { it },
-        exit = slideOutVertically(tween(NatkiMotion.SHEET_CLOSE_MS * slideMs, easing = NatkiMotion.IosEasing)) { it },
-    ) {
-        val isThisSong = ui.lyricsTrackId == playback.currentTrack?.id
+    val playing = playback.currentTrack
+    if (playing != null) Island(island, DOCK_CORNER, BAR_COVER_CORNER, cover = { side -> SharpCover(playing, side, 0.dp) }) {
+        val toastMs = if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOAST_CLOSE_MS
+        val isThisSong = ui.lyricsTrackId == playing.id
+        // While the player is folded away nothing in it has to follow the song or spin
+        val asleep = remember(playing.id, island.isShown) { playback.copy(isBuffering = false, isResolving = false) }
+        val seen = if (island.isShown) playback else asleep
         Box {
             NowPlayingScreen(
-                playback = playback,
-                isLiked = playback.currentTrack?.id in ui.likedIds,
-                coverPalette = ui.currentCoverPalette,
-                lyrics = LyricsUi(
-                    lyrics = ui.lyrics.takeIf { isThisSong },
-                    isLoading = ui.isLoadingLyrics,
-                    sources = remember { viewModel.lyricsSources() },
-                    preferredSource = ui.lyricsPreferredProvider.takeIf { isThisSong },
-                ),
-                actions = remember(playbackController, viewModel) {
+                island = island,
+                playback = seen,
+                isLiked = playing.id in ui.likedIds,
+                lyrics = remember(ui.lyrics, isThisSong, ui.isLoadingLyrics, ui.lyricsPreferredProvider) {
+                    LyricsUi(
+                        lyrics = ui.lyrics.takeIf { isThisSong },
+                        isLoading = ui.isLoadingLyrics,
+                        sources = viewModel.lyricsSources(),
+                        preferredSource = ui.lyricsPreferredProvider.takeIf { isThisSong },
+                    )
+                },
+                actions = remember(playbackController, viewModel, island) {
                     PlayerActions(
-                        close = { showNowPlaying = false },
+                        close = island::close,
                         togglePlayPause = playbackController::togglePlayPause,
                         seek = playbackController::seekTo,
                         previous = playbackController::skipPrevious,
@@ -424,6 +431,7 @@ private fun NatkiAppContent(
                         openSleepTimer = { showSleepTimer = true },
                         openFocus = { showFocusMode = true },
                         toggleLike = viewModel::toggleLike,
+                        openMenu = { songMenu = SongMenu(it, fromPlayer = true) },
                     )
                 },
                 lyricsActions = remember(viewModel, strings) {
@@ -438,8 +446,14 @@ private fun NatkiAppContent(
                     )
                 },
             )
-            Box(modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 72.dp)) {
-                NatkiToastHost(toast = ui.toast, onDismiss = viewModel::dismissToast)
+            // At the top, below it would lie over the play button
+            AnimatedVisibility(
+                visible = ui.toast != null && island.isShown,
+                enter = fadeIn(tween(toastMs)) + scaleIn(tween(toastMs, easing = NatkiMotion.IosEasing), 0.7f, TransformOrigin(0.5f, 0f)),
+                exit = fadeOut(tween(toastMs)) + scaleOut(tween(toastMs, easing = NatkiMotion.IosEasing), 0.7f, TransformOrigin(0.5f, 0f)),
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 6.dp),
+            ) {
+                GlassSurface(cornerRadius = DOCK_CORNER) { NatkiToastHost(toast = ui.toast, onDismiss = viewModel::dismissToast) }
             }
         }
     }
@@ -473,17 +487,12 @@ private fun NatkiAppContent(
 
     if (showFocusMode) {
         FocusModeSheet(
-            playback = playback,
-            coverPalette = if (ui.coverAccentEnabled) ui.currentCoverPalette else null,
+            timer = playback.focusTimer,
             onDismiss = { showFocusMode = false },
             onSelectPreset = playbackController::setFocusPreset,
             onToggleTimer = playbackController::toggleFocusTimer,
             onResetTimer = playbackController::resetFocusTimer,
             onAutoPauseChange = playbackController::setFocusAutoPause,
-            onTogglePlayPause = playbackController::togglePlayPause,
-            onPrevious = playbackController::skipPrevious,
-            onNext = playbackController::skipNext,
-            onOpenSleepTimer = { showSleepTimer = true },
         )
     }
 
@@ -498,290 +507,67 @@ private fun NatkiAppContent(
         )
     }
 
+    songMenu?.let { menu ->
+        SongMenuSheet(menu, isLiked = menu.track.id in ui.likedIds, playback, songActions, onDismiss = { songMenu = null })
+    }
+
     playlistPickerTrack?.let { track ->
-        AlertDialog(
-            onDismissRequest = { playlistPickerTrack = null },
-            containerColor = colors.surface,
-            title = { Text(strings.addToPlaylist, color = colors.textPrimary) },
-            text = {
-                if (ui.playlists.isEmpty()) {
-                    Text(
-                        text = strings.noPlaylistsYetPicker,
-                        color = colors.textSecondary,
-                        fontSize = 13.sp,
-                    )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ui.playlists.forEach { playlist ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.surfaceHover)
-                                    .clickable {
-                                        viewModel.addTrackToPlaylist(playlist.id, track)
-                                        playlistPickerTrack = null
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(playlist.name, color = colors.textPrimary)
-                                Text(
-                                    text = "${playlist.songCount}",
-                                    color = colors.textSecondary,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { playlistPickerTrack = null }) {
-                    Text(strings.close, color = colors.accent)
-                }
-            },
+        PlaylistPickerSheet(
+            playlists = ui.playlists,
+            onPick = { viewModel.addTrackToPlaylist(it.id, track) },
+            onNew = { newPlaylistTrack = track },
+            onDismiss = { playlistPickerTrack = null },
         )
     }
 
-    val availableUpdate = ui.update.availableUpdate
-    if (availableUpdate != null && ui.update.dismissedTag != availableUpdate.tagName) {
-        val readyApk = ui.update.downloadedApk
-        AlertDialog(
-            onDismissRequest = {
-                if (!ui.update.isDownloading) viewModel.dismissUpdateDialog()
-            },
-            containerColor = colors.surface,
-            title = {
-                Text(
-                    text = strings.updateAvailable(availableUpdate.tagName),
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 300.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val sizeLabel = formatBytesMb(availableUpdate.apkSizeBytes)
-                    Text(
-                        text = buildString {
-                            append(availableUpdate.apkName)
-                            if (sizeLabel.isNotBlank()) append(" · $sizeLabel")
-                        },
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                    )
-                    if (availableUpdate.notes.isNotBlank()) {
-                        Text(
-                            text = availableUpdate.notes,
-                            color = colors.textPrimary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                        )
-                    }
-                    if (ui.update.isDownloading) {
-                        LinearProgressIndicator(
-                            progress = { ui.update.downloadProgress },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = colors.accent,
-                            trackColor = colors.borderSubtle,
-                        )
-                        Text(
-                            text = strings.downloadingProgress((ui.update.downloadProgress * 100).toInt()),
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    ui.update.error?.let { err ->
-                        Text(
-                            text = err,
-                            color = colors.errorText,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !ui.update.isDownloading,
-                    onClick = {
-                        if (readyApk != null) {
-                            when (ApkInstaller.install(context, readyApk)) {
-                                InstallLaunchResult.Launched -> Unit
-                                InstallLaunchResult.NeedsUnknownSourcesPermission -> {
-                                    viewModel.postToast(strings.unknownSourcesHint, tone = ToastTone.WARN)
-                                }
-                            }
-                        } else {
-                            viewModel.downloadUpdate()
-                        }
-                    },
-                ) {
-                    Text(
-                        text = when {
-                            ui.update.isDownloading -> strings.downloadingLabel
-                            readyApk != null -> strings.install
-                            else -> strings.updateNow
-                        },
-                        color = colors.accent,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !ui.update.isDownloading,
-                    onClick = viewModel::dismissUpdateDialog,
-                ) {
-                    Text(strings.later, color = colors.textSecondary)
-                }
-            },
-        )
+    newPlaylistTrack?.let { track ->
+        NameDialog(strings.newPlaylist, "", strings.create, { viewModel.createPlaylist(it, track) }) { newPlaylistTrack = null }
+    }
+
+    val available = ui.update.availableUpdate
+    if (available != null && ui.update.dismissedTag != available.tagName) {
+        UpdateDialog(available, ui.update, viewModel)
     }
 }
-
-private val DOCK_FADE = 72.dp
-
-/** Settings open from Home and belong to it. */
-private val DOCK_TABS = listOf(AppTab.HOME, AppTab.SEARCH, AppTab.LIBRARY)
 
 @Composable
-private fun UnifiedFloatingDock(
-    backdrop: Backdrop?,
-    selectedTab: AppTab,
-    onSelectTab: (AppTab) -> Unit,
-    playback: PlaybackUiState,
-    onOpenPlayer: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onNext: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+private fun UpdateDialog(available: AvailableUpdate, update: UpdateUiState, viewModel: NatkiViewModel) {
+    val context = LocalContext.current
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
-    val tab = if (selectedTab == AppTab.SETTINGS) AppTab.HOME else selectedTab
-
-    GlassSurface(
-        modifier = modifier.fillMaxWidth(),
-        cornerRadius = 22.dp,
-        elevated = true,
-        backdrop = backdrop,
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            playback.currentTrack?.let { current ->
-                val progress = if (playback.durationMs > 0L) {
-                    (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenPlayer)
-                        .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ArtworkBox(url = current.thumbnail, size = 38.dp, cornerRadius = 9.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = current.title,
-                            color = colors.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = current.artist.ifBlank { strings.unknownArtist },
-                            color = colors.textSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(48.dp)) {
-                        if (playback.isResolving || playback.isBuffering) {
-                            CircularProgressIndicator(
-                                color = colors.accent,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (playback.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (playback.isPlaying) strings.pause else strings.play,
-                                tint = colors.textPrimary,
-                            )
-                        }
-                    }
-                    IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.SkipNext,
-                            contentDescription = strings.next,
-                            tint = colors.textPrimary,
-                        )
-                    }
-                }
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                    color = colors.accent,
-                    trackColor = colors.borderSubtle,
-                )
-                HorizontalDivider(color = colors.borderSubtle, thickness = 0.5.dp)
+    val readyApk = update.downloadedApk
+    NatkiDialog(
+        title = strings.updateAvailable(available.tagName),
+        onDismiss = { if (!update.isDownloading) viewModel.dismissUpdateDialog() },
+        confirm = when {
+            update.isDownloading -> strings.downloadingLabel
+            readyApk != null -> strings.install
+            else -> strings.updateNow
+        },
+        onConfirm = {
+            if (readyApk == null) {
+                viewModel.downloadUpdate()
+            } else if (ApkInstaller.install(context, readyApk) == InstallLaunchResult.NeedsUnknownSourcesPermission) {
+                viewModel.postToast(strings.unknownSourcesHint, tone = ToastTone.WARN)
             }
-
-            NatkiDropletSegmentedBar(
-                items = DOCK_TABS,
-                selected = tab,
-                onSelect = onSelectTab,
-                onReselect = { onSelectTab(tab) },
-                label = { it.name },
-                style = DropletStyle.SUBTLE,
-                containerHeight = 48.dp,
-                cornerRadius = 20.dp,
-                modifier = Modifier.padding(horizontal = 4.dp),
-                itemContent = { item, isSelected, contentColor ->
-                    val icon = when (item) {
-                        AppTab.HOME -> Icons.Outlined.Home
-                        AppTab.SEARCH -> Icons.Outlined.Search
-                        AppTab.LIBRARY -> Icons.Outlined.LibraryMusic
-                        AppTab.SETTINGS -> Icons.Outlined.Settings
-                    }
-                    val labelText = when (item) {
-                        AppTab.HOME -> strings.navHome
-                        AppTab.SEARCH -> strings.navSearch
-                        AppTab.LIBRARY -> strings.navLibrary
-                        AppTab.SETTINGS -> strings.navSettings
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = labelText,
-                            tint = if (isSelected) colors.accent else contentColor,
-                            modifier = Modifier.size(21.dp),
-                        )
-                        Text(
-                            text = labelText,
-                            color = if (isSelected) colors.textPrimary else contentColor,
-                            fontSize = 10.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                },
+        },
+        confirmEnabled = !update.isDownloading,
+        dismiss = strings.later,
+    ) {
+        val size = formatBytesMb(available.apkSizeBytes)
+        Text(listOf(available.apkName, size).filter { it.isNotBlank() }.joinToString(" · "), style = NatkiTypography.mono(11.5f, colors.textSecondary))
+        if (available.notes.isNotBlank()) Text(available.notes, color = colors.textPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+        if (update.isDownloading) {
+            LinearProgressIndicator(
+                progress = { update.downloadProgress },
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.accent,
+                trackColor = colors.surfaceHover,
             )
+            Text(strings.downloadingProgress((update.downloadProgress * 100).toInt()), style = NatkiTypography.mono(11.5f, colors.textSecondary))
         }
+        update.error?.let { Text(it, color = colors.errorText, fontSize = 13.sp) }
     }
 }
+
+private val DOCK_FADE = 96.dp

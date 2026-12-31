@@ -2,48 +2,36 @@ package app.natki.mobile.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.DownloadDone
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.natki.mobile.R
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.offline.DownloadOrigin
 import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.core.offline.SmartSource
-import app.natki.mobile.ui.components.DropletStyle
-import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.PlanetNote
+import app.natki.mobile.ui.components.SheetCard
+import app.natki.mobile.ui.components.SheetGroup
+import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.theme.NatkiTheme
+import app.natki.mobile.ui.theme.NatkiTypography
 import app.natki.mobile.update.formatBytesMb
+import kotlinx.coroutines.flow.map
 
 @Immutable
 data class OfflineActions(
@@ -68,14 +56,11 @@ fun OfflineBadge(songId: String) {
     val song = offline.songs[songId] ?: return
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings.downloads
-    val modifier = Modifier.size(13.dp)
+    val modifier = Modifier.size(12.dp)
     when (song.status) {
-        OfflineStatus.READY ->
-            Icon(Icons.Outlined.DownloadDone, strings.statusDownloaded, modifier, colors.textSecondary)
-        OfflineStatus.QUEUED ->
-            Icon(Icons.Outlined.Schedule, strings.statusQueued, modifier, colors.textTertiary)
-        OfflineStatus.FAILED ->
-            Icon(Icons.Outlined.ErrorOutline, strings.statusFailed, modifier, colors.errorText)
+        OfflineStatus.READY -> Glyph(R.drawable.ic_download, strings.statusDownloaded, colors.textSecondary, 12.dp)
+        OfflineStatus.QUEUED -> Glyph(R.drawable.ic_clock, strings.statusQueued, colors.textTertiary, 12.dp)
+        OfflineStatus.FAILED -> Glyph(R.drawable.ic_info, strings.statusFailed, colors.errorText, 12.dp)
         OfflineStatus.DOWNLOADING -> CircularProgressIndicator(
             progress = { offline.progress[songId] ?: 0f },
             color = colors.accent,
@@ -86,104 +71,74 @@ fun OfflineBadge(songId: String) {
     }
 }
 
+/** The download half of a song's menu, or what became of it. */
 @Composable
-fun OfflineMenuItems(track: Track, onDone: () -> Unit) {
+fun RowScope.DownloadCard(track: Track, close: (() -> Unit) -> Unit) {
     val offline = LocalOfflineUi.current ?: return
     val strings = NatkiTheme.strings.downloads
-    val song = offline.songs[track.id]
-    val actions = offline.actions
-
-    if (song == null || song.status == OfflineStatus.FAILED) {
-        OfflineMenuItem(
-            label = if (song == null) strings.download else strings.retryDownload,
-            icon = Icons.Outlined.Download,
-        ) {
-            onDone()
-            actions.onDownload(listOf(track))
-        }
+    val status = offline.songs[track.id]?.status
+    val (icon, label) = when (status) {
+        null -> R.drawable.ic_download to strings.download
+        OfflineStatus.FAILED -> R.drawable.ic_download to strings.retryDownload
+        OfflineStatus.READY -> R.drawable.ic_check to strings.statusDownloaded
+        OfflineStatus.QUEUED -> R.drawable.ic_clock to strings.statusQueued
+        OfflineStatus.DOWNLOADING -> R.drawable.ic_clock to strings.statusDownloading
     }
-    if (song != null && song.origin == DownloadOrigin.SMART && song.status == OfflineStatus.READY) {
-        OfflineMenuItem(strings.keepPermanently, Icons.Outlined.PushPin) {
-            onDone()
-            actions.onKeep(track.id)
-        }
-    }
-    if (song != null) {
-        val pending = song.status == OfflineStatus.QUEUED || song.status == OfflineStatus.DOWNLOADING
-        OfflineMenuItem(
-            label = if (pending) strings.cancelDownload else strings.removeDownload,
-            icon = Icons.Outlined.DeleteOutline,
-        ) {
-            onDone()
-            actions.onRemove(track.id)
-        }
+    SheetCard(icon, label, enabled = status == null || status == OfflineStatus.FAILED) {
+        close { offline.actions.onDownload(listOf(track)) }
     }
 }
 
 @Composable
-private fun OfflineMenuItem(label: String, icon: ImageVector, onClick: () -> Unit) {
-    val colors = NatkiTheme.colors
-    DropdownMenuItem(
-        text = { Text(label, color = colors.textPrimary) },
-        leadingIcon = { Icon(icon, contentDescription = null, tint = colors.textSecondary) },
-        onClick = onClick,
-    )
+fun DownloadRows(track: Track, close: (() -> Unit) -> Unit) {
+    val offline = LocalOfflineUi.current ?: return
+    val song = offline.songs[track.id] ?: return
+    val strings = NatkiTheme.strings.downloads
+    SheetGroup {
+        if (song.origin == DownloadOrigin.SMART && song.status == OfflineStatus.READY) {
+            SheetRow(R.drawable.ic_pin, strings.keepPermanently, { close { offline.actions.onKeep(track.id) } })
+        }
+        val pending = song.status == OfflineStatus.QUEUED || song.status == OfflineStatus.DOWNLOADING
+        SheetRow(
+            icon = R.drawable.ic_close,
+            label = if (pending) strings.cancelDownload else strings.removeDownload,
+            onClick = { close { offline.actions.onRemove(track.id) } },
+        )
+    }
 }
 
 /** Icon-only so Play and Shuffle stay the two labelled actions of a collection. */
 @Composable
 fun DownloadAllButton(tracks: List<Track>) {
     val offline = LocalOfflineUi.current ?: return
-    val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings.downloads
     val allReady = tracks.isNotEmpty() && tracks.all { offline.songs[it.id]?.status == OfflineStatus.READY }
-    IconButton(
+    NatkiPill(
         onClick = { offline.actions.onDownload(tracks) },
+        icon = if (allReady) R.drawable.ic_check else R.drawable.ic_download,
+        iconLabel = if (allReady) strings.statusDownloaded else strings.download,
         enabled = tracks.isNotEmpty() && !allReady,
-        modifier = Modifier.size(48.dp),
-    ) {
-        Icon(
-            imageVector = if (allReady) Icons.Outlined.DownloadDone else Icons.Outlined.Download,
-            contentDescription = if (allReady) strings.statusDownloaded else strings.download,
-            tint = if (allReady) colors.textTertiary else colors.textPrimary,
-        )
-    }
+    )
 }
 
-fun LazyListScope.downloadsContent(
-    songs: List<OfflineSong>,
-    wifiOnly: Boolean,
-    currentTrackId: String?,
-    likedIds: Set<String>,
-    onPlayQueue: (List<Track>, Int) -> Unit,
-    onToggleLike: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit,
-    onPlayNext: (Track) -> Unit,
-    onAddToQueue: (Track) -> Unit,
-) {
+fun LazyListScope.downloadsContent(songs: List<OfflineSong>, wifiOnly: Boolean, onPlayQueue: (List<Track>, Int) -> Unit) {
     item(key = "downloads-summary") {
         val colors = NatkiTheme.colors
         val strings = NatkiTheme.strings.downloads
         if (songs.isEmpty()) {
             PlanetNote(title = strings.emptyDownloadsHint)
         } else {
-            SurfaceCard {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val ready = songs.filter { it.status == OfflineStatus.READY }
-                    val pending = songs.count {
-                        it.status == OfflineStatus.QUEUED || it.status == OfflineStatus.DOWNLOADING
-                    }
-                    Text(
-                        text = strings.downloadsSummary(ready.size, formatBytesMb(ready.sumOf { it.bytes }).ifBlank { "0 MB" }),
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (pending > 0) {
-                        Text(strings.downloadsInProgress(pending), color = colors.textSecondary, fontSize = 12.sp)
-                        if (wifiOnly && songs.none { it.status == OfflineStatus.DOWNLOADING }) {
-                            Text(strings.downloadsWaitingWifi, color = colors.textSecondary, fontSize = 12.sp)
-                        }
+            val ready = songs.filter { it.status == OfflineStatus.READY }
+            val pending = songs.count { it.status == OfflineStatus.QUEUED || it.status == OfflineStatus.DOWNLOADING }
+            Column(modifier = Modifier.padding(start = 8.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = strings.downloadsSummary(ready.size, formatBytesMb(ready.sumOf { it.bytes }).ifBlank { "0 MB" }),
+                    style = NatkiTypography.mono(12f, colors.textSecondary),
+                )
+                if (pending > 0) {
+                    Text(strings.downloadsInProgress(pending), color = colors.textSecondary, fontSize = 12.5.sp)
+                    if (wifiOnly && songs.none { it.status == OfflineStatus.DOWNLOADING }) {
+                        Text(strings.downloadsWaitingWifi, color = colors.textSecondary, fontSize = 12.5.sp)
                     }
                 }
             }
@@ -201,10 +156,9 @@ fun LazyListScope.downloadsContent(
                 val strings = NatkiTheme.strings.downloads
                 Text(
                     text = if (origin == DownloadOrigin.SMART) strings.smartSection else strings.manualSection,
-                    color = NatkiTheme.colors.textTertiary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                    color = NatkiTheme.colors.textSecondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 4.dp),
                 )
             }
         }
@@ -212,17 +166,11 @@ fun LazyListScope.downloadsContent(
             val track = song.track
             TrackRow(
                 track = track,
-                isActive = track.id == currentTrackId,
-                isLiked = track.id in likedIds,
                 onPlay = {
                     // A pending song still plays, streamed on its own; finished ones queue up together
                     val index = playable.indexOf(track)
                     if (index >= 0) onPlayQueue(playable, index) else onPlayQueue(listOf(track), 0)
                 },
-                onToggleLike = { onToggleLike(track) },
-                onAddToPlaylist = { onAddToPlaylist(track) },
-                onPlayNext = { onPlayNext(track) },
-                onAddToQueue = { onAddToQueue(track) },
             )
         }
     }
@@ -231,104 +179,60 @@ fun LazyListScope.downloadsContent(
 private val SMART_LIMITS_MB = listOf(512, 1024, 2048, 4096)
 
 @Composable
-fun DownloadSettingsCard(
+fun DownloadSettings(
     state: NatkiUiState,
     onWifiOnlyChange: (Boolean) -> Unit,
     onSmartChange: (SmartConfig) -> Unit,
     onClearSmart: () -> Unit,
 ) {
-    val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings.downloads
     val smart = state.smartDownloads
     val smartSongs = state.offlineSongs.filter { it.origin == DownloadOrigin.SMART }
-
-    SurfaceCard {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            SettingToggleRow(
-                title = strings.downloadWifiOnlyLabel,
-                description = strings.downloadWifiOnlyDesc,
-                checked = state.downloadWifiOnly,
-                onCheckedChange = onWifiOnlyChange,
-            )
-            SettingToggleRow(
-                title = strings.smartDownloadsLabel,
-                description = strings.smartDownloadsDesc,
-                checked = smart.enabled,
-                onCheckedChange = { onSmartChange(smart.copy(enabled = it)) },
-            )
-            if (smart.enabled) {
-                SettingPicker(strings.smartSourceLabel) {
-                    NatkiDropletSegmentedBar(
-                        items = SmartSource.entries,
-                        selected = smart.source,
-                        onSelect = { onSmartChange(smart.copy(source = it)) },
-                        label = { source ->
-                            when (source) {
-                                SmartSource.BOTH -> strings.smartSourceBoth
-                                SmartSource.RECENT -> strings.smartSourceRecent
-                                SmartSource.LIKED -> strings.smartSourceLiked
-                            }
-                        },
-                        style = DropletStyle.ACCENT,
-                    )
-                }
-                SettingPicker(strings.smartLimitLabel) {
-                    NatkiDropletSegmentedBar(
-                        items = SMART_LIMITS_MB,
-                        selected = smart.maxMb,
-                        onSelect = { onSmartChange(smart.copy(maxMb = it)) },
-                        label = { mb -> if (mb < 1024) "$mb MB" else "${mb / 1024} GB" },
-                        style = DropletStyle.ACCENT,
-                    )
+    val rows = buildList<@Composable () -> Unit> {
+        add {
+            SettingToggleRow(R.drawable.ic_download, strings.downloadWifiOnlyLabel, strings.downloadWifiOnlyDesc, state.downloadWifiOnly, onWifiOnlyChange)
+        }
+        add {
+            SettingToggleRow(R.drawable.ic_update, strings.smartDownloadsLabel, strings.smartDownloadsDesc, smart.enabled) {
+                onSmartChange(smart.copy(enabled = it))
+            }
+        }
+        if (smart.enabled) {
+            add {
+                SettingChoiceRow(
+                    icon = R.drawable.ic_playlist_play,
+                    title = strings.smartSourceLabel,
+                    items = SmartSource.entries,
+                    selected = smart.source,
+                    onSelect = { onSmartChange(smart.copy(source = it)) },
+                ) { source ->
+                    when (source) {
+                        SmartSource.BOTH -> strings.smartSourceBoth
+                        SmartSource.RECENT -> strings.smartSourceRecent
+                        SmartSource.LIKED -> strings.smartSourceLiked
+                    }
                 }
             }
-            if (smartSongs.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = strings.clearSmartTitle,
-                            color = colors.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = strings.downloadsSummary(
-                                smartSongs.size,
-                                formatBytesMb(smartSongs.sumOf { it.bytes }).ifBlank { "0 MB" },
-                            ),
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                        )
-                        Text(strings.clearSmartDesc, color = colors.textSecondary, fontSize = 12.sp)
-                    }
-                    Button(
-                        onClick = onClearSmart,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.surfaceHover,
-                            contentColor = colors.textPrimary,
-                        ),
-                    ) {
-                        Text(NatkiTheme.strings.clear)
-                    }
-                }
+            add {
+                SettingChoiceRow(
+                    icon = R.drawable.ic_folder,
+                    title = strings.smartLimitLabel,
+                    items = SMART_LIMITS_MB,
+                    selected = smart.maxMb,
+                    onSelect = { onSmartChange(smart.copy(maxMb = it)) },
+                ) { mb -> if (mb < 1024) "$mb MB" else "${mb / 1024} GB" }
+            }
+        }
+        if (smartSongs.isNotEmpty()) {
+            add {
+                val size = formatBytesMb(smartSongs.sumOf { it.bytes }).ifBlank { "0 MB" }
+                SettingRow(
+                    icon = R.drawable.ic_close,
+                    title = strings.clearSmartTitle,
+                    note = "${strings.downloadsSummary(smartSongs.size, size)}\n${strings.clearSmartDesc}",
+                ) { NatkiPill(onClick = onClearSmart, label = NatkiTheme.strings.clear) }
             }
         }
     }
-}
-
-@Composable
-private fun SettingPicker(label: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = label,
-            color = NatkiTheme.colors.textPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        content()
-    }
+    SettingsGroup(strings.settingsDownloadsSection, *rows.toTypedArray())
 }

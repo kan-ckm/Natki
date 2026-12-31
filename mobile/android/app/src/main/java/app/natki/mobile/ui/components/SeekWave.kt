@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,15 +53,19 @@ object WaveShape {
     }
 }
 
-/** The song as a waveform to scrub through. [onScrub] follows the finger and gets null once it lifts. */
+/**
+ * The song as a waveform to scrub through. [onScrub] follows the finger and gets null once it lifts.
+ * Without [tapSeeks] only a drag along it counts, a tap goes to whatever it lies on.
+ */
 @Composable
 fun SeekWave(
     songId: String,
-    progress: Float,
+    progress: () -> Float,
     label: String,
     onScrub: (Float?) -> Unit,
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    tapSeeks: Boolean = true,
 ) {
     val colors = NatkiTheme.colors
     val scrub by rememberUpdatedState(onScrub)
@@ -77,12 +82,13 @@ fun SeekWave(
         modifier = modifier
             .semantics {
                 contentDescription = label
-                progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
+                progressBarRangeInfo = ProgressBarRangeInfo(progress(), 0f..1f)
                 setProgress { seek(it.coerceIn(0f, 1f)); true }
             }
-            .pointerInput(songId) {
+            .pointerInput(songId, tapSeeks) {
                 awaitEachGesture {
-                    val down = awaitFirstDown()
+                    val touch = awaitFirstDown()
+                    val down = if (tapSeeks) touch else awaitHorizontalTouchSlopOrCancellation(touch.id) { change, _ -> change.consume() } ?: return@awaitEachGesture
                     fun at(x: Float) = (x / size.width).coerceIn(0f, 1f)
                     var place = at(down.position.x)
                     down.consume()
@@ -109,9 +115,13 @@ fun SeekWave(
         val bars = WaveShape.bars(size.width / density)
         val heights = shape.value.takeIf { it.size == bars } ?: WaveShape.heights(songId, bars).also { shape.value = it }
         val step = size.width / bars
-        val barWidth = (step - 2.dp.toPx()).coerceIn(1.2.dp.toPx(), 4.6.dp.toPx())
+        // The taller the wave, the bolder its bars
+        val boldest = 3.dp.toPx() + (size.height - 16.dp.toPx()).coerceAtLeast(0f) * 0.045f
+        val barWidth = (step - 2.dp.toPx()).coerceIn(1.2.dp.toPx(), boldest)
         val idle = colors.textPrimary.copy(alpha = 0.26f + 0.12f * lit)
-        val head = progress.coerceIn(0f, 1f) * bars
+        // Read while drawing: the wave moves on without anything being put together again
+        val place = progress().coerceIn(0f, 1f)
+        val head = place * bars
         for (i in 0 until bars) {
             // The bar under the playhead fills up as it passes instead of flipping colour
             val filled = (head - i).coerceIn(0f, 1f)
@@ -127,7 +137,7 @@ fun SeekWave(
             val width = 2.dp.toPx()
             drawRoundRect(
                 color = colors.textPrimary.copy(alpha = 0.9f * lit),
-                topLeft = Offset((size.width * progress - width / 2f).coerceIn(0f, size.width - width), 0f),
+                topLeft = Offset((size.width * place - width / 2f).coerceIn(0f, size.width - width), 0f),
                 size = Size(width, size.height),
                 cornerRadius = CornerRadius(width / 2f),
             )

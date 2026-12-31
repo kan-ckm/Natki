@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import app.natki.mobile.core.AppPreferences
+import app.natki.mobile.core.AvatarStore
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.CoverPalette
@@ -13,28 +14,31 @@ import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
+import app.natki.mobile.core.Profile
 import app.natki.mobile.core.SearchScope
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.offline.OfflineManager
 import app.natki.mobile.core.offline.OfflineSong
+import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.i18n.AppLanguage
+import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.importer.ImportPhase
 import app.natki.mobile.importer.ImportState
 import app.natki.mobile.importer.LinkImporter
-import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.ui.components.ToastEvent
 import app.natki.mobile.ui.components.ToastTone
 import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
-import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class AppTab {
     HOME,
@@ -93,11 +97,15 @@ data class NatkiUiState(
     val smartDownloads: SmartConfig = SmartConfig(),
     val importLink: ImportLinkUi = ImportLinkUi(),
     val update: UpdateUiState = UpdateUiState(),
+    val profile: Profile = Profile(),
     val toast: ToastEvent? = null,
 )
 
 /** Far beyond any real playlist, so an answer that keeps pointing at itself can't load forever. */
 private const val MAX_COLLECTION_PAGES = 100
+
+/** As long as the desktop lets it be. */
+private const val MAX_NAME = 32
 
 class NatkiViewModel(
     private val core: NatkiCoreClient,
@@ -106,6 +114,7 @@ class NatkiViewModel(
     private val prefsStore: NatkiPrefsStore? = null,
     private val offline: OfflineManager? = null,
     private val importer: LinkImporter? = null,
+    private val avatars: AvatarStore? = null,
 ) : ViewModel() {
 
     private val initialPrefs = prefsStore?.load() ?: AppPreferences()
@@ -122,6 +131,7 @@ class NatkiViewModel(
             downloadWifiOnly = initialPrefs.downloadWifiOnly,
             smartDownloads = initialPrefs.smartDownloads,
             update = UpdateUiState(includeBeta = initialPrefs.includeBetaUpdates),
+            profile = initialPrefs.profile,
         ),
     )
     val state: StateFlow<NatkiUiState> = _state.asStateFlow()
@@ -168,6 +178,7 @@ class NatkiViewModel(
                 ipFamily = s.ipFamily,
                 downloadWifiOnly = s.downloadWifiOnly,
                 smartDownloads = s.smartDownloads,
+                profile = s.profile,
             ),
         )
     }
@@ -555,11 +566,12 @@ class NatkiViewModel(
         }
     }
 
-    fun createPlaylist(name: String) {
+    fun createPlaylist(name: String, firstSong: Track? = null) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            core.createPlaylist(trimmed)
+            val playlist = core.createPlaylist(trimmed)
+            if (firstSong != null) core.addSongToPlaylist(playlist.id, firstSong)
             refreshLibrary()
             postToast(currentStrings().playlistCreated(trimmed))
         }
@@ -744,6 +756,25 @@ class NatkiViewModel(
             updateCoverPaletteFor(currentTrack)
         }
     }
+
+    fun setProfileName(name: String) {
+        _state.update { it.copy(profile = it.profile.copy(name = name.trim().take(MAX_NAME))) }
+        persistPrefs()
+    }
+
+    /** Without a [photo] the one that is there goes. */
+    fun setProfilePhoto(photo: String?) {
+        val store = avatars ?: return
+        viewModelScope.launch {
+            val kept = photo?.let { store.keep(it) ?: return@launch postToast(currentStrings().screens.profile.photoFailed, tone = ToastTone.ERROR) }
+            val before = _state.value.profile.photo
+            _state.update { it.copy(profile = it.profile.copy(photo = kept.orEmpty())) }
+            persistPrefs()
+            if (before.isNotEmpty()) store.forget(before)
+        }
+    }
+
+    suspend fun listens(): List<PlayRecord> = core.listens()
 
     fun setReduceMotion(enabled: Boolean) {
         _state.update { it.copy(reduceMotion = enabled) }
@@ -955,9 +986,10 @@ class NatkiViewModel(
         private val prefsStore: NatkiPrefsStore? = null,
         private val offline: OfflineManager? = null,
         private val importer: LinkImporter? = null,
+        private val avatars: AvatarStore? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer) as T
+            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer, avatars) as T
     }
 }

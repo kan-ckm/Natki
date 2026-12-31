@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -40,7 +41,6 @@ import app.natki.mobile.ui.theme.NatkiTheme
 enum class DropletStyle {
     PILL,
     SUBTLE,
-    ACCENT,
 }
 
 /**
@@ -56,7 +56,7 @@ fun <T> NatkiDropletSegmentedBar(
     modifier: Modifier = Modifier,
     style: DropletStyle = DropletStyle.PILL,
     containerHeight: Dp = 44.dp,
-    cornerRadius: Dp = 14.dp,
+    cornerRadius: Dp = 24.dp,
     onReselect: (() -> Unit)? = null,
     itemContent: (@Composable (item: T, isSelected: Boolean, contentColor: Color) -> Unit)? = null,
 ) {
@@ -68,23 +68,15 @@ fun <T> NatkiDropletSegmentedBar(
     val selectedIndex = items.indexOf(selected).coerceAtLeast(0)
     val trackBg = when (style) {
         DropletStyle.SUBTLE -> Color.Transparent
-        DropletStyle.PILL, DropletStyle.ACCENT -> colors.surface
+        DropletStyle.PILL -> colors.panel
     }
     val trackBorder = when (style) {
         DropletStyle.SUBTLE -> Color.Transparent
-        DropletStyle.PILL, DropletStyle.ACCENT -> colors.borderSubtle
-    }
-    val dropletFill = when (style) {
-        DropletStyle.PILL, DropletStyle.SUBTLE -> colors.pillActive
-        DropletStyle.ACCENT -> colors.accent
+        DropletStyle.PILL -> colors.borderSubtle
     }
     val dropletBorder = when (style) {
         DropletStyle.PILL -> colors.borderGlass
-        DropletStyle.SUBTLE, DropletStyle.ACCENT -> Color.Transparent
-    }
-    val activeContentColor = when (style) {
-        DropletStyle.ACCENT -> colors.accentInk
-        DropletStyle.PILL, DropletStyle.SUBTLE -> colors.textPrimary
+        DropletStyle.SUBTLE -> Color.Transparent
     }
 
     val shape = RoundedCornerShape(cornerRadius)
@@ -136,7 +128,7 @@ fun <T> NatkiDropletSegmentedBar(
                 .width(pillWidth)
                 .fillMaxHeight()
                 .clip(innerShape)
-                .background(dropletFill)
+                .background(colors.pillActive)
                 .then(
                     if (dropletBorder != Color.Transparent) {
                         Modifier.border(1.dp, dropletBorder, innerShape)
@@ -150,7 +142,7 @@ fun <T> NatkiDropletSegmentedBar(
             items.forEach { item ->
                 val isSelected = item == selected
                 val color by animateColorAsState(
-                    targetValue = if (isSelected) activeContentColor else colors.textSecondary,
+                    targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
                     animationSpec = tween(
                         durationMillis = if (reduceMotion) 0 else NatkiMotion.TOGGLE_MS,
                         easing = NatkiMotion.IosEasing,
@@ -183,7 +175,7 @@ fun <T> NatkiDropletSegmentedBar(
                             text = label(item),
                             color = color,
                             fontSize = 13.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp),

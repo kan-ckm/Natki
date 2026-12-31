@@ -1,0 +1,159 @@
+package app.natki.mobile.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import app.natki.mobile.R
+import app.natki.mobile.core.Track
+import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.playback.PlaybackUiState
+import app.natki.mobile.playback.SleepTimerOption
+import app.natki.mobile.ui.components.NatkiDialog
+import app.natki.mobile.ui.components.NatkiSheet
+import app.natki.mobile.ui.components.SheetCard
+import app.natki.mobile.ui.components.SheetGroup
+import app.natki.mobile.ui.components.SheetRow
+import app.natki.mobile.ui.theme.NatkiTheme
+import app.natki.mobile.ui.theme.formatDurationMs
+
+class SongActions(
+    val toggleLike: (Track) -> Unit,
+    val playNext: (Track) -> Unit,
+    val addToQueue: (Track) -> Unit,
+    val addToPlaylist: (Track) -> Unit,
+    val openSleepTimer: () -> Unit,
+    val openFocus: () -> Unit,
+)
+
+/** Everything a song can do besides playing, the same from every list and from the player. */
+@Composable
+fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, actions: SongActions, onDismiss: () -> Unit) {
+    val track = menu.track
+    val strings = NatkiTheme.strings
+    NatkiSheet(onDismiss) { close ->
+        CoverRow(title = track.title, detail = track.artist.ifBlank { strings.unknownArtist }) {
+            ArtworkBox(url = track.thumbnail, size = 52.dp, cornerRadius = 10.dp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DownloadCard(track, close)
+            if (menu.fromPlayer) {
+                SheetCard(R.drawable.ic_playlist_add, strings.addToPlaylist) { close { actions.addToPlaylist(track) } }
+            } else {
+                SheetCard(R.drawable.ic_playlist_play, strings.playNext) { close { actions.playNext(track) } }
+            }
+        }
+        // The player has its own heart, and its song is already in the queue
+        if (menu.fromPlayer) {
+            SheetGroup {
+                val sleepOn = playback.sleepTimerOption != SleepTimerOption.OFF
+                val sleepLeft = playback.sleepRemainingMs?.takeIf { it > 0L }?.let(::formatDurationMs) ?: strings.sleepEndOfTrack
+                SheetRow(R.drawable.ic_clock, strings.sleepTimer, { close(actions.openSleepTimer) }, sleepLeft.takeIf { sleepOn }, isOn = sleepOn)
+                val focus = playback.focusTimer
+                SheetRow(
+                    icon = R.drawable.ic_graphic_eq,
+                    label = strings.focusTitle,
+                    onClick = { close(actions.openFocus) },
+                    badge = formatDurationMs(focus.remainingMs).takeIf { focus.isRunning },
+                    isOn = focus.isRunning,
+                )
+            }
+        } else {
+            SheetGroup {
+                SheetRow(
+                    icon = if (isLiked) R.drawable.ic_heart_filled else R.drawable.ic_heart,
+                    label = if (isLiked) strings.unlike else strings.like,
+                    onClick = { close { actions.toggleLike(track) } },
+                )
+                SheetRow(R.drawable.ic_playlist_add, strings.addToPlaylist, { close { actions.addToPlaylist(track) } })
+                SheetRow(R.drawable.ic_queue_music, strings.addToQueue, { close { actions.addToQueue(track) } })
+            }
+        }
+        DownloadRows(track, close)
+        menu.onRemove?.let { remove ->
+            SheetGroup {
+                SheetRow(R.drawable.ic_close, strings.screens.removeFromPlaylist, { close(remove) }, danger = true)
+            }
+        }
+    }
+}
+
+/** Which playlist a song goes to, or a new one that starts with it. */
+@Composable
+fun PlaylistPickerSheet(playlists: List<UserPlaylist>, onPick: (UserPlaylist) -> Unit, onNew: () -> Unit, onDismiss: () -> Unit) {
+    val colors = NatkiTheme.colors
+    val strings = NatkiTheme.strings
+    NatkiSheet(onDismiss, title = strings.addToPlaylist) { close ->
+        CoverRow(
+            title = strings.newPlaylist,
+            detail = strings.screens.newPlaylistWithSong,
+            onClick = { close(onNew) },
+        ) {
+            Box(
+                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(colors.surfaceHover),
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(R.drawable.ic_plus, null, colors.textPrimary, 18.dp)
+            }
+        }
+        playlists.forEach { playlist ->
+            CoverRow(
+                title = playlist.name,
+                detail = strings.songsCount(playlist.songCount),
+                pinned = playlist.isPinned,
+                onClick = { close { onPick(playlist) } },
+            ) {
+                ArtworkBox(url = playlist.songs.firstOrNull()?.thumbnail.orEmpty(), size = 48.dp, cornerRadius = 10.dp)
+            }
+        }
+    }
+}
+
+/** A playlist gets its name here, whether it is new, renamed or made from the queue. */
+@Composable
+fun NameDialog(
+    title: String,
+    initial: String,
+    confirm: String,
+    onConfirm: (String) -> Unit,
+    placeholder: String = NatkiTheme.strings.playlistNamePlaceholder,
+    mayBeEmpty: Boolean = false,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf(initial) }
+    val focus = remember { FocusRequester() }
+    val done = {
+        if (mayBeEmpty || name.isNotBlank()) {
+            onConfirm(name)
+            onDismiss()
+        }
+    }
+    NatkiDialog(title = title, onDismiss = onDismiss, confirm = confirm, onConfirm = done, confirmEnabled = mayBeEmpty || name.isNotBlank()) {
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        NatkiField(
+            value = name,
+            onValueChange = { name = it },
+            placeholder = placeholder,
+            modifier = Modifier.focusRequester(focus),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { done() }),
+        )
+    }
+}

@@ -40,6 +40,8 @@ val buildSharedCore by tasks.registering(Exec::class) {
     commandLine(listOf("bash", repoDir.resolve("mobile/scripts/build-core.sh").path, sharedCoreDir.get().asFile.path) + coreAbis)
 }
 
+apply(from = "desktop-assets.gradle.kts")
+
 android {
     namespace = "app.natki.mobile"
     compileSdk = 35
@@ -67,6 +69,7 @@ android {
     sourceSets["main"].apply {
         jniLibs.srcDir(sharedCoreDir.map { it.dir("jni") })
         kotlin.srcDir(sharedCoreDir.map { it.dir("kotlin") })
+        res.srcDir(layout.buildDirectory.dir("generated/desktop-res"))
     }
 
     buildTypes {
@@ -75,7 +78,8 @@ android {
             applicationIdSuffix = ".debug"
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {
@@ -86,6 +90,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        // The app as listeners get it, over the debug one and with its library. A debuggable app runs several times slower,
+        // so how smooth it is can only be judged here.
+        create("fast") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
 
@@ -127,6 +139,8 @@ android {
     }
 }
 
+composeCompiler { stabilityConfigurationFile = rootProject.layout.projectDirectory.file("compose-stability.conf") }
+
 tasks.named("preBuild") { dependsOn(buildSharedCore) }
 
 dependencies {
@@ -135,6 +149,8 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
+    // hands the baseline profile to phones that got the app from github, where no store does it
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
@@ -144,7 +160,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

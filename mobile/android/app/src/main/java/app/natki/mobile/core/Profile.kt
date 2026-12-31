@@ -1,0 +1,69 @@
+package app.natki.mobile.core
+
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.core.graphics.drawable.toBitmap
+import coil.imageLoader
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Who is listening. It stays on this phone, like the profile card on the desktop. */
+data class Profile(
+    val name: String = "",
+    /** A file of the app's own, empty without a photo. */
+    val photo: String = "",
+    val cardNumber: String = "",
+    val joinedAtMs: Long = 0L,
+)
+
+interface AvatarStore {
+    /** Keeps a square copy of the picture at this address, so the photo stays when the original is deleted. Null when it can't be read. */
+    suspend fun keep(photo: String): String?
+    suspend fun forget(path: String)
+}
+
+class FileAvatarStore(private val context: Context) : AvatarStore {
+    private val folder get() = File(context.filesDir, "profile")
+
+    override suspend fun keep(photo: String): String? = withContext(Dispatchers.IO) {
+        val request = ImageRequest.Builder(context)
+            .data(photo)
+            .size(SIDE)
+            .scale(Scale.FILL)
+            .precision(Precision.INEXACT)
+            .allowHardware(false)
+            .diskCachePolicy(CachePolicy.DISABLED)
+            .memoryCachePolicy(CachePolicy.DISABLED)
+            .build()
+        val read = context.imageLoader.execute(request).drawable?.toBitmap() ?: return@withContext null
+        val side = minOf(read.width, read.height)
+        val square = Bitmap.createBitmap(read, (read.width - side) / 2, (read.height - side) / 2, side, side)
+        val small = if (side > SIDE) Bitmap.createScaledBitmap(square, SIDE, SIDE, true) else square
+        attempt {
+            folder.mkdirs()
+            // A new name each time, or the picture before would still come out of the cache
+            val file = File(folder, "avatar-${System.currentTimeMillis()}.jpg")
+            val half = File(folder, "avatar.part")
+            half.outputStream().use { check(small.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+            check(half.renameTo(file))
+            file.path
+        }.getOrNull()
+    }
+
+    override suspend fun forget(path: String) {
+        withContext(Dispatchers.IO) { File(path).takeIf { it.parentFile == folder }?.delete() }
+    }
+
+    private companion object {
+        const val SIDE = 512
+    }
+}

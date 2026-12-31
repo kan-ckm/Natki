@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import androidx.compose.foundation.layout.size
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -62,6 +63,9 @@ data class PlaybackUiState(
     val error: String? = null,
     val streamError: StreamErrorInfo? = null,
 )
+
+/** Everything but the place in the song, which moves four times a second and would redraw every screen with it. */
+fun PlaybackUiState.withoutPlace(): PlaybackUiState = copy(positionMs = 0L)
 
 /**
  * App-scoped owner of the queue. It must outlive the activity: music keeps playing through a rotation

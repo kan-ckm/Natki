@@ -14,11 +14,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DragHandle
-import androidx.compose.material.icons.outlined.RemoveCircleOutline
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,14 +37,17 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import app.natki.mobile.R
 import app.natki.mobile.core.Track
 import app.natki.mobile.ui.ArtworkBox
+import app.natki.mobile.ui.Glyph
+import app.natki.mobile.ui.GlyphButton
 import app.natki.mobile.ui.theme.NatkiTheme
+import kotlinx.coroutines.flow.map
 
 /** The same song can be in a queue twice, so its place among its copies is part of the key. */
 data class KeyedTrack(val key: String, val track: Track)
@@ -184,28 +182,20 @@ private fun LazyItemScope.EditRow(row: KeyedTrack, order: RowOrder, onRemove: (I
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = { onRemove(order.indexOf(row.key), row.track) }, modifier = Modifier.size(48.dp)) {
-            Icon(
-                imageVector = Icons.Outlined.RemoveCircleOutline,
-                contentDescription = strings.delete,
-                tint = colors.errorText,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        ArtworkBox(url = row.track.thumbnail, size = 44.dp, cornerRadius = 8.dp)
+        GlyphButton(R.drawable.ic_close, strings.delete, { onRemove(order.indexOf(row.key), row.track) }, tint = colors.errorText, size = 15.dp)
+        ArtworkBox(url = row.track.thumbnail, size = 46.dp, cornerRadius = 8.dp)
         Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
             Text(
                 text = row.track.title,
                 color = colors.textPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 14.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = row.track.artist.ifBlank { strings.unknownArtist },
                 color = colors.textSecondary,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -229,12 +219,7 @@ private fun LazyItemScope.EditRow(row: KeyedTrack, order: RowOrder, onRemove: (I
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Outlined.DragHandle,
-                contentDescription = strings.screens.dragToReorder,
-                tint = colors.textSecondary,
-                modifier = Modifier.size(22.dp),
-            )
+            Glyph(R.drawable.ic_list, strings.screens.dragToReorder, colors.textSecondary, 18.dp)
         }
     }
 }

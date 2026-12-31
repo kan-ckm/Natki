@@ -45,7 +45,7 @@ data class SmartConfig(
     val maxBytes: Long get() = maxMb * 1024L * 1024L
 }
 
-data class PlayRecord(val track: Track, val playedAtMs: Long)
+data class PlayRecord(val track: Track, val playedAtMs: Long, val listenedMs: Long = 0L)
 
 /** Snapshot of listening signals; [liked] is newest first and [latestSkips] maps song id to skip time. */
 data class ListeningSnapshot(

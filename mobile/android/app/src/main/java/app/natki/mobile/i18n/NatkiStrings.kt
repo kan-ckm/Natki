@@ -2,6 +2,7 @@ package app.natki.mobile.i18n
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import java.util.Locale
 
 enum class AppLanguage(val code: String, val nativeLabel: String) {
     EN("en", "English"),
@@ -63,15 +64,11 @@ data class NatkiStrings(
     val songsCount: (Int) -> String,
 
     // Home
-    val modeDesk: String,
-    val modeZen: String,
-    val zenModeHint: String,
     val recentlyPlayed: String,
     val homeLoadErrorTitle: String,
     val homeLoadErrorFallback: String,
     val homeEmptyTitle: String,
     val homeEmptyHint: String,
-    val switchToZen: String,
     val pinnedLabel: String,
 
     // Search
@@ -119,10 +116,7 @@ data class NatkiStrings(
     val emptyHistoryHint: String,
     val emptyPlaylistsTitle: String,
     val emptyPlaylistsHint: String,
-    val createPlaylist: String,
-    val noPlaylistsYetPicker: String,
     val deletePlaylistAction: String,
-    val playPlaylistAction: String,
 
     // Now Playing, Lyrics, Queue, Sleep Timer
     val lyrics: String,
@@ -159,11 +153,8 @@ data class NatkiStrings(
     val noLyricsAvailable: String,
     val audioServiceStarting: String,
     val playbackFailedFallback: String,
-    val nowPlayingSection: String,
     val upNextSection: String,
-    val clearUpcoming: String,
     val queueEmpty: String,
-    val removeFromQueue: String,
     val moveUp: String,
     val moveDown: String,
     val sleepOff: String,
@@ -218,7 +209,6 @@ data class NatkiStrings(
     val checkingUpdates: String,
     val upToDate: (String) -> String,
     val updateAvailable: (String) -> String,
-    val updateTo: (String) -> String,
     val downloadingProgress: (Int) -> String,
     val downloadingLabel: String,
     val readyToInstall: (String) -> String,
@@ -229,11 +219,8 @@ data class NatkiStrings(
     val settingsDiagnosticsSection: String,
     val crashCapturedSummary: (Int) -> String,
     val logsRecordedSummary: (Int) -> String,
-    val viewLogs: String,
     val aboutTitle: String,
     val aboutDescription: (String) -> String,
-    val roadmapTitle: String,
-    val roadmapBody: String,
 
     // Diagnostics Sheet
     val diagnosticsTitle: String,
@@ -297,15 +284,11 @@ val EnglishStrings = NatkiStrings(
     queueDefaultName = { title -> if (title.isBlank()) "Queue mix" else "$title mix" },
     songsCount = { n -> if (n == 1) "1 song" else "$n songs" },
 
-    modeDesk = "Desk",
-    modeZen = "Zen",
-    zenModeHint = "Zen keeps only your personal library and recent tracks visible.",
     recentlyPlayed = "Recently played",
     homeLoadErrorTitle = "Unable to load recommendations",
     homeLoadErrorFallback = "Check your connection and try again.",
     homeEmptyTitle = "Nothing to show yet",
     homeEmptyHint = "Retry loading online picks or switch to Zen mode for your library.",
-    switchToZen = "Open Zen",
     pinnedLabel = "Pinned",
 
     searchScopeSongs = "Songs",
@@ -349,10 +332,7 @@ val EnglishStrings = NatkiStrings(
     emptyHistoryHint = "Play any track to build listening history.",
     emptyPlaylistsTitle = "No playlists yet",
     emptyPlaylistsHint = "Create a playlist to group tracks on this phone.",
-    createPlaylist = "Create playlist",
-    noPlaylistsYetPicker = "No playlists yet. Create one in Library first.",
     deletePlaylistAction = "Delete playlist",
-    playPlaylistAction = "Play playlist",
 
     lyrics = "Lyrics",
     queue = "Queue",
@@ -391,11 +371,8 @@ val EnglishStrings = NatkiStrings(
     noLyricsAvailable = "No lyrics available for this track.",
     audioServiceStarting = "Audio service is starting. Tap play again.",
     playbackFailedFallback = "Playback failed. Check your connection or try another track.",
-    nowPlayingSection = "Now playing",
     upNextSection = "Up next",
-    clearUpcoming = "Clear upcoming",
     queueEmpty = "No upcoming songs queued.",
-    removeFromQueue = "Remove from queue",
     moveUp = "Move up",
     moveDown = "Move down",
     sleepOff = "Off",
@@ -467,7 +444,6 @@ val EnglishStrings = NatkiStrings(
     checkingUpdates = "Checking GitHub Releases...",
     upToDate = { v -> "Up to date: $v" },
     updateAvailable = { tag -> "Update available: $tag" },
-    updateTo = { tag -> "Update to $tag" },
     downloadingProgress = { pct -> "Downloading $pct%" },
     downloadingLabel = "Downloading...",
     readyToInstall = { tag -> "Ready to install $tag" },
@@ -478,13 +454,10 @@ val EnglishStrings = NatkiStrings(
     settingsDiagnosticsSection = "Diagnostics",
     crashCapturedSummary = { n -> "Crash report saved · $n log entries" },
     logsRecordedSummary = { n -> "$n log entries recorded with secrets redacted" },
-    viewLogs = "View logs",
     aboutTitle = "Natki Mobile",
     aboutDescription = { coreVer ->
         "Powered by $coreVer, the same core as Natki on the desktop, with Media3 playback and a library kept on this phone."
     },
-    roadmapTitle = "Coming next",
-    roadmapBody = "• Listening Insights & 4:5 Recap share\n• Backup v2, Smart Playlists & Followed Artists\n• Natki Link v2 desktop pairing\n• Self-Hosted Media Servers",
 
     diagnosticsTitle = "Diagnostics",
     diagnosticsSubtitle = { shown, total -> "$shown of $total entries · secrets redacted" },
@@ -545,15 +518,11 @@ val VietnameseStrings = NatkiStrings(
     queueDefaultName = { title -> if (title.isBlank()) "Hàng đợi đã lưu" else "Mix từ $title" },
     songsCount = { n -> "$n bài" },
 
-    modeDesk = "Bàn nhạc",
-    modeZen = "Zen",
-    zenModeHint = "Chế độ Zen chỉ giữ thư viện cá nhân và nhạc nghe gần đây.",
     recentlyPlayed = "Nghe gần đây",
     homeLoadErrorTitle = "Không thể tải gợi ý",
     homeLoadErrorFallback = "Kiểm tra kết nối mạng và thử lại.",
     homeEmptyTitle = "Chưa có mục gợi ý",
     homeEmptyHint = "Thử tải lại gợi ý hoặc chuyển sang Zen để nghe thư viện cá nhân.",
-    switchToZen = "Mở Zen",
     pinnedLabel = "Đã ghim",
 
     searchScopeSongs = "Bài hát",
@@ -597,10 +566,7 @@ val VietnameseStrings = NatkiStrings(
     emptyHistoryHint = "Phát một bài bất kỳ để lưu lịch sử nghe.",
     emptyPlaylistsTitle = "Chưa có playlist nào",
     emptyPlaylistsHint = "Tạo playlist để gom nhạc ngay trên máy.",
-    createPlaylist = "Tạo playlist",
-    noPlaylistsYetPicker = "Chưa có playlist. Hãy tạo một playlist trong Thư viện.",
     deletePlaylistAction = "Xóa playlist",
-    playPlaylistAction = "Phát playlist",
 
     lyrics = "Lời bài hát",
     queue = "Hàng đợi",
@@ -639,11 +605,8 @@ val VietnameseStrings = NatkiStrings(
     noLyricsAvailable = "Chưa có lời cho bài hát này.",
     audioServiceStarting = "Dịch vụ phát nhạc đang khởi động. Chạm phát lại.",
     playbackFailedFallback = "Không phát được bài này. Kiểm tra mạng hoặc thử bài khác.",
-    nowPlayingSection = "Đang phát",
     upNextSection = "Tiếp theo",
-    clearUpcoming = "Xóa danh sách chờ",
     queueEmpty = "Chưa có bài hát chờ phát.",
-    removeFromQueue = "Xóa khỏi hàng đợi",
     moveUp = "Đẩy lên",
     moveDown = "Đẩy xuống",
     sleepOff = "Tắt",
@@ -715,7 +678,6 @@ val VietnameseStrings = NatkiStrings(
     checkingUpdates = "Đang kiểm tra GitHub Releases...",
     upToDate = { v -> "Đã ở bản mới nhất: $v" },
     updateAvailable = { tag -> "Có bản cập nhật: $tag" },
-    updateTo = { tag -> "Cập nhật lên $tag" },
     downloadingProgress = { pct -> "Đang tải $pct%" },
     downloadingLabel = "Đang tải...",
     readyToInstall = { tag -> "Sẵn sàng cài đặt $tag" },
@@ -726,13 +688,10 @@ val VietnameseStrings = NatkiStrings(
     settingsDiagnosticsSection = "Chẩn đoán",
     crashCapturedSummary = { n -> "Có báo cáo crash trước đó · $n dòng log" },
     logsRecordedSummary = { n -> "Đã ghi $n dòng log, đã ẩn thông tin nhạy cảm" },
-    viewLogs = "Xem log",
     aboutTitle = "Natki Mobile",
     aboutDescription = { coreVer ->
         "Chạy trên $coreVer, cùng lõi với Natki trên máy tính, phát nhạc bằng Media3 và lưu thư viện ngay trên điện thoại."
     },
-    roadmapTitle = "Sắp ra mắt",
-    roadmapBody = "• Listening Insights & xuất thẻ Recap 4:5\n• Backup v2, Smart Playlists & Theo dõi nghệ sĩ\n• Ghép đôi PC qua Natki Link v2\n• Máy chủ nhạc nội bộ",
 
     diagnosticsTitle = "Chẩn đoán",
     diagnosticsSubtitle = { shown, total -> "$shown trên $total dòng · đã ẩn bí mật" },
