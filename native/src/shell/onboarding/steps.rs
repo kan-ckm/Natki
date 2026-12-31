@@ -4,7 +4,7 @@ use super::{main_button, phone_coming_soon, quiet_button, stage, FollowUp, Phone
 use crate::gfx::{Color, Fill, Rect, Scene, TextSystem};
 use crate::shell::profiles::{id_card, IdCardProps};
 use crate::shell::settings::{choice_pills, set_language};
-use crate::shell::settings_prefs::{follows_cover, native_theme_path, player_bar_position, profile_card_number, profile_joined_label, set_pref, theme_mode};
+use crate::shell::settings_prefs::{follows_cover, player_bar_position, profile_card_number, profile_joined_label, set_pref, theme_mode};
 use crate::planet;
 use crate::shell::Shell;
 use crate::theme::{accent, accent_ink, bg, bold, border_glass, border_subtle, display, font, palette, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary, Palette};
@@ -148,9 +148,7 @@ fn look<'a>(shell: &mut Shell, ui: &mut Ui, spot: &Spot) -> El<'a> {
         LookCard { value: "monochrome", name: "Monochrome", note: "Pure black and white", pal: Palette::MONOCHROME },
         LookCard { value: "cover", name: "Cover colors", note: "Changes with every song", pal: song_look(Palette::OBSIDIAN, played, true) },
     ];
-    if shell.onboarding.native_theme {
-        let own_path = native_theme_path(&shell.settings).to_string();
-        let own = shell.theme.loader.poll(&own_path, false).unwrap_or(Palette::OBSIDIAN);
+    if let Some(own) = shell.theme.desktop.palette() {
         cards.push(LookCard { value: "native", name: "Native", note: "From your desktop", pal: own });
     }
     let mode = theme_mode(&shell.settings).to_string();

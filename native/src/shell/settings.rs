@@ -1524,10 +1524,10 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         );
     }
     let theme_note = if mode == "native" {
-        if shell.theme.native_loaded {
-            "Synced with colors.json"
+        if shell.theme.desktop.waiting() || shell.theme.desktop.palette().is_some() {
+            "Follows your desktop's colors"
         } else {
-            "colors.json not found, using the usual colors"
+            "Your desktop's colors can't be read"
         }
     } else if mode == "monochrome" {
         "Pure black and white"

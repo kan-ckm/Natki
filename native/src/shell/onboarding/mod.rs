@@ -183,7 +183,6 @@ pub(crate) struct OnboardingUi {
     follow_up: Option<FollowUp>,
     // the glyph on the service's tile, kept while it fades out for the next one
     source_glyph: &'static str,
-    native_theme: bool,
     folders_before: usize,
     modal_at: Option<f32>,
     // profile creator state + async avatar file picker
@@ -232,7 +231,6 @@ impl Default for OnboardingUi {
             bar: None,
             follow_up: None,
             source_glyph: "youtubeMusic",
-            native_theme: false,
             folders_before: 0,
             modal_at: None,
             username: String::new(),
@@ -262,8 +260,7 @@ impl Default for OnboardingUi {
 }
 
 impl OnboardingUi {
-    // native_theme says whether the desktop's own colours were found, so they're only offered when they'd work
-    pub(crate) fn launch(&mut self, settings: &AppSettings, native_theme: bool) {
+    pub(crate) fn launch(&mut self, settings: &AppSettings) {
         self.open = true;
         self.step = Step::Hello;
         self.phone_modal = PhoneModal::Closed;
@@ -277,7 +274,6 @@ impl OnboardingUi {
         self.demo = Demo::default();
         self.bar = None;
         self.follow_up = None;
-        self.native_theme = native_theme;
         self.folders_before = settings.shared_folders.len();
         self.modal_at = None;
         self.completing = false;
@@ -290,8 +286,8 @@ impl OnboardingUi {
         self.avatar_path = profile_avatar_path(settings);
     }
 
-    pub(crate) fn launch_at(&mut self, step: Step, modal: PhoneModal, settings: &AppSettings, native_theme: bool) {
-        self.launch(settings, native_theme);
+    pub(crate) fn launch_at(&mut self, step: Step, modal: PhoneModal, settings: &AppSettings) {
+        self.launch(settings);
         self.step = step;
         self.phone_modal = modal;
         self.pinned = true;

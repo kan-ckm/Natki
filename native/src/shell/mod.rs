@@ -121,7 +121,7 @@ pub enum PaneTab {
 const COVER_WAIT_SECS: f32 = 4.0;
 
 pub(crate) struct ThemeState {
-    loader: crate::native_theme::NativeThemeLoader,
+    pub(crate) desktop: crate::native_theme::DesktopColors,
     from: crate::theme::Palette,
     current: crate::theme::Palette,
     target: crate::theme::Palette,
@@ -133,16 +133,15 @@ pub(crate) struct ThemeState {
     cover: Option<crate::gfx::Color>,
     cover_missing_since: Option<f32>,
     mode: &'static str,
-    pub native_loaded: bool,
     // whether settings or the command palette was up last frame
     asked: bool,
     initialized: bool,
 }
 
-impl Default for ThemeState {
-    fn default() -> Self {
+impl ThemeState {
+    fn new(wake: Wake) -> Self {
         Self {
-            loader: crate::native_theme::NativeThemeLoader::default(),
+            desktop: crate::native_theme::DesktopColors::start(wake),
             from: crate::theme::Palette::DEFAULT,
             current: crate::theme::Palette::DEFAULT,
             target: crate::theme::Palette::DEFAULT,
@@ -152,7 +151,6 @@ impl Default for ThemeState {
             cover: None,
             cover_missing_since: None,
             mode: "",
-            native_loaded: false,
             asked: false,
             initialized: false,
         }
@@ -490,7 +488,7 @@ impl Shell {
             fp_focus_mode: false,
             focus_timer: player_focus::FocusTimer::default(),
             visualizer: player_focus::VisualizerState::default(),
-            theme: ThemeState::default(),
+            theme: ThemeState::new(wake.clone()),
             sheet: sheet::SheetState::default(),
             song_drag: song_drag::SongDrag::default(),
             multi_select: multi_select::MultiSelect::default(),
@@ -620,25 +618,18 @@ impl Shell {
     }
 
     pub fn launch_onboarding(&mut self) {
-        let native = self.native_theme_found();
-        self.onboarding.launch(&self.settings, native);
-    }
-
-    // the desktop's own colours, read once so the first run knows whether to offer them
-    fn native_theme_found(&mut self) -> bool {
-        self.theme.loader.poll(settings_prefs::native_theme_path(&self.settings), true).is_some()
+        self.onboarding.launch(&self.settings);
     }
 
     // offered where it would do something, and kept in sight while it's the one picked
     pub(crate) fn offers_native_theme(&self) -> bool {
-        self.theme.loader.loaded || settings_prefs::theme_mode(&self.settings) == "native"
+        self.theme.desktop.palette().is_some() || settings_prefs::theme_mode(&self.settings) == "native"
     }
 
     pub fn open_onboarding(&mut self, step: Option<&str>, modal: Option<&str>) {
         let s = step.and_then(onboarding::Step::from_str).unwrap_or(onboarding::Step::Hello);
         let m = modal.and_then(onboarding::PhoneModal::from_str).unwrap_or(onboarding::PhoneModal::Closed);
-        let native = self.native_theme_found();
-        self.onboarding.launch_at(s, m, &self.settings, native);
+        self.onboarding.launch_at(s, m, &self.settings);
     }
 
     pub fn open_tour(&mut self) {
@@ -712,28 +703,16 @@ impl Shell {
     }
 
     fn tick_theme(&mut self, ui: &mut Ui, time: f32) {
-        // the places that offer the desktop's own colours look for them once as they open
-        let asked = self.settings_ui.open || self.palette_ui.open;
-        if asked && !self.theme.asked {
-            self.native_theme_found();
-        }
-        self.theme.asked = asked;
         let mode = settings_prefs::theme_mode(&self.settings);
+        // the places that offer the desktop's own colours look for them once as they open
+        let asked = self.settings_ui.open || self.palette_ui.open || self.onboarding.open;
+        self.theme.desktop.ask(settings_prefs::native_theme_path(&self.settings), mode == "native", asked && !self.theme.asked);
+        self.theme.asked = asked;
+        let waiting = mode == "native" && self.theme.desktop.waiting();
         let mut desired = match mode {
-            "native" => {
-                let custom = settings_prefs::native_theme_path(&self.settings);
-                let found = self.theme.loader.poll(custom, false);
-                self.theme.native_loaded = self.theme.loader.loaded;
-                found.unwrap_or(crate::theme::Palette::OBSIDIAN)
-            }
-            "monochrome" => {
-                self.theme.native_loaded = false;
-                crate::theme::Palette::MONOCHROME
-            }
-            _ => {
-                self.theme.native_loaded = false;
-                crate::theme::Palette::OBSIDIAN
-            }
+            "native" => self.theme.desktop.palette().unwrap_or(crate::theme::Palette::OBSIDIAN),
+            "monochrome" => crate::theme::Palette::MONOCHROME,
+            _ => crate::theme::Palette::OBSIDIAN,
         };
         let picked = self.theme.mode != mode;
         self.theme.mode = mode;
@@ -741,9 +720,9 @@ impl Shell {
             desired = if mode == "cover" { desired.with_cover(cover) } else { desired.with_cover_accent(cover) };
         }
         let anim = settings_prefs::animations_enabled(&self.settings);
-        // nothing fades in from a look that was never picked, before the settings are read
+        // nothing fades in from a look that was never picked, before the settings or the desktop's colours are read
         if !self.theme.initialized || !self.settings_loaded {
-            self.theme.initialized = self.settings_loaded;
+            self.theme.initialized = self.settings_loaded && !waiting;
             self.theme.from = desired;
             self.theme.current = desired;
             self.theme.target = desired;
