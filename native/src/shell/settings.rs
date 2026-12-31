@@ -3,9 +3,9 @@
 use super::devices;
 use super::settings_integrations::{self, IntegrationsUi};
 use super::settings_prefs::{
-    animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality,
+    accent_can_be_chosen, animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality,
     canvas_background_enabled, canvas_high_quality, element_blur_enabled, high_bloom_enabled, high_quality_stream, pref_bool, pref_f32, pref_str,
-    replay_gain_mode, romanize_enabled, search_matches, set_pref, square_player, yt_video_enabled, Category, ISLAND_ROWS,
+    replay_gain_mode, romanize_enabled, search_matches, set_pref, square_player, yt_video_enabled, Category, COVER_ACCENT_TITLE, ISLAND_ROWS,
     network_ip_version, network_potoken_url, network_proxy_enabled, network_proxy_host_port, network_proxy_pass, network_proxy_scheme, network_proxy_user,
 };
 use super::transition_picture;
@@ -278,7 +278,7 @@ fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
         }
     }
     // search result clicks jump straight into the matching category/subpage
-    let hits = search_matches(&shell.settings_ui.search);
+    let hits = search_matches(&shell.settings, &shell.settings_ui.search);
     for (idx, hit) in hits.iter().enumerate() {
         if ui.clicked(id_at("sp-hit", idx)) {
             shell.settings_ui.category = hit.cat;
@@ -338,7 +338,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
     let active_cat_id = query.is_empty().then(|| id_at("sp-cat", shell.settings_ui.category as usize));
     let cat_drop = droplet(ui, id("sp-cat-drop"), active_cat_id, Some(id("sp-list-scroll")), DropletStyle::pill(10.0));
     if !query.is_empty() {
-        let hits = search_matches(query);
+        let hits = search_matches(&shell.settings, query);
         if hits.is_empty() {
             list = list.child(text("No settings match that.", font(13.0, text_secondary())).margin(10.0, 0.0, 0.0, 10.0));
         } else {
@@ -1591,26 +1591,16 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         )
         .child(rows_pills.no_shrink());
 
-    // cover colours always follow the song and monochrome never does, so the switch rests in both and keeps its choice.
-    // it still answers for the old blue look someone had kept still, and turning it on there picks cover colours
-    let tintable = mode == "native" || (mode == "cover" && !cover_accent);
-    let (c_ca, f_ca) = bento_toggle_card(ui, id("ap-cover-accent"), BentoToggle {
-            icon_name: "album",
-            title: "Living cover accent",
-            subtitle: if mode == "monochrome" {
-                "Not used in Monochrome"
-            } else if !tintable {
-                "Always on with Cover colors"
-            } else if cover_accent {
-                "Matches current song"
-            } else {
-                "Fixed theme accent"
-            },
-            on: cover_accent,
-            motif: BentoMotif::Arcs,
-            tint: MOTIF_PLUM,
-        });
-    let c_ca = if tintable { c_ca } else { c_ca.opacity(0.68) };
+    let accent_row = accent_can_be_chosen(&shell.settings).then(|| {
+        let note = if cover_accent { "Matches current song" } else { "Fixed theme accent" };
+        let (el, flipped) = toggle_row_note(ui, id("ap-cover-accent"), None, COVER_ACCENT_TITLE, (note, text_tertiary()), cover_accent);
+        if flipped {
+            let (key, value) = if mode == "native" { ("coverAccent", json!(!cover_accent)) } else { ("themeMode", json!("cover")) };
+            set_pref(&mut shell.settings, &["appearance", key], value);
+            *dirty = true;
+        }
+        el
+    });
     let (c_fi, f_fi) = bento_toggle_card(ui, id("ap-island"), BentoToggle {
             icon_name: "expand",
             title: "Floating player island",
@@ -1748,11 +1738,6 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let bento_home = super::settings_prefs::home_bento_enabled(&shell.settings);
     let (r_bento, f_bento) = toggle_row(ui, id("ap-bento"), Some("grid"), "Quick Resume Bento", bento_home);
 
-    if f_ca && tintable {
-        let (key, value) = if mode == "native" { ("coverAccent", json!(!cover_accent)) } else { ("themeMode", json!("cover")) };
-        set_pref(&mut shell.settings, &["appearance", key], value);
-        *dirty = true;
-    }
     if f_fi {
         set_pref(&mut shell.settings, &["appearance", "floatingIsland"], json!(!floating_island));
         *dirty = true;
@@ -1793,18 +1778,22 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         *dirty = true;
     }
 
+    let mut looks = card_group().child(theme_row);
+    if let Some(accent_row) = accent_row {
+        looks = looks.child(row_divider()).child(accent_row);
+    }
     col()
         .w_full()
         .child(page_title("Customisation"))
-        .child(card_group().child(theme_row).child(row_divider()).child(bar_pos_row).child(row_divider()).child(island_rows_row))
+        .child(looks.child(row_divider()).child(bar_pos_row).child(row_divider()).child(island_rows_row))
         .child(section_title("Style"))
         .child(
             col()
                 .w_full()
                 .gap(12.0)
-                .child(bento_row(c_ca, c_fi))
-                .child(bento_row(c_sq, c_blur))
-                .child(bento_row(c_anim, c_amb)),
+                .child(bento_row(c_fi, c_sq))
+                .child(bento_row(c_blur, c_anim))
+                .child(c_amb.w_full()),
         )
         .child(section_title("Fine-tuning"))
         .child(

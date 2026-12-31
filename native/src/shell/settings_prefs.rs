@@ -110,6 +110,8 @@ impl Category {
     }
 }
 
+pub(crate) const COVER_ACCENT_TITLE: &str = "Living cover accent";
+
 pub(crate) struct SearchEntry {
     pub title: &'static str,
     pub keywords: &'static str,
@@ -179,7 +181,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Cover rounding", keywords: "corner radius artwork", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Theme", keywords: "cover colors obsidian native matugen monochrome black white palette", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Native theme", keywords: "dotfiles quickshell hyprland matugen material you colors.json", cat: Category::Appearance, sub: None },
-    SearchEntry { title: "Living cover accent", keywords: "dynamic accent album artwork color", cat: Category::Appearance, sub: None },
+    SearchEntry { title: COVER_ACCENT_TITLE, keywords: "dynamic accent album artwork color", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Floating player island", keywords: "dock bottom bar glass island", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Up next songs shown", keywords: "queue island dock list count rows scroll", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Player bar position", keywords: "bottom left right top dock position", cat: Category::Appearance, sub: None },
@@ -855,6 +857,16 @@ pub(crate) fn follows_cover(s: &AppSettings) -> bool {
     }
 }
 
+// whether the accent is a choice of its own. cover colours always follow the song and monochrome never does, so it's
+// left to the system's colours, and to the old blue look someone had kept still, where turning it on picks cover colours
+pub(crate) fn accent_can_be_chosen(s: &AppSettings) -> bool {
+    match theme_mode(s) {
+        "native" => true,
+        "monochrome" => false,
+        _ => !follows_cover(s),
+    }
+}
+
 // what someone new starts with. it's written down only for them, so nobody already listening sees their app change
 pub(crate) fn set_newcomer_defaults(s: &mut AppSettings) {
     let start = [(["appearance", "themeMode"], json!("monochrome")), (["nowPlaying", "ytVideoBackground"], json!(true))];
@@ -923,13 +935,14 @@ pub(crate) fn native_theme_path(s: &AppSettings) -> &str {
     pref_str(s, &["appearance", "nativeThemePath"], "")
 }
 
-pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
+pub(crate) fn search_matches(s: &AppSettings, query: &str) -> Vec<&'static SearchEntry> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Vec::new();
     }
     SEARCH_INDEX
         .iter()
+        .filter(|e| e.title != COVER_ACCENT_TITLE || accent_can_be_chosen(s))
         .filter(|e| {
             let vi = |s: &str| crate::i18n::vi(s).is_some_and(|v| v.to_lowercase().contains(&q));
             let shown = |s: &'static str| crate::i18n::tr_str(s).to_lowercase().contains(&q);
@@ -1593,17 +1606,18 @@ mod tests {
 
     #[test]
     fn search_finds_settings_across_categories() {
-        assert!(search_matches("equalizer").iter().any(|e| e.cat == Category::AudioLab));
-        assert!(search_matches("phone").iter().any(|e| e.cat == Category::Devices));
-        assert!(search_matches("bloom").iter().any(|e| e.cat == Category::NowPlaying));
-        assert!(search_matches("onboarding").iter().any(|e| e.cat == Category::Experimental));
-        assert!(search_matches("descriptions").is_empty());
-        assert!(search_matches("한글").iter().any(|e| e.cat == Category::NowPlaying));
-        assert!(search_matches("tiếng việt").iter().any(|e| e.title == "Language"));
-        assert!(search_matches("chất lượng nhạc").iter().any(|e| e.cat == Category::AudioLab));
-        assert!(search_matches("version").iter().all(|e| e.cat == Category::About || e.title == "IP version"));
-        assert!(search_matches("báo lỗi").iter().any(|e| e.cat == Category::About));
-        assert!(search_matches("sao lưu").iter().any(|e| e.cat == Category::Storage));
+        let s = AppSettings::default();
+        assert!(search_matches(&s, "equalizer").iter().any(|e| e.cat == Category::AudioLab));
+        assert!(search_matches(&s, "phone").iter().any(|e| e.cat == Category::Devices));
+        assert!(search_matches(&s, "bloom").iter().any(|e| e.cat == Category::NowPlaying));
+        assert!(search_matches(&s, "onboarding").iter().any(|e| e.cat == Category::Experimental));
+        assert!(search_matches(&s, "descriptions").is_empty());
+        assert!(search_matches(&s, "한글").iter().any(|e| e.cat == Category::NowPlaying));
+        assert!(search_matches(&s, "tiếng việt").iter().any(|e| e.title == "Language"));
+        assert!(search_matches(&s, "chất lượng nhạc").iter().any(|e| e.cat == Category::AudioLab));
+        assert!(search_matches(&s, "version").iter().all(|e| e.cat == Category::About || e.title == "IP version"));
+        assert!(search_matches(&s, "báo lỗi").iter().any(|e| e.cat == Category::About));
+        assert!(search_matches(&s, "sao lưu").iter().any(|e| e.cat == Category::Storage));
     }
 
     #[test]
@@ -1859,6 +1873,24 @@ mod tests {
         assert!(follows_cover(&s));
         set_pref(&mut s, &["appearance", "themeMode"], json!("monochrome"));
         assert!(!follows_cover(&s));
+    }
+
+    #[test]
+    fn the_accent_is_offered_only_where_it_changes_something() {
+        let mut s = AppSettings::default();
+        let offered = |s: &AppSettings| {
+            let found = search_matches(s, COVER_ACCENT_TITLE).iter().any(|e| e.title == COVER_ACCENT_TITLE);
+            assert_eq!(found, accent_can_be_chosen(s));
+            found
+        };
+        for (mode, expected) in [("cover", false), ("monochrome", false), ("native", true)] {
+            set_pref(&mut s, &["appearance", "themeMode"], json!(mode));
+            assert_eq!(offered(&s), expected, "{mode}");
+        }
+        set_pref(&mut s, &["appearance", "coverAccent"], json!(false));
+        assert!(offered(&s));
+        set_pref(&mut s, &["appearance", "themeMode"], json!("obsidian"));
+        assert!(offered(&s));
     }
 
     #[test]

@@ -195,8 +195,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let mut all = static_entries();
     let native = shell.offers_native_theme();
-    // the other two looks settle this by themselves, one always takes the cover's colour and one never does
-    let tintable = super::settings_prefs::theme_mode(&shell.settings) == "native";
+    let tintable = super::settings_prefs::accent_can_be_chosen(&shell.settings);
     all.retain(|e| match e.action {
         PaletteAction::SetTheme("native") => native,
         PaletteAction::ToggleCoverAccent => tintable,
