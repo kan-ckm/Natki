@@ -455,14 +455,11 @@ impl Shell {
         if self.play.seek_on_load.as_ref().is_some_and(|(id, _)| *id != song.id) {
             self.play.seek_on_load = None;
         }
-        if self.alert_song.take().is_some() {
-            self.alert = None;
-        }
+        self.alerts.song_starts();
         self.index = index;
         // protect the playing song and upcoming queue tracks from Smart Downloads LRU eviction
         let protected: Vec<String> = self.queue.iter().skip(index).take(6).map(|s| s.id.clone()).collect();
         self.backend.set_smart_protected(protected);
-        self.reported = None;
         self.play.stall = None;
         // a song already handed to the player for the crossfade starts straight from what it has
         let promoted = !fresh && self.play.queued_id.as_deref() == Some(song.id.as_str()) && self.player.play_queued();
@@ -1045,8 +1042,7 @@ impl Shell {
         let loop_single = self.repeat == RepeatMode::One || (self.repeat == RepeatMode::All && self.queue.len() <= 1);
         self.player.set_crossfade(if loop_single || self.sleep_timer.is_end_of_song() { 0.0 } else { crossfade_secs(&self.settings) });
         if let Some(message) = self.player.error() {
-            if self.reported.as_deref() != Some(message.as_str()) {
-                self.reported = Some(message.clone());
+            if self.alerts.is_new_error(&message) {
                 self.playback_failed(StreamFailure::from_raw(&message));
             }
         }
@@ -1062,7 +1058,7 @@ impl Shell {
             });
             if let Some(at) = at {
                 self.index = at;
-                self.reported = None;
+                self.alerts.forget_error();
                 self.play.stall = None;
                 if let Some(meta) = self.queued_stream_meta.take() {
                     self.stream_meta = Some(meta);
@@ -1194,7 +1190,6 @@ impl Shell {
         let auto_skip = should_auto_skip(self.play.failures, pref_bool(&self.settings, &["playback", "disableAutoSkip"], false), &message);
         // worded in the app's language before other sentences join it, a joined text only matches as a whole
         let message = crate::i18n::tr(message.into()).into_owned();
-        self.alert_song = Some(self.index);
         let actions = alert_actions_for_failure(
             &kind,
             self.accounts.ytmusic.connected,
@@ -1203,14 +1198,13 @@ impl Shell {
         if auto_skip && self.index + 1 < self.queue.len() {
             let failed = self.index;
             self.play_index(failed + 1);
-            self.alert = Some(Alert::styled(
+            self.alerts.raise_about(failed, Alert::styled(
                 AlertTone::Info,
                 "next",
                 format!("Skipped \u{201c}{title}\u{201d}"),
                 format!("{message} Playing the next song."),
                 vec![AlertAction::Retry, AlertAction::Dismiss],
             ));
-            self.alert_song = Some(failed);
         } else {
             let (tone, ic) = match kind {
                 StreamErrorKind::BotCheck { .. } | StreamErrorKind::RateLimited { .. } => (AlertTone::Warn, "clock"),
@@ -1224,7 +1218,7 @@ impl Shell {
             } else {
                 message
             };
-            self.alert = Some(Alert::styled(tone, ic, format!("Couldn't play \u{201c}{title}\u{201d}"), message, actions));
+            self.alerts.raise_about(self.index, Alert::styled(tone, ic, format!("Couldn't play \u{201c}{title}\u{201d}"), message, actions));
         }
     }
 
@@ -1239,8 +1233,7 @@ impl Shell {
 
     // what the popup's buttons do for a song that failed
     pub(crate) fn alert_action(&mut self, action: AlertAction) {
-        let song = self.alert_song.take();
-        self.alert = None;
+        let song = self.alerts.dismiss();
         match action {
             AlertAction::Retry => {
                 if let Some(i) = song.filter(|i| *i < self.queue.len()) {

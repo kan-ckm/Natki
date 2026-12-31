@@ -80,7 +80,6 @@ pub(crate) use mini_player::{MAX_H as MINI_MAX_H, MAX_W as MINI_MAX_W, MIN_H as 
 
 use crate::audio::Player;
 use crate::backend::{Backend, CollectionId, LibraryReply, LinkReply, LyricsSource, Pixels, PlaylistEdit, Reply, StorageStats, Wake};
-use alert::Alert;
 use integrations::Integrations;
 use natki_core::library::SavedCollectionKind;
 use playback::PlayQueue;
@@ -180,14 +179,9 @@ pub struct Shell {
     index: usize,
     lyrics: LyricsState,
     pub player: Player,
-    // the last playback error already shown, so the same one isn't raised every frame
-    reported: Option<String>,
     // stream requests, the song queued for crossfade, and autoplay's radio
     pub(crate) play: PlayQueue,
-    // a popup over everything (a song that couldn't play, an update), the copy it fades out with, and the song it's about
-    pub(crate) alert: Option<Alert>,
-    alert_shown: Option<Alert>,
-    alert_song: Option<usize>,
+    pub(crate) alerts: alert::Alerts,
     // discord and the scrobble sites
     pub(crate) integrations: Integrations,
     pub(crate) update: update::UpdateState,
@@ -203,9 +197,7 @@ pub struct Shell {
     pub(crate) pending_transport: Option<playback::PendingTransport>,
     // replies that need the gpu, kept until the window draws again
     deferred: Vec<Reply>,
-    // a message for the toast, when it first showed, and the last shown copy for smooth fade-out
-    toast: Option<(toast::ToastItem, Option<f32>)>,
-    toast_shown: Option<toast::ToastItem>,
+    toasts: toast::Toasts,
     // the full player and the queue over it, and on a phone the lyrics that take the cover's place
     pub full_open: bool,
     pub queue_open: bool,
@@ -373,11 +365,8 @@ impl Shell {
             index: 0,
             lyrics: LyricsState::Nothing,
             player: Player::new(),
-            reported: None,
             play: PlayQueue::default(),
-            alert: None,
-            alert_shown: None,
-            alert_song: None,
+            alerts: alert::Alerts::default(),
             integrations: Integrations::default(),
             update: update::UpdateState::default(),
             modules: settings_modules::ModulesUi::default(),
@@ -395,8 +384,7 @@ impl Shell {
             song_edit_ui: song_edit::SongEditDraft::default(),
             pending_transport: None,
             deferred: Vec::new(),
-            toast: None,
-            toast_shown: None,
+            toasts: toast::Toasts::default(),
             full_open: false,
             queue_open: false,
             lyrics_open: false,
@@ -942,7 +930,7 @@ impl Shell {
             island::handle_clicks(self, ui, time);
             let playing = self.playing();
             let restricted = self.window.restricted;
-            let has_toast = self.toast.is_some();
+            let has_toast = self.toasts.is_showing();
             let has_multi = self.multi_select.is_active();
             let song_id = self.current.as_ref().map(|s| s.id.as_str());
             island_frame = Some(self.island.step(

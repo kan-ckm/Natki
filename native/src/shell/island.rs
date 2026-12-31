@@ -250,7 +250,7 @@ pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui, now: f32) {
         shell.island.expanded = false;
     }
 
-    let _ = toast::tick_and_active(shell, ui, now, id("pill-body"));
+    toast::tick(shell, ui, now, id("pill-body"));
     if shell.multi_select.is_active() {
         let _ = multi_select::handle_clicks(shell, ui);
     }
@@ -350,7 +350,7 @@ pub(crate) fn build_bay<'a>(shell: &mut Shell, ui: &mut Ui, frame: IslandFrame, 
     let body = match frame.shown_mode {
         IslandMode::Compact => return None,
         IslandMode::Toast => {
-            let item = shell.toast_shown.clone()?;
+            let item = shell.toasts.shown.clone()?;
             build_toast_bay(ui, item)
         }
         IslandMode::MultiSelect => {

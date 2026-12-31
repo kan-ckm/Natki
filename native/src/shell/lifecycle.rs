@@ -157,17 +157,8 @@ impl Shell {
         if self.sleep_timer.is_running() {
             push(Duration::from_millis(500));
         }
-        if settings_prefs::theme_mode(&self.settings) == "native" {
-            push(Duration::from_secs(2));
-        }
-        if let Some((_, shown)) = &self.toast {
-            match shown {
-                Some(since) => {
-                    let left = (6.05 - (time - *since)).max(0.0);
-                    push(Duration::from_secs_f32(left));
-                }
-                None => return Some(Duration::ZERO),
-            }
+        if let Some(left) = self.toasts.next_wake(time) {
+            push(left);
         }
         soonest
     }
@@ -188,7 +179,7 @@ impl Shell {
                 return Some(Duration::ZERO);
             }
             // while unfocused with background restriction on, skip decorative animations and tick slowly only when playing
-            if self.playing() || self.sleep_timer.is_running() || self.toast.is_some() {
+            if self.playing() || self.sleep_timer.is_running() || self.toasts.is_showing() {
                 return Some(Duration::from_secs(1));
             }
             return None;
@@ -255,17 +246,8 @@ impl Shell {
         if self.sleep_timer.is_running() {
             push(Duration::from_millis(500));
         }
-        if settings_prefs::theme_mode(&self.settings) == "native" {
-            push(Duration::from_secs(2));
-        }
-        if let Some((_, shown)) = &self.toast {
-            match shown {
-                Some(since) => {
-                    let left = (6.05 - (time - *since)).max(0.0);
-                    push(Duration::from_secs_f32(left));
-                }
-                None => return Some(Duration::ZERO),
-            }
+        if let Some(left) = self.toasts.next_wake(time) {
+            push(left);
         }
         soonest
     }

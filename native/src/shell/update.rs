@@ -164,7 +164,7 @@ impl Shell {
                 self.update.progress = None;
                 self.update.postponed = false;
                 self.update.note = Some(message.clone());
-                self.alert = Some(Alert::styled(AlertTone::Warn, "update", "The update didn't finish", message, vec![AlertAction::Dismiss]));
+                self.alerts.raise(Alert::styled(AlertTone::Warn, "update", "The update didn't finish", message, vec![AlertAction::Dismiss]));
             }
         }
     }
@@ -176,7 +176,7 @@ impl Shell {
                 Ok(()) => self.window.request = Some(super::WindowRequest::Quit),
                 Err(message) => {
                     self.update.note = Some(message.clone());
-                    self.alert = Some(Alert::styled(AlertTone::Warn, "update", "The update needs a hand", message, vec![AlertAction::Dismiss]));
+                    self.alerts.raise(Alert::styled(AlertTone::Warn, "update", "The update needs a hand", message, vec![AlertAction::Dismiss]));
                 }
             }
             return;
