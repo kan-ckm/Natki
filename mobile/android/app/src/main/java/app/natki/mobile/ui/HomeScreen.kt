@@ -104,7 +104,7 @@ fun HomeScreen(
                             painter = painterResource(R.drawable.natki_logo),
                             contentDescription = "Natki",
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(36.dp),
                         )
                     }
                     Column {

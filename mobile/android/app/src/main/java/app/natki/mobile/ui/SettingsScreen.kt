@@ -304,7 +304,7 @@ fun SettingsScreen(
                                 painter = painterResource(R.drawable.natki_logo),
                                 contentDescription = "Natki",
                                 contentScale = ContentScale.Fit,
-                                modifier = Modifier.size(26.dp),
+                                modifier = Modifier.size(32.dp),
                             )
                         }
                         Text(
