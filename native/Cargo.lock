@@ -3249,7 +3249,7 @@ dependencies = [
 
 [[package]]
 name = "natki-native"
-version = "2.11.0"
+version = "2.12.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
