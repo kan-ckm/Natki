@@ -1,20 +1,23 @@
 // data-driven What's New carousel shown after major releases or from the sidebar / Ctrl+K
 
 use super::audiolab_pictures::stage_frame;
+use super::player::{seek_wave, WaveLook};
 use super::settings_prefs::{animations_enabled, mark_tour_seen};
 use super::Shell;
 use crate::backend::Backend;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::planet::Look;
 use crate::theme::{accent, accent_ink, bold, border_glass, border_subtle, font, panel, panel_radius, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, droplet, icon, id, id_at, row, sub, text, text_raw, Curve, DropletStyle, El, TextOp, Ui};
+use crate::ui::{col, div, droplet, icon, id, id_at, paint, row, sub, text, text_raw, Curve, DropletStyle, El, TextOp, Ui};
 use crate::widgets::{bounce, hover};
 use natki_core::library::AppSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TourStage {
-    Lighter,
-    Languages,
-    Sealed,
+    Planet,
+    Covers,
+    Controls,
+    Volume,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,25 +31,32 @@ pub(crate) struct TourSlideSpec {
 
 pub(crate) const TOUR_SLIDES: &[TourSlideSpec] = &[
     TourSlideSpec {
-        id: "lighter_player",
-        badge: "Performance",
-        title: "Lighter on Your GPU",
-        body: "The full player looks the same with less work, and Natki slows down while you're in another window. Lyrics no longer blink in small windows.",
-        stage: TourStage::Lighter,
+        id: "planet",
+        badge: "New look",
+        title: "Natki Has a New Face",
+        body: "A small planet whose ring is the song you're playing. It opens the app and lives in the corner, and small text is easier to read everywhere.",
+        stage: TourStage::Planet,
     },
     TourSlideSpec {
-        id: "two_languages",
-        badge: "Languages",
-        title: "Two New Languages",
-        body: "Natki now speaks German and Traditional Chinese. Pick yours in Settings, under App behaviour.",
-        stage: TourStage::Languages,
+        id: "cover_colors",
+        badge: "Colors",
+        title: "Colors From the Cover",
+        body: "Pick Cover colors in Settings, under Customisation, and the whole app takes on the cover of the song playing. It replaces the blue look Natki used to start with.",
+        stage: TourStage::Covers,
     },
     TourSlideSpec {
-        id: "sealed_sign_ins",
-        badge: "Security",
-        title: "Sign-Ins Kept Safer",
-        body: "Where your system has a keyring, as Windows and most Linux desktops do, your music accounts and servers are now encrypted on this computer. You stay signed in.",
-        stage: TourStage::Sealed,
+        id: "closer_controls",
+        badge: "Player",
+        title: "Controls Closer at Hand",
+        body: "The player bar glides to wherever you place it, and the full player has the same waveform to scrub. On Windows, the taskbar preview has previous, play and next.",
+        stage: TourStage::Controls,
+    },
+    TourSlideSpec {
+        id: "heard_and_fixed",
+        badge: "Fixed",
+        title: "Volume You Can Hear",
+        body: "Turning the volume down now makes a real difference. Music videos are checked so they match the song, and older Linux graphics cards do the drawing instead of your processor.",
+        stage: TourStage::Volume,
     },
 ];
 
@@ -313,6 +323,9 @@ fn draw_tour(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mu
     ui.render(scene, text_system, row().w_full().h_full().center().child(card), full);
 }
 
+// covers of different moods, for the look that follows them
+const COVERS: [Color; 3] = [Color::hex(0xff8a5c), Color::hex(0xe46ba8), Color::hex(0x6fa8ff)];
+
 // the boxed half of a stage picture
 fn stage_card<'a>(grow: f32, lit: bool) -> El<'a> {
     col()
@@ -328,17 +341,7 @@ fn stage_card<'a>(grow: f32, lit: bool) -> El<'a> {
         .justify_center()
 }
 
-fn stage_tile<'a>(glyph: &'static str, size: f32, lit: bool) -> El<'a> {
-    row()
-        .size(size, size)
-        .radius(size * 0.28)
-        .center()
-        .no_shrink()
-        .bg(if lit { accent().with_alpha(0.18) } else { pill_active() })
-        .child(icon(glyph, size * 0.46, if lit { accent() } else { text_secondary() }))
-}
-
-fn stage_song<'a>(title: &'static str, artist: &'static str, lit: bool) -> El<'a> {
+fn stage_song<'a>(title: &'static str, artist: &'static str) -> El<'a> {
     row()
         .w_full()
         .h(40.0)
@@ -347,9 +350,9 @@ fn stage_song<'a>(title: &'static str, artist: &'static str, lit: bool) -> El<'a
         .gap(9.0)
         .radius(10.0)
         .align_center()
-        .bg(if lit { pill_active() } else { panel() })
-        .stroke(1.0, if lit { accent().with_alpha(0.45) } else { border_subtle() })
-        .child(stage_tile("music", 26.0, lit))
+        .bg(pill_active())
+        .stroke(1.0, accent().with_alpha(0.45))
+        .child(row().size(26.0, 26.0).radius(7.0).center().no_shrink().bg(accent().with_alpha(0.18)).child(icon("music", 12.0, accent())))
         .child(
             col()
                 .grow(1.0)
@@ -360,84 +363,58 @@ fn stage_song<'a>(title: &'static str, artist: &'static str, lit: bool) -> El<'a
         )
 }
 
-fn stage_check<'a>(label: &'static str, on: f32) -> El<'a> {
-    row()
-        .w_full()
-        .h(40.0)
-        .no_shrink()
-        .px(11.0)
-        .gap(9.0)
-        .radius(10.0)
-        .align_center()
-        .bg(panel())
-        .stroke(1.0, border_subtle().lerp(accent().with_alpha(0.38), on))
-        .child(
-            row()
-                .size(18.0, 18.0)
-                .radius(9.0)
-                .center()
-                .no_shrink()
-                .bg(pill_active().lerp(accent(), on))
-                .child_if(on > 0.5, || icon("check", 10.0, accent_ink())),
-        )
-        .child(text(label, bold(11.5, text_secondary().lerp(text_color(), on)).lines(1)).grow(1.0).min_w(0.0))
-}
-
 fn stage_bar<'a>(done: f32) -> El<'a> {
     div().w_full().h(5.0).no_shrink().radius(2.5).bg(pill_active()).child(div().w_pct(done).h(5.0).radius(2.5).bg(accent()))
 }
 
-// steps that light up one after another, hold, then start over
-fn stage_step(t: f32, i: usize) -> f32 {
-    let phase = (t * 0.6).rem_euclid(3.0) - i as f32 * 0.35;
-    Curve::Ios.at((phase / 0.3).clamp(0.0, 1.0))
-}
-
 fn draw_stage<'a>(stage: TourStage, time: f32, anim: bool) -> El<'a> {
-    // a still picture shows every step finished
     let t = if anim { time } else { 4.0 };
     let stage_row = row().w_full().h_full().p(12.0).gap(12.0).align_center();
     let inner = match stage {
-        TourStage::Lighter => {
-            let playing = stage_card(1.2, false)
-                .child(stage_song("Midnight Echoes", "Nova Lane", true))
-                .child(stage_bar(0.3 + 0.4 * ((t * 0.05) % 1.0)))
-                .child(
-                    row()
-                        .w_full()
-                        .gap(18.0)
-                        .center()
-                        .child(icon("prev", 16.0, text_color()))
-                        .child(icon("pause", 20.0, text_color()))
-                        .child(icon("next", 16.0, text_color())),
+        TourStage::Planet => {
+            // one lap of the moon, then a rest before the next
+            let look = if anim { Look::lap((t % 5.0) / 1.8, 0.62, t) } else { Look::STILL };
+            stage_row.center().child(paint(move |p, r| crate::planet::draw(p.scene, r, look, 1.0)).size(200.0, 200.0).no_shrink())
+        }
+        TourStage::Covers => {
+            let mut looks = stage_row;
+            for (i, tint) in COVERS.into_iter().enumerate() {
+                let lit = (t * 0.5) as usize % COVERS.len() == i;
+                let mid = Color::hex(0x101014).lerp(tint, 0.16);
+                looks = looks.child(
+                    stage_card(1.0, lit)
+                        .bg(mid)
+                        .align_center()
+                        .child(row().size(64.0, 64.0).radius(12.0).center().no_shrink().bg(tint).child(icon("music", 26.0, Color::hex(0x101014))))
+                        .child(div().w(70.0).h(7.0).radius(3.5).bg(tint.with_alpha(0.55)))
+                        .child(div().w(46.0).h(6.0).radius(3.0).bg(tint.with_alpha(0.28)))
+                        .child(row().size(30.0, 30.0).radius(15.0).center().no_shrink().bg(tint).child(icon("play", 13.0, Color::hex(0x101014)))),
                 );
-            let mut gains = stage_card(1.2, true);
-            for (i, label) in ["Same look", "Less drawing", "Steady lyrics"].into_iter().enumerate() {
-                gains = gains.child(stage_check(label, stage_step(t, i)));
             }
-            stage_row.child(playing).child(gains)
+            looks
         }
-        TourStage::Languages => {
-            // each in its own words, so they are never translated
-            let (mut left, mut right) = (stage_card(1.0, false), stage_card(1.0, true));
-            for (name, line) in [("English", "Good evening"), ("Tiếng Việt", "Chào buổi tối")] {
-                left = left.child(stage_song(name, line, false));
-            }
-            for (name, line) in [("Deutsch", "Guten Abend"), ("繁體中文", "晚安")] {
-                right = right.child(stage_song(name, line, true));
-            }
-            stage_row.child(left).child(right)
+        TourStage::Controls => {
+            let buttons = row()
+                .gap(20.0)
+                .center()
+                .child(icon("prev", 16.0, text_color()))
+                .child(icon("pause", 20.0, text_color()))
+                .child(icon("next", 16.0, text_color()));
+            let wave = WaveLook { height: 34.0, idle: text_tertiary().with_alpha(0.5), sung: accent(), lit: 0.0, pulse: 0.0 };
+            let bar = stage_card(1.5, true).child(stage_song("Midnight Echoes", "Nova Lane")).child(seek_wave(id("tour-wave"), "tour", 0.3 + 0.4 * ((t * 0.05) % 1.0), wave).w_full());
+            let preview = stage_card(1.0, false)
+                .align_center()
+                .child(row().w_full().h(84.0).radius(10.0).center().bg(panel()).stroke(1.0, border_subtle()).child(crate::widgets::logo(64.0, 1.0)))
+                .child(buttons);
+            stage_row.child(bar).child(preview)
         }
-        TourStage::Sealed => {
-            let mut accounts = stage_card(1.3, false);
-            for (i, label) in ["YouTube Music", "Spotify", "Apple Music"].into_iter().enumerate() {
-                accounts = accounts.child(stage_check(label, stage_step(t, i)));
-            }
-            let locked = stage_card(1.0, true)
-                .child(stage_tile("lock", 40.0, true))
-                .child(text("Locked with your system's key", bold(14.0, text_color()).lines(2)))
-                .child(stage_bar(stage_step(t, 2).max(0.12)));
-            stage_row.child(accounts).child(locked)
+        TourStage::Volume => {
+            // down and back up, slow enough to follow
+            let level = if anim { 0.55 + 0.4 * (t * 0.9).cos() } else { 0.55 };
+            let wave = WaveLook { height: 20.0 + 90.0 * level * level, idle: accent(), sung: accent(), lit: 0.0, pulse: 0.0 };
+            let sound = row().w_full().h(116.0).align_center().child(seek_wave(id("tour-sound"), "volume", 1.0, wave).w_full());
+            let slider = row().w_full().gap(12.0).align_center().child(icon("volume", 18.0, text_color())).child(div().grow(1.0).child(stage_bar(level)));
+            stage_row.child(stage_card(1.0, true).gap(16.0).px(28.0).child(sound).child(slider))
         }
     };
     stage_frame(236.0, true, inner)
