@@ -404,7 +404,7 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
     ui.render(scene, text_system, layer, full);
 }
 
-// the updates card in settings, advanced
+// the updates card in settings, about
 pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if ui.clicked(id("upd-notes")) && shell.update.available.is_some() {
         shell.update.shown = shell.update.available.clone();
@@ -452,7 +452,7 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         .gap(12.0)
         .align_center()
         .child(logo_badge())
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Natki {VERSION}"), bold(14.0, text_color()))).child(text(line, font(12.5, text_secondary()).lines(2))))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Natki {VERSION}"), bold(14.0, text_color()))).child(text(crate::i18n::tr(line.into()), font(12.5, text_secondary()).lines(2))))
         .child(actions);
     col()
         .w_full()

@@ -22,10 +22,11 @@ pub(crate) enum Category {
     Local,
     Advanced,
     Experimental,
+    About,
 }
 
 impl Category {
-    pub(crate) const ALL: [Category; 15] = [
+    pub(crate) const ALL: [Category; 16] = [
         Category::AudioLab,
         Category::Playback,
         Category::NowPlaying,
@@ -41,6 +42,7 @@ impl Category {
         Category::Local,
         Category::Advanced,
         Category::Experimental,
+        Category::About,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -60,6 +62,7 @@ impl Category {
             Self::Local => "Local music",
             Self::Advanced => "Advanced",
             Self::Experimental => "Experimental",
+            Self::About => "About",
         }
     }
 
@@ -80,6 +83,7 @@ impl Category {
             Self::Local => "music",
             Self::Advanced => "settings",
             Self::Experimental => "flask",
+            Self::About => "info",
         }
     }
 
@@ -100,6 +104,7 @@ impl Category {
             "local" => Some(Self::Local),
             "advanced" => Some(Self::Advanced),
             "experimental" | "exp" | "labs" => Some(Self::Experimental),
+            "about" | "updates" => Some(Self::About),
             _ => None,
         }
     }
@@ -148,7 +153,8 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "ListenBrainz", keywords: "scrobble listenbrainz", cat: Category::Integrations, sub: Some("listenbrainz") },
     SearchEntry { title: "Modules", keywords: "addon plugin extension source lyrics", cat: Category::Modules, sub: None },
     SearchEntry { title: "Profiles", keywords: "account people passcode password lock switch", cat: Category::Profiles, sub: None },
-    SearchEntry { title: "Updates", keywords: "update version github release", cat: Category::Advanced, sub: None },
+    SearchEntry { title: "Updates", keywords: "update version github release", cat: Category::About, sub: None },
+    SearchEntry { title: "About", keywords: "version about website source code licence license credits mochy report bug problem help phiên bản báo lỗi giấy phép", cat: Category::About, sub: None },
     SearchEntry { title: "Lyrics text size", keywords: "scale size font", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Romanise lyrics", keywords: "romaji korean hangul pinyin", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Hangul pronunciation", keywords: "korean hangul pronunciation japanese chinese 한글 발음", cat: Category::NowPlaying, sub: None },
@@ -1595,6 +1601,8 @@ mod tests {
         assert!(search_matches("한글").iter().any(|e| e.cat == Category::NowPlaying));
         assert!(search_matches("tiếng việt").iter().any(|e| e.title == "Language"));
         assert!(search_matches("chất lượng nhạc").iter().any(|e| e.cat == Category::AudioLab));
+        assert!(search_matches("version").iter().all(|e| e.cat == Category::About || e.title == "IP version"));
+        assert!(search_matches("báo lỗi").iter().any(|e| e.cat == Category::About));
         assert!(search_matches("sao lưu").iter().any(|e| e.cat == Category::Storage));
     }
 

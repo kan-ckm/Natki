@@ -1,5 +1,6 @@
 // the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane
 
+mod about;
 mod clicks;
 mod lifecycle;
 mod mini_control;

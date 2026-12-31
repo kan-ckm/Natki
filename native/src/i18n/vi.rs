@@ -2151,5 +2151,18 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Start listening", "Bắt đầu nghe"),
     ("Not now", "Để sau"),
     ("Connect your server", "Kết nối máy chủ"),
+    ("Website", "Trang web"),
+    ("Source code", "Mã nguồn"),
+    ("Report a problem", "Báo lỗi"),
+    ("Opens GitHub in your browser", "Mở GitHub trong trình duyệt"),
+    ("Copy app details", "Sao chép thông tin app"),
+    ("App details copied.", "Đã sao chép thông tin app."),
+    ("Couldn't copy the app details.", "Không sao chép được thông tin app."),
+    ("Credits", "Ghi nhận"),
+    ("Based on Mochy", "Dựa trên Mochy"),
+    ("The original app, by ryukeicii and realidkroo", "App gốc của ryukeicii và realidkroo"),
+    ("Free and open source", "Miễn phí và mã nguồn mở"),
+    ("GPL-3.0 licence, provided without warranty", "Giấy phép GPL-3.0, không kèm bảo hành"),
+    ("Natki isn't affiliated with YouTube, Spotify or any other service it connects to.", "Natki không liên kết với YouTube, Spotify hay dịch vụ nào khác mà app kết nối tới."),
 ];
 

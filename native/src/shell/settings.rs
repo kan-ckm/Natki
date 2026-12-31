@@ -37,7 +37,7 @@ const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
     ("Listening", &[Category::AudioLab, Category::Playback, Category::Local]),
     ("Look & feel", &[Category::NowPlaying, Category::Appearance, Category::Behavior]),
     ("Library & sync", &[Category::Integrations, Category::MediaServers, Category::Companion, Category::Storage, Category::Devices, Category::Modules]),
-    ("System", &[Category::Profiles, Category::Advanced, Category::Experimental]),
+    ("System", &[Category::Profiles, Category::Advanced, Category::Experimental, Category::About]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -457,6 +457,7 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
         Category::Local => render_local(shell, ui, dirty),
         Category::Advanced => render_advanced(shell, ui, dirty, reset_defaults),
         Category::Experimental => render_experimental(shell, ui),
+        Category::About => super::about::render(shell, ui, dirty),
     };
     // while a phone is steered, these same settings win on it too, so a line up top says so
     let body = match shell.steering_remote_name().filter(|_| shell.steer.is_some()) {
@@ -2743,7 +2744,6 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
     if ui.clicked(id("adv-reset")) {
         *reset_defaults = true;
     }
-    let updates = super::update::section(shell, ui, dirty);
 
     col()
         .w_full()
@@ -2760,7 +2760,6 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
                 .child(row_divider())
                 .child(row().p(12.0).child(action_pill(ui, id("adv-reset"), "Reset all Settings to Default", true, false))),
         )
-        .child(updates)
 }
 
 // experimental

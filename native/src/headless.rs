@@ -206,6 +206,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
     // --scroll-collection moves the song list of an album or playlist page opened with --open-playlist
     ui.scroll_to(ui::id("island-upnext-scroll"), number("--scroll-island", 0.0));
     ui.scroll_to(ui::id("collection-rows"), number("--scroll-collection", 0.0));
+    ui.scroll_to(ui::id_at("sp-pane", shell.settings_ui.category as usize), number("--scroll-settings", 0.0));
     draw(&mut ui, &mut shell, time - 1.0);
     draw(&mut ui, &mut shell, time);
 
