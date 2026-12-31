@@ -172,6 +172,11 @@ impl NatkiCore {
         to_the_end(async move { Ok(innertube.stream(&video_id, high_quality).await?.into()) }).await?
     }
 
+    // for a link that stopped working, the next stream() asks youtube for a new one
+    pub async fn forget_stream(&self, video_id: String) {
+        self.innertube.invalidate_stream(&video_id).await;
+    }
+
     // why the last song was turned away, client by client, for the log
     pub fn take_refusal_detail(&self) -> Option<String> {
         self.innertube.take_last_playability()

@@ -374,6 +374,7 @@ class NatkiViewModelTest {
             lastIpFamily = mode
             return Result.success(Unit)
         }
+        override suspend fun forgetStream(videoId: String) = Unit
         override suspend fun currentIpFamily(): String = lastIpFamily.name
         override suspend fun resetYouTubeSession() = Unit
         override suspend fun classifyStreamError(rawError: String): StreamErrorInfo =

@@ -92,6 +92,7 @@ class PlaybackController(
     private var focusDeadlineElapsedMs: Long? = null
 
     private val listenTracker = ListenTracker(SystemClock::elapsedRealtime)
+    private val linkRenewal = LinkRenewal(SystemClock::elapsedRealtime)
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -133,6 +134,7 @@ class PlaybackController(
                 "track=$trackId",
                 error,
             )
+            if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && renewLink()) return
             _state.update {
                 it.copy(
                     isPlaying = false,
@@ -644,10 +646,21 @@ class PlaybackController(
         }
     }
 
-    private fun resolveAndPlay(track: Track, startMs: Long = 0L) {
+    /** Links run out and stop working on another network; the song goes on from the same place over a new one. */
+    private fun renewLink(): Boolean {
+        val track = _state.value.currentTrack ?: return false
+        val controller = mediaController ?: return false
+        if (controller.currentMediaItem?.mediaId != track.id || !linkRenewal.allow(track.id)) return false
+        resolveAndPlay(track, controller.currentPosition, sameListen = true)
+        return true
+    }
+
+    /** [sameListen] keeps the play that is already counted, and stays paused if it was. */
+    private fun resolveAndPlay(track: Track, startMs: Long = 0L, sameListen: Boolean = false) {
         resolveJob?.cancel()
-        finishListen()
+        if (!sameListen) finishListen()
         resolveJob = scope.launch {
+            if (sameListen) core.forgetStream(track.id)
             NatkiLog.info(LogCategory.PLAYBACK, "Starting track ${track.id}", track.title)
             _state.update {
                 it.copy(
@@ -707,7 +720,7 @@ class PlaybackController(
                     Player.REPEAT_MODE_OFF
                 }
                 controller.prepare()
-                controller.play()
+                if (!sameListen) controller.play()
 
                 _state.update {
                     it.copy(
@@ -717,6 +730,7 @@ class PlaybackController(
                             ?: it.durationMs,
                     )
                 }
+                if (sameListen) return@onSuccess
                 val startedAtMs = core.recordPlay(track)
                 listenTracker.start(track, startedAtMs, controller.isPlaying)
             }.onFailure { err ->

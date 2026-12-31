@@ -138,6 +138,8 @@ class SharedCore(dataDir: File) {
         )
     }
 
+    suspend fun forgetStream(videoId: String) = core.forgetStream(videoId)
+
     /** What each YouTube client answered for the last refused song, for the log. */
     fun takeRefusalDetail(): String? = core.takeRefusalDetail()
 

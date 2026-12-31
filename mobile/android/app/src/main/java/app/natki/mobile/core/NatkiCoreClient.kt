@@ -173,6 +173,8 @@ interface NatkiCoreClient {
     fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep>
     suspend fun importedPlaylist(key: String, name: String): UserPlaylist
     suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream>
+    /** After a link stopped working, so [resolveStream] finds a new one. */
+    suspend fun forgetStream(videoId: String)
     suspend fun getLyrics(track: Track, preferredProvider: String? = null): Result<LyricsData?>
     /** Names the user can pick a source by, the user's own lyrics last. */
     fun lyricsSources(): List<String>

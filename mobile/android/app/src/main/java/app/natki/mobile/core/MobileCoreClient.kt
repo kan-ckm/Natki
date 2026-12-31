@@ -231,6 +231,8 @@ class MobileCoreClient(
                 }
         }
 
+    override suspend fun forgetStream(videoId: String) = shared.forgetStream(videoId)
+
     override suspend fun getLyrics(track: Track, preferredProvider: String?): Result<LyricsData?> =
         withContext(Dispatchers.IO) {
             attempt { lyricsLoader.load(track, preferredProvider) }

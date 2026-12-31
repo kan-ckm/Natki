@@ -7,9 +7,12 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -21,6 +24,15 @@ import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+
+/** A refused link stays refused, so [PlaybackController] gets a new one right away instead of after several silent tries. */
+@OptIn(UnstableApi::class)
+private object RefusedLinkPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val refused = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode == 403
+        return if (refused) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
 
 @OptIn(UnstableApi::class)
 class NatkiPlaybackService : MediaSessionService() {
@@ -49,7 +61,7 @@ class NatkiPlaybackService : MediaSessionService() {
                     NatkiApplication.from(this).offline.cache.playbackFactory(
                         RangedDataSource.Factory(okHttpDataSourceFactory),
                     ),
-                ),
+                ).setLoadErrorHandlingPolicy(RefusedLinkPolicy),
             )
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
