@@ -11,6 +11,40 @@ pub struct LyricWord {
     pub space_after: bool,
 }
 
+// some sources put a space after every character of a japanese or chinese line, 流 れ て く. one or two lone characters can be
+// real words, so only a longer row of them is closed up
+fn close_up(text: String, mut words: Vec<LyricWord>) -> (String, Vec<LyricWord>) {
+    const ROW: usize = 3;
+    let lone = |token: &str| {
+        let mut chars = token.trim().chars();
+        matches!((chars.next(), chars.next()), (Some(c), None) if Script::is_char_unspaced(c))
+    };
+    // which tokens sit in such a row, and so lose the space after them
+    let in_row = |lone: &[bool]| -> Vec<bool> {
+        lone.chunk_by(|a, b| a == b).flat_map(|row| std::iter::repeat_n(row[0] && row.len() >= ROW, row.len())).collect()
+    };
+
+    let tokens: Vec<&str> = text.split(' ').collect();
+    let joined = in_row(&tokens.iter().map(|t| lone(t)).collect::<Vec<_>>());
+    if !joined.contains(&true) {
+        return (text, words);
+    }
+    let mut closed = String::with_capacity(text.len());
+    for (i, token) in tokens.iter().enumerate() {
+        closed.push_str(token);
+        if !joined[i] && i + 1 < tokens.len() {
+            closed.push(' ');
+        }
+    }
+
+    // timed words can be parts of a token, so only one with a space on both sides stands alone
+    let alone: Vec<bool> = (0..words.len()).map(|i| words[i].space_after && (i == 0 || words[i - 1].space_after) && lone(&words[i].text)).collect();
+    for (word, joined) in words.iter_mut().zip(in_row(&alone)) {
+        word.space_after &= !joined;
+    }
+    (closed, words)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackingVocal {
@@ -57,6 +91,7 @@ impl LyricLine {
         end: Option<f64>,
         sub_line: Option<String>,
     ) -> Self {
+        let (text, words) = close_up(text, words);
         let is_opposite_voice = matches!(agent.as_deref(), Some("v2") | Some("v2000"));
         let is_group_voice = agent.as_deref() == Some("v1000");
         Self {
@@ -379,5 +414,39 @@ impl Script {
             return Self::Kana;
         }
         top_script
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // a _ after a word is the space that follows it
+    fn line(words: &[&str]) -> LyricLine {
+        let words: Vec<LyricWord> = words
+            .iter()
+            .map(|w| LyricWord { text: w.trim_end_matches('_').into(), start: 0.0, end: 1.0, space_after: w.ends_with('_') })
+            .collect();
+        let text = words.iter().map(|w| if w.space_after { format!("{} ", w.text) } else { w.text.clone() }).collect();
+        LyricLine::new(0, 0.0, text, words, None, None, None, None)
+    }
+
+    #[test]
+    fn a_line_spaced_letter_by_letter_is_closed_up() {
+        let closed = line(&["流_", "れ_", "て_", "く_", "時_", "の_", "中ででも"]);
+        assert_eq!(closed.text, "流れてく時の中ででも");
+        assert!(closed.words.iter().all(|w| !w.space_after));
+        assert_eq!(closed.words.len(), 7);
+        // no timed words, the same text
+        assert_eq!(LyricLine::new(0, 0.0, "私 か ら 離 れ る 心も".into(), Vec::new(), None, None, None, None).text, "私から離れる心も");
+    }
+
+    #[test]
+    fn real_spaces_stay() {
+        for words in [&["気", "だ", "る", "さ", "ほ", "ら_", "グ", "ル", "廻", "っ", "て"][..], &["君_", "と_", "歩いた"], &["I_", "a_", "m_", "o_", "k"], &["난_", "널_", "꼭_", "봐"]] {
+            let kept = line(words);
+            assert_eq!(kept.words.iter().map(|w| w.space_after).collect::<Vec<_>>(), words.iter().map(|w| w.ends_with('_')).collect::<Vec<_>>());
+            assert_eq!(kept.text.matches(' ').count(), words.iter().filter(|w| w.ends_with('_')).count());
+        }
     }
 }
