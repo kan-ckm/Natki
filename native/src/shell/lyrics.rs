@@ -84,7 +84,7 @@ fn follow_id(look: &LyricsLook) -> Id {
     sub(look.view, 1)
 }
 
-fn visible(lines: &[LyricLine]) -> impl Iterator<Item = &LyricLine> {
+pub(super) fn visible(lines: &[LyricLine]) -> impl Iterator<Item = &LyricLine> {
     lines.iter().filter(|l| !l.text.trim().is_empty())
 }
 
@@ -216,7 +216,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         LyricsState::Found(found) => found,
     };
     let lines: Vec<&'a LyricLine> = visible(&found.lines).collect();
-    let (parts, mirrored) = split_lines(ui, look, found, &lines);
+    let (parts, mirrored) = split_lines(ui, look.view, found, &lines);
     let lags: Vec<f32> = ui.memory::<Follow>(follow_id(look)).lags.iter().map(|l| l.0).collect();
     let lag = |i: usize| lags.get(i).copied().unwrap_or(0.0);
     let size = look.size;
@@ -438,7 +438,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
             .scale(scale)
             .pivot(pivot_x, 0.5)
             .offset(0.0, y_shift)
-            .opacity((alpha * edge + h_boost).min(1.0))
+            .opacity(row_opacity(alpha, edge, h_boost))
             .child(content)
             .child_opt((is_hovered && d != 0).then(|| {
                 let s = line.time.max(0.0) as u64;
@@ -455,6 +455,11 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
     }
     let intro = intro_dots(ui, look, &lines, now);
     list.child_opt(intro).child_if(any_before, || before).children(near).child_if(any_after, || after).child(credit(found.provider_name.as_str()))
+}
+
+// the floor holds after a resting line's own dimness too. under it the row isn't placed, the next frame takes it for a new one at full strength, and the two alternate
+fn row_opacity(alpha: f32, edge: f32, boost: f32) -> f32 {
+    (alpha * edge + boost).clamp(EDGE_FLOOR, 1.0)
 }
 
 // how much a row shows where it sat last frame, eased out toward the view's edges, and a row not placed yet waits unless it's near the sung one
@@ -485,10 +490,10 @@ struct SplitMemo {
     mirrored: bool,
 }
 
-fn split_lines(ui: &mut Ui, look: &LyricsLook, found: &Lyrics, lines: &[&LyricLine]) -> (Rc<Vec<LineParts>>, bool) {
+pub(super) fn split_lines(ui: &mut Ui, view: Id, found: &Lyrics, lines: &[&LyricLine]) -> (Rc<Vec<LineParts>>, bool) {
     let words: usize = found.lines.iter().map(|l| l.words.len()).sum();
     let key = (found.lines.as_ptr() as usize, lines.len(), words);
-    let memo = ui.memory::<SplitMemo>(sub(look.view, 3));
+    let memo = ui.memory::<SplitMemo>(sub(view, 3));
     if memo.key != key || memo.parts.len() != lines.len() {
         let parts = lines
             .iter()
@@ -863,7 +868,7 @@ fn sweep_edge(text: &str, frame: &KaraokeFrame, laid: &crate::gfx::Laid) -> Opti
 }
 
 // horizontal bounding center of each timed word per wrapped line, computed from laid glyphs
-fn word_centers(spans: &[WordSpan], laid: &crate::gfx::Laid) -> Vec<(usize, usize, f32)> {
+pub(super) fn word_centers(spans: &[WordSpan], laid: &crate::gfx::Laid) -> Vec<(usize, usize, f32)> {
     let mut bounds: Vec<(usize, usize, f32, f32)> = Vec::with_capacity(spans.len());
     for g in &laid.glyphs {
         let Some(wi) = spans.iter().rposition(|s| s.start_byte <= g.start && g.start < s.end_byte) else {
@@ -880,7 +885,7 @@ fn word_centers(spans: &[WordSpan], laid: &crate::gfx::Laid) -> Vec<(usize, usiz
     bounds.into_iter().map(|(wi, line, lo, hi)| (wi, line, (lo + hi) * 0.5)).collect()
 }
 
-fn glyph_look(text: &str, frame: &KaraokeFrame, size: f32, word_centers: &[(usize, usize, f32)], g: &GlyphAt) -> GlyphLook {
+pub(super) fn glyph_look(text: &str, frame: &KaraokeFrame, size: f32, word_centers: &[(usize, usize, f32)], g: &GlyphAt) -> GlyphLook {
     let dim = Color::WHITE.with_alpha(UNSUNG_ALPHA);
     if !frame.timed {
         // line synced lyrics, the whole line rises smoothly on a soft critically damped spring
@@ -1003,6 +1008,15 @@ pub(crate) fn fake_word_timing(state: &mut LyricsState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dim_row_past_the_edge_still_gets_placed() {
+        for alpha in [UPCOMING_ALPHA, PAST_ALPHA, RESTING_ALPHA, 1.0] {
+            assert!(row_opacity(alpha, EDGE_FLOOR, 0.0) > crate::ui::UNSEEN);
+            assert_eq!(row_opacity(alpha, 1.0, 0.0), alpha);
+        }
+        assert_eq!(row_opacity(1.0, 1.0, 0.22), 1.0);
+    }
 
     #[test]
     fn inactive_lyrics_blur_respects_crisp_cap() {

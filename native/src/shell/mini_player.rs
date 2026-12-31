@@ -1,7 +1,7 @@
 // single-window miniplayer with responsive Compact Bar and Square Cover layouts
 
 use super::player::{self, clock};
-use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
+use super::settings_prefs::{animations_enabled, blur_enabled, high_bloom_enabled, lyrics_blur_enabled, romanize_enabled};
 use super::{cover_fade, lyrics, Shell};
 use crate::gfx::{Align, Color, Fill, Rect, Scene, TextSystem};
 use crate::theme::{
@@ -25,7 +25,6 @@ pub(crate) enum MiniTab {
     Queue,
 }
 
-const CAPSULE_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, 0.78);
 const LYRICS_OPEN_SECS: f32 = 0.50;
 const LYRICS_CLOSE_SECS: f32 = 0.38;
 const VOL_HUD_SECS: f32 = 1.25;
@@ -131,7 +130,7 @@ pub(crate) fn clamp_size(w: f32, h: f32) -> (f32, f32) {
 
 // remaining time until the floating volume pill finishes fading out, so idle miniplayer stays at 0 FPS
 pub(crate) fn volume_hud_hide_in(shell: &Shell, time: f32) -> Option<f32> {
-    volume_hud_remaining(shell.mini_volume_at, time)
+    volume_hud_remaining(shell.mini.volume_at, time)
 }
 
 fn volume_hud_remaining(shown_at: f32, time: f32) -> Option<f32> {
@@ -184,14 +183,14 @@ pub(super) fn draw(
 ) {
     let window_hovered = ui.input.pointer.is_some_and(|(x, y)| x >= 0.0 && y >= 0.0 && x <= w && y <= h);
     let square = is_square(w, h);
-    let panel_open = shell.mini_lyrics_open || shell.mini_queue_open;
+    let panel_open = shell.mini.lyrics_open || shell.mini.queue_open;
     if window_hovered && should_wheel_adjust_volume(panel_open, square) {
         let scroll_y = ui.input.raw_scroll_y();
         if scroll_y.abs() > 0.01 {
             let step = (-scroll_y / 48.0) * VOL_STEP;
             let next = (shell.shown_volume() + step).clamp(0.0, 1.0);
             shell.set_mini_volume(next, time);
-            shell.mini_volume_at = time;
+            shell.mini.volume_at = time;
         }
     }
 
@@ -259,7 +258,7 @@ fn draw_bar(
     let (title, subtitle, subtitle_color, title_color) = match &song {
         Some(s) => {
             let live_lyric = shell
-                .mini_lyrics_open
+                .mini.lyrics_open
                 .then(|| lyrics::sung_text(&shell.lyrics, shell.lyrics_clock()))
                 .flatten()
                 .map(str::to_string);
@@ -285,10 +284,10 @@ fn draw_bar(
         .justify_end()
         .gap(2.0)
         .opacity(tools_alpha)
-        .child(utility_button(ui, id("mini-lyrics"), "lyrics", top_h, shell.mini_lyrics_open, text_secondary(), text_color()))
-        .child(utility_button(ui, id("mini-queue"), "queue", top_h, shell.mini_queue_open, text_secondary(), text_color()))
+        .child(utility_button(ui, id("mini-lyrics"), "lyrics", top_h, shell.mini.lyrics_open, text_secondary(), text_color()))
+        .child(utility_button(ui, id("mini-queue"), "queue", top_h, shell.mini.queue_open, text_secondary(), text_color()))
         .child(utility_button(ui, id("mini-shape"), "grid", top_h, false, text_secondary(), text_color()))
-        .child(utility_button(ui, id("mini-pin"), "pin", top_h, shell.mini_pinned, text_secondary(), text_color()))
+        .child(utility_button(ui, id("mini-pin"), "pin", top_h, shell.mini.pinned, text_secondary(), text_color()))
         .child(utility_button(ui, id("mini-expand"), "expand", top_h, false, text_secondary(), text_color()));
 
     let like_s = if compact_h { 24.0 } else { 28.0 };
@@ -399,7 +398,7 @@ fn draw_square(
     let radius = if transparent { panel_radius() } else { 0.0 };
     let compact_sq = w < 268.0 || h < 268.0;
 
-    let panel_open = shell.mini_lyrics_open || shell.mini_queue_open;
+    let panel_open = shell.mini.lyrics_open || shell.mini.queue_open;
     let lyr_dur = if !anim {
         0.0
     } else if panel_open {
@@ -437,7 +436,7 @@ fn draw_square(
     let time_dur = if duration > 0.0 { clock(duration) } else { "0:00".to_string() };
 
     let glass_on = blur_enabled(&shell.settings);
-    let chip_bg = if glass_on { glass_tint() } else { CAPSULE_BG };
+    let chip_bg = glass_tint();
 
     scene.push_clip(full, radius);
     scene.fill(full, radius, surface());
@@ -651,7 +650,7 @@ fn draw_square(
             )
             .child(div().w_full().h(1.0).bg(border_subtle()));
 
-        let drawer_body = match shell.mini_last_tab {
+        let drawer_body = match shell.mini.last_tab {
             MiniTab::Lyrics => {
                 let m = mini_lyrics_metrics(w, h);
                 let look = lyrics::LyricsLook {
@@ -661,7 +660,7 @@ fn draw_square(
                     pad: m.pad,
                     follow_at: m.follow_at,
                     blur_step: 0.9,
-                    blur_enabled: !m.compact && element_blur_enabled(&shell.settings),
+                    blur_enabled: !m.compact && lyrics_blur_enabled(&shell.settings),
                     high_bloom: high_bloom_enabled(&shell.settings),
                     romanize: romanize_enabled(&shell.settings),
                     animations: anim,
@@ -798,9 +797,9 @@ fn draw_square(
     let capsule_alpha = hud.max(lyr_t);
     if capsule_alpha > 0.01 {
         let icon_fg = Color::WHITE.with_alpha(0.80 + 0.02 * lyr_t);
-        let active_mini_tab_btn = if shell.mini_lyrics_open {
+        let active_mini_tab_btn = if shell.mini.lyrics_open {
             Some(id("mini-lyrics"))
-        } else if shell.mini_queue_open {
+        } else if shell.mini.queue_open {
             Some(id("mini-queue"))
         } else {
             None
@@ -810,8 +809,8 @@ fn draw_square(
             .gap(2.0)
             .align_center()
             .child(tab_drop.layer)
-            .child(tab_utility_button(ui, id("mini-lyrics"), "lyrics", btn_size, shell.mini_lyrics_open, tab_drop.active_drawn, icon_fg, Color::WHITE))
-            .child(tab_utility_button(ui, id("mini-queue"), "queue", btn_size, shell.mini_queue_open, tab_drop.active_drawn, icon_fg, Color::WHITE));
+            .child(tab_utility_button(ui, id("mini-lyrics"), "lyrics", btn_size, shell.mini.lyrics_open, tab_drop.active_drawn, icon_fg, Color::WHITE))
+            .child(tab_utility_button(ui, id("mini-queue"), "queue", btn_size, shell.mini.queue_open, tab_drop.active_drawn, icon_fg, Color::WHITE));
         let mut capsule = row()
             .gap(2.0)
             .pad(2.0, 3.0, 2.0, 3.0)
@@ -820,7 +819,7 @@ fn draw_square(
             .stroke(1.0, border_glass())
             .child(tab_pair)
             .child_if(show_shape, || utility_button(ui, id("mini-shape"), "swap", btn_size, false, icon_fg, Color::WHITE))
-            .child(utility_button(ui, id("mini-pin"), "pin", btn_size, shell.mini_pinned, icon_fg, Color::WHITE))
+            .child(utility_button(ui, id("mini-pin"), "pin", btn_size, shell.mini.pinned, icon_fg, Color::WHITE))
             .child(utility_button(ui, id("mini-expand"), "expand", btn_size, false, icon_fg, Color::WHITE));
         if glass_on {
             capsule = capsule.refractive_glass(DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, 0.78);
@@ -845,7 +844,7 @@ fn draw_square(
 }
 
 fn draw_volume_hud(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, time: f32, anim: bool) {
-    let vol_on = shell.mini_volume_at > 0.0 && (time - shell.mini_volume_at) < VOL_HUD_SECS;
+    let vol_on = shell.mini.volume_at > 0.0 && (time - shell.mini.volume_at) < VOL_HUD_SECS;
     let vis = ui.flag(id("mini-vol-hud"), vol_on, if anim { VOL_HUD_FADE } else { 0.0 });
     if vis <= 0.01 {
         return;
@@ -864,7 +863,7 @@ fn draw_volume_hud(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         .gap(6.0)
         .center()
         .radius(pill_h * 0.5)
-        .bg(if glass_on { glass_tint() } else { CAPSULE_BG })
+        .bg(glass_tint())
         .stroke(1.0, border_glass())
         .shadow(6.0, 16.0, Color::BLACK.with_alpha(0.38 * vis))
         .opacity(vis)

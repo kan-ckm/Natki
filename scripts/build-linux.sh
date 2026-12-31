@@ -43,25 +43,29 @@ install_deps() {
     $sudo_cmd apt-get install -y \
       build-essential pkg-config \
       libasound2-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev \
-      libx11-dev libxcursor-dev libxrandr-dev libxi-dev libvulkan-dev
+      libx11-dev libxcursor-dev libxrandr-dev libxi-dev libvulkan-dev \
+      libwebkit2gtk-4.1-dev libgtk-3-dev
   elif command -v dnf >/dev/null 2>&1; then
     echo "Installing build dependencies with dnf..."
     $sudo_cmd dnf install -y \
       gcc gcc-c++ make pkgconf-pkg-config \
       alsa-lib-devel fontconfig-devel libxkbcommon-devel wayland-devel \
-      libX11-devel libXcursor-devel libXrandr-devel libXi-devel vulkan-loader-devel
+      libX11-devel libXcursor-devel libXrandr-devel libXi-devel vulkan-loader-devel \
+      webkit2gtk4.1-devel gtk3-devel
   elif command -v pacman >/dev/null 2>&1; then
     echo "Installing build dependencies with pacman..."
     $sudo_cmd pacman -S --needed --noconfirm \
       base-devel pkgconf \
       alsa-lib fontconfig libxkbcommon wayland \
-      libx11 libxcursor libxrandr libxi vulkan-icd-loader vulkan-headers
+      libx11 libxcursor libxrandr libxi vulkan-icd-loader vulkan-headers \
+      webkit2gtk-4.1 gtk3
   elif command -v zypper >/dev/null 2>&1; then
     echo "Installing build dependencies with zypper..."
     $sudo_cmd zypper install -y \
       gcc gcc-c++ make pkg-config \
       alsa-devel fontconfig-devel libxkbcommon-devel wayland-devel \
-      libX11-devel libXcursor-devel libXrandr-devel libXi-devel vulkan-devel
+      libX11-devel libXcursor-devel libXrandr-devel libXi-devel vulkan-devel \
+      webkit2gtk3-devel gtk3-devel
   else
     echo "Couldn't find apt, dnf, pacman, or zypper. Install the build packages listed in README.md by hand." >&2
     exit 1

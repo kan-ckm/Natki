@@ -212,6 +212,14 @@ impl InnerTube {
         self.own_visitor_ids.write().await.clear();
     }
 
+    // whether songs have played over the family in use, so a refusal there is more likely the visitor's bad luck
+    pub(super) fn plays_over_current_family(&self) -> bool {
+        self.ip_family.lock().is_ok_and(|g| {
+            let current = if g.active == IpFamily::Auto { g.last_player_family } else { Some(g.active) };
+            current.is_some() && g.played_over == current
+        })
+    }
+
     pub(super) fn cool_down_ip_flips(&self) {
         if let Ok(mut guard) = self.ip_family.lock() {
             guard.flip_cooldown_until =
@@ -341,6 +349,7 @@ impl InnerTube {
             ip.pinned = cfg.ip_family;
             ip.active = cfg.ip_family;
             ip.last_player_family = None;
+            ip.played_over = None;
             ip.flip_cooldown_until = None;
             ip.network_flip_cooldown_until = None;
         }

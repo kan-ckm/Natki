@@ -80,6 +80,11 @@ pub(crate) struct IslandFrame {
     pub bay_height: f32,
     pub shown_mode: IslandMode,
     pub morph_energy: f32,
+    // at the top of the window it opens downwards
+    pub down: bool,
+    // how long the bar is before the dock draws it in, and how far in it is, 1 when only the cover is left
+    pub full_w: f32,
+    pub small: f32,
 }
 
 impl IslandFrame {
@@ -118,8 +123,8 @@ impl Default for IslandState {
     }
 }
 
-pub(crate) fn is_active(shell: &Shell, floating: bool, bar_top: bool) -> bool {
-    floating && !bar_top && !shell.full_open && !shell.onboarding.active()
+pub(crate) fn is_active(shell: &Shell, floating: bool) -> bool {
+    floating && !shell.full_open && !shell.onboarding.active()
 }
 
 pub(crate) struct IslandInputs<'a> {
@@ -133,6 +138,7 @@ pub(crate) struct IslandInputs<'a> {
     pub upcoming: usize,
     pub base_rect: Rect,
     pub main: Rect,
+    pub down: bool,
 }
 
 impl IslandState {
@@ -179,7 +185,7 @@ impl IslandState {
     }
 
     pub(crate) fn step(&mut self, ui: &mut Ui, input: IslandInputs<'_>) -> IslandFrame {
-        let IslandInputs { anim, restricted, has_toast, has_multi, song_id, playing, rows, upcoming, base_rect, main } = input;
+        let IslandInputs { anim, restricted, has_toast, has_multi, song_id, playing, rows, upcoming, base_rect, main, down } = input;
         if anim && !restricted {
             let song_changed = song_id.is_some() && song_id != self.last_song_id.as_deref();
             let play_flipped = self.last_song_id.is_some() && playing != self.last_playing;
@@ -203,7 +209,8 @@ impl IslandState {
             IslandMode::Compact
         };
 
-        self.expanded_h = expanded_height(rows, upcoming, base_rect.bottom() - main.y - 10.0);
+        let room = if down { main.bottom() - base_rect.y } else { base_rect.bottom() - main.y };
+        self.expanded_h = expanded_height(rows, upcoming, room - 10.0);
         if target == IslandMode::Expanded && self.shown_mode == IslandMode::Compact {
             ui.scroll_to(id("island-upnext-scroll"), 0.0);
         }
@@ -220,7 +227,7 @@ impl IslandState {
         let min_x = main.x + 10.0;
         let max_x = (main.right() - 10.0 - total_w).max(min_x);
         let x = (cx - total_w * 0.5).clamp(min_x, max_x);
-        let y = base_rect.bottom() - cur_h;
+        let y = if down { base_rect.y } else { base_rect.bottom() - cur_h };
         let morph_energy = ((self.h.v.abs() / 650.0) + (self.w_extra.v.abs() / 450.0)).clamp(0.0, 1.0);
 
         IslandFrame {
@@ -230,6 +237,9 @@ impl IslandState {
             bay_height: (cur_h - DOCK_H).max(0.0),
             shown_mode: self.shown_mode,
             morph_energy,
+            down,
+            full_w: total_w,
+            small: 0.0,
         }
     }
 }
@@ -240,7 +250,7 @@ pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui, now: f32) {
         shell.island.expanded = false;
     }
 
-    let _ = toast::tick_and_active(shell, ui, now, id("pill-body"));
+    toast::tick(shell, ui, now, id("pill-body"));
     if shell.multi_select.is_active() {
         let _ = multi_select::handle_clicks(shell, ui);
     }
@@ -275,7 +285,7 @@ pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui, now: f32) {
             let ov = shell
                 .current
                 .as_ref()
-                .and_then(|s| shell.song_tunings.get(&s.id))
+                .and_then(|s| shell.notes.tuning(&s.id))
                 .and_then(|t| t.eq_preset_id.as_deref());
             shell.player.set_eq(settings_prefs::build_eq_settings_for(&shell.settings, ov));
             shell.backend.update_settings(shell.settings.clone());
@@ -307,7 +317,7 @@ pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui, now: f32) {
             let ov = shell
                 .current
                 .as_ref()
-                .and_then(|s| shell.song_tunings.get(&s.id))
+                .and_then(|s| shell.notes.tuning(&s.id))
                 .and_then(|t| t.eq_preset_id.as_deref());
             shell.player.set_eq(settings_prefs::build_eq_settings_for(&shell.settings, ov));
             shell.backend.update_settings(shell.settings.clone());
@@ -340,7 +350,7 @@ pub(crate) fn build_bay<'a>(shell: &mut Shell, ui: &mut Ui, frame: IslandFrame, 
     let body = match frame.shown_mode {
         IslandMode::Compact => return None,
         IslandMode::Toast => {
-            let item = shell.toast_shown.clone()?;
+            let item = shell.toasts.shown.clone()?;
             build_toast_bay(ui, item)
         }
         IslandMode::MultiSelect => {
@@ -368,7 +378,7 @@ pub(crate) fn build_bay<'a>(shell: &mut Shell, ui: &mut Ui, frame: IslandFrame, 
                     .h_full()
                     .opacity(a)
                     .scale(0.95 + 0.05 * a)
-                    .offset(0.0, (1.0 - a) * 8.0)
+                    .offset(0.0, (1.0 - a) * if frame.down { -8.0 } else { 8.0 })
                     .child(body),
             ),
     )

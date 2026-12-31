@@ -175,7 +175,7 @@ pub(super) fn open(shell: &mut Shell, target: Target, anchor: Id, at: Option<(f3
 
 // opens song details right over the title and artist text in the same menu panel style
 pub(super) fn open_song_details(shell: &mut Shell, song: SongItem, anchor: Id) {
-    shell.lyrics_menu = None;
+    shell.lyrics_menu.button = None;
     shell.song_about.prepare(&song);
     shell.backend.song_about(song.clone());
     let s = &mut shell.sheet;
@@ -190,7 +190,7 @@ pub(super) fn open_song_details(shell: &mut Shell, song: SongItem, anchor: Id) {
 // opens the sleep timer right over its badge in the same menu panel style
 pub(super) fn open_sleep_timer(shell: &mut Shell, anchor: Id) {
     let Some(song) = shell.current.clone() else { return };
-    shell.lyrics_menu = None;
+    shell.lyrics_menu.button = None;
     let s = &mut shell.sheet;
     s.open = true;
     s.target = Some(Target::Song { song, playlist: None, queued: None });
@@ -210,7 +210,7 @@ pub(super) fn open_batch_playlists(shell: &mut Shell, songs: Vec<SongItem>, anch
     if songs.is_empty() {
         return;
     }
-    shell.lyrics_menu = None;
+    shell.lyrics_menu.button = None;
     let s = &mut shell.sheet;
     s.open = true;
     s.target = Some(Target::Batch(songs));
@@ -285,7 +285,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             let ai_marked = song
                 .artists
                 .iter()
-                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.ai_artists));
+                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.notes.ai_artists));
             let ai_label = if ai_marked { "Unmark AI artist" } else { "Mark artist as AI" };
             if from_player {
                 groups.push(vec![
@@ -316,16 +316,16 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             if !take_out.is_empty() {
                 groups.push(take_out);
             }
-            if shell.smart_offline_ids.contains(&song.id) && !shell.offline_broken.contains(&song.id) {
+            if shell.downloads.smart_ids.contains(&song.id) && !shell.downloads.broken.contains(&song.id) {
                 groups.push(vec![Item(Act::KeepPermanently, "pin", "Keep permanently")]);
             }
             let (dl_icon, download) = match song.source.as_deref() {
                 Some(s) if s.starts_with("link:") => ("download", "Copy to this computer"),
                 Some("local") => ("check", "Already on computer"),
                 _ if natki_core::sources::is_live_remote_song(song) => ("radio", "Live stream"),
-                _ if shell.offline_active.contains_key(&song.id) => ("close", "Cancel download"),
-                _ if shell.offline_broken.contains(&song.id) => ("download", "Re-download"),
-                _ if shell.offline_ids.contains(&song.id) => ("check", "Remove download"),
+                _ if shell.downloads.is_active(&song.id) => ("close", "Cancel download"),
+                _ if shell.downloads.broken.contains(&song.id) => ("download", "Re-download"),
+                _ if shell.downloads.ids.contains(&song.id) => ("check", "Remove download"),
                 _ => ("download", "Download"),
             };
             ([Item(Act::Download, dl_icon, download), Item(Act::PlayNext, "playlistPlay", "Play next")], groups)
@@ -528,10 +528,10 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             _ if natki_core::sources::is_live_remote_song(song) => {
                 shell.toast("Live radio streams can't be downloaded.".into());
             }
-            _ if shell.offline_active.contains_key(&song.id) => {
+            _ if shell.downloads.is_active(&song.id) => {
                 shell.backend.cancel_download(song.id.clone());
             }
-            _ if shell.offline_ids.contains(&song.id) && !shell.offline_broken.contains(&song.id) => {
+            _ if shell.downloads.has(&song.id) => {
                 shell.backend.remove_offline(song.id.clone(), true);
             }
             _ => {
@@ -664,7 +664,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             let already = song
                 .artists
                 .iter()
-                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.ai_artists));
+                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.notes.ai_artists));
             if already {
                 for (key, _) in entries {
                     shell.backend.unmark_ai_artist(key);
@@ -798,7 +798,7 @@ fn with_songs(shell: &mut Shell, target: &Target, then: Then) {
         Target::Batch(songs) => return finish(shell, songs.clone(), then),
     };
     if let Waiting::Collection(cid) = &waiting {
-        let open = shell.route.as_ref().filter(|r| r.opened.id == *cid).and_then(|r| r.loaded.as_ref()).and_then(|l| l.as_ref().ok());
+        let open = shell.pages.collection.get().filter(|r| r.opened.id == *cid).and_then(|r| r.loaded.as_ref()).and_then(|l| l.as_ref().ok());
         if let Some(songs) = open.map(|c| c.songs.clone()) {
             return finish(shell, songs, then);
         }
@@ -1134,7 +1134,7 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
                 .radius(999.0)
                 .no_shrink()
                 .bg(surface_hover().lerp(accent(), act_t))
-                .child(text(label, mono(10.5, text_secondary().lerp(accent_ink(), act_t)))),
+                .child(text(crate::i18n::tr(label.into()), mono(10.5, text_secondary().lerp(accent_ink(), act_t)))),
         );
     }
     line

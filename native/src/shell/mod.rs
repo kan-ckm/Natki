@@ -1,5 +1,7 @@
 // the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane
 
+mod about;
+mod accounts;
 mod clicks;
 mod lifecycle;
 mod mini_control;
@@ -14,12 +16,15 @@ pub(crate) mod backup_sheet;
 mod command_palette;
 mod cover_fade;
 mod devices;
+mod dock;
 mod download_bar;
+mod downloads;
 pub(crate) mod integrations;
 mod island;
 mod launch_splash;
 mod lyrics;
 mod lyrics_anim;
+mod lyrics_peek;
 mod lyrics_menu;
 mod mcp;
 mod mini_player;
@@ -27,6 +32,7 @@ mod mini_player;
 mod mpris_bridge;
 mod music_sync;
 mod onboarding;
+mod open_pages;
 mod pane;
 mod pill;
 mod play_on;
@@ -49,12 +55,14 @@ mod settings_modules;
 mod settings_sources;
 pub(crate) mod settings_prefs;
 mod playlist_form;
+mod moving_art;
 mod multi_select;
 mod sheet;
 mod song_drag;
 mod sleep_timer;
 mod song_details;
 mod song_edit;
+mod song_notes;
 mod song_tuning;
 mod steer;
 pub(crate) mod tour;
@@ -66,15 +74,14 @@ mod tray_bridge;
 mod update;
 mod volume;
 mod window_controls;
+mod window_state;
 pub use window_controls::WindowRequest;
 pub(crate) use mini_player::{MAX_H as MINI_MAX_H, MAX_W as MINI_MAX_W, MIN_H as MINI_MIN_H, MIN_W as MINI_MIN_W};
 
 use crate::audio::Player;
 use crate::backend::{Backend, CollectionId, LibraryReply, LinkReply, LyricsSource, Pixels, PlaylistEdit, Reply, StorageStats, Wake};
-use alert::Alert;
 use integrations::Integrations;
 use natki_core::library::SavedCollectionKind;
-use natki_core::lyrics::models::LyricsProvider;
 use playback::PlayQueue;
 use crate::gfx::{Color, Gpu, Rect, Renderer, RuntimeShader, Scene, TextSystem};
 use crate::images::Images;
@@ -90,12 +97,12 @@ use crate::pages::{Covers, Opened, Picks};
 use crate::theme::{
     bg, border_subtle, BOTTOM_BAR_H, DOCK_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, panel, panel_radius, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, surface,
 };
-use crate::ui::{id, id_at, sub, Curve, Id, Ui};
+use crate::ui::{id, id_at, sub, Curve, Ui};
 use natki_core::library::AppSettings;
 use natki_core::link::LinkStateView;
 use natki_core::lyrics::models::Lyrics;
 use natki_core::youtube::models::SongItem;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -113,27 +120,41 @@ pub enum PaneTab {
     Lyrics,
 }
 
+// how long a song keeps the colour of the one before while its own cover loads
+const COVER_WAIT_SECS: f32 = 4.0;
+
 pub(crate) struct ThemeState {
-    loader: crate::native_theme::NativeThemeLoader,
+    pub(crate) desktop: crate::native_theme::DesktopColors,
     from: crate::theme::Palette,
     current: crate::theme::Palette,
     target: crate::theme::Palette,
     anim_start: f32,
     anim_dur: f32,
-    pub native_loaded: bool,
+    // how long the ground takes to follow the accent, longer for a song than for a look that was picked
+    ground_dur: f32,
+    // the last cover's colour and when the song it belonged to went, held while the next cover is on its way
+    cover: Option<crate::gfx::Color>,
+    cover_missing_since: Option<f32>,
+    mode: &'static str,
+    // whether settings or the command palette was up last frame
+    asked: bool,
     initialized: bool,
 }
 
-impl Default for ThemeState {
-    fn default() -> Self {
+impl ThemeState {
+    fn new(wake: Wake) -> Self {
         Self {
-            loader: crate::native_theme::NativeThemeLoader::default(),
+            desktop: crate::native_theme::DesktopColors::start(wake),
             from: crate::theme::Palette::DEFAULT,
             current: crate::theme::Palette::DEFAULT,
             target: crate::theme::Palette::DEFAULT,
             anim_start: 0.0,
             anim_dur: 0.0,
-            native_loaded: false,
+            ground_dur: 0.0,
+            cover: None,
+            cover_missing_since: None,
+            mode: "",
+            asked: false,
             initialized: false,
         }
     }
@@ -149,20 +170,7 @@ pub struct Shell {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub mac: bool,
-    // what the custom window buttons asked the window to do, and whether it's maximised or fullscreen
-    pub window_request: Option<WindowRequest>,
-    pub maximized: bool,
-    pub fullscreen: bool,
-    // the window is covered or minimised, so nothing on screen needs moving pictures
-    hidden: bool,
-    // true while the main window itself is hidden/minimized (even if the floating miniplayer is still open)
-    main_hidden: bool,
-    // background restriction is active so decorative animations and decoders rest until the window is back
-    restricted: bool,
-    // a track changed while hidden or restricted, so lyrics and animated covers load when the window comes back
-    bg_media_pending: bool,
-    // gpu texture ids retired while the renderer was not in scope
-    retired_images: Vec<crate::gfx::ImageId>,
+    pub(crate) window: window_state::WindowState,
     // the pane's tab while it slides shut, so its content doesn't vanish halfway out
     shown_pane: PaneTab,
     // the song playing (or loading), what's queued around it, and where it sits in that queue
@@ -171,14 +179,9 @@ pub struct Shell {
     index: usize,
     lyrics: LyricsState,
     pub player: Player,
-    // the last playback error already shown, so the same one isn't raised every frame
-    reported: Option<String>,
     // stream requests, the song queued for crossfade, and autoplay's radio
     pub(crate) play: PlayQueue,
-    // a popup over everything (a song that couldn't play, an update), the copy it fades out with, and the song it's about
-    pub(crate) alert: Option<Alert>,
-    alert_shown: Option<Alert>,
-    alert_song: Option<usize>,
+    pub(crate) alerts: alert::Alerts,
     // discord and the scrobble sites
     pub(crate) integrations: Integrations,
     pub(crate) update: update::UpdateState,
@@ -186,54 +189,21 @@ pub struct Shell {
     pub(crate) modules: settings_modules::ModulesUi,
     pub(crate) mcp_status: natki_core::mcp::McpStatus,
     pub(crate) mcp_advanced: bool,
-    pub(crate) spotify: natki_core::integrations::spotify::SpotifySnapshot,
-    pub(crate) spotify_progress: Option<SpotifyProgress>,
-    pub(crate) apple_music: natki_core::integrations::apple_music::AppleMusicSnapshot,
-    pub(crate) apple_music_progress: Option<SpotifyProgress>,
-    pub(crate) ytmusic: natki_core::integrations::youtube_music::YouTubeMusicSnapshot,
-    pub(crate) ytmusic_progress: Option<SpotifyProgress>,
-    // the lyrics source people picked for this song (none is automatic), and which sources have lyrics for it
-    pub(crate) lyrics_source: Option<LyricsSource>,
-    pub(crate) lyrics_found: Option<(String, Vec<(LyricsProvider, i32)>, Vec<(String, i32)>)>,
-    lyrics_scanning: bool,
-    // the lyrics source picker, the button it opened from, and that button kept while the picker fades out
-    lyrics_menu: Option<Id>,
-    lyrics_menu_shown: Id,
-    pub(crate) lyrics_url_open: bool,
-    pub(crate) lyrics_url_input: String,
-    pub(crate) lyrics_url_busy: bool,
-    // per-song lyrics timing offsets in milliseconds, mirrored from the library snapshot
-    pub(crate) lyrics_offsets: HashMap<String, i32>,
-    pub(crate) prev_lyrics_offset: Option<(String, i32)>,
-    pub(crate) mv_synced_songs: std::collections::HashSet<String>,
-    pub(crate) song_tunings: HashMap<String, natki_core::library::SongTuning>,
-    pub(crate) song_edits: HashMap<String, natki_core::library::SongEdit>,
-    pub(crate) ai_artists: HashMap<String, String>,
+    pub(crate) accounts: accounts::Accounts,
+    pub(crate) lyrics_menu: lyrics_menu::LyricsMenu,
+    pub(crate) notes: song_notes::SongNotes,
     pub(crate) audio_analysis: Option<(String, song_details::AnalysisState)>,
-    pub(crate) lyrics_auto_sync: Option<(String, lyrics_menu::AutoSyncState)>,
     pub(crate) song_edit_ui: song_edit::SongEditDraft,
     pub(crate) pending_transport: Option<playback::PendingTransport>,
     // replies that need the gpu, kept until the window draws again
     deferred: Vec<Reply>,
-    // a message for the toast, when it first showed, and the last shown copy for smooth fade-out
-    toast: Option<(toast::ToastItem, Option<f32>)>,
-    toast_shown: Option<toast::ToastItem>,
+    toasts: toast::Toasts,
     // the full player and the queue over it, and on a phone the lyrics that take the cover's place
     pub full_open: bool,
     pub queue_open: bool,
     pub lyrics_open: bool,
-    // single-window floating miniplayer state and remembered bar/square dimensions
-    pub mini_open: bool,
-    pub mini_pinned: bool,
-    pub mini_lyrics_open: bool,
-    pub mini_queue_open: bool,
-    pub(crate) mini_last_tab: mini_player::MiniTab,
-    pub wayland: bool,
-    pub main_transparent: bool,
-    mini_last_size: (f32, f32),
-    mini_last_bar_size: (f32, f32),
-    mini_last_square_size: (f32, f32),
-    pub(crate) mini_volume_at: f32,
+    pub(crate) mini: mini_control::MiniWindow,
+    pub(crate) cards: crate::gfx::Cards,
     pub(crate) palette_ui: command_palette::CommandPaletteUi,
     pub(crate) insights_ui: crate::pages::insights::InsightsUi,
     pub(crate) backup_ui: backup_sheet::BackupSheetUi,
@@ -262,7 +232,6 @@ pub struct Shell {
     pub playlist_form: playlist_form::PlaylistForm,
     // this computer's own queue set aside while the player shows the phone it steers
     pub steer: Option<steer::Steer>,
-    // the steered phone's own settings, shown at the top of the settings window
     // the playhead the lyrics follow, smoothed onto the frame clock, and when it was last worked out
     clock: f64,
     clock_at: f32,
@@ -270,30 +239,16 @@ pub struct Shell {
     pub full_progress: Option<f32>,
     // where the pill was last drawn, which is where the full player grows from
     pill_rect: Option<Rect>,
+    dock: dock::Dock,
     // the queue as it was before shuffle, so turning shuffle off puts it back
     unshuffled: Option<Vec<SongItem>>,
     // single reusable slot for inline previews (e.g. Needs review candidates) so previewing never wipes the queue
     preview_song_id: Option<String>,
-    // an album or playlist page open over the tab, its closing copy while shrinking back, and the card rect it grew from
-    pub route: Option<CollectionPage>,
-    closing_route: Option<CollectionPage>,
-    route_from: Option<Rect>,
-    pub route_progress: Option<f32>,
+    pub(crate) pages: open_pages::OpenPages,
     // compiled lazily when the full player or lyrics first open so startup doesn't pay for them
     warp: Option<Rc<RuntimeShader>>,
     pub(crate) lyrics_bloom: Option<Rc<RuntimeShader>>,
-    // live animated cover streams (full player + open album/playlist page)
-    canvas: Option<crate::canvas::CanvasPlayer>,
-    pub(crate) canvas_image: Option<crate::gfx::ImageId>,
-    // a small blurred copy of the canvas's newest frame, mirrored to the right of the cover behind the player
-    pub(crate) canvas_bg: Option<crate::gfx::ImageId>,
-    // live youtube music video synced to the audio playhead and its eased edge colors for the player backdrop
-    yt_video: Option<crate::video::YoutubeVideoPlayer>,
-    pub(crate) yt_video_image: Option<crate::gfx::ImageId>,
-    yt_video_asked: Option<(String, bool)>,
-    yt_ambient: player::VideoAmbient,
-    col_canvas: Option<crate::canvas::CanvasPlayer>,
-    col_canvas_image: Option<crate::gfx::ImageId>,
+    moving: moving_art::MovingArt,
     pub(crate) wake: Wake,
     // the full player's controls hide after a while of no movement during playback and come back on hover or move
     pub(crate) fp_last_pointer: Option<(f32, f32)>,
@@ -317,14 +272,7 @@ pub struct Shell {
     settings_loaded: bool,
     library_empty: Option<bool>,
     liked_ids: HashSet<String>,
-    pub(crate) offline_ids: HashSet<String>,
-    pub(crate) smart_offline_ids: HashSet<String>,
-    pub(crate) offline_broken: HashSet<String>,
-    pub(crate) offline_active: std::collections::HashMap<String, f32>,
-    pub(crate) offline_dir: String,
-    pub(crate) offline_clear_armed: bool,
-    pub(crate) smart_clear_armed: bool,
-    pub(crate) download_bar: download_bar::DownloadBarState,
+    pub(crate) downloads: downloads::Downloads,
     mirror_pushed_at: f32,
     mirror_sig: u64,
     home: Home,
@@ -333,13 +281,6 @@ pub struct Shell {
     pub(crate) search: SearchPage,
     // the search field takes the keyboard the next time the search page draws
     focus_search: bool,
-    // an artist's page over the tab (albums open over it), its closing copy, where it grew from, and its moving banner
-    pub(crate) artist: Option<ArtistView>,
-    closing_artist: Option<ArtistView>,
-    artist_from: Option<Rect>,
-    artist_canvas: Option<crate::canvas::CanvasPlayer>,
-    artist_canvas_image: Option<crate::gfx::ImageId>,
-    artist_banner_visible: bool,
     release_check_busy: bool,
     pub(crate) backend: Backend,
     pub(crate) images: Images,
@@ -349,15 +290,6 @@ pub struct Shell {
     smtc: smtc_bridge::SmtcState,
     #[cfg(any(target_os = "linux", windows))]
     tray: tray_bridge::TrayState,
-}
-
-#[derive(Clone)]
-pub(crate) struct SpotifyProgress {
-    pub stage: String,
-    pub done: usize,
-    pub total: usize,
-    pub matched: usize,
-    pub unmatched: usize,
 }
 
 pub(crate) enum LyricsState {
@@ -414,7 +346,7 @@ struct PageSpot<'s> {
 }
 
 impl Shell {
-    pub fn new(_gpu: &Gpu, _renderer: &mut Renderer, wake: Wake) -> Result<Self, String> {
+    pub fn new(gpu: &Gpu, _renderer: &mut Renderer, wake: Wake) -> Result<Self, String> {
         let backend = Backend::start(wake.clone())?;
         backend.home();
         backend.library();
@@ -426,76 +358,38 @@ impl Shell {
             shuffle: false,
             repeat: RepeatMode::Off,
             mac: cfg!(target_os = "macos"),
-            window_request: None,
-            maximized: false,
-            fullscreen: false,
-            hidden: false,
-            main_hidden: false,
-            restricted: false,
-            bg_media_pending: false,
-            retired_images: Vec::new(),
+            window: window_state::WindowState::default(),
             shown_pane: PaneTab::Lyrics,
             current: None,
             queue: Vec::new(),
             index: 0,
             lyrics: LyricsState::Nothing,
             player: Player::new(),
-            reported: None,
             play: PlayQueue::default(),
-            alert: None,
-            alert_shown: None,
-            alert_song: None,
+            alerts: alert::Alerts::default(),
             integrations: Integrations::default(),
             update: update::UpdateState::default(),
             modules: settings_modules::ModulesUi::default(),
             mcp_status: natki_core::mcp::McpStatus::default(),
             mcp_advanced: false,
-            spotify: natki_core::integrations::spotify::SpotifySnapshot::default(),
-            spotify_progress: None,
-            apple_music: natki_core::integrations::apple_music::AppleMusicSnapshot::default(),
-            apple_music_progress: None,
-            ytmusic: natki_core::integrations::youtube_music::YouTubeMusicSnapshot::default(),
-            ytmusic_progress: None,
+            accounts: accounts::Accounts::default(),
             profiles: {
                 let mut p = profiles::ProfilesUi::default();
                 p.load();
                 p
             },
-            lyrics_source: None,
-            lyrics_found: None,
-            lyrics_scanning: false,
-            lyrics_menu: None,
-            lyrics_menu_shown: id("fp-lyrics-src"),
-            lyrics_url_open: false,
-            lyrics_url_input: String::new(),
-            lyrics_url_busy: false,
-            lyrics_offsets: HashMap::new(),
-            prev_lyrics_offset: None,
-            mv_synced_songs: std::collections::HashSet::new(),
-            song_tunings: HashMap::new(),
-            song_edits: HashMap::new(),
-            ai_artists: HashMap::new(),
+            lyrics_menu: lyrics_menu::LyricsMenu::default(),
+            notes: song_notes::SongNotes::default(),
             audio_analysis: None,
-            lyrics_auto_sync: None,
             song_edit_ui: song_edit::SongEditDraft::default(),
             pending_transport: None,
             deferred: Vec::new(),
-            toast: None,
-            toast_shown: None,
+            toasts: toast::Toasts::default(),
             full_open: false,
             queue_open: false,
             lyrics_open: false,
-            mini_open: false,
-            mini_pinned: true,
-            mini_lyrics_open: false,
-            mini_queue_open: false,
-            mini_last_tab: mini_player::MiniTab::Lyrics,
-            wayland: false,
-            main_transparent: false,
-            mini_last_size: settings_prefs::MINI_DEFAULT_BAR,
-            mini_last_bar_size: settings_prefs::MINI_DEFAULT_BAR,
-            mini_last_square_size: settings_prefs::MINI_DEFAULT_SQUARE,
-            mini_volume_at: 0.0,
+            mini: mini_control::MiniWindow::default(),
+            cards: crate::gfx::Cards::new(gpu),
             palette_ui: command_palette::CommandPaletteUi::default(),
             insights_ui: crate::pages::insights::InsightsUi::default(),
             backup_ui: backup_sheet::BackupSheetUi::default(),
@@ -504,7 +398,7 @@ impl Shell {
             fp_focus_mode: false,
             focus_timer: player_focus::FocusTimer::default(),
             visualizer: player_focus::VisualizerState::default(),
-            theme: ThemeState::default(),
+            theme: ThemeState::new(wake.clone()),
             sheet: sheet::SheetState::default(),
             song_drag: song_drag::SongDrag::default(),
             multi_select: multi_select::MultiSelect::default(),
@@ -521,24 +415,14 @@ impl Shell {
             clock_at: 0.0,
             full_progress: None,
             pill_rect: None,
+            dock: dock::Dock::default(),
             island: island::IslandState::default(),
             unshuffled: None,
             preview_song_id: None,
-            route: None,
-            closing_route: None,
-            route_from: None,
-            route_progress: None,
+            pages: open_pages::OpenPages::default(),
             warp: None,
             lyrics_bloom: None,
-            canvas: None,
-            canvas_image: None,
-            canvas_bg: None,
-            yt_video: None,
-            yt_video_image: None,
-            yt_video_asked: None,
-            yt_ambient: player::VideoAmbient::default(),
-            col_canvas: None,
-            col_canvas_image: None,
+            moving: moving_art::MovingArt::default(),
             wake,
             fp_last_pointer: None,
             fp_controls_at: 0.0,
@@ -556,14 +440,7 @@ impl Shell {
             settings_loaded: false,
             library_empty: None,
             liked_ids: HashSet::new(),
-            offline_ids: HashSet::new(),
-            smart_offline_ids: HashSet::new(),
-            offline_broken: HashSet::new(),
-            offline_active: std::collections::HashMap::new(),
-            offline_dir: String::new(),
-            offline_clear_armed: false,
-            smart_clear_armed: false,
-            download_bar: download_bar::DownloadBarState::default(),
+            downloads: downloads::Downloads::default(),
             mirror_pushed_at: -10.0,
             mirror_sig: 0,
             home: Home::new(),
@@ -571,12 +448,6 @@ impl Shell {
             local: LocalPage::new(),
             search: SearchPage::default(),
             focus_search: false,
-            artist: None,
-            closing_artist: None,
-            artist_from: None,
-            artist_canvas: None,
-            artist_canvas_image: None,
-            artist_banner_visible: true,
             release_check_busy: false,
             backend,
             images: Images::default(),
@@ -587,10 +458,6 @@ impl Shell {
             #[cfg(any(target_os = "linux", windows))]
             tray: tray_bridge::TrayState::default(),
         })
-    }
-
-    pub(crate) fn any_sync_active(&self) -> bool {
-        self.spotify_progress.is_some() || self.apple_music_progress.is_some() || self.ytmusic_progress.is_some()
     }
 
     pub(crate) fn sync_page_open(&self) -> bool {
@@ -611,6 +478,7 @@ impl Shell {
                     self.settings_ui.devices.sub = devices::DevicesSub::Add;
                     self.backend.link_open_pairing();
                 }
+                (settings_prefs::Category::MediaServers, "add") => self.settings_ui.media_servers.open_new(),
                 (settings_prefs::Category::Integrations, "sync") => {
                     self.settings_ui.integrations.sub = Some("sync");
                 }
@@ -639,8 +507,13 @@ impl Shell {
         self.onboarding.launch(&self.settings);
     }
 
+    // offered where it would do something, and kept in sight while it's the one picked
+    pub(crate) fn offers_native_theme(&self) -> bool {
+        self.theme.desktop.palette().is_some() || settings_prefs::theme_mode(&self.settings) == "native"
+    }
+
     pub fn open_onboarding(&mut self, step: Option<&str>, modal: Option<&str>) {
-        let s = step.and_then(onboarding::Step::from_str).unwrap_or(onboarding::Step::Splash);
+        let s = step.and_then(onboarding::Step::from_str).unwrap_or(onboarding::Step::Hello);
         let m = modal.and_then(onboarding::PhoneModal::from_str).unwrap_or(onboarding::PhoneModal::Closed);
         self.onboarding.launch_at(s, m, &self.settings);
     }
@@ -668,7 +541,9 @@ impl Shell {
         let Some(empty) = self.library_empty else { return };
         self.onboarding.auto_checked = true;
         if empty && !settings_prefs::onboarding_completed(&self.settings) {
-            self.onboarding.launch(&self.settings);
+            settings_prefs::set_newcomer_defaults(&mut self.settings);
+            self.backend.update_settings(self.settings.clone());
+            self.launch_onboarding();
         }
     }
 
@@ -683,58 +558,57 @@ impl Shell {
         self.player.set_reverb(settings_prefs::reverb_params(&self.settings));
         self.player.set_eight_d(settings_prefs::eight_d_params(&self.settings));
         self.player.set_volume_curve(settings_prefs::volume_curve_params(&self.settings));
-        self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.ai_artists.clone());
+        self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.notes.ai_artists.clone());
         self.apply_song_tuning();
         self.player.set_output(play_on::picked_output(self));
         self.backend.discord_set_enabled(settings_prefs::pref_bool(&self.settings, &["integrations", "discord", "enabled"], true));
         self.backend.discord_client(integrations::resolve_discord_client_id(&self.settings));
         self.restore_volume();
         crate::theme::set_panel_radius(settings_prefs::panel_radius(&self.settings));
-        if !self.mini_open {
-            let size = settings_prefs::mini_player_size(&self.settings);
-            self.mini_last_size = size;
-            if mini_player::is_square(size.0, size.1) {
-                self.mini_last_square_size = size;
-            } else {
-                self.mini_last_bar_size = size;
-            }
-            self.mini_pinned = settings_prefs::mini_player_pinned(&self.settings);
-            self.mini_lyrics_open = settings_prefs::mini_player_lyrics(&self.settings);
-            if self.mini_lyrics_open {
-                self.mini_queue_open = false;
-                self.mini_last_tab = mini_player::MiniTab::Lyrics;
-            }
+        if !self.mini.open {
+            self.mini.remember(settings_prefs::mini_player_size(&self.settings));
+            self.mini.pinned = settings_prefs::mini_player_pinned(&self.settings);
+            self.mini.show_lyrics(settings_prefs::mini_player_lyrics(&self.settings));
         }
+    }
+
+    // the playing cover's colour. between songs the last one stays, or every skip would flash through the plain look
+    fn cover_color(&mut self, time: f32) -> Option<crate::gfx::Color> {
+        let url = self.current.as_ref().map(|s| s.thumbnail.as_str()).filter(|u| !u.is_empty());
+        let theme = &mut self.theme;
+        match url.map(|u| self.images.theme(u)) {
+            Some(Some(found)) => {
+                theme.cover = Some(found);
+                theme.cover_missing_since = None;
+            }
+            // a cover that never comes doesn't leave another song's colour behind for good
+            Some(None) if time - *theme.cover_missing_since.get_or_insert(time) < COVER_WAIT_SECS => {}
+            _ => theme.cover = None,
+        }
+        theme.cover
     }
 
     fn tick_theme(&mut self, ui: &mut Ui, time: f32) {
         let mode = settings_prefs::theme_mode(&self.settings);
+        // the places that offer the desktop's own colours look for them once as they open
+        let asked = self.settings_ui.open || self.palette_ui.open || self.onboarding.open;
+        self.theme.desktop.ask(settings_prefs::native_theme_path(&self.settings), mode == "native", asked && !self.theme.asked);
+        self.theme.asked = asked;
+        let waiting = mode == "native" && self.theme.desktop.waiting();
         let mut desired = match mode {
-            "native" => {
-                let custom = settings_prefs::native_theme_path(&self.settings);
-                let found = self.theme.loader.poll(custom, false);
-                self.theme.native_loaded = self.theme.loader.loaded;
-                found.unwrap_or(crate::theme::Palette::OBSIDIAN)
-            }
-            "monochrome" => {
-                self.theme.native_loaded = false;
-                crate::theme::Palette::MONOCHROME
-            }
-            _ => {
-                self.theme.native_loaded = false;
-                crate::theme::Palette::OBSIDIAN
-            }
+            "native" => self.theme.desktop.palette().unwrap_or(crate::theme::Palette::OBSIDIAN),
+            "monochrome" => crate::theme::Palette::MONOCHROME,
+            _ => crate::theme::Palette::OBSIDIAN,
         };
-        if settings_prefs::cover_accent_enabled(&self.settings) && mode != "monochrome" {
-            if let Some(url) = self.current.as_ref().map(|s| s.thumbnail.as_str()).filter(|u| !u.is_empty()) {
-                if let Some(cover) = self.images.theme(url) {
-                    desired = desired.with_cover_accent(cover);
-                }
-            }
+        let picked = self.theme.mode != mode;
+        self.theme.mode = mode;
+        if let Some(cover) = self.cover_color(time).filter(|_| settings_prefs::follows_cover(&self.settings)) {
+            desired = if mode == "cover" { desired.with_cover(cover) } else { desired.with_cover_accent(cover) };
         }
         let anim = settings_prefs::animations_enabled(&self.settings);
-        if !self.theme.initialized {
-            self.theme.initialized = true;
+        // nothing fades in from a look that was never picked, before the settings or the desktop's colours are read
+        if !self.theme.initialized || !self.settings_loaded {
+            self.theme.initialized = self.settings_loaded && !waiting;
             self.theme.from = desired;
             self.theme.current = desired;
             self.theme.target = desired;
@@ -743,13 +617,18 @@ impl Shell {
             self.theme.from = self.theme.current;
             self.theme.target = desired;
             self.theme.anim_start = time;
-            self.theme.anim_dur = if anim { 0.45 } else { 0.0 };
+            // a new song's colour reaches the buttons first and then seeps into the rest
+            (self.theme.anim_dur, self.theme.ground_dur) = match (anim, picked) {
+                (false, _) => (0.0, 0.0),
+                (true, true) => (0.45, 0.45),
+                (true, false) => (0.60, 1.20),
+            };
         }
         if self.theme.anim_dur > 0.0 {
-            let raw = ((time - self.theme.anim_start) / self.theme.anim_dur).clamp(0.0, 1.0);
-            let t = Curve::Ease.at(raw);
-            self.theme.current = self.theme.from.lerp(self.theme.target, t);
-            if raw < 1.0 {
+            let age = time - self.theme.anim_start;
+            let part = |secs: f32| Curve::Ease.at((age / secs).clamp(0.0, 1.0));
+            self.theme.current = self.theme.from.cross(self.theme.target, part(self.theme.ground_dur), part(self.theme.anim_dur));
+            if age < self.theme.ground_dur {
                 ui.keep_moving();
             } else {
                 self.theme.anim_dur = 0.0;
@@ -805,37 +684,8 @@ impl Shell {
         }
     }
 
-    // deduplicates video stream requests per (song_id, high_quality) so alt-tab/settings never spam /player
-    pub(crate) fn maybe_request_yt_video(&mut self, force: bool) {
-        if !settings_prefs::yt_video_enabled(&self.settings) {
-            return;
-        }
-        if self.hidden || self.restricted {
-            self.bg_media_pending = true;
-            return;
-        }
-        let Some(mut song) = self.current.clone() else { return };
-        if let Some(edit) = self.song_edits.get(&song.id) {
-            if edit.no_video {
-                self.yt_video = None;
-                self.yt_video_image = None;
-                return;
-            }
-            if let Some(ref vid) = edit.video_id {
-                song.id = vid.clone();
-            }
-        }
-        let hq = settings_prefs::canvas_high_quality(&self.settings);
-        if !force {
-            if self.yt_video.as_ref().is_some_and(|v| v.song_id() == song.id) {
-                return;
-            }
-            if self.yt_video_asked.as_ref() == Some(&(song.id.clone(), hq)) {
-                return;
-            }
-        }
-        self.yt_video_asked = Some((song.id.clone(), hq));
-        self.backend.video_stream(song, hq);
+    pub(crate) fn player_showing(&self) -> bool {
+        self.full_open || self.full_progress.is_some()
     }
 
     pub(crate) fn take_pending_recap_export(&mut self) -> Option<crate::pages::insights::InsightsPeriod> {
@@ -920,9 +770,7 @@ impl Shell {
     // opens an album or playlist page over the current tab, morphing smoothly out of the clicked card's rect
     pub fn open(&mut self, opened: Opened, from: Option<Rect>) {
         self.backend.collection(opened.id.clone());
-        self.closing_route = None;
-        self.route_from = from;
-        self.route = Some(CollectionPage::new(opened));
+        self.pages.collection.open(CollectionPage::new(opened), from);
     }
 
     // an artist's page over whatever tab is showing, and an album page open on top of it goes away first
@@ -937,15 +785,11 @@ impl Shell {
         if !name.trim().is_empty() {
             self.backend.artist_editorial(&id, &name);
         }
-        self.closing_artist = None;
-        self.artist_from = from;
-        self.artist = Some(ArtistView::new(id, name));
+        self.pages.artist.open(ArtistView::new(id, name), from);
     }
 
     pub(crate) fn close_artist(&mut self) {
-        if let Some(view) = self.artist.take() {
-            self.closing_artist = Some(view);
-        }
+        self.pages.artist.close();
     }
 
     // what someone asked for on a page, a song to play, an album to open, an artist or a song's menu
@@ -968,9 +812,7 @@ impl Shell {
     }
 
     pub fn close_route(&mut self) {
-        if let Some(page) = self.route.take() {
-            self.closing_route = Some(page);
-        }
+        self.pages.collection.close();
     }
 
     // a genre row's header on home opens that genre the way its tile in search does
@@ -983,7 +825,7 @@ impl Shell {
     }
 
     pub fn route_waiting(&self) -> bool {
-        self.route.as_ref().is_some_and(|r| r.loaded.is_none()) || self.artist.as_ref().is_some_and(|a| a.loaded.is_none()) || self.search.loading
+        self.pages.is_loading() || self.search.loading
     }
 
     pub fn frame(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32) {
@@ -996,10 +838,10 @@ impl Shell {
             && self.settings_ui.category == settings_prefs::Category::AudioLab
             && self.playing()
             && ui.animations
-            && !self.restricted;
-        let want_tune_spec = self.sheet.is_song_tuning() && self.playing() && ui.animations && !self.restricted;
+            && !self.window.restricted;
+        let want_tune_spec = self.sheet.is_song_tuning() && self.playing() && ui.animations && !self.window.restricted;
         let floating_check = settings_prefs::floating_island_enabled(&self.settings);
-        let want_dock_spec = floating_check && self.playing() && ui.animations && !self.restricted;
+        let want_dock_spec = floating_check && self.playing() && ui.animations && !self.window.restricted;
         if !self.full_open {
             self.player.set_spectrum_enabled(want_lab_spec || want_tune_spec || want_dock_spec);
         }
@@ -1041,9 +883,10 @@ impl Shell {
         }
         let anim = settings_prefs::animations_enabled(&self.settings);
         let floating = settings_prefs::floating_island_enabled(&self.settings);
-        let bar_pos = settings_prefs::player_bar_position(&self.settings);
-        let bar_top = bar_pos == "top";
-        let seamless = floating && !bar_top;
+        self.dock.step(ui, settings_prefs::player_bar_position(&self.settings), self.settings_loaded, anim);
+        // the floating bar lies over the page at either edge, only the full-width one takes its own strip of the window
+        let seamless = floating;
+        let page_down = self.dock.page;
         let rail_t = ui.flag(id("rail"), self.sidebar_open && m.rail_allowed, if anim { 0.24 } else { 0.0 });
         let rail_w = RAIL_W_COMPACT + (RAIL_W_EXPANDED - RAIL_W_COMPACT) * rail_t;
         let pane = ui.flag(id("pane"), self.pane.is_some(), if !anim { 0.0 } else if self.pane.is_some() { 0.36 } else { 0.28 });
@@ -1052,17 +895,11 @@ impl Shell {
         }
         let body_y = if seamless {
             0.0
-        } else if bar_top {
-            OUTER_GAP + BOTTOM_BAR_H + OUTER_GAP
         } else {
-            OUTER_GAP
+            OUTER_GAP + (BOTTOM_BAR_H + OUTER_GAP) * page_down
         };
         let body_h = if seamless {
             m.height
-        } else if bar_top {
-            (m.height - body_y - OUTER_GAP).max(200.0)
-        } else if floating {
-            (m.height - OUTER_GAP * 2.0).max(200.0)
         } else {
             (m.height - BOTTOM_BAR_H - OUTER_GAP * 3.0).max(200.0)
         };
@@ -1083,37 +920,17 @@ impl Shell {
         } else {
             Rect::new(m.width - if seamless { 0.0 } else { OUTER_GAP } - m.pane_w * pane, body_y, m.pane_w, body_h)
         };
-        let bottom_bar_rect = if bar_top {
-            let right_clear = if !self.mac { window_controls::LEFT_FROM_RIGHT + 12.0 } else { 0.0 };
-            let avail_w = (m.width - OUTER_GAP * 2.0 - right_clear).max(320.0);
-            if floating {
-                let island_w = (avail_w - 24.0).clamp(440.0, 920.0).min(avail_w);
-                Rect::new(OUTER_GAP + (avail_w - island_w) * 0.5, OUTER_GAP, island_w, DOCK_H)
-            } else {
-                Rect::new(OUTER_GAP, OUTER_GAP, avail_w, BOTTOM_BAR_H)
-            }
-        } else if floating {
-            let island_w = (main_w - 48.0).clamp(440.0, 880.0).min((main_w - 20.0).max(320.0)).max(320.0);
-            let x = match bar_pos {
-                "bottom-left" => main.x + 18.0,
-                "bottom-right" => (main.right() - island_w - 18.0).max(main.x + 10.0),
-                _ => main.x + (main.w - island_w) * 0.5,
-            };
-            Rect::new(x, m.height - DOCK_H - 16.0, island_w, DOCK_H)
-        } else {
-            Rect::new(OUTER_GAP, m.height - BOTTOM_BAR_H - OUTER_GAP, (m.width - OUTER_GAP * 2.0).max(320.0), BOTTOM_BAR_H)
-        };
+        let (bar_rect, longer) = self.dock.rect(&dock::Room { main, m: &m, mac: self.mac, floating });
         let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
         let full = self.full_progress.unwrap_or(full);
 
-        let island_on = island::is_active(self, floating, bar_top);
+        let island_on = island::is_active(self, floating);
         let mut island_frame: Option<island::IslandFrame> = None;
         if island_on {
             island::handle_clicks(self, ui, time);
-            let anim = settings_prefs::animations_enabled(&self.settings);
             let playing = self.playing();
-            let restricted = self.restricted;
-            let has_toast = self.toast.is_some();
+            let restricted = self.window.restricted;
+            let has_toast = self.toasts.is_showing();
             let has_multi = self.multi_select.is_active();
             let song_id = self.current.as_ref().map(|s| s.id.as_str());
             island_frame = Some(self.island.step(
@@ -1127,25 +944,30 @@ impl Shell {
                     playing,
                     rows: settings_prefs::island_rows(&self.settings),
                     upcoming: self.queue.len().saturating_sub(self.index + 1),
-                    base_rect: bottom_bar_rect,
+                    base_rect: bar_rect,
                     main,
+                    down: self.dock.opens_down(),
                 },
             ));
+            island_frame = island_frame.map(|f| self.dock.shape(f, longer));
         }
-        let dock_top_y = island_frame.map_or(bottom_bar_rect.y, |f| f.rect.y);
+        let down = self.dock.opens_down();
+        // what floats beside the bar keeps clear of it on whichever side it opens to
+        let bar_edge = island_frame.map_or(if down { bar_rect.bottom() } else { bar_rect.y }, |f| if down { f.rect.bottom() } else { f.rect.y });
 
-        scene.background = if self.main_transparent { bg().with_alpha(0.84) } else { bg() };
+        scene.background = if self.window.transparent { bg().with_alpha(0.84) } else { bg() };
         if !self.onboarding.covers_app() {
             // once the player covers everything, nothing under it is drawn at all
             if full < 0.999 {
                 let main_r = if seamless { 0.0 } else { panel_radius() };
                 scene.fill(main, main_r, if seamless { bg() } else { panel() });
                 scene.push_clip(main, main_r);
-                if floating && !bar_top {
-                    ui.set_floating_foot(Some(bottom_bar_rect.y - 14.0));
+                if floating {
+                    let clear = m.height - dock::bottom_clear();
+                    ui.set_floating_foot(Some(clear + (m.height - clear) * page_down));
                 }
                 self.page(ui, scene, text, PageSpot { main, content_x: PAGE_PAD_X, m: &m, time });
-                if floating && !bar_top {
+                if floating {
                     ui.set_floating_foot(None);
                 }
                 scene.pop_clip();
@@ -1158,23 +980,24 @@ impl Shell {
                 if m.pane_beside && pane > 0.001 {
                     pane::draw(self, ui, scene, text, &m, right_pane_rect, pane, seamless);
                 }
-                pill::draw(self, ui, scene, text, bottom_bar_rect, &m, island_frame);
-                self.pill_rect = Some(bottom_bar_rect);
+                pill::draw(self, ui, scene, text, bar_rect, &m, island_frame);
+                self.pill_rect = Some(bar_rect);
                 if !m.pane_beside && pane > 0.001 {
                     pane::draw(self, ui, scene, text, &m, right_pane_rect, pane, seamless);
                 }
             }
             if full > 0.001 {
-                let from = self.pill_rect.unwrap_or(bottom_bar_rect);
+                let from = self.pill_rect.unwrap_or(bar_rect);
                 player::draw(self, ui, scene, text, m.width, m.height, full, from, time);
             }
             if !self.full_open && !self.onboarding.active() {
-                let dl_bounds = if floating && !bar_top {
-                    Rect::new(main.x, main.y, main.w, (dock_top_y - main.y - 8.0).max(0.0))
+                let dl_bounds = if floating {
+                    let foot = if down { m.height } else { bar_edge };
+                    Rect::new(main.x, main.y, main.w, (foot - main.y - 8.0).max(0.0))
                 } else {
                     main
                 };
-                download_bar::draw(self, ui, scene, text, dl_bounds, time);
+                download_bar::draw(self, ui, scene, text, dl_bounds);
             }
             sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());
             playlist_form::draw(self, ui, scene, text, m.width, m.height, scene.scale());
@@ -1184,19 +1007,19 @@ impl Shell {
             crate::pages::insights::draw(self, ui, scene, text, m.width, m.height, time);
             command_palette::draw(self, ui, scene, text, m.width, m.height);
         }
-        onboarding::draw(self, ui, scene, text, m.width, m.height, time);
+        onboarding::draw(self, ui, scene, text, WindowNow { w: m.width, h: m.height, time });
         backup_sheet::draw(self, ui, scene, text, m.width, m.height);
         update::draw_sheet(self, ui, scene, text, m.width, m.height);
         tour::draw(self, ui, scene, text, m.width, m.height, time);
         alert::draw(self, ui, scene, text, m.width, m.height);
         // the toast floats just above the bottom player bar
-        let toast_at = if self.full_open || bar_top { m.height - 12.0 } else { bottom_bar_rect.y + 12.0 };
+        let toast_at = if self.full_open || down { m.height - 12.0 } else { bar_rect.y + 12.0 };
         let toast_bounds = Rect::new(0.0, 0.0, m.width, m.height);
         if !island_on {
-            let ms_bottom = if self.full_open || bar_top {
+            let ms_bottom = if self.full_open || down {
                 24.0
             } else {
-                (m.height - bottom_bar_rect.y + 14.0).max(24.0)
+                (m.height - bar_rect.y + 14.0).max(24.0)
             };
             multi_select::draw_bar(self, ui, scene, text, m.width, m.height, ms_bottom);
         }
@@ -1207,7 +1030,7 @@ impl Shell {
         }
         profiles::draw_gate(self, ui, scene, text, m.width, m.height);
         let top_pad = if self.mac { 36.0 } else { 12.0 };
-        let fallback_logo = Rect::new(rail_rect.x + (rail_rect.w - 22.0) * 0.5, rail_rect.y + top_pad + 5.0, 22.0, 22.0);
+        let fallback_logo = Rect::new(rail_rect.x + (rail_rect.w - rail::MARK) * 0.5, rail_rect.y + top_pad + 21.0 - rail::MARK * 0.5, rail::MARK, rail::MARK);
         launch_splash::draw(self, ui, scene, text, WindowNow { w: m.width, h: m.height, time }, fallback_logo);
         window_controls::draw(self, ui, scene, text, m.width);
         self.push_player_mirror(false);
@@ -1222,8 +1045,7 @@ impl Shell {
     fn home_hero_accepts_arrows(&self) -> bool {
         self.tab == Tab::Home
             && !self.full_open
-            && self.route.is_none()
-            && self.artist.is_none()
+            && !self.pages.any_open()
             && !self.settings_ui.open
             && !self.palette_ui.open
             && !self.insights_ui.open
@@ -1261,7 +1083,7 @@ impl Shell {
 // maps main into the morphing card rect without adding a spurious main.x/main.y shift when main is inset by the sidebar
 impl Shell {
     fn active_select_context(&self) -> Option<String> {
-        if let Some(route) = &self.route {
+        if let Some(route) = self.pages.collection.get() {
             return match &route.opened.id {
                 CollectionId::Album(id) => Some(format!("alb:{id}")),
                 CollectionId::Playlist(id) => Some(format!("pl:{id}")),

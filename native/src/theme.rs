@@ -21,13 +21,13 @@ pub struct Palette {
 }
 
 impl Palette {
-    // new Natki default: deep obsidian surfaces with cool periwinkle accent
+    // the default, dark volcanic glass with a clear blue in it so it can't be mistaken for monochrome
     pub const OBSIDIAN: Self = Self {
-        bg: Color::hex(0x09090d),
-        panel: Color::hex(0x111217),
-        surface: Color::hex(0x191b22),
-        surface_hover: Color::hex(0x282c3a),
-        pill_active: Color::hex(0x2a2e3d),
+        bg: Color::hex(0x090b13),
+        panel: Color::hex(0x111422),
+        surface: Color::hex(0x191d2e),
+        surface_hover: Color::hex(0x292f47),
+        pill_active: Color::hex(0x2b324d),
         border_subtle: Color::WHITE.with_alpha(0.07),
         border_glass: Color::WHITE.with_alpha(0.11),
         text: Color::hex(0xf4f5f8),
@@ -35,7 +35,7 @@ impl Palette {
         text_tertiary: Color::WHITE.with_alpha(0.52),
         accent: Color::hex(0xa7b8ff),
         accent_ink: Color::hex(0x0c0e16),
-        glass_tint: Color::rgba(17.0 / 255.0, 18.0 / 255.0, 23.0 / 255.0, 0.78),
+        glass_tint: Color::rgba(17.0 / 255.0, 20.0 / 255.0, 34.0 / 255.0, 0.78),
     };
 
     // classic neutral monochrome fallback
@@ -90,6 +90,38 @@ impl Palette {
             pill_active,
             ..self
         }
+    }
+
+    // the whole app dyed in the cover's hue, each part as dark as it was so text reads the same on every cover.
+    // a grey cover makes it grey
+    pub fn with_cover(self, cover: Color) -> Self {
+        let (hue, sat, _) = rgb_to_hsl(cover.r, cover.g, cover.b);
+        let strength = (sat / 0.25).min(1.0);
+        let dye = |c: Color, most: f32| {
+            let (_, _, light) = rgb_to_hsl(c.r, c.g, c.b);
+            let (r, g, b) = hsl_to_rgb(hue, most * strength, light);
+            // yellow and green look brighter than blue at the same lightness, so it's evened out by eye
+            let seen = |r: f32, g: f32, b: f32| 0.2126 * r.powf(2.2) + 0.7152 * g.powf(2.2) + 0.0722 * b.powf(2.2);
+            let even = (seen(c.r, c.g, c.b) / seen(r, g, b).max(1e-6)).powf(1.0 / 2.2);
+            Color::rgba((r * even).min(1.0), (g * even).min(1.0), (b * even).min(1.0), c.a)
+        };
+        Self {
+            bg: dye(self.bg, 0.40),
+            panel: dye(self.panel, 0.36),
+            surface: dye(self.surface, 0.33),
+            surface_hover: dye(self.surface_hover, 0.31),
+            // a step darker, for the accent mixed into it below
+            pill_active: dye(self.pill_active.lerp(Color::BLACK, 0.15), 0.34),
+            glass_tint: dye(self.glass_tint, 0.36),
+            ..self
+        }
+        .with_cover_accent(cover)
+    }
+
+    // between two palettes with the accent and what lies under it each on its own way
+    pub fn cross(self, other: Self, ground: f32, accent: f32) -> Self {
+        let lead = self.lerp(other, accent);
+        Self { accent: lead.accent, accent_ink: lead.accent_ink, ..self.lerp(other, ground) }
     }
 }
 
@@ -209,28 +241,52 @@ fn default_tracking(size: f32) -> f32 {
     }
 }
 
+// listeners found the small text hard to read, so it's drawn a step larger than asked: a full pixel up to 14, less and
+// less up to 20, and titles stay as they are. nothing is drawn under SMALLEST
+const SMALLEST: f32 = 10.5;
+fn readable(size: f32) -> f32 {
+    (size + ((20.0 - size) / 6.0).clamp(0.0, 1.0)).max(SMALLEST)
+}
+
 // body text is inter semibold, scaled with size-aware tracking
 pub fn font(size: f32, color: Color) -> TextStyle {
+    let size = readable(size);
     TextStyle::new(size, Weight::SemiBold, color).tracking(default_tracking(size))
 }
 
 pub fn bold(size: f32, color: Color) -> TextStyle {
+    let size = readable(size);
     TextStyle::new(size, Weight::Bold, color).tracking(default_tracking(size))
+}
+
+// exactly the size asked for, for words that belong to a picture and shrink with it
+pub fn drawn(size: f32, weight: Weight, color: Color) -> TextStyle {
+    TextStyle::new(size, weight, color).tracking(default_tracking(size))
 }
 
 // editorial display voice for hero headings, desk greetings, and numbered shelf titles
 pub fn display(size: f32, color: Color) -> TextStyle {
-    TextStyle::new(size, Weight::Bold, color).display().tracking(-0.048).line_height(1.08)
+    TextStyle::new(readable(size), Weight::Bold, color).display().tracking(-0.048).line_height(1.08)
 }
 
 // technical monospace voice for codecs, source badges, timestamps, and shelf indices
 pub fn mono(size: f32, color: Color) -> TextStyle {
-    TextStyle::new(size, Weight::SemiBold, color).mono().tracking(0.02)
+    TextStyle::new(readable(size), Weight::SemiBold, color).mono().tracking(0.02)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_text_grows_and_titles_do_not() {
+        assert_eq!(readable(8.5), SMALLEST);
+        assert_eq!(readable(12.0), 13.0);
+        assert_eq!(readable(28.0), 28.0);
+        // a larger size asked for never comes out smaller
+        let sizes: Vec<f32> = (16..60).map(|n| readable(n as f32 * 0.5)).collect();
+        assert!(sizes.windows(2).all(|w| w[0] <= w[1]));
+    }
 
     #[test]
     fn palette_lerp_endpoints_and_midpoint() {
@@ -241,6 +297,39 @@ mod tests {
         let mid = a.lerp(b, 0.5);
         assert!((mid.bg.r - (a.bg.r + b.bg.r) * 0.5).abs() < 1e-4);
         assert!((mid.accent.b - (a.accent.b + b.accent.b) * 0.5).abs() < 1e-4);
+    }
+
+    // the two dark looks were once a few steps apart and picking one seemed to do nothing
+    #[test]
+    fn obsidian_reads_blue_next_to_monochrome() {
+        let blue = |c: Color| (c.b - c.r) * 255.0;
+        let (a, b) = (Palette::OBSIDIAN, Palette::MONOCHROME);
+        for (o, m) in [(a.bg, b.bg), (a.panel, b.panel), (a.surface, b.surface), (a.pill_active, b.pill_active)] {
+            assert!(blue(o) - blue(m) >= 9.5, "{o:?} is too close to {m:?}");
+        }
+    }
+
+    #[test]
+    fn any_cover_dyes_the_app_and_text_still_reads() {
+        let light = |c: Color| {
+            let lin = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        };
+        let contrast = |a: Color, b: Color| (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05);
+        for hue in (0..360).step_by(15) {
+            let (r, g, b) = hsl_to_rgb(hue as f32, 0.8, 0.3);
+            let p = Palette::OBSIDIAN.with_cover(Color::rgba(r, g, b, 1.0));
+            for under in [p.bg, p.panel, p.surface, p.surface_hover, p.pill_active] {
+                let soft = under.lerp(Color::WHITE, p.text_secondary.a);
+                assert!(contrast(p.text, under) > 7.0 && contrast(soft, under) > 4.5, "hue {hue} on {under:?}");
+                // on the picked pill the accent only colours an icon, which needs 3 and not 4.5
+                let least = if under == p.pill_active { 3.0 } else { 4.5 };
+                assert!(contrast(p.accent, under) > least, "accent at hue {hue} on {under:?}");
+            }
+            assert!(contrast(p.accent, p.accent_ink) > 4.5, "ink at hue {hue}");
+        }
+        let grey = Palette::OBSIDIAN.with_cover(Color::hex(0x444444));
+        assert!((grey.bg.r - grey.bg.b).abs() < 1e-3 && (grey.surface.r - grey.surface.b).abs() < 1e-3);
     }
 
     #[test]

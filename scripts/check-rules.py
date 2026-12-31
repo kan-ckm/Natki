@@ -85,8 +85,27 @@ def shape(text):
 
 
 def translated():
-    vi = (ROOT / "native/src/i18n/vi.rs").read_text()
-    return {shape(s) for s in re.findall(r"\(\s*" + STRING + r"\s*,", vi)}
+    """What every language can say. Vietnamese is the fullest table, the others must have each of its strings the app still uses."""
+    keys = {
+        path.stem: set(re.findall(r"^\s*\(\s*" + STRING + r"\s*,", path.read_text(), re.M))
+        for path in sorted((ROOT / "native/src/i18n").glob("*.rs"))
+        if path.stem != "mod"
+    }
+    absent = {name: keys["vi"] - own for name, own in keys.items() if name != "vi"}
+    code = ""
+    if any(absent.values()):
+        files = [p for top in ("native/src", "core/src") for p in (ROOT / top).rglob("*.rs") if p.parent.name != "i18n"]
+        code = plain(re.sub(r"\\\n\s*", "", "\n".join(p.read_text() for p in files)))
+    for name, own in keys.items():
+        for key in sorted(own - keys["vi"]):
+            hard.append(f'native/src/i18n/{name}.rs: "{key}" is not in vi.rs')
+        for key in sorted(k for k in absent.get(name, ()) if plain(k) in code):
+            hard.append(f'native/src/i18n/{name}.rs: "{key}" has no translation')
+    return set.intersection(*({shape(k) for k in own} for own in keys.values()))
+
+
+def plain(text):
+    return re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m[1], 16)), text).replace('\\"', '"')
 
 
 def check_source(path, name, known):
@@ -117,7 +136,7 @@ def check_source(path, name, known):
             if "{}" in shape(text) and all(shape(text).replace("{}", service, 1) in known for service in SERVICES):
                 continue
             if " " in text and re.search(r"[A-Za-z]{2}", re.sub(r"\{[^}]*\}", "", text)) and shape(s[1]) not in known and shape(text) not in known:
-                soft["toast-without-vietnamese"][name].append(f'line {line_of(src, m.start())}: "{text}"')
+                soft["toast-without-translation"][name].append(f'line {line_of(src, m.start())}: "{text}"')
 
 
 def main():

@@ -455,14 +455,11 @@ impl Shell {
         if self.play.seek_on_load.as_ref().is_some_and(|(id, _)| *id != song.id) {
             self.play.seek_on_load = None;
         }
-        if self.alert_song.take().is_some() {
-            self.alert = None;
-        }
+        self.alerts.song_starts();
         self.index = index;
         // protect the playing song and upcoming queue tracks from Smart Downloads LRU eviction
         let protected: Vec<String> = self.queue.iter().skip(index).take(6).map(|s| s.id.clone()).collect();
         self.backend.set_smart_protected(protected);
-        self.reported = None;
         self.play.stall = None;
         // a song already handed to the player for the crossfade starts straight from what it has
         let promoted = !fresh && self.play.queued_id.as_deref() == Some(song.id.as_str()) && self.player.play_queued();
@@ -483,46 +480,33 @@ impl Shell {
     // everything that follows a new song, whether it was picked or the speaker moved on to it by itself
     fn begin_song(&mut self, song: SongItem) {
         self.pending_seek = None;
-        // stop the old song's video decoders right away so background track skips never leave worker threads running
-        if let Some(mut old) = self.canvas.take() {
-            self.retired_images.extend(old.stop_and_take_textures());
-        }
-        if let Some(mut old) = self.yt_video.take() {
-            self.retired_images.extend(old.stop_and_take_textures());
-        }
-        self.canvas_image = None;
-        self.canvas_bg = None;
-        self.yt_video_image = None;
-        self.yt_ambient.reset();
-        self.yt_video_asked = None;
-        if self.hidden {
+        self.moving.drop_song();
+        if self.window.hidden {
             self.lyrics = LyricsState::Nothing;
         } else {
             // an unfocused window can still be visible on another monitor, so fetch lyrics right away
             self.lyrics = LyricsState::Finding;
             self.backend.lyrics(song.clone(), crate::backend::LyricsPick::Usual);
         }
-        if self.hidden || self.restricted {
+        if !self.window.is_awake() {
             // defer video fetches until the window comes back so background playback stays tiny
-            self.bg_media_pending = true;
+            self.window.media_pending = true;
         } else {
-            self.bg_media_pending = false;
+            self.window.media_pending = false;
             let hq = canvas_high_quality(&self.settings);
             if animated_covers_enabled(&self.settings) {
                 self.backend.canvas(song.clone(), hq);
             }
             // defer YouTube video lookup until accept_stream lands so it reuses video_cache from audio /player
         }
-        self.lyrics_source = None;
+        self.lyrics_menu.source = None;
         if let Some((done, started, heard)) = self.integrations.take_listen() {
             self.backend.record_listen(done, started, heard);
         }
         self.integrations.song_started(&song, self.clock_at);
         self.backend.record_play(song.clone(), self.integrations.started_ms());
         let mut song = song;
-        if let Some(edit) = self.song_edits.get(&song.id) {
-            edit.apply_to(&mut song);
-        }
+        self.notes.dress(&mut song);
         self.current = Some(song);
         self.apply_song_tuning();
         self.push_player_mirror(true);
@@ -895,12 +879,10 @@ impl Shell {
         let mut items: Vec<SongItem> = next
             .items
             .into_iter()
-            .filter(|s| s.id == song_id || !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.ai_artists))
+            .filter(|s| s.id == song_id || !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.notes.ai_artists))
             .collect();
         for item in &mut items {
-            if let Some(edit) = self.song_edits.get(&item.id) {
-                edit.apply_to(item);
-            }
+            self.notes.dress(item);
         }
         if items.len() < 2 {
             return;
@@ -935,12 +917,10 @@ impl Shell {
             .items
             .into_iter()
             .filter(|s| !known.contains(s.id.as_str()))
-            .filter(|s| !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.ai_artists))
+            .filter(|s| !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.notes.ai_artists))
             .collect();
         for item in &mut fresh {
-            if let Some(edit) = self.song_edits.get(&item.id) {
-                edit.apply_to(item);
-            }
+            self.notes.dress(item);
         }
         // a radio page that ran dry makes the next ask start a new radio from the queue's last song
         self.play.radio = next.continuation.map(|c| Radio { seed, continuation: Some(c) });
@@ -988,7 +968,7 @@ impl Shell {
 
     // per-song lyrics timing offset in milliseconds, saved beside the song in the library
     pub(crate) fn song_lyrics_offset_ms(&self) -> i32 {
-        self.current.as_ref().and_then(|s| self.lyrics_offsets.get(&s.id).copied()).unwrap_or(0)
+        self.current.as_ref().map_or(0, |s| self.notes.lyrics_offset(&s.id))
     }
 
     // combined global + per-song lyrics timing offset in milliseconds (positive advances lyrics earlier)
@@ -1013,16 +993,13 @@ impl Shell {
             Some(delta) => self.song_lyrics_offset_ms().saturating_add(delta).clamp(-15_000, 15_000),
             None => 0,
         };
-        if next == 0 {
-            self.lyrics_offsets.remove(&song_id);
-        } else {
-            self.lyrics_offsets.insert(song_id.clone(), next);
-        }
+        self.notes.set_lyrics_offset(&song_id, next);
         self.backend.set_lyrics_offset(song_id, next);
     }
 
     // the player's news since the last frame, a song that finished, moved on by itself or couldn't play, and it runs while the window is hidden too
     pub(crate) fn tick_playback(&mut self, now: f32) {
+        self.follow_mute();
         self.player.keep_output_alive();
         if let Some(pending) = self.pending_transport {
             if self.player.transport_done_seq().wrapping_sub(pending.seq) < (1u32 << 31) {
@@ -1065,8 +1042,7 @@ impl Shell {
         let loop_single = self.repeat == RepeatMode::One || (self.repeat == RepeatMode::All && self.queue.len() <= 1);
         self.player.set_crossfade(if loop_single || self.sleep_timer.is_end_of_song() { 0.0 } else { crossfade_secs(&self.settings) });
         if let Some(message) = self.player.error() {
-            if self.reported.as_deref() != Some(message.as_str()) {
-                self.reported = Some(message.clone());
+            if self.alerts.is_new_error(&message) {
                 self.playback_failed(StreamFailure::from_raw(&message));
             }
         }
@@ -1082,7 +1058,7 @@ impl Shell {
             });
             if let Some(at) = at {
                 self.index = at;
-                self.reported = None;
+                self.alerts.forget_error();
                 self.play.stall = None;
                 if let Some(meta) = self.queued_stream_meta.take() {
                     self.stream_meta = Some(meta);
@@ -1142,7 +1118,7 @@ impl Shell {
         }
         // skip online-only prefetch while cooling down from a YouTube bot-check
         if self.play.bot_cooldown_until.is_some_and(|until| self.clock_at < until)
-            && next_song.as_ref().is_some_and(|s| s.source.is_none() && !self.offline_ids.contains(&s.id))
+            && next_song.as_ref().is_some_and(|s| s.source.is_none() && !self.downloads.ids.contains(&s.id))
         {
             return;
         }
@@ -1212,23 +1188,23 @@ impl Shell {
         // a run of failures or a bot-check stops here instead of skipping through the whole queue
         let in_a_row = self.play.failures >= FAILURES_BEFORE_STOP;
         let auto_skip = should_auto_skip(self.play.failures, pref_bool(&self.settings, &["playback", "disableAutoSkip"], false), &message);
-        self.alert_song = Some(self.index);
+        // worded in the app's language before other sentences join it, a joined text only matches as a whole
+        let message = crate::i18n::tr(message.into()).into_owned();
         let actions = alert_actions_for_failure(
             &kind,
-            self.ytmusic.connected,
+            self.accounts.ytmusic.connected,
             super::settings_prefs::yt_auth_playback(&self.settings),
         );
         if auto_skip && self.index + 1 < self.queue.len() {
             let failed = self.index;
             self.play_index(failed + 1);
-            self.alert = Some(Alert::styled(
+            self.alerts.raise_about(failed, Alert::styled(
                 AlertTone::Info,
                 "next",
                 format!("Skipped \u{201c}{title}\u{201d}"),
                 format!("{message} Playing the next song."),
                 vec![AlertAction::Retry, AlertAction::Dismiss],
             ));
-            self.alert_song = Some(failed);
         } else {
             let (tone, ic) = match kind {
                 StreamErrorKind::BotCheck { .. } | StreamErrorKind::RateLimited { .. } => (AlertTone::Warn, "clock"),
@@ -1242,7 +1218,7 @@ impl Shell {
             } else {
                 message
             };
-            self.alert = Some(Alert::styled(tone, ic, format!("Couldn't play \u{201c}{title}\u{201d}"), message, actions));
+            self.alerts.raise_about(self.index, Alert::styled(tone, ic, format!("Couldn't play \u{201c}{title}\u{201d}"), message, actions));
         }
     }
 
@@ -1257,8 +1233,7 @@ impl Shell {
 
     // what the popup's buttons do for a song that failed
     pub(crate) fn alert_action(&mut self, action: AlertAction) {
-        let song = self.alert_song.take();
-        self.alert = None;
+        let song = self.alerts.dismiss();
         match action {
             AlertAction::Retry => {
                 if let Some(i) = song.filter(|i| *i < self.queue.len()) {
@@ -1344,9 +1319,7 @@ impl Shell {
         self.play.saved_at = self.clock_at;
         self.play.seek_on_load = (at >= 1.0).then(|| (song.id.clone(), at));
         let mut song = song;
-        if let Some(edit) = self.song_edits.get(&song.id) {
-            edit.apply_to(&mut song);
-        }
+        self.notes.dress(&mut song);
         self.queue = session.queue;
         self.index = session.index;
         self.current = Some(song);

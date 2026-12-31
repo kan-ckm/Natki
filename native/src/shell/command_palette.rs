@@ -1,6 +1,6 @@
 // Ctrl+K Command Palette for quick navigation, playback, theme switching, and playlist jumping
 
-use super::settings_prefs::{animations_enabled, blur_enabled, cover_accent_enabled, floating_island_enabled, set_pref};
+use super::settings_prefs::{animations_enabled, blur_enabled, floating_island_enabled, follows_cover, set_pref};
 use super::{PaneTab, Shell, Tab};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
@@ -121,9 +121,9 @@ fn static_entries() -> Vec<PaletteEntry> {
     push("Toggle Queue Pane", "View", "queue", "queue hang doi", PaletteAction::TogglePane(PaneTab::Queue));
     push("Save queue as playlist", "Queue", "playlistAdd", "save queue playlist luu hang cho danh sach phat", PaletteAction::SaveQueueAsPlaylist);
 
-    push("Theme: Obsidian", "Appearance", "grid", "theme obsidian dark default", PaletteAction::SetTheme("obsidian"));
+    push("Theme: Cover colors", "Appearance", "album", "theme cover colors obsidian mau anh bia", PaletteAction::SetTheme("cover"));
     push("Theme: Native", "Appearance", "grid", "theme native matugen dotfiles quickshell hyprland", PaletteAction::SetTheme("native"));
-    push("Theme: Monochrome", "Appearance", "grid", "theme monochrome classic black", PaletteAction::SetTheme("monochrome"));
+    push("Theme: Monochrome", "Appearance", "grid", "theme monochrome classic black white trang den", PaletteAction::SetTheme("monochrome"));
     push("Toggle Living Cover Accent", "Appearance", "album", "accent cover color dynamic", PaletteAction::ToggleCoverAccent);
     push("Toggle Floating Player Island", "Appearance", "expand", "island dock floating bottom bar", PaletteAction::ToggleFloatingIsland);
     push("Zoom in", "Appearance", "plus", "zoom in bigger scale dpi ctrl plus phong to", PaletteAction::Zoom(1));
@@ -168,7 +168,7 @@ fn filter_entries(entries: Vec<PaletteEntry>, query: &str) -> Vec<PaletteEntry> 
         })
         .collect();
     matched.push(PaletteEntry {
-        title: format!("Search YouTube Music for \"{}\"", query.trim()),
+        title: crate::i18n::tr(format!("Search YouTube Music for \"{}\"", query.trim()).into()).into_owned(),
         subtitle: "Search",
         icon: "search",
         keywords: q,
@@ -194,6 +194,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
 
     let mut all = static_entries();
+    let native = shell.offers_native_theme();
+    let tintable = super::settings_prefs::accent_can_be_chosen(&shell.settings);
+    all.retain(|e| match e.action {
+        PaletteAction::SetTheme("native") => native,
+        PaletteAction::ToggleCoverAccent => tintable,
+        _ => true,
+    });
     for pl in super::rail::rail_playlists(shell) {
         let name = pl.name.clone();
         all.push(PaletteEntry {
@@ -349,9 +356,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .align_center()
                 .bg(accent().with_alpha(0.04))
                 .child(text_raw("↑↓", bold(10.5, accent())))
-                .child(text_raw("Navigate", font(11.0, text_tertiary())))
+                .child(text("Navigate", font(11.0, text_tertiary())))
                 .child(text_raw("Enter", bold(10.5, accent())))
-                .child(text_raw("Run", font(11.0, text_tertiary())))
+                .child(text("Run", font(11.0, text_tertiary())))
                 .child(div().grow(1.0))
                 .child(
                     row()
@@ -435,7 +442,7 @@ fn apply_action(shell: &mut Shell, action: PaletteAction) {
             shell.backend.update_settings(shell.settings.clone());
         }
         PaletteAction::ToggleCoverAccent => {
-            let next = !cover_accent_enabled(&shell.settings);
+            let next = !follows_cover(&shell.settings);
             set_pref(&mut shell.settings, &["appearance", "coverAccent"], json!(next));
             shell.backend.update_settings(shell.settings.clone());
         }

@@ -3,6 +3,7 @@ mod devices;
 mod doctor;
 mod follows;
 mod playlists;
+mod sign_ins;
 mod stats;
 #[cfg(test)]
 mod tests;
@@ -832,10 +833,33 @@ fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
+// the saved preferences straight from the open profile's file, for what has to be known before the library itself opens
+pub fn saved_prefs() -> Option<serde_json::Value> {
+    prefs_in(&crate::profiles::active_data_dir().join("Library.json"))
+}
+
+fn prefs_in(path: &Path) -> Option<serde_json::Value> {
+    #[derive(Deserialize)]
+    struct Settings {
+        prefs: serde_json::Value,
+    }
+    // everything else in the file is skipped over without being built
+    #[derive(Deserialize)]
+    struct Peek {
+        settings: Settings,
+    }
+    [path.to_path_buf(), storage::backup_path(path)]
+        .iter()
+        .find_map(|p| serde_json::from_slice::<Peek>(&fs::read(p).ok()?).ok())
+        .map(|peek| peek.settings.prefs)
+}
+
 pub struct Library {
     path: PathBuf,
     data: RwLock<StoreData>,
     disk: std::sync::Mutex<DiskState>,
+    // none until the keyring is ready, and then the settings below have no sign-ins in them
+    sign_ins: std::sync::Mutex<Option<sign_ins::SignIns>>,
 }
 
 impl Library {
@@ -868,6 +892,7 @@ impl Library {
             path,
             data: RwLock::new(data),
             disk: std::sync::Mutex::new(disk),
+            sign_ins: std::sync::Mutex::default(),
         })
     }
 
@@ -952,7 +977,7 @@ impl Library {
         if disk.blocked {
             return;
         }
-        match storage::write_json(&self.path, store, WriteOptions::BACKED_UP) {
+        match storage::write_json(&self.path, store, WriteOptions::PRIVATE_BACKED_UP) {
             Ok(()) => {
                 disk.stamp = file_stamp(&self.path);
                 disk.unsaved = false;
@@ -1334,12 +1359,12 @@ impl Library {
     }
 
     pub async fn get_settings(&self) -> AppSettings {
-        self.data.read().await.settings.clone()
+        self.with_sign_ins(&self.data.read().await.settings)
     }
 
     pub async fn update_settings(&self, settings: AppSettings) -> AppSettings {
         let mut store = self.data.write().await;
-        store.settings = settings.clone();
+        store.settings = self.without_sign_ins(settings.clone());
         self.save(&store).await;
         settings
     }

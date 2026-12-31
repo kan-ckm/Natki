@@ -516,8 +516,8 @@ impl CollectionPage {
             .child(row().w_full().h(cover_size).gap(20.0).align_center().child(cover_box).child(meta_col));
 
         let scroll_y = ui.scroll_offset(id("collection-rows"));
-        // match list's exact filter_bar top (frame.top + hero_block_h + 2.0 gap) so handoff lands at y = COMPACT_BAR_H + TABLE_PAD_TOP with 0px jump
-        let sticky_threshold = (frame.top + hero_block_h + 2.0 - (COMPACT_BAR_H + TABLE_PAD_TOP)).max(40.0);
+        // match list's exact filter_bar top (frame.top + hero_block_h + 2.0 gap) so handoff lands at y = lift + COMPACT_BAR_H + TABLE_PAD_TOP with 0px jump
+        let sticky_threshold = (frame.top - frame.lift + hero_block_h + 2.0 - (COMPACT_BAR_H + TABLE_PAD_TOP)).max(40.0);
         let loaded_ok = matches!(self.loaded, Some(Ok(_)));
         let sticky_on = loaded_ok && scroll_y >= sticky_threshold;
         let reveal_t = if loaded_ok { sticky_progress(scroll_y, sticky_threshold - STICKY_REVEAL_SPAN, STICKY_REVEAL_SPAN, animations) } else { 0.0 };
@@ -605,12 +605,13 @@ impl CollectionPage {
 
             // ONE unified glass surface across compact header + docked table header eliminates the horizontal blur seam
             let table_sec_h = TABLE_PAD_TOP + (if has_filter_bar { FILTER_BAR_H + 2.0 } else { 0.0 }) + 30.0 + TABLE_PAD_BOTTOM;
-            let expanding_h = sticky_expanding_height(COMPACT_BAR_H, &[(sticky_on, table_sec_h, table_bg_t)]);
+            let expanding_h = sticky_expanding_height(frame.lift + COMPACT_BAR_H, &[(sticky_on, table_sec_h, table_bg_t)]);
             let (sticky_bg, sticky_line) = sticky_glass_layers(glass, reveal_t, expanding_h);
 
             col()
                 .absolute(Some(0.0), Some(0.0), None, Some(0.0))
                 .w_full()
+                .pad(frame.lift, 0.0, 0.0, 0.0)
                 .child(sticky_bg)
                 .child(compact_row)
                 .child_opt(table_section)

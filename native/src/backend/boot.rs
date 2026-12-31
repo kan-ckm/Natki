@@ -51,6 +51,9 @@ impl Channels {
         innertube.set_builtin_potoken_provider(crate::potoken_webview::builtin_provider());
         let lyrics = LyricsService::new(innertube.clone());
         let library = Library::new();
+        // before the stores with sign-ins in them are opened, and before anything can change the settings
+        natki_core::secrets::use_key_from(crate::keyring::key);
+        library.open_sign_ins().await;
         let (notice_out, notice_wake) = (outgoing.clone(), wake.clone());
         library.on_notice(move |notice| {
             crate::diag::log(&format!("[library] {notice:?}"));
@@ -77,6 +80,8 @@ impl Channels {
         library.finish_pending_listen().await;
         // phones reach this computer only once windows firewall lets this exe take calls, asked once per exe
         open_firewall(false, &link_outgoing, &wake);
+
+        crate::webview_login::desktop::clear_all_webview_sessions(&data_dir);
 
         let settings = library.get_settings().await;
         let mcp_host = crate::mcp::McpHost::new(innertube.clone(), library.clone(), mcp_tx, outgoing.clone(), wake.clone());
@@ -258,6 +263,8 @@ impl Ctx {
 
     // everything that goes on by itself, each kept from slowing the start down
     fn start_background_jobs(&self, settings: &AppSettings) {
+        let data_dir = self.library.data_dir();
+        tokio::task::spawn_blocking(move || natki_core::backup::strip_old_auto_backups(&data_dir));
         // Smart Downloads wait 45s after launch so startup/sync/first stream stay uncontended
         let ctx = self.clone();
         tokio::spawn(async move {
@@ -510,7 +517,7 @@ impl Ctx {
             Request::ArtistEditorial { id, name } => self.artist_editorial(id, name).await,
             Request::ArtistClip { id, url, high_quality } => self.artist_clip(id, url, high_quality).await,
             Request::SongAbout(song) => self.song_about(song).await,
-            Request::VideoStream { song, high_quality } => self.video_stream(song, high_quality).await,
+            Request::VideoStream { song, picked, high_quality } => self.video_stream(song, picked, high_quality).await,
             Request::SaveRecapPng { width, height, pixels, filename } => self.save_recap_png(width, height, pixels, filename).await,
             Request::Modules => self.modules().await,
             Request::ModuleAdd(link) => self.module_add(link).await,

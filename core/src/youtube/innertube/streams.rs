@@ -63,7 +63,10 @@ impl InnerTube {
             Ok(info) => return Ok(info),
             Err(err) => err,
         };
-        if err.has_bot_check() || err.partial_hits > 0 {
+        if err.half_served() {
+            return self.recover_half_served(video_id, err, attempt).await;
+        }
+        if err.has_bot_check() {
             return self.recover_from_refusal(video_id, err, attempt).await;
         }
         if !err.network_error {
@@ -91,6 +94,55 @@ impl InnerTube {
             .map_err(|retry_err| self.finalize_try_error(video_id, retry_err))
     }
 
+    // about one new visitor in three gets half songs whatever the ip family, and some networks get nothing else over one
+    // family. so one bad round proves little, and the other family gets a few visitors before it's given up on
+    async fn recover_half_served<F, Fut>(&self, video_id: &str, err: ClientTryError, attempt: F) -> Result<StreamInfo, String>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<StreamInfo, ClientTryError>>,
+    {
+        let started = std::time::Instant::now();
+        let here = self.active_ip_family();
+        let mut other = self.next_alternate_family();
+        let rounds = match other {
+            None => vec![here],
+            Some(alt) if self.plays_over_current_family() => vec![here, here, alt],
+            Some(alt) => vec![alt; 3],
+        };
+        let mut last = err;
+        // a round here closes the list, for when the other family turns out not to work at all
+        for family in rounds.into_iter().chain([here]) {
+            if started.elapsed() >= NETWORK_RETRY_BUDGET {
+                break;
+            }
+            let family = if family == here || other.is_some() { family } else { here };
+            if family == self.active_ip_family() {
+                self.forget_visitors().await;
+            } else {
+                self.switch_ip_family(family).await;
+            }
+            let failed = match attempt().await {
+                Ok(info) => return Ok(info),
+                Err(failed) => failed,
+            };
+            self.append_playability_detail(&format!("then over {}: {}", self.current_ip_family_label(), failed.message));
+            if family == here {
+                last = failed;
+                if !last.half_served() {
+                    break;
+                }
+            } else if !failed.half_served() {
+                // no way through or a bot check there, neither of which a new visitor helps with
+                self.cool_down_ip_flips();
+                other = None;
+            }
+        }
+        if self.active_ip_family() != here {
+            self.switch_ip_family(here).await;
+        }
+        Err(self.finalize_try_error(video_id, last))
+    }
+
     pub(super) async fn recover_from_refusal<F, Fut>(
         &self,
         video_id: &str,
@@ -114,24 +166,16 @@ impl InnerTube {
             if err.has_bot_check() && alt_err.has_bot_check() {
                 self.both_ip_families_blocked.store(true, Ordering::Release);
             }
-            if err.partial_hits == 0 || err.has_bot_check() {
-                if !err.should_record_bot_cooldown() && alt_err.partial_hits > 0 {
-                    self.record_partial_stream(video_id);
-                    return Err(alt_err.user_facing_error());
-                }
-                return Err(self.finalize_try_error(video_id, err));
+            if !err.should_record_bot_cooldown() && alt_err.partial_hits > 0 {
+                self.record_partial_stream(video_id);
+                return Err(alt_err.user_facing_error());
             }
-            // prev was not bot-checked; never poison it with discarded alt_err
-            // switch_ip_family(prev) already cleared visitor ids, so retry once fresh
         } else if err.partial_hits > 0 {
             // Single-stack network or flip on cooldown: one fresh visitor retry before cooling down
             self.forget_visitors().await;
-        } else {
-            return Err(self.finalize_try_error(video_id, err));
+            return attempt().await.map_err(|retry_err| self.finalize_try_error(video_id, retry_err));
         }
-        attempt()
-            .await
-            .map_err(|retry_err| self.finalize_try_error(video_id, retry_err))
+        Err(self.finalize_try_error(video_id, err))
     }
 
     pub(super) fn stream_client_order(&self) -> Vec<YouTubeClient> {
@@ -270,6 +314,11 @@ impl InnerTube {
     ) {
         if let Ok(mut pref) = self.preferred_stream_client.lock() {
             *pref = Some(client.name);
+        }
+        if let Some(family) = Self::url_bound_ip_family(&info.url) {
+            if let Ok(mut guard) = self.ip_family.lock() {
+                guard.played_over = Some(family);
+            }
         }
         // reuse adaptive h.264 video formats from the same /player response so opening video costs 0 extra requests
         self.cache_video_formats(response, client, video_id, now_unix)

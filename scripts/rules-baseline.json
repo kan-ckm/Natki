@@ -22,7 +22,7 @@
     "native/src/shell/song_details.rs": 1,
     "native/src/video.rs": 1
   },
-  "toast-without-vietnamese": {
+  "toast-without-translation": {
     "native/src/shell/island.rs": 1,
     "native/src/shell/replies.rs": 1
   }

@@ -239,33 +239,48 @@ impl TextSystem {
         }
     }
 
-    // swaps in the full system font set once the background scan finishes, true when it landed
+    // swaps in the full system font set once the background scan finishes, and picks chinese shapes again when the app's language changes; true when either happened
     pub fn poll_fonts(&mut self) -> bool {
-        let Some(rx) = &self.pending_fonts else { return false };
-        match rx.try_recv() {
-            Ok(full) => {
+        let landed = match self.pending_fonts.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(full)) => {
                 self.fonts = full;
                 self.pending_fonts = None;
-                // font ids change between databases, so clear cached shapes and rasterized glyphs once
-                self.layouts.clear();
-                self.measures.clear();
-                self.min_widths.clear();
-                self.glyphs.clear();
-                self.masks.clear();
-                self.mask_alloc.clear();
-                self.color_alloc.clear();
-                self.clear_mask = true;
-                self.clear_color = true;
-                self.uploads.clear();
-                self.swash = SwashCache::new();
                 true
             }
-            Err(mpsc::TryRecvError::Disconnected) => {
+            Some(Err(mpsc::TryRecvError::Empty)) => return false,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.pending_fonts = None;
                 false
             }
-            Err(mpsc::TryRecvError::Empty) => false,
+            None => false,
+        };
+        let moved = self.set_locale(crate::i18n::font_locale());
+        if !landed && !moved {
+            return false;
         }
+        // the same text can now come from another font, so clear cached shapes and rasterized glyphs once
+        self.layouts.clear();
+        self.measures.clear();
+        self.min_widths.clear();
+        self.glyphs.clear();
+        self.masks.clear();
+        self.mask_alloc.clear();
+        self.color_alloc.clear();
+        self.clear_mask = true;
+        self.clear_color = true;
+        self.uploads.clear();
+        self.swash = SwashCache::new();
+        true
+    }
+
+    // cosmic-text only takes a locale when it starts, so it starts over on the same font list
+    fn set_locale(&mut self, locale: &str) -> bool {
+        if self.fonts.locale() == locale {
+            return false;
+        }
+        let fonts = std::mem::replace(&mut self.fonts, FontSystem::new_with_locale_and_db(String::new(), fontdb::Database::new()));
+        self.fonts = FontSystem::new_with_locale_and_db(locale.into(), fonts.into_locale_and_db().1);
+        true
     }
 
     pub fn measure(&mut self, text: &str, style: &TextStyle) -> (f32, f32) {
@@ -594,13 +609,22 @@ impl TextSystem {
 
         let mut glyphs = Vec::new();
         let (mut width, mut height) = (0.0f32, 0.0f32);
+        let mut paragraph = None;
         for (line, run) in buffer.layout_runs().enumerate() {
+            // with a limit on lines the space a line broke at is kept at the start of the next one, which would indent it
+            let wrapped = paragraph.replace(run.line_i) == Some(run.line_i);
+            let space = run.glyphs.first().filter(|g| wrapped && run.text[g.start..g.end].trim().is_empty()).map_or(0.0, |g| g.w);
+            let indent = match style.align {
+                Align::Left => space,
+                Align::Center => space * 0.5,
+                Align::Right => 0.0,
+            };
             width = width.max(run.line_w);
             height = height.max(run.line_top + run.line_height);
             let baseline = (run.line_y * scale).round() as i32;
             for g in run.glyphs {
-                let physical = g.physical((0.0, 0.0), scale);
-                glyphs.push(PlacedGlyph { key: physical.cache_key, x: physical.x, y: physical.y + baseline, start: g.start, line, left: g.x, advance: g.w });
+                let physical = g.physical((-indent * scale, 0.0), scale);
+                glyphs.push(PlacedGlyph { key: physical.cache_key, x: physical.x, y: physical.y + baseline, start: g.start, line, left: g.x - indent, advance: g.w });
             }
         }
         Laid { glyphs, width, height }
@@ -751,8 +775,39 @@ fn load_full_fonts() -> FontSystem {
         fontdb::Source::Binary(Arc::new(INTER_SEMIBOLD)),
         fontdb::Source::Binary(Arc::new(INTER_BOLD)),
     ]);
-    fonts.db_mut().set_sans_serif_family(INTER_FAMILY);
+    let db = fonts.db_mut();
+    db.set_sans_serif_family(INTER_FAMILY);
+    lend_bold_to_semibold(db);
     fonts
+}
+
+// the plain chinese, japanese and korean families every system falls back to, which have a bold but nothing at 600
+const NO_SEMIBOLD: [&str; 9] = [
+    "Noto Sans CJK TC",
+    "Noto Sans CJK HK",
+    "Noto Sans CJK SC",
+    "Noto Sans CJK JP",
+    "Noto Sans CJK KR",
+    "Microsoft JhengHei UI",
+    "Microsoft YaHei UI",
+    "Yu Gothic",
+    "Malgun Gothic",
+];
+
+// cosmic-text only falls back to a font with exactly the weight asked for, so semibold chinese came out in whichever other font had one, a serif next to inter
+fn lend_bold_to_semibold(db: &mut fontdb::Database) {
+    let first = |f: &fontdb::FaceInfo| f.families.first().map(|(name, _)| name.clone()).unwrap_or_default();
+    let has: std::collections::HashSet<String> = db.faces().filter(|f| f.weight == fontdb::Weight::SEMIBOLD).map(first).collect();
+    let lent: Vec<fontdb::FaceInfo> = db
+        .faces()
+        .filter(|f| f.weight == fontdb::Weight::BOLD && f.style == fontdb::Style::Normal)
+        .filter(|f| NO_SEMIBOLD.contains(&first(f).as_str()) && !has.contains(&first(f)))
+        .cloned()
+        .collect();
+    for mut face in lent {
+        face.weight = fontdb::Weight::SEMIBOLD;
+        db.push_face_info(face);
+    }
 }
 
 fn premultiply(mut rgba: Vec<u8>) -> Vec<u8> {
@@ -787,6 +842,45 @@ mod tests {
         let face = ts.fonts.db().face(font_id).expect("shaped glyph should use a loaded face");
         assert!(face.families.iter().any(|(name, _)| name == INTER_FAMILY), "expected Inter 24pt, got {:?}", face.families);
         assert_eq!(face.weight, fontdb::Weight::BOLD);
+    }
+
+    // a language switched in settings has to reshape text that was already drawn
+    #[test]
+    fn a_new_locale_is_taken_once() {
+        let mut ts = TextSystem::new();
+        ts.set_locale("zh-TW");
+        assert_eq!(ts.fonts.locale(), "zh-TW");
+        assert!(!ts.set_locale("zh-TW"));
+        assert!(ts.set_locale("ja"));
+        assert!(!ts.layout("Natki", &TextStyle::new(16.0, Weight::Bold, Color::WHITE), 1.0).glyphs.is_empty());
+    }
+
+    #[test]
+    fn semibold_borrows_the_bold_of_families_without_one() {
+        let face = |name: &str, weight| fontdb::FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: fontdb::Source::Binary(Arc::new(INTER_BOLD)),
+            index: 0,
+            families: vec![(name.into(), fontdb::Language::English_UnitedStates)],
+            post_script_name: name.into(),
+            style: fontdb::Style::Normal,
+            weight,
+            stretch: fontdb::Stretch::Normal,
+            monospaced: false,
+        };
+        let mut db = fontdb::Database::new();
+        for (name, weight) in [
+            ("Noto Sans CJK TC", fontdb::Weight::BOLD),
+            ("Yu Gothic", fontdb::Weight::BOLD),
+            ("Yu Gothic", fontdb::Weight::SEMIBOLD),
+            ("Some Serif", fontdb::Weight::BOLD),
+        ] {
+            db.push_face_info(face(name, weight));
+        }
+        lend_bold_to_semibold(&mut db);
+        let semibold: Vec<_> = db.faces().filter(|f| f.weight == fontdb::Weight::SEMIBOLD).map(|f| f.families[0].0.as_str()).collect();
+        assert_eq!(semibold.len(), 2, "{semibold:?}");
+        assert!(semibold.contains(&"Noto Sans CJK TC") && semibold.contains(&"Yu Gothic"));
     }
 
     #[test]
@@ -862,6 +956,20 @@ mod tests {
             }
             let total = ts.measure(sample, &style).0;
             assert!(stops.last().unwrap().1 >= total - 0.5, "last stop should reach measured width for {sample:?}");
+        }
+    }
+
+    #[test]
+    fn wrapped_lines_start_at_the_edge() {
+        let mut ts = TextSystem::new();
+        let words = "Natki draws every wrapped line of a long sentence from the same left edge, however it was broken";
+        for lines in 2..5 {
+            let style = TextStyle::new(13.0, Weight::SemiBold, Color::WHITE).wrap(150.0).lines(lines);
+            let laid = ts.layout(words, &style, 1.0);
+            for line in 1..lines {
+                let first = laid.glyphs.iter().find(|g| g.line == line && !words[g.start..].starts_with(' ')).unwrap();
+                assert!(first.left.abs() < 0.5, "line {line} of {lines} starts at {}", first.left);
+            }
         }
     }
 

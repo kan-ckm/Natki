@@ -21,7 +21,7 @@ pub(crate) enum Category {
     Profiles,
     Local,
     Advanced,
-    Experimental,
+    About,
 }
 
 impl Category {
@@ -40,7 +40,7 @@ impl Category {
         Category::Profiles,
         Category::Local,
         Category::Advanced,
-        Category::Experimental,
+        Category::About,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -59,7 +59,7 @@ impl Category {
             Self::Profiles => "Profiles",
             Self::Local => "Local music",
             Self::Advanced => "Advanced",
-            Self::Experimental => "Experimental",
+            Self::About => "About",
         }
     }
 
@@ -79,7 +79,7 @@ impl Category {
             Self::Profiles => "artist",
             Self::Local => "music",
             Self::Advanced => "settings",
-            Self::Experimental => "flask",
+            Self::About => "info",
         }
     }
 
@@ -99,11 +99,13 @@ impl Category {
             "profiles" | "profile" => Some(Self::Profiles),
             "local" => Some(Self::Local),
             "advanced" => Some(Self::Advanced),
-            "experimental" | "exp" | "labs" => Some(Self::Experimental),
+            "about" | "updates" => Some(Self::About),
             _ => None,
         }
     }
 }
+
+pub(crate) const COVER_ACCENT_TITLE: &str = "Living cover accent";
 
 pub(crate) struct SearchEntry {
     pub title: &'static str,
@@ -135,7 +137,9 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Keep shuffle on", keywords: "persistent shuffle", cat: Category::Playback, sub: None },
     SearchEntry { title: "Skip silence", keywords: "trim quiet", cat: Category::Playback, sub: None },
     SearchEntry { title: "Autoplay", keywords: "endless radio infinite continue", cat: Category::Playback, sub: None },
-    SearchEntry { title: "Crossfade", keywords: "transition gapless fade blend mix audio lab", cat: Category::AudioLab, sub: Some("transition") },
+    SearchEntry { title: "Crossfade", keywords: "transition gapless fade blend mix", cat: Category::Playback, sub: None },
+    SearchEntry { title: "Don't skip on failure", keywords: "error stop next recovery", cat: Category::Playback, sub: None },
+    SearchEntry { title: "Skip timeout", keywords: "wait seconds stuck slow recovery", cat: Category::Playback, sub: None },
     SearchEntry { title: "Lyrics source", keywords: "provider auto apple musixmatch lrclib", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Player style", keywords: "square cover edge full player look lyrics fade", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Discord", keywords: "rich presence status rpc", cat: Category::Integrations, sub: Some("discord") },
@@ -148,8 +152,10 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "ListenBrainz", keywords: "scrobble listenbrainz", cat: Category::Integrations, sub: Some("listenbrainz") },
     SearchEntry { title: "Modules", keywords: "addon plugin extension source lyrics", cat: Category::Modules, sub: None },
     SearchEntry { title: "Profiles", keywords: "account people passcode password lock switch", cat: Category::Profiles, sub: None },
-    SearchEntry { title: "Updates", keywords: "update version github release", cat: Category::Advanced, sub: None },
+    SearchEntry { title: "Updates", keywords: "update version github release", cat: Category::About, sub: None },
+    SearchEntry { title: "About", keywords: "version about website source code licence license credits mochy report bug problem help phiên bản báo lỗi giấy phép", cat: Category::About, sub: None },
     SearchEntry { title: "Lyrics text size", keywords: "scale size font", cat: Category::NowPlaying, sub: None },
+    SearchEntry { title: "Lyrics timing offset", keywords: "delay early late sync", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Romanise lyrics", keywords: "romaji korean hangul pinyin", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Hangul pronunciation", keywords: "korean hangul pronunciation japanese chinese 한글 발음", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Apple Music animated covers", keywords: "animated covers apple music tidal motion canvas moving background mirror", cat: Category::NowPlaying, sub: None },
@@ -157,11 +163,12 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "YouTube video background", keywords: "youtube video music video cover mv", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Audio-reactive visualizer", keywords: "visualizer spectrum fft eq bars glow audio reactive", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Auto-sync MV lyrics", keywords: "music video mv lyrics sync offset auto", cat: Category::NowPlaying, sub: None },
-    SearchEntry { title: "Distance blur", keywords: "lyrics blur", cat: Category::NowPlaying, sub: None },
+    SearchEntry { title: "Distance blur", keywords: "lyrics blur soft sections", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality bloom", keywords: "glow bloom lyrics", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
-    SearchEntry { title: "Language", keywords: "language english vietnamese tiếng việt ngon ngu ngôn ngữ", cat: Category::Behavior, sub: None },
+    SearchEntry { title: "Language", keywords: "language english vietnamese tiếng việt ngon ngu ngôn ngữ german deutsch sprache chinese traditional 繁體中文 語言", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Background restriction", keywords: "background ram memory battery sleep light low power", cat: Category::Behavior, sub: None },
+    SearchEntry { title: "Use the built-in GPU", keywords: "gpu graphics card battery laptop integrated nvidia amd intel power", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Hide explicit songs", keywords: "explicit filter home", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Filter AI-generated music", keywords: "ai filter generated slop music home radio", cat: Category::Behavior, sub: None },
     #[cfg(target_os = "linux")]
@@ -169,10 +176,8 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     #[cfg(target_os = "linux")]
     SearchEntry { title: "Show playback buttons in top bar", keywords: "tray panel gnome top bar pill buttons controls", cat: Category::Behavior, sub: None },
     //some olaceholder for corner sadius
-    SearchEntry { title: "Cover rounding", keywords: "corner radius artwork", cat: Category::Appearance, sub: None },
-    SearchEntry { title: "Theme", keywords: "obsidian native matugen monochrome colors palette", cat: Category::Appearance, sub: None },
-    SearchEntry { title: "Native theme", keywords: "dotfiles quickshell hyprland matugen material you colors.json", cat: Category::Appearance, sub: None },
-    SearchEntry { title: "Living cover accent", keywords: "dynamic accent album artwork color", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Theme", keywords: "cover colors obsidian native matugen monochrome black white palette dotfiles quickshell hyprland material you colors.json", cat: Category::Appearance, sub: None },
+    SearchEntry { title: COVER_ACCENT_TITLE, keywords: "dynamic accent album artwork color", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Floating player island", keywords: "dock bottom bar glass island", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Up next songs shown", keywords: "queue island dock list count rows scroll", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Player bar position", keywords: "bottom left right top dock position", cat: Category::Appearance, sub: None },
@@ -186,17 +191,19 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Animations", keywords: "motion springs", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Storage & backups", keywords: "cache export import json", cat: Category::Storage, sub: None },
     SearchEntry { title: "Backup & restore", keywords: "backup export import restore snapshot merge replace preview", cat: Category::Storage, sub: None },
+    SearchEntry { title: "Library Doctor", keywords: "repair check broken missing files diagnose", cat: Category::Storage, sub: None },
     SearchEntry { title: "Smart downloads", keywords: "offline auto cache lru liked recent limit", cat: Category::Storage, sub: None },
     SearchEntry { title: "Companion", keywords: "pet 3d vrm avatar ai chat", cat: Category::Companion, sub: None },
     SearchEntry { title: "Device integration", keywords: "phone pair remote sync", cat: Category::Devices, sub: None },
     SearchEntry { title: "Local music folders", keywords: "flac mp3 m4a local", cat: Category::Local, sub: None },
+    SearchEntry { title: "Show where songs play from", keywords: "stream source toast origin", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Use my source order", keywords: "lyrics provider order priority custom sort override", cat: Category::Advanced, sub: None },
     SearchEntry { title: "IP version", keywords: "ipv4 ipv6 auto network stack bot check youtube", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Proxy", keywords: "http socks5 proxy network bypass bot youtube", cat: Category::Advanced, sub: None },
     SearchEntry { title: "PoToken server", keywords: "potoken bgutil botguard youtube guest network", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Reset YouTube session", keywords: "visitor id bot check clear youtube session", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Use account for playback", keywords: "youtube music cookie login auth playback bot check", cat: Category::Integrations, sub: Some("youtube_music") },
-    SearchEntry { title: "First-user onboarding", keywords: "welcome setup intro wizard", cat: Category::Experimental, sub: None },
+    SearchEntry { title: "First-user onboarding", keywords: "welcome setup intro wizard", cat: Category::About, sub: None },
 ];
 
 #[derive(Clone, Copy)]
@@ -574,8 +581,24 @@ pub(crate) fn blur_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["appearance", "blur"], true)
 }
 
-pub(crate) fn element_blur_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["appearance", "elementBlur"], true)
+// this used to be two switches on two pages, and lyrics were only soft with both on
+pub(crate) fn lyrics_blur_enabled(s: &AppSettings) -> bool {
+    s.lyrics_blur && pref_bool(s, &["appearance", "elementBlur"], true)
+}
+
+pub(crate) fn set_lyrics_blur(s: &mut AppSettings, on: bool) {
+    s.lyrics_blur = on;
+    if on {
+        set_pref(s, &["appearance", "elementBlur"], json!(true));
+    }
+}
+
+pub(crate) fn data_saver_enabled(s: &AppSettings) -> bool {
+    pref_bool(s, &["behavior", "dataSaver"], false)
+}
+
+pub(crate) fn pause_when_muted(s: &AppSettings) -> bool {
+    pref_bool(s, &["playback", "pauseOnMute"], false)
 }
 
 // ultra low stays the default since it's what the intel macs can afford every frame
@@ -600,7 +623,7 @@ pub(crate) fn hangul_readings(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "hangulReadings"], false)
 }
 
-// "system", "en" or "vi"
+// the saved half of i18n::CHOICES
 pub(crate) fn language(s: &AppSettings) -> &str {
     pref_str(s, &["behavior", "language"], "system")
 }
@@ -616,24 +639,24 @@ pub(crate) fn square_player(s: &AppSettings) -> bool {
 
 // covers move unless they're switched off or data saver is on, the way the phone keeps them still to save data
 pub(crate) fn animated_covers_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "animatedCovers"], true) && !pref_bool(s, &["behavior", "dataSaver"], false)
+    pref_bool(s, &["nowPlaying", "animatedCovers"], true) && !data_saver_enabled(s)
 }
 
 // sharpest animated cover quality is on by default unless turned off or data saver is active
 pub(crate) fn canvas_high_quality(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "canvasBestQuality"], true) && !pref_bool(s, &["behavior", "dataSaver"], false)
+    pref_bool(s, &["nowPlaying", "canvasBestQuality"], true) && !data_saver_enabled(s)
 }
 
 // youtube music video playback in the player cover, toggled from the player sheet or settings
 pub(crate) fn yt_video_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "ytVideoBackground"], false) && !pref_bool(s, &["behavior", "dataSaver"], false)
+    pref_bool(s, &["nowPlaying", "ytVideoBackground"], false) && !data_saver_enabled(s)
 }
 
 pub(crate) fn onboarding_completed(s: &AppSettings) -> bool {
     pref_bool(s, &["onboarding", "completed"], false)
 }
 
-pub(crate) const CURRENT_TOUR_VERSION: u32 = 5;
+pub(crate) const CURRENT_TOUR_VERSION: u32 = 9;
 
 pub(crate) fn tour_seen_version(s: &AppSettings) -> u32 {
     s.prefs.pointer("/guide/tourSeenVersion").and_then(|v| v.as_u64()).unwrap_or(0) as u32
@@ -761,6 +784,22 @@ pub(crate) fn background_restriction_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["behavior", "backgroundRestriction"], true)
 }
 
+const LOW_POWER_GPU: [&str; 2] = ["behavior", "lowPowerGpu"];
+
+// draws with the built-in graphics card instead of the separate one, off so nobody's lyrics get less smooth on their own
+pub(crate) fn low_power_gpu_enabled(s: &AppSettings) -> bool {
+    pref_bool(s, &LOW_POWER_GPU, false)
+}
+
+pub(crate) fn set_low_power_gpu(s: &mut AppSettings, on: bool) {
+    set_pref(s, &LOW_POWER_GPU, json!(on));
+}
+
+// read ahead of the library, the card is picked before anything else is loaded
+pub(crate) fn saved_low_power_gpu() -> bool {
+    natki_core::library::saved_prefs().and_then(|p| dig(&p, &LOW_POWER_GPU)?.as_bool()).unwrap_or(false)
+}
+
 pub(crate) const MINI_DEFAULT_BAR: (f32, f32) = (304.0, 74.0);
 pub(crate) const MINI_DEFAULT_SQUARE: (f32, f32) = (240.0, 240.0);
 const MINI_SIZE_VERSION: i64 = 2;
@@ -813,16 +852,43 @@ pub(crate) fn player_bar_position(s: &AppSettings) -> &str {
     }
 }
 
-pub(crate) fn theme_mode(s: &AppSettings) -> &str {
-    match pref_str(s, &["appearance", "themeMode"], "obsidian") {
+pub(crate) fn theme_mode(s: &AppSettings) -> &'static str {
+    match pref_str(s, &["appearance", "themeMode"], "cover") {
         "native" => "native",
         "monochrome" => "monochrome",
-        _ => "obsidian",
+        // "obsidian" too, the still blue look this one grew out of
+        _ => "cover",
     }
 }
 
-pub(crate) fn cover_accent_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["appearance", "coverAccent"], true)
+// whether the colours follow the cover. the system's look keeps the system's accent unless someone asks for the cover's,
+// and someone who had turned it off in the old blue look keeps it still until they pick cover colours themselves
+pub(crate) fn follows_cover(s: &AppSettings) -> bool {
+    match theme_mode(s) {
+        "monochrome" => false,
+        "native" => pref_bool(s, &["appearance", "coverAccent"], false),
+        _ => pref_str(s, &["appearance", "themeMode"], "") == "cover" || pref_bool(s, &["appearance", "coverAccent"], true),
+    }
+}
+
+// whether the accent is a choice of its own. cover colours always follow the song and monochrome never does, so it's
+// left to the system's colours, and to the old blue look someone had kept still, where turning it on picks cover colours
+pub(crate) fn accent_can_be_chosen(s: &AppSettings) -> bool {
+    match theme_mode(s) {
+        "native" => true,
+        "monochrome" => false,
+        _ => !follows_cover(s),
+    }
+}
+
+// what someone new starts with. it's written down only for them, so nobody already listening sees their app change
+pub(crate) fn set_newcomer_defaults(s: &mut AppSettings) {
+    let start = [(["appearance", "themeMode"], json!("monochrome")), (["nowPlaying", "ytVideoBackground"], json!(true))];
+    for (path, value) in start {
+        if s.prefs.pointer(&format!("/{}/{}", path[0], path[1])).is_none() {
+            set_pref(s, &path, value);
+        }
+    }
 }
 
 pub(crate) fn floating_island_enabled(s: &AppSettings) -> bool {
@@ -879,20 +945,35 @@ pub(crate) fn native_theme_path(s: &AppSettings) -> &str {
     pref_str(s, &["appearance", "nativeThemePath"], "")
 }
 
-pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
+// some settings leave their page while they'd change nothing, and a result shouldn't lead to one that isn't there
+fn on_its_page(s: &AppSettings, title: &str) -> bool {
+    match title {
+        COVER_ACCENT_TITLE => accent_can_be_chosen(s),
+        "Up next songs shown" => floating_island_enabled(s),
+        "Hangul pronunciation" => romanize_enabled(s),
+        "High quality animated covers" => pref_bool(s, &["nowPlaying", "animatedCovers"], true),
+        _ => true,
+    }
+}
+
+pub(crate) fn search_matches(s: &AppSettings, query: &str) -> Vec<&'static SearchEntry> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Vec::new();
     }
     SEARCH_INDEX
         .iter()
+        .filter(|e| on_its_page(s, e.title))
         .filter(|e| {
             let vi = |s: &str| crate::i18n::vi(s).is_some_and(|v| v.to_lowercase().contains(&q));
+            let shown = |s: &'static str| crate::i18n::tr_str(s).to_lowercase().contains(&q);
             e.title.to_lowercase().contains(&q)
                 || e.keywords.to_lowercase().contains(&q)
                 || e.cat.label().to_lowercase().contains(&q)
                 || vi(e.title)
                 || vi(e.cat.label())
+                || shown(e.title)
+                || shown(e.cat.label())
         })
         .collect()
 }
@@ -1021,6 +1102,20 @@ pub(crate) fn volume_curve_params(s: &AppSettings) -> crate::audio::VolumeCurveP
         limit: pref_f32(s, &["audioLab", "volumeCurve", "limit"], 1.0),
     }
     .clamped()
+}
+
+// levels saved while the slider was straight are moved once to where the usual curve sounds the same, so nobody's music
+// changes loudness with an update. true when there's something to save
+pub(crate) fn keep_loudness_on_usual_curve(s: &mut AppSettings) -> bool {
+    let done = ["audioLab", "volumeCurve", "usual"];
+    if pref_bool(s, &done, false) {
+        return false;
+    }
+    if !volume_curve_params(s).enabled {
+        s.player_volume = s.player_volume.clamp(0.0, 1.0).powf(1.0 / crate::audio::VolumeCurveParams::USUAL as f64);
+    }
+    set_pref(s, &done, json!(true));
+    true
 }
 
 pub(crate) fn module_lossless_mode(s: &AppSettings) -> &str {
@@ -1532,15 +1627,18 @@ mod tests {
 
     #[test]
     fn search_finds_settings_across_categories() {
-        assert!(search_matches("equalizer").iter().any(|e| e.cat == Category::AudioLab));
-        assert!(search_matches("phone").iter().any(|e| e.cat == Category::Devices));
-        assert!(search_matches("bloom").iter().any(|e| e.cat == Category::NowPlaying));
-        assert!(search_matches("onboarding").iter().any(|e| e.cat == Category::Experimental));
-        assert!(search_matches("descriptions").is_empty());
-        assert!(search_matches("한글").iter().any(|e| e.cat == Category::NowPlaying));
-        assert!(search_matches("tiếng việt").iter().any(|e| e.title == "Language"));
-        assert!(search_matches("chất lượng nhạc").iter().any(|e| e.cat == Category::AudioLab));
-        assert!(search_matches("sao lưu").iter().any(|e| e.cat == Category::Storage));
+        let s = AppSettings::default();
+        assert!(search_matches(&s, "equalizer").iter().any(|e| e.cat == Category::AudioLab));
+        assert!(search_matches(&s, "phone").iter().any(|e| e.cat == Category::Devices));
+        assert!(search_matches(&s, "bloom").iter().any(|e| e.cat == Category::NowPlaying));
+        assert!(search_matches(&s, "onboarding").iter().any(|e| e.cat == Category::About));
+        assert!(search_matches(&s, "descriptions").is_empty());
+        assert!(search_matches(&s, "한글").iter().any(|e| e.cat == Category::NowPlaying));
+        assert!(search_matches(&s, "tiếng việt").iter().any(|e| e.title == "Language"));
+        assert!(search_matches(&s, "chất lượng nhạc").iter().any(|e| e.cat == Category::AudioLab));
+        assert!(search_matches(&s, "version").iter().all(|e| e.cat == Category::About || e.title == "IP version"));
+        assert!(search_matches(&s, "báo lỗi").iter().any(|e| e.cat == Category::About));
+        assert!(search_matches(&s, "sao lưu").iter().any(|e| e.cat == Category::Storage));
     }
 
     #[test]
@@ -1771,10 +1869,103 @@ mod tests {
     }
 
     #[test]
+    fn newcomers_start_in_black_and_white_with_videos_and_nobody_else_changes() {
+        let old = AppSettings::default();
+        assert!(theme_mode(&old) == "cover" && !yt_video_enabled(&old));
+        let mut new = AppSettings::default();
+        set_newcomer_defaults(&mut new);
+        assert!(theme_mode(&new) == "monochrome" && yt_video_enabled(&new));
+        // a choice made before is never written over
+        let mut chosen = AppSettings::default();
+        set_pref(&mut chosen, &["appearance", "themeMode"], json!("native"));
+        set_pref(&mut chosen, &["nowPlaying", "ytVideoBackground"], json!(false));
+        set_newcomer_defaults(&mut chosen);
+        assert!(theme_mode(&chosen) == "native" && !yt_video_enabled(&chosen));
+    }
+
+    #[test]
+    fn the_old_blue_look_becomes_cover_colours_but_keeps_a_choice_to_stay_still() {
+        let mut s = AppSettings::default();
+        set_pref(&mut s, &["appearance", "themeMode"], json!("obsidian"));
+        assert!(theme_mode(&s) == "cover" && follows_cover(&s));
+        set_pref(&mut s, &["appearance", "coverAccent"], json!(false));
+        assert!(!follows_cover(&s));
+        set_pref(&mut s, &["appearance", "themeMode"], json!("cover"));
+        assert!(follows_cover(&s));
+        set_pref(&mut s, &["appearance", "themeMode"], json!("monochrome"));
+        assert!(!follows_cover(&s));
+    }
+
+    #[test]
+    fn the_systems_look_keeps_its_own_accent_until_asked() {
+        let mut s = AppSettings::default();
+        set_pref(&mut s, &["appearance", "themeMode"], json!("native"));
+        assert!(!follows_cover(&s));
+        // a choice made before stays as it was
+        set_pref(&mut s, &["appearance", "coverAccent"], json!(true));
+        assert!(follows_cover(&s));
+        set_pref(&mut s, &["appearance", "coverAccent"], json!(false));
+        assert!(!follows_cover(&s));
+    }
+
+    #[test]
+    fn the_accent_is_offered_only_where_it_changes_something() {
+        let mut s = AppSettings::default();
+        let offered = |s: &AppSettings| {
+            let found = search_matches(s, COVER_ACCENT_TITLE).iter().any(|e| e.title == COVER_ACCENT_TITLE);
+            assert_eq!(found, accent_can_be_chosen(s));
+            found
+        };
+        for (mode, expected) in [("cover", false), ("monochrome", false), ("native", true)] {
+            set_pref(&mut s, &["appearance", "themeMode"], json!(mode));
+            assert_eq!(offered(&s), expected, "{mode}");
+        }
+        set_pref(&mut s, &["appearance", "coverAccent"], json!(false));
+        assert!(offered(&s));
+        set_pref(&mut s, &["appearance", "themeMode"], json!("obsidian"));
+        assert!(offered(&s));
+    }
+
+    #[test]
+    fn lyrics_blur_is_one_switch_and_keeps_what_either_old_one_said() {
+        let mut s = AppSettings { lyrics_blur: true, ..AppSettings::default() };
+        assert!(lyrics_blur_enabled(&s));
+        set_pref(&mut s, &["appearance", "elementBlur"], json!(false));
+        assert!(!lyrics_blur_enabled(&s));
+        set_lyrics_blur(&mut s, true);
+        assert!(lyrics_blur_enabled(&s));
+        set_lyrics_blur(&mut s, false);
+        assert!(!lyrics_blur_enabled(&s));
+    }
+
+    #[test]
+    fn search_leaves_out_settings_that_left_their_page() {
+        let mut s = AppSettings::default();
+        let found = |s: &AppSettings| search_matches(s, "up next songs").len();
+        assert_eq!(found(&s), 1);
+        set_pref(&mut s, &["appearance", "floatingIsland"], json!(false));
+        assert_eq!(found(&s), 0);
+    }
+
+    #[test]
+    fn a_saved_volume_sounds_the_same_on_the_usual_curve() {
+        let mut s = AppSettings { player_volume: 0.15, ..AppSettings::default() };
+        assert!(keep_loudness_on_usual_curve(&mut s));
+        let moved = s.player_volume;
+        assert!((volume_curve_params(&s).gain(moved as f32) - 0.15).abs() < 1e-4);
+        // only once
+        assert!(!keep_loudness_on_usual_curve(&mut s) && s.player_volume == moved);
+        // a curve of one's own stays exactly as it was
+        let mut own = AppSettings { player_volume: 0.15, ..AppSettings::default() };
+        set_pref(&mut own, &["audioLab", "volumeCurve", "enabled"], json!(true));
+        assert!(keep_loudness_on_usual_curve(&mut own) && own.player_volume == 0.15);
+    }
+
+    #[test]
     fn appearance_theme_prefs_default_and_clamp() {
         let mut s = AppSettings::default();
-        assert_eq!(theme_mode(&s), "obsidian");
-        assert!(cover_accent_enabled(&s));
+        assert_eq!(theme_mode(&s), "cover");
+        assert!(follows_cover(&s));
         assert!(floating_island_enabled(&s));
         assert_eq!(panel_radius(&s), crate::theme::PANEL_RADIUS);
         set_pref(&mut s, &["appearance", "themeMode"], json!("native"));

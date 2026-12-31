@@ -496,7 +496,8 @@ pub(super) enum Request {
     ModuleRemove(String),
     ArtistClip { id: String, url: String, high_quality: bool },
     SongAbout(SongItem),
-    VideoStream { song: SongItem, high_quality: bool },
+    // picked is a video chosen for this song by hand, otherwise the song's own is looked for
+    VideoStream { song: SongItem, picked: Option<String>, high_quality: bool },
     SaveRecapPng { width: u32, height: u32, pixels: Vec<u8>, filename: String },
     DownloadUpdate(Release),
     McpRestart,

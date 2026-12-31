@@ -29,9 +29,9 @@ impl Shell {
 
     // the window was covered, minimised or shown again, and animated covers rest while nobody can see them
     pub fn set_hidden(&mut self, hidden: bool) {
-        self.hidden = hidden;
+        self.window.hidden = hidden;
         if hidden {
-            self.pause_decoders();
+            self.moving.rest();
         } else {
             self.images.reset_inflight();
             self.resume_foreground_media();
@@ -39,20 +39,20 @@ impl Shell {
     }
 
     pub fn is_hidden(&self) -> bool {
-        self.hidden
+        self.window.hidden
     }
 
     pub fn set_main_hidden(&mut self, hidden: bool) {
-        self.main_hidden = hidden;
+        self.window.main_hidden = hidden;
         if hidden {
-            self.pause_decoders();
-        } else if !self.hidden && !self.restricted {
+            self.moving.rest();
+        } else if self.window.is_awake() {
             self.resume_foreground_media();
         }
     }
 
     pub fn is_restricted(&self) -> bool {
-        self.restricted
+        self.window.restricted
     }
 
     pub fn background_restriction(&self) -> bool {
@@ -60,35 +60,31 @@ impl Shell {
     }
 
     pub fn has_cached_images(&self) -> bool {
-        self.images.has_ready() || !self.retired_images.is_empty()
+        self.images.has_ready() || self.moving.has_retired()
     }
 
     // sweeps expired cover textures, retired video textures and the idle japanese dictionary
     pub fn sweep_idle(&mut self, renderer: &mut Renderer) -> bool {
-        let mut freed = false;
-        for id in self.retired_images.drain(..) {
-            renderer.remove_image(id);
-            freed = true;
-        }
+        let mut freed = self.moving.free_retired(renderer);
         freed |= self.images.sweep(renderer);
         freed |= romanize::sweep_idle();
         freed
     }
 
     pub fn set_restricted(&mut self, restricted: bool) {
-        self.restricted = restricted;
+        self.window.restricted = restricted;
         if restricted {
-            self.pause_decoders();
-        } else if !self.hidden {
+            self.moving.rest();
+        } else if !self.window.hidden {
             self.resume_foreground_media();
         }
     }
 
     // frees cover textures, video buffers and the japanese dictionary when hidden so background ram stays tiny
     pub fn enter_background(&mut self, renderer: &mut Renderer) {
-        self.hidden = true;
-        self.restricted = true;
-        self.release_video_gpu(renderer);
+        self.window.hidden = true;
+        self.window.restricted = true;
+        self.moving.release(renderer);
         self.pending_images.clear();
         self.pending_images.shrink_to_fit();
         self.images.trim_background(renderer);
@@ -97,64 +93,32 @@ impl Shell {
 
     // trims video decoders, offscreen covers and the dictionary while unfocused so the app stays light behind other windows
     pub fn trim_unfocused(&mut self, renderer: &mut Renderer) {
-        self.restricted = true;
-        self.release_video_gpu(renderer);
+        self.window.restricted = true;
+        self.moving.release(renderer);
         self.images.trim_offscreen(renderer, Duration::from_secs(5));
         romanize::unload_dictionary();
     }
 
-    pub(super) fn pause_decoders(&self) {
-        for canvas in [self.canvas.as_ref(), self.col_canvas.as_ref(), self.artist_canvas.as_ref()].into_iter().flatten() {
-            canvas.set_visible(false);
-        }
-        if let Some(yt) = self.yt_video.as_ref() {
-            yt.set_visible(false);
-        }
-    }
-
-    pub(super) fn release_video_gpu(&mut self, renderer: &mut Renderer) {
-        for id in self.retired_images.drain(..) {
-            renderer.remove_image(id);
-        }
-        if let Some(c) = self.canvas.as_mut() {
-            c.release_gpu(renderer);
-        }
-        if let Some(c) = self.col_canvas.as_mut() {
-            c.release_gpu(renderer);
-        }
-        if let Some(c) = self.artist_canvas.as_mut() {
-            c.release_gpu(renderer);
-        }
-        if let Some(yt) = self.yt_video.as_mut() {
-            yt.release_gpu(renderer);
-        }
-        self.canvas_image = None;
-        self.canvas_bg = None;
-        self.col_canvas_image = None;
-        self.artist_canvas_image = None;
-        self.yt_video_image = None;
-    }
-
     // fetches lyrics and animated media skipped while a track changed in the background
     pub(super) fn resume_foreground_media(&mut self) {
-        if !self.bg_media_pending {
+        if !self.window.media_pending {
             return;
         }
         let Some(song) = self.current.clone() else {
-            self.bg_media_pending = false;
+            self.window.media_pending = false;
             return;
         };
         if matches!(self.lyrics, LyricsState::Nothing) {
             self.lyrics = LyricsState::Finding;
             self.backend.lyrics(song.clone(), crate::backend::LyricsPick::Usual);
         }
-        if self.restricted {
+        if self.window.restricted {
             // keep video deferred until the window is focused too
             return;
         }
-        self.bg_media_pending = false;
+        self.window.media_pending = false;
         let hq = settings_prefs::canvas_high_quality(&self.settings);
-        if settings_prefs::animated_covers_enabled(&self.settings) && self.canvas.as_ref().is_none_or(|c| c.song_id() != song.id) {
+        if settings_prefs::animated_covers_enabled(&self.settings) && !self.moving.cover.is_for(&song.id) {
             self.backend.canvas(song.clone(), hq);
         }
         self.maybe_request_yt_video(false);
@@ -174,7 +138,7 @@ impl Shell {
             return Some(Duration::ZERO);
         }
         let synced_lyrics = matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced);
-        if self.mini_lyrics_open && self.playing() && synced_lyrics {
+        if self.mini.lyrics_open && self.playing() && synced_lyrics {
             return Some(Duration::ZERO);
         }
         let mut soonest: Option<Duration> = None;
@@ -188,50 +152,47 @@ impl Shell {
             push(Duration::from_secs_f32(left.max(0.05)));
         }
         if self.playing() {
-            push(Duration::from_millis(if self.restricted { 1000 } else { 250 }));
+            push(Duration::from_millis(if self.window.restricted { 1000 } else { 250 }));
         }
         if self.sleep_timer.is_running() {
             push(Duration::from_millis(500));
         }
-        if settings_prefs::theme_mode(&self.settings) == "native" {
-            push(Duration::from_secs(2));
-        }
-        if let Some((_, shown)) = &self.toast {
-            match shown {
-                Some(since) => {
-                    let left = (6.05 - (time - *since)).max(0.0);
-                    push(Duration::from_secs_f32(left));
-                }
-                None => return Some(Duration::ZERO),
-            }
+        if let Some(left) = self.toasts.next_wake(time) {
+            push(left);
         }
         soonest
+    }
+
+    // synced lyrics are on screen in the main window and moving with the song
+    fn lyrics_flowing(&self) -> bool {
+        let shown = if self.full_open { !self.queue_open } else { self.pane == Some(PaneTab::Lyrics) };
+        shown && self.playing() && matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced)
     }
 
     pub fn next_wakeup(&self, ui: &Ui, viewport_h: f32, time: f32) -> Option<Duration> {
         if self.pending_transport.is_some() {
             return Some(Duration::from_millis(8));
         }
-        if self.restricted {
+        if self.window.restricted {
+            // lyrics on a second screen are still being read, so they keep flowing at the capped rate, focus mode only shows one still line
+            if self.lyrics_flowing() && !(self.full_open && self.fp_focus_mode) {
+                return Some(Duration::ZERO);
+            }
             // while unfocused with background restriction on, skip decorative animations and tick slowly only when playing
-            if self.playing() || self.sleep_timer.is_running() || self.toast.is_some() || self.download_bar.done_at.is_some() {
+            if self.playing() || self.sleep_timer.is_running() || self.toasts.is_showing() {
                 return Some(Duration::from_secs(1));
             }
             return None;
         }
-        let closing_page = self.route_progress.is_none() && (self.closing_route.is_some() || (self.closing_artist.is_some() && self.route.is_none()));
-        if self.island.is_animating() || self.onboarding.active() || self.tour.is_animating() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
+        // the full player covers the island, which then stops stepping and would never report itself settled
+        let island_moving = self.island.is_animating() && !self.full_open;
+        if island_moving || self.onboarding.needs_frames(settings_prefs::animations_enabled(&self.settings)) || self.tour.is_animating() || !self.pending_images.is_empty() || self.full_progress.is_some() || self.pages.is_closing() {
             return Some(Duration::ZERO);
         }
         if self.buffering() {
             return Some(Duration::ZERO);
         }
-        let synced_lyrics = matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced);
-        if self.full_open {
-            if (self.playing() && !self.queue_open && synced_lyrics) || self.yt_ambient.is_fading(time) {
-                return Some(Duration::ZERO);
-            }
-        } else if self.playing() && self.pane == Some(PaneTab::Lyrics) && synced_lyrics {
+        if self.lyrics_flowing() || (self.full_open && self.moving.video.ambient.is_fading(time)) {
             return Some(Duration::ZERO);
         }
         let mut soonest: Option<Duration> = None;
@@ -243,7 +204,7 @@ impl Shell {
         };
         if self.full_open {
             // the backdrop warp drifts gently over a 48px cover, so 30hz playing and 20hz paused look just as liquid at half the gpu cost
-            if self.settings.animated_backgrounds && self.yt_video_image.is_none() {
+            if self.settings.animated_backgrounds && self.moving.video.image.is_none() {
                 push(Duration::from_millis(if self.playing() { 33 } else { 50 }));
             }
             if let Some(left) = player::controls_hide_in(self, time) {
@@ -253,7 +214,7 @@ impl Shell {
                 push(Duration::from_secs_f32(left));
             }
         }
-        if !self.full_open && self.tab == Tab::Home && self.route.is_none() {
+        if !self.full_open && self.tab == Tab::Home && !self.pages.collection.is_open() {
             if matches!(self.home.feed, Feed::Loading) {
                 return Some(Duration::ZERO);
             }
@@ -264,9 +225,6 @@ impl Shell {
             if let Some(secs) = self.home.hero.next_auto_turn(scroll_y, viewport_h, time) {
                 push(Duration::from_secs_f32(secs.max(0.05)));
             }
-        }
-        if self.full_open && self.playing() && settings_prefs::player_visualizer_enabled(&self.settings) && settings_prefs::animations_enabled(&self.settings) {
-            return Some(Duration::ZERO);
         }
         if self.focus_timer.running {
             push(Duration::from_secs(1));
@@ -288,26 +246,8 @@ impl Shell {
         if self.sleep_timer.is_running() {
             push(Duration::from_millis(500));
         }
-        if settings_prefs::theme_mode(&self.settings) == "native" {
-            push(Duration::from_secs(2));
-        }
-        if let Some((_, shown)) = &self.toast {
-            match shown {
-                Some(since) => {
-                    let left = (6.05 - (time - *since)).max(0.0);
-                    push(Duration::from_secs_f32(left));
-                }
-                None => return Some(Duration::ZERO),
-            }
-        }
-        if let Some(shown) = self.download_bar.done_at {
-            match shown {
-                Some(since) => {
-                    let left = (3.55 - (time - since)).max(0.0);
-                    push(Duration::from_secs_f32(left));
-                }
-                None => return Some(Duration::ZERO),
-            }
+        if let Some(left) = self.toasts.next_wake(time) {
+            push(left);
         }
         soonest
     }

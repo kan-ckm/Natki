@@ -641,7 +641,7 @@ impl Hero {
         let art_h = hero_h + 44.0;
         let art_w = (frame.width * 0.48).min(art_h * 1.55).min(600.0).max(frame.width * 0.44);
         let cover_side = art_w.max(art_h);
-        let top_pad = if frame.top > 44.0 { frame.top } else { 36.0 };
+        let top_pad = (frame.top - 4.0).max(36.0);
 
         // pre-warm adjacent hero covers (as square 1:1 textures) and soft blur textures so slides never flash blank
         if self.cards.len() > 1 {

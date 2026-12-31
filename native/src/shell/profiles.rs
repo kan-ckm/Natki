@@ -29,6 +29,10 @@ enum Setup {
     Again(String),
 }
 
+// the rail's circle, and its picture at twice that. the card's picture shrunk straight down to it skipped most of its pixels
+pub(crate) const RAIL_AVATAR: f32 = 28.0;
+const SMALL_AVATAR: u32 = 2 * RAIL_AVATAR as u32;
+
 pub(crate) struct AvatarTextures {
     pub sharp: ImageId,
     pub blurred: ImageId,
@@ -52,9 +56,10 @@ pub(crate) struct ProfilesUi {
     setup: Option<Setup>,
     setup_pin: String,
     delete_armed: Option<String>,
-    // synced or picked avatar textures (sharp for avatar circle/rail + blurred 64x64 cover backdrop + sampled accent tint)
+    // synced or picked avatar textures (sharp for the card, small for the rail + blurred 64x64 cover backdrop + sampled accent tint)
     avatar_path: Option<String>,
     pub(crate) avatar_tex: Option<ImageId>,
+    pub(crate) avatar_small_tex: Option<ImageId>,
     pub(crate) avatar_blur_tex: Option<ImageId>,
     pub(crate) avatar_tint: Option<Color>,
     avatar_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
@@ -76,13 +81,19 @@ impl ProfilesUi {
     }
 
     fn clear_avatar(&mut self, renderer: &mut Renderer) {
-        if let Some(old) = self.avatar_tex.take() {
-            renderer.remove_image(old);
-        }
-        if let Some(old) = self.avatar_blur_tex.take() {
+        for old in [self.avatar_tex.take(), self.avatar_small_tex.take(), self.avatar_blur_tex.take()].into_iter().flatten() {
             renderer.remove_image(old);
         }
         self.avatar_tint = None;
+    }
+
+    fn show_avatar(&mut self, gpu: &Gpu, renderer: &mut Renderer, path: &Path) {
+        let Some(photo) = read_avatar(path) else { return };
+        let tex = avatar_textures(gpu, renderer, &photo);
+        self.avatar_tex = Some(tex.sharp);
+        self.avatar_small_tex = Some(upload_avatar(gpu, renderer, &photo, SMALL_AVATAR));
+        self.avatar_blur_tex = Some(tex.blurred);
+        self.avatar_tint = Some(tex.tint);
     }
 
     pub(crate) fn sync_resources(
@@ -97,11 +108,7 @@ impl ProfilesUi {
                 if let Some(path) = picked {
                     let path_str = path.to_string_lossy().to_string();
                     self.clear_avatar(renderer);
-                    if let Some(tex) = load_avatar_textures(gpu, renderer, &path) {
-                        self.avatar_tex = Some(tex.sharp);
-                        self.avatar_blur_tex = Some(tex.blurred);
-                        self.avatar_tint = Some(tex.tint);
-                    }
+                    self.show_avatar(gpu, renderer, &path);
                     self.avatar_path = Some(path_str.clone());
                     self.picked_avatar = Some(path_str);
                 }
@@ -111,10 +118,8 @@ impl ProfilesUi {
         let desired_path = profile_avatar_path(settings);
         if desired_path != self.avatar_path && self.picked_avatar.is_none() {
             self.clear_avatar(renderer);
-            if let Some(tex) = desired_path.as_deref().and_then(|p| load_avatar_textures(gpu, renderer, Path::new(p))) {
-                self.avatar_tex = Some(tex.sharp);
-                self.avatar_blur_tex = Some(tex.blurred);
-                self.avatar_tint = Some(tex.tint);
+            if let Some(path) = desired_path.as_deref() {
+                self.show_avatar(gpu, renderer, Path::new(path));
             }
             self.avatar_path = desired_path;
         }
@@ -173,17 +178,29 @@ fn rasterize_avatar_blur(cropped: &image::RgbaImage) -> (Vec<u8>, Color) {
 }
 
 pub(crate) fn load_avatar_textures(gpu: &Gpu, renderer: &mut Renderer, path: &Path) -> Option<AvatarTextures> {
+    Some(avatar_textures(gpu, renderer, &read_avatar(path)?))
+}
+
+// the middle square of the photo
+fn read_avatar(path: &Path) -> Option<image::RgbaImage> {
     let img = image::open(path).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     let side = w.min(h);
-    let cropped = image::imageops::crop_imm(&img, (w - side) / 2, (h - side) / 2, side, side).to_image();
-    let sharp_rgba = premultiply_rgba(image::imageops::resize(&cropped, 256, 256, image::imageops::FilterType::CatmullRom).into_raw());
-    let (blur_rgba, tint) = rasterize_avatar_blur(&cropped);
-    Some(AvatarTextures {
-        sharp: renderer.upload_image_premul(gpu, 256, 256, &sharp_rgba),
+    Some(image::imageops::crop_imm(&img, (w - side) / 2, (h - side) / 2, side, side).to_image())
+}
+
+fn upload_avatar(gpu: &Gpu, renderer: &mut Renderer, photo: &image::RgbaImage, side: u32) -> ImageId {
+    let pixels = premultiply_rgba(image::imageops::resize(photo, side, side, image::imageops::FilterType::CatmullRom).into_raw());
+    renderer.upload_image_premul(gpu, side, side, &pixels)
+}
+
+fn avatar_textures(gpu: &Gpu, renderer: &mut Renderer, photo: &image::RgbaImage) -> AvatarTextures {
+    let (blur_rgba, tint) = rasterize_avatar_blur(photo);
+    AvatarTextures {
+        sharp: upload_avatar(gpu, renderer, photo, 256),
         blurred: renderer.upload_image_premul(gpu, 64, 64, &blur_rgba),
         tint,
-    })
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -416,7 +433,7 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
             row()
                 .gap(7.0)
                 .align_center()
-                .child(icon("natki", 17.0, glow))
+                .child(crate::widgets::logo(32.0, 1.0))
                 .child(text_raw("NATKI LISTENER", bold(10.5, muted).tracking(0.10).lines(1))),
         )
         .child(status_pill);
@@ -515,7 +532,7 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
                 .gap(5.0)
                 .offset(tx * 8.0, ty * 5.5)
                 .child(name_row)
-                .child(text(format!("joined at {}", props.joined_label), font(12.0, muted).lines(1)))
+                .child(text(crate::i18n::tr(format!("joined at {}", props.joined_label).into()).into_owned(), font(12.0, muted).lines(1)))
                 .child_opt(stats_row.map(|s| div().pad(4.0, 0.0, 0.0, 0.0).child(s))),
         );
 
@@ -667,7 +684,7 @@ impl Shell {
             return;
         }
         match std::env::current_exe().map(|exe| std::process::Command::new(exe).arg("--wait-instance").spawn()) {
-            Ok(Ok(_)) => self.window_request = Some(super::WindowRequest::Quit),
+            Ok(Ok(_)) => self.window.request = Some(super::WindowRequest::Quit),
             _ => self.toast("Close and open Natki again to switch profiles.".into()),
         }
     }
@@ -883,7 +900,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let joined_label = profile_joined_label(&shell.settings);
     let anim = animations_enabled(&shell.settings);
     let greeting_name = if card_name.trim().is_empty() { "friend".to_string() } else { card_name.trim().to_string() };
-    let stats = (shell.liked_ids.len(), shell.offline_ids.len(), shell.local.tracks.len());
+    let stats = (shell.liked_ids.len(), shell.downloads.ids.len(), shell.local.tracks.len());
     let locked = me_profile.as_ref().is_some_and(Profile::locked);
 
     if ui.clicked(id("pf-card-edit-name")) {
@@ -928,7 +945,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         row()
             .w_full()
             .justify_center()
-            .child(action_pill(ui, id("pf-sync-phone"), format!("Sync from {dev_name}"), false, false))
+            .child(action_pill(ui, id("pf-sync-phone"), crate::i18n::tr(format!("Sync from {dev_name}").into()).into_owned(), false, false))
     });
 
     // clean ambient Obsidian/Matugen stage matching the blurred avatar tint (replaces legacy dotted Mochy backdrop)
@@ -966,8 +983,8 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .w_full()
                 .align_center()
                 .gap(10.0)
-                .child(icon("natki", 22.0, stage_glow))
-                .child(text(format!("Hey, {greeting_name}!"), bold(22.0, text_color()).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
+                .child(crate::widgets::logo(48.0, 1.0))
+                .child(text(crate::i18n::tr(format!("Hey, {greeting_name}!").into()), bold(22.0, text_color()).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
         )
         .child(row().w_full().justify_center().child(card_el))
         .child_opt(sync_action);

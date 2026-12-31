@@ -7,7 +7,7 @@ pub(super) const SYNC_FLUSH_EVERY: usize = 12;
 pub(super) const SPOTIFY_PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
 
 // opens a service's own sign-in page in a window of its own and hands back the session it caught
-async fn sign_in_window(service: &str, flag: &str) -> Result<String, String> {
+async fn sign_in_window(service: &str, flag: &str, session_key: &str) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Natki executable ({e})."))?;
     let handoff = std::env::temp_dir().join(format!("natki-login-{}.json", spotify::new_playlist_id()));
     let _ = tokio::fs::remove_file(&handoff).await;
@@ -20,6 +20,8 @@ async fn sign_in_window(service: &str, flag: &str) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("Couldn't open {service} sign-in window ({e})."))?;
     let status = child.wait().await.map_err(|e| format!("{service} sign-in window failed ({e})."))?;
+
+    crate::webview_login::desktop::clear_webview_session(&natki_core::profiles::active_data_dir(), session_key);
 
     let raw = tokio::fs::read_to_string(&handoff).await.ok();
     let _ = tokio::fs::remove_file(&handoff).await;
@@ -38,7 +40,7 @@ pub(super) async fn spotify_webview_connect(
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let json = sign_in_window("Spotify", crate::spotify_webview::LOGIN_FLAG).await?;
+    let json = sign_in_window("Spotify", crate::spotify_webview::LOGIN_FLAG, "spotify").await?;
     let capture: spotify::WebSessionCapture = serde_json::from_str(&json).map_err(|_| "Couldn't read captured Spotify session.".to_string())?;
     if capture.sp_dc.is_none() && capture.access_token.is_none() {
         return Err("No Spotify session was captured. Please try signing in again.".into());
@@ -766,7 +768,7 @@ pub(super) async fn apple_webview_connect(
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let json = sign_in_window("Apple Music", crate::apple_music_webview::LOGIN_FLAG).await?;
+    let json = sign_in_window("Apple Music", crate::apple_music_webview::LOGIN_FLAG, "apple_music").await?;
     let capture: apple_music::AppleSessionCapture = serde_json::from_str(&json).map_err(|_| "Couldn't read captured Apple Music session.".to_string())?;
     if capture.music_user_token.as_deref().is_none_or(|t| t.trim().len() < 16) {
         return Err("No Apple Music session was captured. Please try signing in again.".into());
@@ -961,7 +963,7 @@ pub(super) async fn ytmusic_webview_connect(
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let json = sign_in_window("YouTube Music", crate::ytmusic_webview::LOGIN_FLAG).await?;
+    let json = sign_in_window("YouTube Music", crate::ytmusic_webview::LOGIN_FLAG, "ytmusic").await?;
     let capture: youtube_music::YtMusicSessionCapture = serde_json::from_str(&json).map_err(|_| "Couldn't read captured YouTube Music session.".to_string())?;
     if capture.cookie.as_deref().is_none_or(|c| youtube_music::extract_sapisid(c).is_none()) {
         return Err("No YouTube Music session was captured. Please try signing in again.".into());

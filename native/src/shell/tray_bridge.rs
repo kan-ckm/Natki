@@ -18,6 +18,8 @@ pub(crate) struct TrayState {
     activation_token: Option<String>,
     window_visible: bool,
     last_sent: Option<TraySnapshot>,
+    #[cfg(windows)]
+    thumb_bar: Option<crate::thumb_bar::ThumbBar>,
 }
 
 impl Default for TrayState {
@@ -33,6 +35,8 @@ impl Default for TrayState {
             activation_token: None,
             window_visible: false,
             last_sent: None,
+            #[cfg(windows)]
+            thumb_bar: None,
         }
     }
 }
@@ -45,6 +49,22 @@ impl Shell {
         let initial = self.tray_snapshot();
         self.tray.last_sent = Some(initial.clone());
         self.tray.service = Some(TrayService::start(self.wake.clone(), initial));
+    }
+
+    // the same three buttons the tray menu has, on the taskbar
+    #[cfg(windows)]
+    pub fn start_thumb_bar(&mut self, hwnd: Option<*mut std::ffi::c_void>) {
+        self.tray.thumb_bar = hwnd.and_then(|hwnd| crate::thumb_bar::ThumbBar::start(hwnd, self.wake.clone()));
+        self.sync_thumb_bar();
+    }
+
+    #[cfg(windows)]
+    fn sync_thumb_bar(&mut self) {
+        let can = !self.profiles.gate && self.current.is_some();
+        let shown = crate::thumb_bar::Shown { playing: self.playing(), can_prev: can, can_play: can, can_next: can && self.can_go_next(), lang: crate::i18n::active() };
+        if let Some(bar) = self.tray.thumb_bar.as_mut() {
+            bar.show(shown);
+        }
     }
 
     // closing only hides the window when the setting is on and a tray icon is actually there to bring it back
@@ -105,15 +125,17 @@ impl Shell {
         }
         let Some(service) = self.tray.service.as_mut() else { return };
         let cmds: Vec<TrayCommand> = service.poll_commands().collect();
+        #[cfg(windows)]
+        let cmds: Vec<TrayCommand> = cmds.into_iter().chain(self.tray.thumb_bar.iter().flat_map(|bar| bar.presses())).collect();
         for cmd in cmds {
             match cmd {
                 TrayCommand::ShowWindow(token) => {
                     self.tray.activation_token = token;
-                    self.window_request = Some(WindowRequest::Show);
+                    self.window.request = Some(WindowRequest::Show);
                 }
-                TrayCommand::HideWindow => self.window_request = Some(WindowRequest::Hide),
-                TrayCommand::ToggleWindow(token) => self.window_request = Some(toggle_window_request(&mut self.tray, token)),
-                TrayCommand::Quit => self.window_request = Some(WindowRequest::Quit),
+                TrayCommand::HideWindow => self.window.request = Some(WindowRequest::Hide),
+                TrayCommand::ToggleWindow(token) => self.window.request = Some(toggle_window_request(&mut self.tray, token)),
+                TrayCommand::Quit => self.window.request = Some(WindowRequest::Quit),
                 _ if self.profiles.gate => {}
                 TrayCommand::PlayPause => self.toggle_play(),
                 TrayCommand::Next => self.next(),
@@ -124,6 +146,8 @@ impl Shell {
 
     // sends the tray the player's state whenever what its menu shows changed
     pub(crate) fn sync_tray(&mut self) {
+        #[cfg(windows)]
+        self.sync_thumb_bar();
         if self.tray.service.is_none() {
             return;
         }

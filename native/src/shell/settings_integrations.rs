@@ -9,7 +9,7 @@ use super::settings_prefs::{pref_bool, pref_f32, pref_str, set_pref};
 use super::Shell;
 use crate::backend::Backend;
 use crate::gfx::{Color, Rect};
-use crate::theme::{accent, accent_ink, bold, border_subtle, font, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary};
+use crate::theme::{accent, accent_ink, bold, border_subtle, font, surface, surface_hover, text_color, text_secondary, text_tertiary};
 use crate::ui::{col, div, droplet, icon, id, id_at, image, paint, row, text, DropletStyle, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use natki_core::integrations::discord::DiscordStatus;
@@ -234,11 +234,12 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let s = &shell.settings;
     let discord_on = pref_bool(s, &["integrations", "discord", "enabled"], true);
     let (discord_line, discord_live) = match (discord_on, shell.backend.discord_status()) {
-        (false, _) => ("Off".to_string(), false),
-        (true, DiscordStatus::Connected) => ("Showing on your profile".to_string(), true),
-        (true, _) if discord_client_missing(shell) => ("Needs an application ID".to_string(), false),
-        (true, _) => ("Waiting for the Discord app".to_string(), false),
+        (false, _) => ("Off", false),
+        (true, DiscordStatus::Connected) => ("Showing on your profile", true),
+        (true, _) if discord_client_missing(shell) => ("Needs an application ID", false),
+        (true, _) => ("Waiting for the Discord app", false),
     };
+    let discord_line = crate::i18n::tr_str(discord_line).to_string();
     let lfm_user = pref_str(s, &["integrations", "lastfm", "user"], "").to_string();
     let lb_user = pref_str(s, &["integrations", "listenbrainz", "user"], "").to_string();
     let signed = |user: &str| {
@@ -279,15 +280,15 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
 
     let connected_names: Vec<&str> = [
-        shell.spotify.connected.then_some("Spotify"),
-        shell.apple_music.connected.then_some("Apple Music"),
-        shell.ytmusic.connected.then_some("YouTube Music"),
+        shell.accounts.spotify.connected.then_some("Spotify"),
+        shell.accounts.apple_music.connected.then_some("Apple Music"),
+        shell.accounts.ytmusic.connected.then_some("YouTube Music"),
     ]
     .into_iter()
     .flatten()
     .collect();
-    let sync_live = !connected_names.is_empty() || shell.any_sync_active();
-    let sync_line = if shell.any_sync_active() {
+    let sync_live = !connected_names.is_empty() || shell.accounts.syncing();
+    let sync_line = if shell.accounts.syncing() {
         crate::i18n::tr_str("Syncing...").to_string()
     } else if !connected_names.is_empty() {
         crate::i18n::tr(format!("{} connected", connected_names.join(" \u{b7} ")).into()).into_owned()
@@ -326,16 +327,7 @@ fn coming_soon_hub_card<'a>(glyph: &'static str, title: &'static str) -> El<'a> 
         .stroke(1.0, border_subtle())
         .child(light_badge(glyph))
         .child(text(title, bold(15.5, text_secondary())).grow(1.0).min_w(0.0))
-        .child(
-            row()
-                .px(9.0)
-                .py(3.0)
-                .radius(999.0)
-                .bg(pill_active())
-                .stroke(1.0, border_subtle())
-                .no_shrink()
-                .child(text("Coming soon", bold(11.0, text_tertiary()))),
-        )
+        .child(crate::widgets::coming_soon_pill())
 }
 
 fn lastfm_available(shell: &Shell) -> bool {
@@ -766,7 +758,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if on {
         let st = &shell.mcp_status;
         let status_line = if !st.failure.is_empty() {
-            format!("Could not listen for MCP clients: {}", st.failure)
+            crate::i18n::tr(format!("Could not listen for MCP clients: {}", st.failure).into()).into_owned()
         } else if st.listening {
             let noun = if st.clients == 1 { "client" } else { "clients" };
             crate::i18n::tr(format!("Listening \u{b7} {} connected {}", st.clients, noun).into()).into_owned()
@@ -784,7 +776,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         if !st.last_tool.is_empty() {
             let suffix = if st.last_failed { " (failed)" } else { "" };
             status_card = status_card.child(text(
-                format!("Last agent action \u{b7} {}{} \u{b7} {}", st.last_tool, suffix, st.last_at_hms),
+                crate::i18n::tr(format!("Last agent action \u{b7} {}{} \u{b7} {}", st.last_tool, suffix, st.last_at_hms).into()),
                 font(12.5, text_secondary()),
             ));
         }

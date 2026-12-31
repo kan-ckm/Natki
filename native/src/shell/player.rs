@@ -3,7 +3,7 @@
 use super::cover_fade;
 use super::player_focus;
 use super::player_square::{self, Card};
-use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, player_visualizer_enabled, pref_bool, romanize_enabled, square_player};
+use super::settings_prefs::{animations_enabled, blur_enabled, floating_island_enabled, high_bloom_enabled, lyrics_blur_enabled, player_visualizer_enabled, pref_bool, romanize_enabled, square_player};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
 use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, glass_tint, surface, surface_hover, text_color, text_secondary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, HOVER};
@@ -159,7 +159,7 @@ pub(super) fn controls_hide_in(shell: &Shell, time: f32) -> Option<f32> {
     if !shell.playing()
         || shell.queue_open
         || shell.sheet.is_open()
-        || shell.lyrics_menu.is_some()
+        || shell.lyrics_menu.is_open()
         || shell.settings_ui.open
         || shell.full_progress.is_some()
         || shell.fp_controls_at <= 0.0
@@ -231,7 +231,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
         || !shell.playing()
         || shell.queue_open
         || shell.sheet.is_open()
-        || shell.lyrics_menu.is_some()
+        || shell.lyrics_menu.is_open()
         || shell.settings_ui.open
         || shell.full_progress.is_some();
     if keep_shown || shell.fp_controls_at <= 0.0 {
@@ -253,17 +253,17 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     );
 
     let song = id(shell.current.as_ref().map(|s| s.id.as_str()).unwrap_or(""));
-    let yt_active = shell.yt_video_image.is_some();
+    let yt_active = shell.moving.video.image.is_some();
     let yt_fade = ui.flag(sub(id("fp-yt-bg-fade"), song), yt_active, if anim { 0.55 } else { 0.0 });
-    let (edge_left, edge_right, edge_bottom) = shell.yt_ambient.colors(time);
+    let (edge_left, edge_right, edge_bottom) = shell.moving.video.ambient.colors(time);
 
     // step lock-free audio-reactive visualizer tap (zero CPU when off/paused/restricted)
     let vis_pref = player_visualizer_enabled(&shell.settings);
-    let want_vis = shell.full_open && shell.playing() && vis_pref && anim && !shell.restricted;
+    let want_vis = shell.full_open && shell.playing() && vis_pref && anim && !shell.window.restricted;
     shell.player.set_spectrum_enabled(want_vis);
     let raw_spec = if want_vis { shell.player.spectrum() } else { ([0.0; crate::audio::spectrum::BANDS], 0.0, 0.0) };
-    if shell.visualizer.step(raw_spec, shell.playing(), vis_pref && anim && !shell.restricted, ui.dt()) {
-        ui.keep_moving();
+    if shell.visualizer.step(raw_spec, shell.playing(), vis_pref && anim && !shell.window.restricted, ui.dt()) {
+        ui.keep_drifting();
     }
 
     // album and animated cover wash runs when youtube video isn't fully covering the backdrop
@@ -325,7 +325,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             pad: (h * 0.20, pad_right, h * 0.54, pad_left),
             follow_at: if square { 0.42 } else { 0.34 },
             blur_step: size * 0.055,
-            blur_enabled: shell.settings.lyrics_blur && element_blur_enabled(&shell.settings),
+            blur_enabled: lyrics_blur_enabled(&shell.settings),
             high_bloom: high_bloom_enabled(&shell.settings),
             romanize: romanize_enabled(&shell.settings),
             animations: anim,
@@ -399,7 +399,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             .opacity(corner_alpha)
             .child(mode_capsule)
             .child(vis_btn)
-            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on))
+            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.window.fullscreen, glass_on))
             .child(close);
         ui.render(scene, text_system, top_bar, Rect::new(w - 310.0 - 24.0, 24.0, 310.0, 36.0));
     } else {
@@ -408,7 +408,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             .align_center()
             .opacity(corner_alpha)
             .child(close)
-            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on))
+            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.window.fullscreen, glass_on))
             .child(vis_btn)
             .child(mode_capsule);
         ui.render(scene, text_system, top_bar, Rect::new(24.0, 24.0, 310.0, 36.0));
@@ -460,11 +460,11 @@ fn dissolve_column(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     // the artwork column, a sharp square cover (or live video) dissolving smoothly into the backdrop
     let glare = shell.images.glare(url);
     let still = cover_fade::cover(ui, id("fp-cover"), url, anim, |u| shell.images.get(&shell.backend, u, cw, cw, s));
-    let live_canvas = shell.yt_video_image.or(shell.canvas_image);
+    let live_canvas = shell.moving.playing();
     let canvas_fade = ui.flag(sub(id("fp-canvas-fade"), song), live_canvas.is_some(), if anim { 0.45 } else { 0.0 });
     let sq = cw.min(h * 0.74);
     if yt_fade < 0.999 {
-        if let Some(soft) = shell.canvas_bg {
+        if let Some(soft) = shell.moving.cover.behind {
             draw_mirror(scene, soft, cw, sq, w, h, MIRROR_STRENGTH * canvas_fade * (1.0 - yt_fade));
         }
     }
@@ -620,8 +620,8 @@ pub(super) fn action_discs<'a>(shell: &Shell, ui: &mut Ui, glass_on: bool) -> El
     let has_song = song.is_some();
     let liked = shell.current_liked();
     let is_local = song.is_some_and(|s| s.source.as_deref() == Some("local"));
-    let is_downloading = song.is_some_and(|s| shell.offline_active.contains_key(&s.id));
-    let is_downloaded = song.is_some_and(|s| shell.offline_ids.contains(&s.id) && !shell.offline_broken.contains(&s.id));
+    let is_downloading = song.is_some_and(|s| shell.downloads.is_active(&s.id));
+    let is_downloaded = song.is_some_and(|s| shell.downloads.has(&s.id));
 
     let like_id = id("fp-like");
     let like_lit = hover(ui, like_id);
@@ -720,9 +720,8 @@ fn info_block<'a>(shell: &mut Shell, ui: &mut Ui, cw: f32, h: f32, controls_vis:
     let pad_x = (cw * 0.11).clamp(36.0, 96.0);
     let title_size = (cw * 0.042).clamp(22.0, 34.0);
     let (position, duration) = (shell.shown_position(), shell.duration());
-    let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
 
-    let line = seek_line_with_dur(ui, progress, duration, animations_enabled(&shell.settings));
+    let line = seek_line(shell, ui, SEEK_H);
     let times = time_row(position, duration);
 
     // move both title/seek and transport down in lockstep so the seek bar can never overlap the buttons mid-transition
@@ -876,16 +875,81 @@ pub(super) fn seek_lit(ui: &mut Ui, seek: Id, anim: bool) -> f32 {
     ui.anim(sub(seek, 2), if engaged { 1.0 } else { 0.0 }, if anim { HOVER } else { 0.0 }, Curve::Ease)
 }
 
-// the seek line with hover timestamp preview pill, thicker under the pointer or while dragging
-pub(super) fn seek_line<'a>(ui: &mut Ui, progress: f32, anim: bool) -> El<'a> {
-    let seek = id("fp-seek");
-    let lit = seek_lit(ui, seek, anim);
-    seek_track(seek, 16.0, 4.0, 2.0, progress, lit, 0.28, 1.0)
+// how tall the full player's own seek line is
+pub(super) const SEEK_H: f32 = 26.0;
+
+// how a seek wave is drawn in one place, pulse is how hard the bar at the playhead beats with the bass
+pub(super) struct WaveLook {
+    pub height: f32,
+    pub idle: Color,
+    // the colour of what has played
+    pub sung: Color,
+    pub lit: f32,
+    pub pulse: f32,
 }
 
-pub(super) fn seek_line_with_dur<'a>(ui: &mut Ui, progress: f32, duration: f64, anim: bool) -> El<'a> {
+// a wide bar gets more bars instead of fatter gaps, about this far apart
+const WAVE_BARS: usize = 44;
+const WAVE_STEP: f32 = 6.2;
+
+fn wave_bars(width: f32) -> usize {
+    ((width / WAVE_STEP).round() as usize).max(WAVE_BARS)
+}
+
+// a song's own silhouette, always the same for the same id, low at both ends
+fn wave_height(seed: u32, i: usize, bars: usize) -> f32 {
+    let mut x = seed ^ (i as u32).wrapping_mul(0x9e37_79b9);
+    x = (x ^ (x >> 16)).wrapping_mul(0x7feb_352d);
+    x = (x ^ (x >> 15)).wrapping_mul(0x846c_a68b);
+    let rnd = ((x ^ (x >> 16)) >> 16) as f32 / 65535.0;
+    let arch = 0.55 + 0.45 * (i as f32 / (bars - 1).max(1) as f32 * PI).sin();
+    (0.28 + rnd * 0.72) * arch
+}
+
+fn song_seed(song: &str) -> u32 {
+    song.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+}
+
+// the song as a waveform to scrub through, the same one in the dock and the full player
+pub(super) fn seek_wave<'a>(seek: Id, song: &str, progress: f32, look: WaveLook) -> El<'a> {
+    let seed = song_seed(song);
+    let progress = progress.clamp(0.0, 1.0);
+    let WaveLook { height, idle, sung, lit, pulse } = look;
+    paint(move |p: &mut Painter<'_>, r: Rect| {
+        let bars = wave_bars(r.w);
+        let step = r.w / bars as f32;
+        let bw = (step - 2.0).clamp(1.2, 3.0 + (height - 16.0).max(0.0) * 0.06);
+        let max_h = (r.h - 2.0).max(6.0);
+        let head = progress * bars as f32;
+        for i in 0..bars {
+            // the bar under the playhead fills up as it passes instead of flipping colour
+            let filled = (head - i as f32).clamp(0.0, 1.0);
+            let beat = if filled > 0.0 && filled < 1.0 { 1.0 + 0.24 * pulse.clamp(0.0, 1.0) } else { 1.0 };
+            let bh = (max_h * wave_height(seed, i, bars) * (0.86 + 0.14 * lit) * beat).clamp(2.5, r.h);
+            let x = r.x + i as f32 * step + (step - bw) * 0.5;
+            p.scene.fill(Rect::new(x, r.y + (r.h - bh) * 0.5, bw, bh), bw * 0.5, idle.lerp(sung, filled));
+        }
+        if lit > 0.01 {
+            let hx = (r.x + r.w * progress).clamp(r.x + 1.0, r.right() - 1.0);
+            p.scene.fill(Rect::new(hx - 1.0, r.y, 2.0, r.h), 1.0, text_color().with_alpha(0.9 * lit));
+        }
+    })
+    .id(seek)
+    .h(height)
+}
+
+// the full player's seek line, a wave when the dock under it shows one, with the time under the pointer in a pill over it
+pub(super) fn seek_line<'a>(shell: &Shell, ui: &mut Ui, height: f32) -> El<'a> {
+    let (position, duration) = (shell.shown_position(), shell.duration());
+    let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     let seek = id("fp-seek");
-    let lit = seek_lit(ui, seek, anim);
+    let lit = seek_lit(ui, seek, animations_enabled(&shell.settings));
+    let bar = if floating_island_enabled(&shell.settings) {
+        let look = WaveLook { height, idle: Color::WHITE.with_alpha(0.26 + 0.12 * lit), sung: accent(), lit, pulse: shell.visualizer.bass };
+        seek_wave(seek, shell.current.as_ref().map_or("idle", |s| s.id.as_str()), progress, look).w_full()
+    } else {
+        seek_track(seek, 16.0, 4.0, 2.0, progress, lit, 0.28, 1.0)
+    };
     let preview = (lit > 0.05 && duration > 0.0)
         .then(|| {
             let r = ui.rect(seek)?;
@@ -907,7 +971,7 @@ pub(super) fn seek_line_with_dur<'a>(ui: &mut Ui, progress: f32, duration: f64, 
             )
         })
         .flatten();
-    div().w_full().child(seek_track(seek, 16.0, 4.0, 2.0, progress, lit, 0.28, 1.0)).child_opt(preview)
+    div().w_full().child(bar).child_opt(preview)
 }
 
 // how far in the song is and how long it runs, at either end of the seek line
@@ -1034,7 +1098,7 @@ fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>, glass
         buttons = buttons.child(speaker);
     }
     buttons
-        .child(disc(ui, source, "lyrics", "Lyrics", shell.lyrics_menu.is_some()))
+        .child(disc(ui, source, "lyrics", "Lyrics", shell.lyrics_menu.is_open()))
         .child(disc(ui, more, "more", "More", shell.sheet.is_open()))
         .child(disc(ui, queue, "queue", "Queue", shell.queue_open))
 }

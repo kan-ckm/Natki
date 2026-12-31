@@ -844,7 +844,7 @@ pub fn render_export_card(shell: &mut Shell, scene: &mut Scene, text_system: &mu
             row()
                 .gap(8.0)
                 .align_center()
-                .child(icon("natki", 20.0, text_color()))
+                .child(crate::widgets::logo(32.0, 1.0))
                 .child(text_raw("NATKI RECAP", bold(13.0, text_color()).tracking(0.10).lines(1))),
         )
         .child(

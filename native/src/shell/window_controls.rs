@@ -2,7 +2,7 @@
 
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{border_subtle, surface_hover};
+use crate::theme::{glass_tint, border_subtle, surface_hover};
 use crate::ui::{icon, id, row, Curve, Id, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -14,7 +14,6 @@ const TOP: f32 = 12.0;
 const RIGHT: f32 = 14.0;
 const CAPSULE_W: f32 = BUTTON * 3.0 + GAP * 2.0 + PAD_X * 2.0;
 const CAPSULE_H: f32 = BUTTON + PAD_Y * 2.0;
-const CAPSULE_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, 0.86);
 const CLOSE_RED: Color = Color::hex(0xe5484d);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,13 +50,13 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         return;
     }
     if ui.clicked(id("win-min")) {
-        shell.window_request = Some(WindowRequest::Minimize);
+        shell.window.request = Some(WindowRequest::Minimize);
     }
     if ui.clicked(id("win-max")) {
-        shell.window_request = Some(WindowRequest::ToggleMaximize);
+        shell.window.request = Some(WindowRequest::ToggleMaximize);
     }
     if ui.clicked(id("win-close")) {
-        shell.window_request = Some(WindowRequest::Close);
+        shell.window.request = Some(WindowRequest::Close);
     }
 }
 
@@ -68,12 +67,12 @@ pub(super) fn draw(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
     let near = ui.input.pointer.is_some_and(|(x, y)| x > w - CAPSULE_W - RIGHT - 40.0 && y < TOP + CAPSULE_H + 36.0);
     let target_alpha = if shell.full_open && !near { 0.34 } else { 1.0 };
     let alpha = ui.anim(id("win-controls-alpha"), target_alpha, 0.24, Curve::Ios);
-    let max_glyph = if shell.maximized || shell.fullscreen { "winRestore" } else { "winMax" };
+    let max_glyph = if shell.window.fills_screen() { "winRestore" } else { "winMax" };
     let bar = row()
         .gap(GAP)
         .pad(PAD_Y, PAD_X, PAD_Y, PAD_X)
         .radius(CAPSULE_H * 0.5)
-        .bg(CAPSULE_BG)
+        .bg(glass_tint().with_alpha(0.86))
         .stroke(1.0, border_subtle())
         .opacity(alpha)
         .child(button(ui, id("win-min"), "winMin", false))

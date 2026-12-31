@@ -494,8 +494,8 @@ impl Backend {
         let _ = self.requests.send(Request::SongAbout(song));
     }
 
-    pub fn video_stream(&self, song: SongItem, high_quality: bool) {
-        let _ = self.requests.send(Request::VideoStream { song, high_quality });
+    pub fn video_stream(&self, song: SongItem, picked: Option<String>, high_quality: bool) {
+        let _ = self.requests.send(Request::VideoStream { song, picked, high_quality });
     }
 
     pub fn save_recap_png(&self, width: u32, height: u32, pixels: Vec<u8>, filename: String) {

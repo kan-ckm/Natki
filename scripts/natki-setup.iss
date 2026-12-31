@@ -78,6 +78,53 @@ Filename: "{app}\Natki.exe"; Parameters: "--wait-instance"; Flags: nowait; Check
 Type: files; Name: "{app}\Natki.old.exe"
 
 [Code]
+const
+  // Microsoft's own id for the WebView2 runtime and its small installer that always gets the newest one
+  WebView2Id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  WebView2Url = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703';
+
+function WebView2In(RootKey: Integer; Key: String): Boolean;
+var
+  Version: String;
+begin
+  Result := RegQueryStringValue(RootKey, Key + WebView2Id, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0');
+end;
+
+function HasWebView2: Boolean;
+begin
+  Result := WebView2In(HKLM32, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\') or WebView2In(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\');
+end;
+
+// signing in and answering YouTube's checks run in WebView2. Windows 11 has it, some Windows 10 computers don't.
+// Natki still plays without it, so a failed download never stops the installation
+procedure InstallWebView2;
+var
+  Code: Integer;
+  Wait: TExecWait;
+begin
+  // an update from inside the app runs silently with Natki closed, so it never waits on Microsoft's servers
+  Wait := ewWaitUntilTerminated;
+  if WizardSilent then
+    Wait := ewNoWait;
+  WizardForm.StatusLabel.Caption := 'Getting Microsoft Edge WebView2, used for signing in...';
+  WizardForm.FilenameLabel.Caption := '';
+  try
+    DownloadTemporaryFile(WebView2Url, 'MicrosoftEdgeWebview2Setup.exe', '', nil);
+    if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE, Wait, Code) then
+      Log('WebView2 setup could not start: ' + SysErrorMessage(Code))
+    else
+      Log(Format('WebView2 setup ran, code %d', [Code]));
+  except
+    Log('WebView2 was not installed: ' + GetExceptionMessage);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and not HasWebView2 then
+    InstallWebView2;
+end;
+
 // core/src/updater.rs passes /RESTARTAPPLICATIONS, and nobody else installs silently with it
 function StartedByUpdater: Boolean;
 var

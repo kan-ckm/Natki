@@ -9,6 +9,10 @@ impl Shell {
         if self.profiles.gate {
             return false;
         }
+        // the first run tries some of these keys out itself, and nothing under it may answer them. media keys still play
+        if self.onboarding.active() && key != "escape" && !key.starts_with("media_") {
+            return !self.backup_ui.is_open() && !alt && self.onboarding.key(key, cmd, self.clock_at);
+        }
         match (key, cmd, alt) {
             (",", true, false) => {
                 if self.settings_ui.open {
@@ -68,7 +72,7 @@ impl Shell {
             ("left", true) => self.previous(),
             ("m", true) | ("escape", false) => self.close_mini_player(true),
             ("l", true) => {
-                let (w, h) = self.mini_last_size;
+                let (w, h) = self.mini.last_size;
                 self.toggle_mini_lyrics(w, h);
             }
             ("media_play_pause", false) => self.toggle_play(),
@@ -98,12 +102,7 @@ impl Shell {
                 }
                 self.onboarding.phone_modal = onboarding::PhoneModal::Closed;
             } else {
-                match self.onboarding.step {
-                    onboarding::Step::Welcome => self.onboarding.go(onboarding::Step::Profile, self.clock_at),
-                    onboarding::Step::Profile => self.onboarding.go(onboarding::Step::Importer, self.clock_at),
-                    onboarding::Step::Importer => self.onboarding.go(onboarding::Step::FirstTime, self.clock_at),
-                    _ => self.onboarding.open = false,
-                }
+                self.onboarding.back(self.clock_at);
             }
         } else if self.palette_ui.open {
             self.palette_ui.close();
@@ -117,20 +116,19 @@ impl Shell {
         } else if self.playlist_form.is_open() {
             self.playlist_form.close();
         } else if self.sheet.step_back() {
-        } else if self.lyrics_menu.is_some() {
-            self.lyrics_menu = None;
-            self.lyrics_url_open = false;
+        } else if self.lyrics_menu.is_open() {
+            self.lyrics_menu.close();
         } else if self.queue_open {
             self.queue_open = false;
-        } else if self.fullscreen {
-            self.window_request = Some(WindowRequest::ExitFullscreen);
+        } else if self.window.fullscreen {
+            self.window.request = Some(WindowRequest::ExitFullscreen);
         } else if self.full_open {
             self.full_open = false;
         } else if self.island.expanded {
             self.island.expanded = false;
-        } else if self.route.is_some() {
+        } else if self.pages.collection.is_open() {
             self.close_route();
-        } else if self.artist.is_some() {
+        } else if self.pages.artist.is_open() {
             self.close_artist();
         } else if self.search.category.is_some() && self.tab == Tab::Search {
             self.search.category = None;
@@ -194,7 +192,7 @@ impl Shell {
             self.sheet.close();
         }
         if ui.clicked(id("fp-fullscreen")) {
-            self.window_request = Some(WindowRequest::ToggleFullscreen);
+            self.window.request = Some(WindowRequest::ToggleFullscreen);
         }
         if ui.clicked(id("fp-mode-std")) {
             self.fp_focus_mode = false;
@@ -384,10 +382,10 @@ impl Shell {
                 _ if natki_core::sources::is_live_remote_song(&song) => {
                     self.toast("Live radio streams can't be downloaded.".into());
                 }
-                _ if self.offline_active.contains_key(&song.id) => {
+                _ if self.downloads.is_active(&song.id) => {
                     self.backend.cancel_download(song.id);
                 }
-                _ if self.offline_ids.contains(&song.id) && !self.offline_broken.contains(&song.id) => {
+                _ if self.downloads.has(&song.id) => {
                     self.toast("Already saved for offline listening.".into());
                 }
                 _ => {

@@ -23,6 +23,22 @@ pub fn hover(ui: &mut Ui, me: Id) -> f32 {
     ui.anim(sub(me, 2), if on { 1.0 } else { 0.0 }, dur, Curve::Ease)
 }
 
+// the natki mark, the planet at rest
+pub fn logo<'a>(size: f32, alpha: f32) -> El<'a> {
+    paint(move |p, r| crate::planet::draw(p.scene, r, crate::planet::Look::STILL, alpha)).size(size, size).no_shrink()
+}
+
+pub fn coming_soon_pill<'a>() -> El<'a> {
+    row()
+        .px(9.0)
+        .py(3.0)
+        .radius(999.0)
+        .bg(pill_active())
+        .stroke(1.0, border_subtle())
+        .no_shrink()
+        .child(text("Coming soon", bold(11.0, text_tertiary()).lines(1)))
+}
+
 // a round icon button, dim at rest and white under the pointer with a faint disc behind it
 pub fn icon_button<'a>(ui: &mut Ui, me: Id, name: &'static str, glyph: (f32, f32), size: f32, rest: f32) -> El<'a> {
     let h = hover(ui, me);

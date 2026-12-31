@@ -9,9 +9,7 @@ use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Category, Icon, Status, ToolTip, Tray, TrayMethods};
 use tokio::sync::{mpsc, watch};
 
-const NATKI_TRAY_SVG: &str = include_str!("../assets/icons/natki.svg");
-
-static TRAY_ICONS: LazyLock<Vec<Icon>> = LazyLock::new(decode_tray_icons);
+static TRAY_ICONS: LazyLock<Vec<Icon>> = LazyLock::new(draw_tray_icons);
 
 pub use crate::tray_types::{TrayCommand, TraySnapshot};
 
@@ -271,44 +269,8 @@ fn read_activation_token() -> Option<String> {
     })
 }
 
-fn decode_tray_icons() -> Vec<Icon> {
-    let svg = NATKI_TRAY_SVG.replace("currentColor", "#ffffff");
-    let Ok(tree) = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()) else {
-        return Vec::new();
-    };
-    [32u32, 64, 128]
-        .into_iter()
-        .filter_map(|size| render_white_svg_argb32(&tree, size))
-        .collect()
-}
-
-fn render_white_svg_argb32(tree: &resvg::usvg::Tree, size: u32) -> Option<Icon> {
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
-    let svg_size = tree.size();
-    let target = size as f32 * 0.80;
-    let fit = (target / svg_size.width()).min(target / svg_size.height());
-    let dx = (size as f32 - svg_size.width() * fit) * 0.5;
-    let dy = (size as f32 - svg_size.height() * fit) * 0.5;
-    resvg::render(
-        tree,
-        resvg::tiny_skia::Transform::from_row(fit, 0.0, 0.0, fit, dx, dy),
-        &mut pixmap.as_mut(),
-    );
-    // the tray spec wants straight, not premultiplied, argb32 in network byte order
-    let mut data = Vec::with_capacity((size * size * 4) as usize);
-    for px in pixmap.data().chunks_exact(4) {
-        let alpha = px[3];
-        if alpha == 0 {
-            data.extend_from_slice(&[0, 0, 0, 0]);
-        } else {
-            data.extend_from_slice(&[alpha, 255, 255, 255]);
-        }
-    }
-    Some(Icon {
-        width: size as i32,
-        height: size as i32,
-        data,
-    })
+fn draw_tray_icons() -> Vec<Icon> {
+    [28, 42, 56, 112].map(|side| Icon { width: side as i32, height: side as i32, data: crate::planet::argb(side) }).into()
 }
 
 fn escape_dbusmenu_label(label: &str) -> String {
@@ -338,27 +300,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_tray_icons_decode_as_argb32() {
-        let icons = decode_tray_icons();
-        assert_eq!(icons.len(), 3);
-        assert_eq!((icons[0].width, icons[0].height), (32, 32));
-        assert_eq!((icons[1].width, icons[1].height), (64, 64));
-        assert_eq!((icons[2].width, icons[2].height), (128, 128));
-        for icon in icons {
-            assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
-            let mut has_white = false;
-            let mut has_transparent = false;
-            for px in icon.data.chunks_exact(4) {
-                if px[0] == 0 {
-                    assert_eq!(px, [0, 0, 0, 0]);
-                    has_transparent = true;
-                } else {
-                    assert_eq!(&px[1..], [255, 255, 255]);
-                    has_white = true;
-                }
-            }
-            assert!(has_white && has_transparent);
-        }
+    fn the_tray_icon_comes_in_several_square_sizes() {
+        let icons = draw_tray_icons();
+        assert_eq!(icons.iter().map(|i| i.width).collect::<Vec<_>>(), [28, 42, 56, 112]);
+        assert!(icons.iter().all(|i| i.width == i.height && i.data.len() == (i.width * i.height * 4) as usize));
     }
 
     #[test]

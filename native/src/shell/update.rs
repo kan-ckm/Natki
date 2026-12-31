@@ -1,7 +1,7 @@
 // the app's own updates, a quiet check at start, a concise "What's new" sheet when something newer arrives, and the updates card in settings
 
 use super::alert::{Alert, AlertAction, AlertTone};
-use super::settings::{action_pill, card_group, light_badge, row_divider, section_title, toggle_row};
+use super::settings::{action_pill, card_group, logo_badge, row_divider, section_title, toggle_row};
 use super::settings_prefs::{animations_enabled, auto_update_check, blur_enabled, pref_bool, set_pref};
 use super::Shell;
 use crate::backend::UpdateNews;
@@ -164,7 +164,7 @@ impl Shell {
                 self.update.progress = None;
                 self.update.postponed = false;
                 self.update.note = Some(message.clone());
-                self.alert = Some(Alert::styled(AlertTone::Warn, "update", "The update didn't finish", message, vec![AlertAction::Dismiss]));
+                self.alerts.raise(Alert::styled(AlertTone::Warn, "update", "The update didn't finish", message, vec![AlertAction::Dismiss]));
             }
         }
     }
@@ -173,10 +173,10 @@ impl Shell {
     pub(crate) fn install_update(&mut self) {
         if let Some(prepared) = self.update.ready.take() {
             match natki_core::updater::install(&prepared) {
-                Ok(()) => self.window_request = Some(super::WindowRequest::Quit),
+                Ok(()) => self.window.request = Some(super::WindowRequest::Quit),
                 Err(message) => {
                     self.update.note = Some(message.clone());
-                    self.alert = Some(Alert::styled(AlertTone::Warn, "update", "The update needs a hand", message, vec![AlertAction::Dismiss]));
+                    self.alerts.raise(Alert::styled(AlertTone::Warn, "update", "The update needs a hand", message, vec![AlertAction::Dismiss]));
                 }
             }
             return;
@@ -404,7 +404,7 @@ pub(super) fn draw_sheet(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text
     ui.render(scene, text_system, layer, full);
 }
 
-// the updates card in settings, advanced
+// the updates card in settings, about
 pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if ui.clicked(id("upd-notes")) && shell.update.available.is_some() {
         shell.update.shown = shell.update.available.clone();
@@ -451,8 +451,8 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         .py(12.0)
         .gap(12.0)
         .align_center()
-        .child(light_badge("natki"))
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Natki {VERSION}"), bold(14.0, text_color()))).child(text(line, font(12.5, text_secondary()).lines(2))))
+        .child(logo_badge())
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Natki {VERSION}"), bold(14.0, text_color()))).child(text(crate::i18n::tr(line.into()), font(12.5, text_secondary()).lines(2))))
         .child(actions);
     col()
         .w_full()

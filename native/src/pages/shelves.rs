@@ -88,6 +88,8 @@ pub struct Frame {
     pub sticky_right: f32,
     pub width: f32,
     pub top: f32,
+    // what the player bar covers at the top, pinned rows start under it
+    pub lift: f32,
     pub bottom: f32,
 }
 
@@ -851,7 +853,7 @@ mod tests {
             })
             .collect();
         let section = FeedSection { title: "Fresh".into(), label: None, thumbnail: None, more_browse_id: None, more_params: None, items };
-        let frame = Frame { content_x: 32.0, gutter: 32.0, sticky_right: 0.0, width: 1200.0, top: 0.0, bottom: 0.0 };
+        let frame = Frame { content_x: 32.0, gutter: 32.0, sticky_right: 0.0, width: 1200.0, top: 0.0, lift: 0.0, bottom: 0.0 };
         let first = shelf_height(&section, Look::Covers, 0, &frame);
         let later = shelf_height(&section, Look::Covers, 1, &frame);
         assert!(first > later, "editorial showcase ({first}) should be taller than regular cover shelf ({later})");

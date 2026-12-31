@@ -145,13 +145,58 @@ pub struct AutoBackupEntry {
     pub reason: String,
 }
 
-// strips secrets (e.g. proxy password) before writing settings to a plaintext backup JSON
-pub fn sanitize_settings_for_export(settings: &AppSettings) -> AppSettings {
-    let mut clean = settings.clone();
-    if let Some(net) = clean.prefs.get_mut("network").and_then(Value::as_object_mut) {
+// the accounts kept in settings. they go as a whole, so nobody looks signed in by name without being so
+const SETTINGS_ACCOUNTS: [&str; 2] = ["lastfm", "listenbrainz"];
+
+fn strip_sign_ins(prefs: &mut Value) {
+    if let Some(net) = prefs.get_mut("network").and_then(Value::as_object_mut) {
         net.remove("proxyPass");
     }
+    if let Some(integrations) = prefs.get_mut("integrations").and_then(Value::as_object_mut) {
+        for account in SETTINGS_ACCOUNTS {
+            integrations.remove(account);
+        }
+    }
+}
+
+// a backup is a plain file people pass around, so nothing that signs in goes into it
+pub fn sanitize_settings_for_export(settings: &AppSettings) -> AppSettings {
+    let mut clean = settings.clone();
+    strip_sign_ins(&mut clean.prefs);
     clean
+}
+
+// restoring settings neither signs anyone out nor signs them in as whoever made the backup
+pub fn keep_sign_ins(incoming: &mut AppSettings, current: &AppSettings) {
+    strip_sign_ins(&mut incoming.prefs);
+    for account in SETTINGS_ACCOUNTS {
+        let here = current.prefs.pointer(&format!("/integrations/{account}")).cloned();
+        set_nested_value(&mut incoming.prefs, "integrations", account, here);
+    }
+    // the password is only ever sent to the proxy it was typed for
+    let same = |path: &str| incoming.prefs.pointer(path) == current.prefs.pointer(path);
+    if same("/network/proxyHostPort") && same("/network/proxyUser") {
+        let pass = current.prefs.pointer("/network/proxyPass").cloned();
+        set_nested_value(&mut incoming.prefs, "network", "proxyPass", pass);
+    }
+}
+
+// up to 2.12.1 the snapshots taken before an import had the accounts in them
+pub fn strip_old_auto_backups(data_dir: &Path) {
+    for entry in list_auto_backups(data_dir) {
+        let path = Path::new(&entry.path);
+        let Ok(raw) = fs::read_to_string(path) else { continue };
+        if !SETTINGS_ACCOUNTS.iter().any(|account| raw.contains(&format!("\"{account}\""))) {
+            continue;
+        }
+        let Ok(mut backup) = serde_json::from_str::<Value>(&raw) else { continue };
+        let Some(prefs) = backup.pointer_mut("/settings/prefs") else { continue };
+        let before = prefs.clone();
+        strip_sign_ins(prefs);
+        if *prefs != before {
+            let _ = crate::storage::write_json(path, &backup, crate::storage::WriteOptions::PRIVATE);
+        }
+    }
 }
 
 // keeps hardware- and machine-specific fields from the current host when restoring settings
@@ -275,7 +320,7 @@ pub fn write_auto_backup(data_dir: &Path, reason: &str, json: &str) -> Result<Au
     let slug = if slug.is_empty() { "snapshot" } else { slug };
     let file_name = format!("auto-backup-{now_ms}-{slug}.json");
     let dest = dir.join(&file_name);
-    crate::storage::write_atomic(&dest, json.as_bytes(), crate::storage::WriteOptions::PLAIN).map_err(|e| format!("Couldn't write auto-backup: {e}"))?;
+    crate::storage::write_atomic(&dest, json.as_bytes(), crate::storage::WriteOptions::PRIVATE).map_err(|e| format!("Couldn't write auto-backup: {e}"))?;
 
     let all = list_auto_backups(data_dir);
     for old in all.into_iter().skip(MAX_AUTO_BACKUPS) {
@@ -359,6 +404,58 @@ mod tests {
         assert_eq!(incoming.prefs.pointer("/appearance/uiZoom").and_then(Value::as_f64), Some(1.0));
         assert_eq!(incoming.prefs.pointer("/network/proxyPass").and_then(Value::as_str), Some("host-pass"));
         assert_eq!(incoming.prefs.pointer("/appearance/blur").and_then(Value::as_bool), Some(true));
+    }
+
+    fn signed_in(user: &str) -> AppSettings {
+        let prefs = json!({
+            "integrations": {
+                "discord": { "enabled": true },
+                "lastfm": { "key": "k", "secret": "LFM-SECRET", "session": "LFM-SESSION", "user": user },
+                "listenbrainz": { "token": "LB-TOKEN", "user": user }
+            },
+            "network": { "proxyHostPort": "a:1", "proxyUser": "u", "proxyPass": "PROXY-PASS" }
+        });
+        AppSettings { prefs, ..AppSettings::default() }
+    }
+
+    const SECRETS: [&str; 4] = ["LFM-SECRET", "LFM-SESSION", "LB-TOKEN", "PROXY-PASS"];
+
+    #[test]
+    fn nothing_that_signs_in_leaves_in_a_backup() {
+        let clean = serde_json::to_string(&sanitize_settings_for_export(&signed_in("me"))).unwrap();
+        assert!(SECRETS.iter().all(|s| !clean.contains(s)) && !clean.contains("\"me\""));
+        assert!(clean.contains("discord"));
+    }
+
+    #[test]
+    fn restoring_keeps_who_is_signed_in_here() {
+        // one made by an older version still has its owner's accounts in it
+        let mut incoming = signed_in("someone else");
+        incoming.prefs["network"]["proxyHostPort"] = json!("elsewhere:1");
+        keep_sign_ins(&mut incoming, &signed_in("me"));
+        assert_eq!(incoming.prefs["integrations"], signed_in("me").prefs["integrations"]);
+        assert!(incoming.prefs.pointer("/network/proxyPass").is_none(), "the password went to another proxy");
+
+        let mut same_proxy = sanitize_settings_for_export(&signed_in("me"));
+        keep_sign_ins(&mut same_proxy, &signed_in("me"));
+        assert_eq!(same_proxy.prefs, signed_in("me").prefs);
+
+        let mut signed_out = signed_in("someone else");
+        keep_sign_ins(&mut signed_out, &AppSettings::default());
+        assert!(signed_out.prefs.pointer("/integrations/lastfm").is_none());
+    }
+
+    #[test]
+    fn snapshots_from_older_versions_lose_their_accounts() {
+        let dir = std::env::temp_dir().join(format!("natki-autobk-old-{}", uuid::Uuid::new_v4()));
+        let old = json!({ "songs": { "a": 1 }, "settings": signed_in("me") }).to_string();
+        let entry = write_auto_backup(&dir, "pre-import", &old).unwrap();
+        strip_old_auto_backups(&dir);
+        let now = fs::read_to_string(&entry.path).unwrap();
+        assert!(SECRETS.iter().all(|s| !now.contains(s)));
+        assert_eq!(serde_json::from_str::<Value>(&now).unwrap()["songs"]["a"], 1);
+        assert_eq!(list_auto_backups(&dir)[0].created_at, entry.created_at);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

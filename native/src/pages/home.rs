@@ -407,7 +407,7 @@ impl Home {
                 push(BentoTile {
                     key: format!("col:{LOCAL_LIKED_ID}"),
                     title: crate::i18n::tr_str("Liked songs").to_string(),
-                    subtitle: song_count(snap.liked_songs.len()),
+                    subtitle: crate::i18n::song_count(snap.liked_songs.len()),
                     cover: None,
                     is_liked: true,
                     kind: BentoKind::Collection(CollectionId::Playlist(LOCAL_LIKED_ID.to_string())),
@@ -418,7 +418,7 @@ impl Home {
                 push(BentoTile {
                     key: format!("col:{}", pl.id),
                     title: pl.name.clone(),
-                    subtitle: song_count(pl.song_ids.len()),
+                    subtitle: crate::i18n::song_count(pl.song_ids.len()),
                     cover: card.thumbnail,
                     is_liked: false,
                     kind: BentoKind::Collection(CollectionId::Playlist(pl.id.clone())),
@@ -449,7 +449,7 @@ impl Home {
                 push(BentoTile {
                     key: format!("col:{}", pl.id),
                     title: pl.name.clone(),
-                    subtitle: song_count(pl.song_ids.len()),
+                    subtitle: crate::i18n::song_count(pl.song_ids.len()),
                     cover: card.thumbnail,
                     is_liked: false,
                     kind: BentoKind::Collection(CollectionId::Playlist(pl.id.clone())),
@@ -831,7 +831,7 @@ fn arrange_rows(feed: &[FeedSection], library: Option<&LibrarySnapshot>, picked:
         id: LOCAL_LIKED_ID.to_string(),
         title: "Liked songs".into(),
         author: None,
-        song_count_text: Some(song_count(snap.liked_songs.len())),
+        song_count_text: Some(crate::i18n::song_count(snap.liked_songs.len())),
         thumbnail: snap.liked_songs.first().map(|s| s.thumbnail.clone()).filter(|u| !u.is_empty()),
     });
     let pinned: Vec<YTItem> = snap.playlists.iter().filter(|p| p.is_pinned).map(|p| YTItem::Playlist(playlist_card(p))).collect();
@@ -862,18 +862,9 @@ fn playlist_card(summary: &PlaylistSummary) -> PlaylistItem {
         id: summary.id.clone(),
         title: summary.name.clone(),
         author: summary.device_name.clone(),
-        song_count_text: Some(song_count(summary.song_ids.len())),
+        song_count_text: Some(crate::i18n::song_count(summary.song_ids.len())),
         thumbnail: picked.or_else(|| summary.covers.first().cloned()),
     }
-}
-
-fn song_count(count: usize) -> String {
-    let words = match count {
-        0 => "No songs yet".into(),
-        1 => "1 song".into(),
-        n => format!("{n} songs"),
-    };
-    crate::i18n::tr(words.into()).into_owned()
 }
 
 #[cfg(test)]

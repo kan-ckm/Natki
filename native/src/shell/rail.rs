@@ -1,5 +1,6 @@
 // the docked matte left rail, compact 60px by default and expandable to 216px with labels and pinned playlists
 
+use super::profiles::RAIL_AVATAR;
 use super::{Shell, Tab};
 use crate::backend::{CollectionId, PlaylistEdit};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
@@ -12,6 +13,9 @@ use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::library::{PlaylistFolder, SavedCollectionKind};
 use natki_core::youtube::models::YTItem;
 use std::collections::HashSet;
+
+// the natki mark at the top. the planet only fills the middle of its square, so it needs most of the 60px
+pub(super) const MARK: f32 = 48.0;
 
 #[derive(Default)]
 pub(crate) struct RailFolderUi {
@@ -68,10 +72,10 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .justify_center()
         .child(
             div()
-                .size(22.0, 22.0)
+                .size(MARK, MARK)
                 .no_shrink()
                 .sensor(id("corner-logo-mark"))
-                .child_if(!shell.launch_splash.hides_corner_logo(), || icon("natki", 22.0, Color::WHITE.with_alpha(0.94))),
+                .child_if(!shell.launch_splash.hides_corner_logo() && !shell.onboarding.flying(), || crate::widgets::logo(MARK, 1.0)),
         )
         .child_if(label_alpha > 0.02, || text("Natki", bold(15.0, text_color()).lines(1)).opacity(label_alpha));
 
@@ -122,7 +126,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .child(lib_row)
         .child(nav_row(ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, nav_drop.active_drawn, RailLook { expanded, label_alpha }));
 
-    let showing = shell.route.as_ref().map(|r| &r.opened.id).cloned();
+    let showing = shell.pages.collection.get().map(|r| &r.opened.id).cloned();
     let entries = rail_playlists(shell);
     let active_pl_id = entries.iter().position(|e| showing.as_ref() == Some(&e.collection_id)).map(|i| id_at("rail-playlist", i));
     let pl_drop = droplet(ui, id("rail-pl-drop"), active_pl_id, Some(id("rail-scroll")), DropletStyle::subtle(10.0));
@@ -494,7 +498,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let gear = id("rail-settings");
     let cmd = id("rail-cmd");
     let sync_on = shell.sync_page_open();
-    let sync_busy = shell.any_sync_active();
+    let sync_busy = shell.accounts.syncing();
     let whats_new_on = shell.tour.tour_open;
     let gear_on = shell.settings_ui.open;
     let cmd_on = shell.palette_ui.open;
@@ -562,12 +566,12 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let profile_lit = hover(ui, profile);
     let profile_press = bounce(ui, profile, 1.0, 0.95);
     let profile_name = super::settings_prefs::profile_name(&shell.settings);
-    let profile_label = if profile_name.is_empty() { "Profile".to_string() } else { profile_name };
-    let avatar = match shell.profiles.avatar_tex {
-        Some(tex) => image(tex).size(26.0, 26.0).radius(13.0),
+    let profile_label = if profile_name.is_empty() { crate::i18n::tr_str("Profile").to_string() } else { profile_name };
+    let avatar = match shell.profiles.avatar_small_tex {
+        Some(tex) => image(tex).size(RAIL_AVATAR, RAIL_AVATAR).radius(RAIL_AVATAR / 2.0),
         None => row()
-            .size(26.0, 26.0)
-            .radius(13.0)
+            .size(RAIL_AVATAR, RAIL_AVATAR)
+            .radius(RAIL_AVATAR / 2.0)
             .center()
             .bg(surface())
             .stroke(1.0, border_subtle())
@@ -577,8 +581,9 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .id(profile)
         .w_full()
         .h(36.0)
-        .px(if expanded { 9.0 } else { 0.0 })
-        .gap(10.0)
+        // the photo's middle and the name line up with the icons and labels above
+        .px(if expanded { 6.0 } else { 0.0 })
+        .gap(6.0)
         .radius(10.0)
         .align_center()
         .justify_center()

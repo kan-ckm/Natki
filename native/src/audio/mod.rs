@@ -160,7 +160,7 @@ impl Shared {
     }
 }
 
-// maps linear 0..1 slider travel onto a smoother logarithmic power curve and optional safety limit
+// how the slider's travel becomes loudness: the usual curve, or one of the listener's own with a safety limit
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VolumeCurveParams {
     pub enabled: bool,
@@ -175,6 +175,10 @@ impl Default for VolumeCurveParams {
 }
 
 impl VolumeCurveParams {
+    // half way down sounds about half as loud. straight from the slider it was only 6 dB, and everything that could be
+    // heard happened in the last tenth
+    pub const USUAL: f32 = 2.0;
+
     pub fn clamped(mut self) -> Self {
         self.exponent = if self.exponent.is_finite() { self.exponent.clamp(1.0, 5.0) } else { 2.0 };
         self.limit = if self.limit.is_finite() { self.limit.clamp(0.10, 1.0) } else { 1.0 };
@@ -184,7 +188,7 @@ impl VolumeCurveParams {
     pub fn gain(self, volume: f32) -> f32 {
         let v = volume.clamp(0.0, 1.0);
         if !self.enabled {
-            return v;
+            return v.powf(Self::USUAL);
         }
         let p = self.clamped();
         p.limit * v.powf(p.exponent)
@@ -692,7 +696,11 @@ mod tests {
 
     #[test]
     fn volume_curve_maps_quiet_end_and_respects_limit() {
-        let linear = VolumeCurveParams::default();
+        let usual = VolumeCurveParams::default();
+        assert!((usual.gain(0.5) - 0.25).abs() < 1e-5);
+        assert_eq!((usual.gain(0.0), usual.gain(1.0)), (0.0, 1.0));
+        // straight from the slider is still there for whoever picks it
+        let linear = VolumeCurveParams { enabled: true, exponent: 1.0, limit: 1.0 };
         assert!((linear.gain(0.5) - 0.5).abs() < 1e-5);
         let curved = VolumeCurveParams { enabled: true, exponent: 2.0, limit: 1.0 };
         assert!((curved.gain(0.5) - 0.25).abs() < 1e-5);

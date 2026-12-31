@@ -2,7 +2,7 @@
 // public link importer, Apple/iTunes XML plist & CSV/JSON importer, reusing Spotify's 5-tier TrackMatcher.
 
 use super::spotify::{self, MatchedTrack, SpotifyTrack, UndoBatch, UnmatchedTrack, BROWSER_UA};
-use crate::storage::{self, WriteOptions};
+use crate::secrets::SealedFile;
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::models::SongItem;
 use crate::youtube::search::fold_phrase;
@@ -11,7 +11,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
@@ -21,6 +21,8 @@ pub type AppleMusicTrack = SpotifyTrack;
 pub const AUTO_SYNC_COOLDOWN_SECS: i64 = 300;
 pub const LIBRARY_SONGS_COLLECTION_ID: &str = "apple_music:library";
 const STORE_FILE: &str = "AppleMusicSync.json";
+// signs in as the user, so it is sealed on disk
+const SECRET_FIELDS: &[&str] = &["musicUserToken"];
 const AMP_API_BASE: &str = "https://amp-api.music.apple.com";
 const TOKEN_MARGIN_SECS: u64 = 600;
 const TOKEN_GUESS_SECS: u64 = 6 * 3600;
@@ -185,15 +187,14 @@ pub enum AppleMusicLinkKind {
 
 #[derive(Clone)]
 pub struct AppleMusicStore {
-    path: PathBuf,
+    file: Arc<SealedFile>,
     data: Arc<Mutex<AppleMusicStoreData>>,
 }
 
 impl AppleMusicStore {
     pub fn open(data_dir: &Path) -> Self {
-        let path = data_dir.join(STORE_FILE);
-        let data = storage::load_json(&path, storage::salvage).0;
-        Self { path, data: Arc::new(Mutex::new(data)) }
+        let (file, data) = SealedFile::load(data_dir.join(STORE_FILE), SECRET_FIELDS);
+        Self { file: Arc::new(file), data: Arc::new(Mutex::new(data)) }
     }
 
     pub fn now_unix() -> i64 {
@@ -201,7 +202,7 @@ impl AppleMusicStore {
     }
 
     fn save_locked(&self, data: &AppleMusicStoreData) {
-        let _ = storage::write_json(&self.path, data, WriteOptions::PRIVATE_BACKED_UP);
+        let _ = self.file.save(data);
     }
 
     fn has_session(data: &AppleMusicStoreData) -> bool {

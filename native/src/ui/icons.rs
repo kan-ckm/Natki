@@ -13,7 +13,7 @@ macro_rules! icon_files {
 
 const SOURCES: &[(&str, &str)] = icon_files!(
     "album", "arrowLeft", "arrowRight", "artist", "chevron", "clock", "close", "download", "edit", "expand", "flask", "folder", "folderFilled", "heart", "heartFilled",
-    "home", "homeFilled", "library", "libraryFilled", "lyrics", "miniPlayer", "natki", "more", "music", "mute", "next", "pause", "phone", "pin",
+    "home", "homeFilled", "library", "libraryFilled", "lyrics", "miniPlayer", "more", "music", "mute", "next", "pause", "phone", "pin",
     "play", "playlistAdd", "playlistPlay", "plus", "pointer", "prev", "profile", "queue", "queueMusic", "radio", "repeat",
     "repeatOne", "search", "searchFilled", "settings", "share", "shuffle", "sidebar", "sidebarExpand", "skipTriangle",
     "skipTriangleBack", "sparkles", "swap", "volume", "winMin", "winMax", "winRestore", "winClose", "lock", "link", "update", "chart",
@@ -78,6 +78,13 @@ fn icon_key(name: &str, w: u32, h: u32) -> u64 {
     (hash ^ h as u64).wrapping_mul(0x100_0000_01b3)
 }
 
+// one icon on its own, for the places the system draws
+#[cfg(any(windows, test))]
+pub fn icon_mask(name: &str, side: u32) -> Option<Vec<u8>> {
+    let (_, svg) = SOURCES.iter().find(|(n, _)| *n == name)?;
+    Some(rasterize(&usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?, side, side))
+}
+
 // the icon's coverage, centred in a w by h box, as one byte a pixel
 fn rasterize(tree: &usvg::Tree, w: u32, h: u32) -> Vec<u8> {
     let Some(mut pixmap) = tiny_skia::Pixmap::new(w, h) else { return vec![0; (w * h) as usize] };
@@ -97,6 +104,7 @@ mod tests {
         let options = usvg::Options::default();
         for (name, svg) in SOURCES {
             let tree = usvg::Tree::from_str(svg, &options).unwrap_or_else(|e| panic!("{name} failed to parse: {e}"));
+            assert!(icon_mask(name, 16).is_some_and(|mask| mask.len() == 256));
             let mask = rasterize(&tree, 24, 24);
             assert!(mask.iter().any(|a| *a > 0), "{name} came out blank");
         }

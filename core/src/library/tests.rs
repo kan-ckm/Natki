@@ -1081,7 +1081,11 @@ async fn backup_v2_selective_export_preview_and_song_edit_cover_roundtrip() {
     )
     .await;
     let mut st = src.get_settings().await;
-    st.prefs = serde_json::json!({ "network": { "proxyPass": "topsecret" }, "appearance": { "blur": false } });
+    st.prefs = serde_json::json!({
+        "network": { "proxyPass": "topsecret" },
+        "integrations": { "lastfm": { "session": "topsecret" }, "listenbrainz": { "token": "topsecret" } },
+        "appearance": { "blur": false }
+    });
     src.update_settings(st).await;
 
     let scope = crate::backup::BackupScope {
@@ -1266,4 +1270,106 @@ fn compute_insights_tracks_periods_streak_hours_and_artist_cover() {
     store.song_genres.insert("s1".into(), "Synthwave".into());
     let ins_g = compute_insights(&store, now_ms);
     assert_eq!(ins_g.week.top_genres[0].name, "Synthwave");
+}
+
+#[test]
+fn preferences_can_be_read_before_the_library_opens() {
+    let dir = std::env::temp_dir().join(format!("natki-peek-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Library.json");
+    assert!(prefs_in(&path).is_none());
+    let mut data = StoreData::default();
+    data.settings.prefs = serde_json::json!({ "behavior": { "lowPowerGpu": true } });
+    storage::write_json(&path, &data, WriteOptions::default()).unwrap();
+    assert_eq!(prefs_in(&path), Some(data.settings.prefs.clone()));
+    // a file cut short falls back to the copy next to it, the way the library does
+    fs::rename(&path, storage::backup_path(&path)).unwrap();
+    fs::write(&path, b"{\"settings\":").unwrap();
+    assert_eq!(prefs_in(&path), Some(data.settings.prefs));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn signed_in_prefs() -> serde_json::Value {
+    serde_json::json!({
+        "integrations": { "lastfm": { "session": "LFM-SESSION", "user": "me" }, "listenbrainz": { "token": "LB-TOKEN", "user": "me" } },
+        "network": { "proxyHostPort": "a:1", "proxyPass": "PROXY-PASS" }
+    })
+}
+
+// the library's file and the backup next to it
+fn library_on_disk(dir: &Path) -> String {
+    ["Library.json", "Library.json.bak"].iter().filter_map(|name| fs::read_to_string(dir.join(name)).ok()).collect()
+}
+
+const SIGN_INS: [&str; 3] = ["LFM-SESSION", "LB-TOKEN", "PROXY-PASS"];
+
+#[tokio::test]
+async fn sign_ins_move_out_of_an_older_library_and_stay_signed_in() {
+    let dir = std::env::temp_dir().join(format!("natki-signins-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    // as 2.12.2 left it
+    let old = Library::open(dir.join("Library.json"));
+    old.toggle_like(yt_song("s1", 180)).await;
+    old.update_settings(AppSettings { prefs: signed_in_prefs(), ..AppSettings::default() }).await;
+    old.toggle_like(yt_song("s2", 180)).await;
+    assert!(SIGN_INS.iter().all(|s| library_on_disk(&dir).contains(s)));
+
+    let lib = Library::open(dir.join("Library.json"));
+    lib.open_sign_ins().await;
+    assert_eq!(lib.get_settings().await.prefs, signed_in_prefs());
+    assert!(SIGN_INS.iter().all(|s| !library_on_disk(&dir).contains(s)));
+
+    // the next start, and a change to another setting
+    let lib = Library::open(dir.join("Library.json"));
+    lib.open_sign_ins().await;
+    let mut settings = lib.get_settings().await;
+    assert_eq!(settings.prefs, signed_in_prefs());
+    settings.hide_explicit = !settings.hide_explicit;
+    lib.update_settings(settings).await;
+    assert_eq!(lib.get_settings().await.prefs, signed_in_prefs());
+    assert_eq!(lib.snapshot().await.liked_ids.len(), 2);
+    assert!(SIGN_INS.iter().all(|s| !library_on_disk(&dir).contains(s)));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn signing_out_forgets_only_that_account() {
+    let dir = std::env::temp_dir().join(format!("natki-signout-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let lib = Library::open(dir.join("Library.json"));
+    lib.open_sign_ins().await;
+    let mut settings = lib.update_settings(AppSettings { prefs: signed_in_prefs(), ..AppSettings::default() }).await;
+    settings.prefs["integrations"]["listenbrainz"]["token"] = serde_json::json!("");
+    lib.update_settings(settings).await;
+
+    let everything: String = fs::read_dir(&dir).unwrap().flatten().filter_map(|f| fs::read_to_string(f.path()).ok()).collect();
+    assert!(!everything.contains("LB-TOKEN"));
+    let again = Library::open(dir.join("Library.json"));
+    again.open_sign_ins().await;
+    let prefs = again.get_settings().await.prefs;
+    assert!(prefs.pointer("/integrations/listenbrainz/token").is_none());
+    assert_eq!(prefs.pointer("/integrations/lastfm/session").and_then(|v| v.as_str()), Some("LFM-SESSION"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_backup_neither_takes_nor_changes_the_sealed_sign_ins() {
+    let dir = std::env::temp_dir().join(format!("natki-signbk-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let lib = Library::open(dir.join("Library.json"));
+    lib.open_sign_ins().await;
+    lib.update_settings(AppSettings { prefs: signed_in_prefs(), ..AppSettings::default() }).await;
+    let scope = crate::backup::BackupScope::all();
+    let raw = lib.export_backup(scope, &[]).await.unwrap();
+    assert!(SIGN_INS.iter().all(|s| !raw.contains(s)));
+    lib.import_backup(&raw, scope, crate::backup::BackupMode::Replace).await.unwrap();
+    assert_eq!(lib.get_settings().await.prefs, signed_in_prefs());
+    assert!(SIGN_INS.iter().all(|s| !library_on_disk(&dir).contains(s)));
+
+    // another proxy never gets this one's password
+    let elsewhere = raw.replace("a:1", "b:1");
+    let scope = crate::backup::BackupScope { keep_machine_prefs: false, ..scope };
+    lib.import_backup(&elsewhere, scope, crate::backup::BackupMode::Replace).await.unwrap();
+    assert!(lib.get_settings().await.prefs.pointer("/network/proxyPass").is_none());
+    let _ = fs::remove_dir_all(&dir);
 }

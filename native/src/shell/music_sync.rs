@@ -1,6 +1,6 @@
 // Unified 3-tab Music Sync UI (Spotify / Apple Music / YouTube Music), picker drawers, and Needs review cards.
 
-use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, toggle_row};
+use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, toggle_row, toggle_row_note};
 use super::settings_integrations::{clock, SyncPickerUi, SyncService};
 use super::Shell;
 use crate::backend::{AppleMusicNews, Backend, SpotifyNews, YouTubeMusicNews};
@@ -841,9 +841,9 @@ fn sync_service_tabs<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     for svc in SyncService::ALL {
         let is_active = svc == active;
         let is_live = match svc {
-            SyncService::Spotify => shell.spotify.connected || shell.spotify_progress.is_some(),
-            SyncService::AppleMusic => shell.apple_music.connected || shell.apple_music_progress.is_some(),
-            SyncService::YouTubeMusic => shell.ytmusic.connected || shell.ytmusic_progress.is_some(),
+            SyncService::Spotify => shell.accounts.spotify.connected || shell.accounts.spotify_progress.is_some(),
+            SyncService::AppleMusic => shell.accounts.apple_music.connected || shell.accounts.apple_music_progress.is_some(),
+            SyncService::YouTubeMusic => shell.accounts.ytmusic.connected || shell.accounts.ytmusic_progress.is_some(),
         };
         let me = id(svc.tab_id());
         let act_t = ui.active_t(me, is_active);
@@ -898,7 +898,7 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         progress,
     ) = match svc {
         SyncService::Spotify => {
-            let s = &shell.spotify;
+            let s = &shell.accounts.spotify;
             let items = s
                 .cached_playlists
                 .iter()
@@ -924,11 +924,11 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 s.config.auto_download_synced,
                 items,
                 s.unmatched.clone(),
-                shell.spotify_progress.clone(),
+                shell.accounts.spotify_progress.clone(),
             )
         }
         SyncService::AppleMusic => {
-            let s = &shell.apple_music;
+            let s = &shell.accounts.apple_music;
             let items = s
                 .cached_playlists
                 .iter()
@@ -954,11 +954,11 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 s.config.auto_download_synced,
                 items,
                 s.unmatched.clone(),
-                shell.apple_music_progress.clone(),
+                shell.accounts.apple_music_progress.clone(),
             )
         }
         SyncService::YouTubeMusic => {
-            let s = &shell.ytmusic;
+            let s = &shell.accounts.ytmusic;
             let items = s
                 .cached_playlists
                 .iter()
@@ -984,7 +984,7 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 s.config.auto_download_synced,
                 items,
                 Vec::new(),
-                shell.ytmusic_progress.clone(),
+                shell.accounts.ytmusic_progress.clone(),
             )
         }
     };
@@ -1120,6 +1120,10 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             );
         } else {
             hero = hero.child(primary_cta_pill(ui, id("sync-hero-connect"), crate::i18n::tr_str(svc.sign_in_label()).to_string(), true));
+        }
+
+        if svc == SyncService::YouTubeMusic {
+            hero = hero.child(text("Natki isn't made or approved by YouTube, and signing in is optional. Use it at your own risk.", font(12.0, text_tertiary()).line_height(1.4)));
         }
 
         // Collapsible manual token/cookie fallback (hidden by default so new users only see 1 CTA)
@@ -1310,7 +1314,8 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     if svc == SyncService::YouTubeMusic {
         let use_playback = super::settings_prefs::yt_auth_playback(&shell.settings);
         let use_browse = super::settings_prefs::yt_auth_browse(&shell.settings);
-        let (r_play, f_play) = toggle_row(ui, id("ytm-auth-playback"), None, "Use account for playback", use_playback);
+        let caution = ("YouTube could limit an account that plays songs this way. A spare one is safer.", text_secondary());
+        let (r_play, f_play) = toggle_row_note(ui, id("ytm-auth-playback"), None, "Use account for playback", caution, use_playback);
         if f_play {
             super::settings_prefs::set_pref(&mut shell.settings, &["ytmusic", "useAuthForPlayback"], serde_json::json!(!use_playback));
             shell.backend.update_settings(shell.settings.clone());
@@ -1364,26 +1369,26 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             (SyncService::Spotify, PickerAction::RefreshPlaylists) => shell.backend.spotify_fetch_remote_playlists(),
             (SyncService::Spotify, PickerAction::FetchTracks(cid)) => shell.backend.spotify_fetch_remote_tracks(cid),
             (SyncService::Spotify, PickerAction::SaveConfig { sync_primary, selected_playlists, excluded_tracks }) => {
-                shell.spotify.config.sync_liked = sync_primary;
-                shell.spotify.config.selected_playlists = selected_playlists;
-                shell.spotify.config.excluded_tracks = excluded_tracks;
-                shell.backend.spotify_save_config(shell.spotify.config.clone());
+                shell.accounts.spotify.config.sync_liked = sync_primary;
+                shell.accounts.spotify.config.selected_playlists = selected_playlists;
+                shell.accounts.spotify.config.excluded_tracks = excluded_tracks;
+                shell.backend.spotify_save_config(shell.accounts.spotify.config.clone());
             }
             (SyncService::AppleMusic, PickerAction::RefreshPlaylists) => shell.backend.apple_music_fetch_remote_playlists(),
             (SyncService::AppleMusic, PickerAction::FetchTracks(cid)) => shell.backend.apple_music_fetch_remote_tracks(cid),
             (SyncService::AppleMusic, PickerAction::SaveConfig { sync_primary, selected_playlists, excluded_tracks }) => {
-                shell.apple_music.config.sync_library_songs = sync_primary;
-                shell.apple_music.config.selected_playlists = selected_playlists;
-                shell.apple_music.config.excluded_tracks = excluded_tracks;
-                shell.backend.apple_music_save_config(shell.apple_music.config.clone());
+                shell.accounts.apple_music.config.sync_library_songs = sync_primary;
+                shell.accounts.apple_music.config.selected_playlists = selected_playlists;
+                shell.accounts.apple_music.config.excluded_tracks = excluded_tracks;
+                shell.backend.apple_music_save_config(shell.accounts.apple_music.config.clone());
             }
             (SyncService::YouTubeMusic, PickerAction::RefreshPlaylists) => shell.backend.ytmusic_fetch_remote_playlists(),
             (SyncService::YouTubeMusic, PickerAction::FetchTracks(cid)) => shell.backend.ytmusic_fetch_remote_tracks(cid),
             (SyncService::YouTubeMusic, PickerAction::SaveConfig { sync_primary, selected_playlists, excluded_tracks }) => {
-                shell.ytmusic.config.sync_liked = sync_primary;
-                shell.ytmusic.config.selected_playlists = selected_playlists;
-                shell.ytmusic.config.excluded_tracks = excluded_tracks;
-                shell.backend.ytmusic_save_config(shell.ytmusic.config.clone());
+                shell.accounts.ytmusic.config.sync_liked = sync_primary;
+                shell.accounts.ytmusic.config.selected_playlists = selected_playlists;
+                shell.accounts.ytmusic.config.excluded_tracks = excluded_tracks;
+                shell.backend.ytmusic_save_config(shell.accounts.ytmusic.config.clone());
             }
         }
     }
@@ -1408,18 +1413,18 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         if ui.clicked(id("sync-primary-cta")) && can_sync {
             match svc {
                 SyncService::Spotify => {
-                    shell.spotify.config.sync_playlists = selected_pl_count > 0;
-                    shell.backend.spotify_save_config(shell.spotify.config.clone());
+                    shell.accounts.spotify.config.sync_playlists = selected_pl_count > 0;
+                    shell.backend.spotify_save_config(shell.accounts.spotify.config.clone());
                     shell.backend.spotify_sync(false);
                 }
                 SyncService::AppleMusic => {
-                    shell.apple_music.config.sync_playlists = selected_pl_count > 0;
-                    shell.backend.apple_music_save_config(shell.apple_music.config.clone());
+                    shell.accounts.apple_music.config.sync_playlists = selected_pl_count > 0;
+                    shell.backend.apple_music_save_config(shell.accounts.apple_music.config.clone());
                     shell.backend.apple_music_sync(false);
                 }
                 SyncService::YouTubeMusic => {
-                    shell.ytmusic.config.sync_playlists = selected_pl_count > 0;
-                    shell.backend.ytmusic_save_config(shell.ytmusic.config.clone());
+                    shell.accounts.ytmusic.config.sync_playlists = selected_pl_count > 0;
+                    shell.backend.ytmusic_save_config(shell.accounts.ytmusic.config.clone());
                     shell.backend.ytmusic_sync(false);
                 }
             }
@@ -1435,30 +1440,30 @@ pub(super) fn sync_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         match svc {
             SyncService::Spotify => {
                 if f_auto {
-                    shell.spotify.config.auto_sync_on_start = !auto_sync;
+                    shell.accounts.spotify.config.auto_sync_on_start = !auto_sync;
                 }
                 if f_dl {
-                    shell.spotify.config.auto_download_synced = !auto_dl;
+                    shell.accounts.spotify.config.auto_download_synced = !auto_dl;
                 }
-                shell.backend.spotify_save_config(shell.spotify.config.clone());
+                shell.backend.spotify_save_config(shell.accounts.spotify.config.clone());
             }
             SyncService::AppleMusic => {
                 if f_auto {
-                    shell.apple_music.config.auto_sync_on_start = !auto_sync;
+                    shell.accounts.apple_music.config.auto_sync_on_start = !auto_sync;
                 }
                 if f_dl {
-                    shell.apple_music.config.auto_download_synced = !auto_dl;
+                    shell.accounts.apple_music.config.auto_download_synced = !auto_dl;
                 }
-                shell.backend.apple_music_save_config(shell.apple_music.config.clone());
+                shell.backend.apple_music_save_config(shell.accounts.apple_music.config.clone());
             }
             SyncService::YouTubeMusic => {
                 if f_auto {
-                    shell.ytmusic.config.auto_sync_on_start = !auto_sync;
+                    shell.accounts.ytmusic.config.auto_sync_on_start = !auto_sync;
                 }
                 if f_dl {
-                    shell.ytmusic.config.auto_download_synced = !auto_dl;
+                    shell.accounts.ytmusic.config.auto_download_synced = !auto_dl;
                 }
-                shell.backend.ytmusic_save_config(shell.ytmusic.config.clone());
+                shell.backend.ytmusic_save_config(shell.accounts.ytmusic.config.clone());
             }
         }
     }
@@ -1544,7 +1549,7 @@ fn render_unmatched_section<'a>(
     Some(list)
 }
 
-fn sync_progress_card<'a>(ui: &mut Ui, prog: &super::SpotifyProgress) -> El<'a> {
+fn sync_progress_card<'a>(ui: &mut Ui, prog: &super::accounts::SyncProgress) -> El<'a> {
     let frac = if prog.total > 0 { (prog.done as f32 / prog.total as f32).clamp(0.0, 1.0) } else { 0.0 };
     let detail = if prog.total > 0 && prog.unmatched > 0 {
         crate::i18n::tr(format!("{}/{} \u{b7} {} matched \u{b7} {} unmatched", prog.done, prog.total, prog.matched, prog.unmatched).into()).into_owned()
@@ -1646,16 +1651,16 @@ pub(super) fn accept_spotify(shell: &mut Shell, news: SpotifyNews) {
             if !snap.connected {
                 shell.settings_ui.integrations.spotify.clear_remote();
             }
-            shell.spotify = snap;
+            shell.accounts.spotify = snap;
         }
         SpotifyNews::Connecting(waiting) => {
             shell.settings_ui.integrations.spotify.connecting = waiting;
         }
         SpotifyNews::Progress { stage, done, total, matched, unmatched } => {
-            shell.spotify_progress = Some(super::SpotifyProgress { stage, done, total, matched, unmatched });
+            shell.accounts.spotify_progress = Some(super::accounts::SyncProgress { stage, done, total, matched, unmatched });
         }
         SpotifyNews::Finished { ok, message } => {
-            shell.spotify_progress = None;
+            shell.accounts.spotify_progress = None;
             shell.settings_ui.integrations.spotify.last_banner = Some((ok, message.clone()));
             if !ok {
                 crate::diag::log(&format!("spotify sync finished with error: {message}"));
@@ -1672,7 +1677,7 @@ pub(super) fn accept_spotify(shell: &mut Shell, news: SpotifyNews) {
         SpotifyNews::RemotePlaylists(res) => {
             shell.settings_ui.integrations.spotify.playlists_loading = false;
             match res {
-                Ok(list) => shell.spotify.cached_playlists = list,
+                Ok(list) => shell.accounts.spotify.cached_playlists = list,
                 Err(msg) => shell.toast(msg),
             }
         }
@@ -1700,16 +1705,16 @@ pub(super) fn accept_apple_music(shell: &mut Shell, news: AppleMusicNews) {
             if !snap.connected {
                 shell.settings_ui.integrations.apple.clear_remote();
             }
-            shell.apple_music = snap;
+            shell.accounts.apple_music = snap;
         }
         AppleMusicNews::Connecting(waiting) => {
             shell.settings_ui.integrations.apple.connecting = waiting;
         }
         AppleMusicNews::Progress { stage, done, total, matched, unmatched } => {
-            shell.apple_music_progress = Some(super::SpotifyProgress { stage, done, total, matched, unmatched });
+            shell.accounts.apple_music_progress = Some(super::accounts::SyncProgress { stage, done, total, matched, unmatched });
         }
         AppleMusicNews::Finished { ok, message } => {
-            shell.apple_music_progress = None;
+            shell.accounts.apple_music_progress = None;
             shell.settings_ui.integrations.apple.last_banner = Some((ok, message.clone()));
             if !ok {
                 crate::diag::log(&format!("apple music sync finished with error: {message}"));
@@ -1726,7 +1731,7 @@ pub(super) fn accept_apple_music(shell: &mut Shell, news: AppleMusicNews) {
         AppleMusicNews::RemotePlaylists(res) => {
             shell.settings_ui.integrations.apple.playlists_loading = false;
             match res {
-                Ok(list) => shell.apple_music.cached_playlists = list,
+                Ok(list) => shell.accounts.apple_music.cached_playlists = list,
                 Err(msg) => shell.toast(msg),
             }
         }
@@ -1751,16 +1756,16 @@ pub(super) fn accept_ytmusic(shell: &mut Shell, news: YouTubeMusicNews) {
             if !snap.connected {
                 shell.settings_ui.integrations.ytmusic.clear_remote();
             }
-            shell.ytmusic = snap;
+            shell.accounts.ytmusic = snap;
         }
         YouTubeMusicNews::Connecting(waiting) => {
             shell.settings_ui.integrations.ytmusic.connecting = waiting;
         }
         YouTubeMusicNews::Progress { stage, done, total, matched, unmatched } => {
-            shell.ytmusic_progress = Some(super::SpotifyProgress { stage, done, total, matched, unmatched });
+            shell.accounts.ytmusic_progress = Some(super::accounts::SyncProgress { stage, done, total, matched, unmatched });
         }
         YouTubeMusicNews::Finished { ok, message } => {
-            shell.ytmusic_progress = None;
+            shell.accounts.ytmusic_progress = None;
             shell.settings_ui.integrations.ytmusic.last_banner = Some((ok, message.clone()));
             if !ok {
                 crate::diag::log(&format!("ytmusic sync finished with error: {message}"));
@@ -1770,7 +1775,7 @@ pub(super) fn accept_ytmusic(shell: &mut Shell, news: YouTubeMusicNews) {
         YouTubeMusicNews::RemotePlaylists(res) => {
             shell.settings_ui.integrations.ytmusic.playlists_loading = false;
             match res {
-                Ok(list) => shell.ytmusic.cached_playlists = list,
+                Ok(list) => shell.accounts.ytmusic.cached_playlists = list,
                 Err(msg) => shell.toast(msg),
             }
         }

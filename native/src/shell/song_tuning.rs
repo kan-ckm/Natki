@@ -17,7 +17,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui, song: &SongItem) {
         shell.sheet.step_back();
         return;
     }
-    let mut tuning = shell.song_tunings.get(&song.id).cloned().unwrap_or_default();
+    let mut tuning = shell.notes.tuning(&song.id).cloned().unwrap_or_default();
     let mut changed = false;
 
     for (idx, &spd) in SPEED_PRESETS.iter().enumerate() {
@@ -60,7 +60,7 @@ fn eq_preset_ids(shell: &Shell) -> Vec<(Option<String>, String)> {
 }
 
 pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, song: &SongItem) -> (Vec<El<'a>>, f32) {
-    let mut tuning = shell.song_tunings.get(&song.id).cloned().unwrap_or_default();
+    let mut tuning = shell.notes.tuning(&song.id).cloned().unwrap_or_default();
     let mut slider_dirty = false;
 
     let head = row()
@@ -244,7 +244,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, song: &SongItem) -> (Vec
         .opacity(if tuning == SongTuning::default() { 0.45 } else { 1.0 })
         .child(text("Reset tuning", bold(12.5, text_color())));
 
-    let anim = super::settings_prefs::animations_enabled(&shell.settings) && !shell.restricted;
+    let anim = super::settings_prefs::animations_enabled(&shell.settings) && !shell.window.restricted;
     let playing = shell.playing();
     let (spectrum, bass, level) = if playing && anim { shell.player.spectrum() } else { ([0.0; crate::audio::spectrum::BANDS], 0.0, 0.0) };
     let ctx = super::audiolab_pictures::StageCtx { anim, playing, level, bass, spectrum, time: shell.clock_at };

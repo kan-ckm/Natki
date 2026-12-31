@@ -88,12 +88,7 @@ pub(super) async fn load_collection(
 }
 
 pub(super) fn song_count_label(count: usize) -> String {
-    let words = match count {
-        0 => "No songs yet".into(),
-        1 => "1 song".into(),
-        n => format!("{n} songs"),
-    };
-    crate::i18n::tr(words.into()).into_owned()
+    crate::i18n::song_count(count)
 }
 
 // asks the user for a picture, crops it to a 720px square in playlist_covers, and updates the library

@@ -28,9 +28,14 @@ impl Shell {
         }
     }
 
+    // drops the open album or playlist at once, without shrinking back
+    pub fn leave_route(&mut self) {
+        self.pages.collection = Default::default();
+    }
+
     // plays the open album or playlist from its first song, for snapshots when the home page has no songs of its own
     pub fn play_route(&mut self) -> bool {
-        let songs = self.route.as_ref().map(|r| r.songs().to_vec()).unwrap_or_default();
+        let songs = self.pages.collection.get().map(|r| r.songs().to_vec()).unwrap_or_default();
         if songs.is_empty() {
             return false;
         }
@@ -43,7 +48,7 @@ impl Shell {
     pub fn snapshot_open_playlist(&mut self, id: &str) {
         let title = self.library.snapshot().and_then(|s| s.playlists.iter().chain(&s.device_playlists).find(|p| p.id == id).map(|p| p.name.clone())).unwrap_or_default();
         self.open(crate::pages::Opened { id: CollectionId::Playlist(id.to_string()), title, cover: None }, None);
-        self.route_progress = Some(1.0);
+        self.pages.pinned = Some(1.0);
     }
 
     // the library on one of its tabs, for snapshots
@@ -82,7 +87,7 @@ impl Shell {
         match found {
             Some((id, name)) => {
                 self.open_artist(id, name, None);
-                self.route_progress = Some(1.0);
+                self.pages.pinned = Some(1.0);
                 true
             }
             None => false,

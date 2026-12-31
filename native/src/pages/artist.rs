@@ -65,8 +65,9 @@ impl ArtistView {
         self.editorial()?.preferred_video()
     }
 
-    pub fn hero_height(area_h: f32) -> f32 {
-        (area_h * 0.34).clamp(240.0, 310.0)
+    // taller by most of what the player bar covers, so the way back and the picture don't meet
+    pub fn hero_height(area_h: f32, lift: f32) -> f32 {
+        (area_h * 0.34).clamp(240.0, 310.0) + lift * 0.8
     }
 
     // a still for behind the name, quantized so window resizes reuse the same cached banner
@@ -127,9 +128,11 @@ impl ArtistView {
         if ui.clicked(id("artist-radio")) {
             action = ArtistAction::Radio;
         }
-        let hero_h = Self::hero_height(area.h);
+        let hero_h = Self::hero_height(area.h, frame.lift);
         let scroll = ui.scroll_offset(id("artist"));
-        let still = self.still(area.w, hero_h).and_then(|url| covers.get(&url, area.w, hero_h));
+        // one size of picture whatever the bar covers, so moving it never asks for another
+        let still_h = Self::hero_height(area.h, 0.0);
+        let still = self.still(area.w, still_h).and_then(|url| covers.get(&url, area.w, still_h));
         let logo = self.logo(covers);
         let thumb = match &self.loaded {
             Some(Ok(d)) => d.page.artist.thumbnail.clone(),
@@ -214,7 +217,7 @@ impl ArtistView {
                 page = page.child(div().h(frame.bottom));
             }
         }
-        let sticky_t = sticky_progress(scroll, (hero_h - 116.0).max(20.0), 64.0, animations);
+        let sticky_t = sticky_progress(scroll, (hero_h - 116.0 - frame.lift).max(20.0), 64.0, animations);
         let back_alpha = (1.0 - sticky_t * 1.4).clamp(0.0, 1.0);
         let floating_back = (back_alpha > 0.01).then(|| {
             let back_me = id("artist-back");
@@ -270,6 +273,7 @@ impl ArtistView {
             col()
                 .absolute(Some(0.0), Some(0.0), None, Some(0.0))
                 .w_full()
+                .pad(frame.lift, 0.0, 0.0, 0.0)
                 .child(bg)
                 .child(
                     row()

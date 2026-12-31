@@ -446,7 +446,7 @@ pub(super) fn finish_frame(
         let want_dwell = match &resolved {
             Some(DropTarget::RailNavLibrary)
                 if matches!(a.item, DragItem::Song(_))
-                    && (shell.tab != Tab::Library || shell.route.is_some() || shell.artist.is_some() || shell.settings_ui.open) =>
+                    && (shell.tab != Tab::Library || shell.pages.any_open() || shell.settings_ui.open) =>
             {
                 Some(DwellKind::Library)
             }

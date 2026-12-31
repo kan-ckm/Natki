@@ -2,7 +2,7 @@
 
 use super::*;
 
-// --snapshot out.png saves a frame, --bench n times n, and both take --scale --time --size --scroll --filter (library tab) --open-playlist id --scroll-collection --sidebar --pane --tab --pick --open --full --full-at --queue --pointer x,y
+// --snapshot out.png saves a frame, --bench n times n, and both take --scale --time --size --scroll --filter (library tab) --open-playlist id --scroll-collection --sidebar --pane --tab --pick --open --full --full-at --queue --pointer x,y, and --fps holds --bench to that rate so its power draw matches real use
 pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
     let number = |name: &str, default: f32| value(name).and_then(|v| v.parse().ok()).unwrap_or(default);
@@ -34,6 +34,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
             t_shell.as_secs_f64() * 1000.0,
         );
     }
+    text.poll_fonts();
     shell.launch_splash.skip();
     shell.sidebar_open = args.iter().any(|a| a == "--sidebar");
     shell.pane = match value("--pane").map(String::as_str) {
@@ -89,7 +90,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
         if pick && !picked && !shell.waiting() && !shell.route_waiting() {
             if borrowed {
                 picked = shell.play_route();
-                shell.route = None;
+                shell.leave_route();
                 if !picked {
                     eprintln!("nothing on the home page could be played");
                     break;
@@ -114,7 +115,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
     let flag = |name: &str| args.iter().any(|a| a == name);
     if flag("--open") {
         if shell.open_first() {
-            shell.route_progress = Some(1.0);
+            shell.pages.pinned = Some(1.0);
         } else {
             eprintln!("this time youtube's home has no albums or playlists on it to open");
         }
@@ -205,6 +206,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
     // --scroll-collection moves the song list of an album or playlist page opened with --open-playlist
     ui.scroll_to(ui::id("island-upnext-scroll"), number("--scroll-island", 0.0));
     ui.scroll_to(ui::id("collection-rows"), number("--scroll-collection", 0.0));
+    ui.scroll_to(ui::id_at("sp-pane", shell.settings_ui.category as usize), number("--scroll-settings", 0.0));
     draw(&mut ui, &mut shell, time - 1.0);
     draw(&mut ui, &mut shell, time);
 
@@ -213,6 +215,8 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
         text.shape_misses = 0;
         text.layout_hits = 0;
         let (start, mut cpu, mut ui_s, mut ren_s) = (Instant::now(), 0.0, 0.0, 0.0);
+        let beat = value("--fps").and_then(|v| v.parse::<f64>().ok()).filter(|f| *f > 0.0).map(|f| Duration::from_secs_f64(1.0 / f));
+        let mut rested = Duration::ZERO;
         let (mut plan_us, mut encode_us, mut submit_us) = (0u64, 0u64, 0u64);
         for i in 0..n {
             let mut step = || {
@@ -239,15 +243,25 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
             objc2::rc::autoreleasepool(|_| step());
             #[cfg(not(target_os = "macos"))]
             step();
+            // beats are counted from the start, so one late frame doesn't slow the whole run down
+            if let Some(left) = beat.and_then(|b| (b * (i + 1)).checked_sub(start.elapsed())) {
+                let slept = Instant::now();
+                std::thread::sleep(left);
+                rested += slept.elapsed();
+            }
         }
+        let wall = start.elapsed();
         let per = |secs: f64| secs * 1000.0 / n.max(1) as f64;
-        let (total, cpu) = (per(start.elapsed().as_secs_f64()), per(cpu));
+        let (total, cpu) = (per((wall - rested).as_secs_f64()), per(cpu));
         println!("{n} frames at {pw}x{ph}: {total:.2} ms each, {cpu:.2} ms of it building and submitting, the rest waiting on the gpu");
+        if beat.is_some() {
+            println!("held to {:.1} frames a second", n as f64 / wall.as_secs_f64());
+        }
         if profile {
             let s = renderer.last_stats;
             let nf = n.max(1) as f64;
             println!(
-                "profile: ui={:.2}ms ren={:.2}ms (plan={:.2}ms enc={:.2}ms sub={:.2}ms) gpu_wait={:.2}ms | passes={} rpasses={} draws={} quads={} layers={} backdrops={} fills={} pool={} | text: cached={} misses={:.1}/f hits={:.1}/f",
+                "profile: ui={:.2}ms ren={:.2}ms (plan={:.2}ms enc={:.2}ms sub={:.2}ms) gpu_wait={:.2}ms | passes={} rpasses={} draws={} quads={} layers={} backdrops={} fills={} pool={} kept={} | text: cached={} misses={:.1}/f hits={:.1}/f",
                 per(ui_s),
                 per(ren_s),
                 plan_us as f64 / 1000.0 / nf,
@@ -262,6 +276,7 @@ pub(super) fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(),
                 s.backdrops,
                 s.fills,
                 s.pool_items,
+                s.kept,
                 text.cached_layouts(),
                 text.shape_misses as f64 / nf,
                 text.layout_hits as f64 / nf,

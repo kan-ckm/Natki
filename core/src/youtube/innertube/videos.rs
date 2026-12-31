@@ -12,34 +12,66 @@ impl InnerTube {
         if title.is_empty() {
             return None;
         }
+        if let Some(known) = self.found_videos.lock().ok().and_then(|found| found.get(&song.id).cloned()) {
+            return known.or_else(|| fallback_self_video_id(song));
+        }
         let artist = song.artist_names();
-        let query = if artist.trim().is_empty() {
-            title.to_string()
-        } else {
-            format!("{title} {artist}")
-        };
-        if let Ok(found) = self.search(&query, "videos").await {
-            if let Some(id) = pick_best_music_video_id(song, &found.items) {
-                return Some(id);
+        // CJK/bracket noise tags stripped (e.g. "エミリア（CV：高橋李依）")
+        let clean = format!("{} {}", strip_mv_noise_tags(title), strip_mv_noise_tags(&artist));
+        let mut queries: Vec<String> = Vec::with_capacity(3);
+        // the plain search often brings back strangers' lyric videos only, so the last one asks for the real thing
+        for query in [format!("{title} {artist}"), clean.clone(), format!("{} official music video", clean.trim())] {
+            let query = query.trim().to_string();
+            if !queries.contains(&query) {
+                queries.push(query);
             }
         }
-        // retry once with CJK/bracket noise tags stripped (e.g. "エミリア（CV：高橋李依）")
-        let clean_title = strip_mv_noise_tags(title);
-        let clean_artist = strip_mv_noise_tags(&artist);
-        let clean_query = if clean_artist.trim().is_empty() {
-            clean_title.clone()
-        } else {
-            format!("{clean_title} {clean_artist}")
-        };
-        if clean_query != query {
-            if let Ok(found) = self.search(&clean_query, "videos").await {
-                if let Some(id) = pick_best_music_video_id(song, &found.items) {
-                    return Some(id);
+        let mut all_answered = true;
+        for query in queries {
+            match self.search(&query, "videos").await {
+                Ok(found) => {
+                    if let Some(id) = self.real_video(song, &found.items).await {
+                        self.remember_video(song, Some(id.clone()));
+                        return Some(id);
+                    }
                 }
+                Err(_) => all_answered = false,
             }
+        }
+        if all_answered {
+            self.remember_video(song, None);
         }
         // untyped YouTube items (type=None) are often music videos or anime edits; play their own video instead of failing
         fallback_self_video_id(song)
+    }
+
+    async fn real_video(&self, song: &SongItem, items: &[YTItem]) -> Option<String> {
+        const ASKED: usize = 5;
+        let likely = rank_music_videos(song, items).into_iter().take(ASKED);
+        let posted = futures_util::future::join_all(likely.map(|id| async move {
+            let posted = self.posted_as(&id).await;
+            (id, posted)
+        }));
+        pick_real(song, posted.await)
+    }
+
+    fn remember_video(&self, song: &SongItem, id: Option<String>) {
+        const KEPT: usize = 256;
+        if let Ok(mut found) = self.found_videos.lock() {
+            if found.len() >= KEPT {
+                found.clear();
+            }
+            found.insert(song.id.clone(), id);
+        }
+    }
+
+    // youtube's small public card for a video. some videos that can't be embedded have none
+    async fn posted_as(&self, id: &str) -> Option<PostedAs> {
+        let url = format!("https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v={id}");
+        let answer = self.yt_http().get(url).timeout(Duration::from_secs(5)).send().await.ok()?.error_for_status().ok()?;
+        let card: serde_json::Value = answer.json().await.ok()?;
+        let text = |key: &str| card.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        Some(PostedAs { title: text("title")?, channel: text("author_name")? })
     }
 
     pub(super) async fn cache_video_formats(
@@ -133,13 +165,17 @@ impl InnerTube {
                 let all_partial = partial_hits > 0 && partial_hits == reason_count;
                 let is_bot_check = Self::is_bot_check_error(&err);
                 if is_bot_check || all_partial {
-                    if let Some(alt) = self.next_alternate_family() {
+                    // a video never moves the connection away from where songs play
+                    if let Some(alt) = self.next_alternate_family().filter(|_| !self.plays_over_current_family()) {
                         let prev = self.active_ip_family();
                         self.switch_ip_family(alt).await;
                         match self.try_video_clients(video_id, max_height).await {
                             Ok(info) => return Ok(info),
-                            Err((alt_err, _, _)) => {
-                                self.cool_down_ip_flips();
+                            Err((alt_err, alt_partial, alt_reasons)) => {
+                                // half a video is the visitor's bad luck, and songs still need the way over
+                                if alt_partial == 0 || alt_partial < alt_reasons {
+                                    self.cool_down_ip_flips();
+                                }
                                 self.switch_ip_family(prev).await;
                                 // Video fetches must never escalate the global audio bot_cooldown
                                 if Self::is_bot_check_error(&alt_err) {

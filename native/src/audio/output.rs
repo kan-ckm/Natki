@@ -213,12 +213,8 @@ impl OutputStage {
         if n > 0 {
             if let Ok(chunk) = ring.read_chunk(n) {
                 let (a, b) = chunk.as_slices();
-                for (i, sample) in a.iter().chain(b.iter()).enumerate() {
-                    if i % ch == 0 {
-                        self.gain += step_gain;
-                    }
-                    out[i] = sample * self.gain;
-                }
+                out[..a.len()].copy_from_slice(a);
+                out[a.len()..n].copy_from_slice(b);
                 chunk.commit_all();
             }
             self.dsp_clean = false;
@@ -269,7 +265,16 @@ impl OutputStage {
                 self.out_gate = 0.0;
                 self.priming = true;
             }
+            // the picture of the sound is the same however quietly it's played
             self.spectrum.push_interleaved(&shared.spectrum, &out[..n], ch);
+            // the volume comes last. ahead of the compressor and the limiter they made up for it, and turning a loud
+            // song down to half changed nothing
+            for frame in out[..n].chunks_exact_mut(ch) {
+                self.gain += step_gain;
+                for s in frame {
+                    *s *= self.gain;
+                }
+            }
         } else if !shared.decoded_all.load(Ordering::Acquire) {
             self.out_gate = 0.0;
             self.priming = true;
@@ -415,5 +420,37 @@ mod tests {
         fill_sine(&mut tx, 2000, rate as f32, &mut phase);
         stage.process(&shared, &mut rx, &mut crx, &mut buf);
         assert!(buf[0].abs() < 0.005, "primed start jumped: {}", buf[0]);
+    }
+
+    // how loud the steady end of a tone leaves the speaker, in dB
+    fn level_at(volume: f32, tone: f32, loudness: bool) -> f32 {
+        let shared = Arc::new(Shared::default());
+        shared.gain.store(volume.to_bits(), Ordering::Release);
+        shared.loudness.set(crate::audio::limiter::LoudnessParams { enabled: loudness, ..Default::default() });
+        let (mut tx, mut rx) = rtrb::RingBuffer::<f32>::new(96_000 * 2);
+        let (_ctx, mut crx) = rtrb::RingBuffer::<(u64, i64)>::new(16);
+        let mut stage = OutputStage::new(48_000, 2);
+        for i in 0..90_000 {
+            let s = (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * tone;
+            let _ = tx.push(s);
+            let _ = tx.push(s);
+        }
+        let mut buf = vec![0.0f32; 512 * 2];
+        for _ in 0..160 {
+            stage.process(&shared, &mut rx, &mut crx, &mut buf);
+        }
+        let mean = buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32;
+        10.0 * mean.max(1e-12).log10()
+    }
+
+    #[test]
+    fn turning_the_volume_down_is_never_made_up_for() {
+        for (what, tone, loudness) in [("plain", 0.7, false), ("evened out", 0.7, true), ("boosted past the ceiling", 2.0, false), ("both", 2.0, true)] {
+            for volume in [0.5f32, 0.25, 0.1] {
+                let fell = level_at(1.0, tone, loudness) - level_at(volume, tone, loudness);
+                let meant = -20.0 * volume.log10();
+                assert!((fell - meant).abs() < 0.3, "{what} at {volume}: meant {meant:.1} dB, fell {fell:.1} dB");
+            }
+        }
     }
 }

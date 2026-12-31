@@ -13,9 +13,7 @@ impl Shell {
     }
 
     pub(super) fn pump_budget(&mut self, gpu: &Gpu, renderer: &mut Renderer, max_uploads: usize) {
-        for id in self.retired_images.drain(..) {
-            renderer.remove_image(id);
-        }
+        self.moving.free_retired(renderer);
         self.onboarding.sync_resources(gpu, renderer);
         self.profiles.sync_resources(gpu, renderer, &self.settings);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -31,7 +29,7 @@ impl Shell {
             }
         }
         if self.lyrics_bloom.is_none()
-            && (self.full_open || self.full_progress.is_some() || self.pane == Some(PaneTab::Lyrics) || (self.mini_open && self.mini_lyrics_open))
+            && (self.full_open || self.full_progress.is_some() || self.pane == Some(PaneTab::Lyrics) || (self.mini.open && self.mini.lyrics_open))
         {
             if let Ok(shader) = renderer.shader(gpu, include_str!("../shaders/lyrics_bloom.agsl")) {
                 self.lyrics_bloom = Some(shader);
@@ -40,82 +38,8 @@ impl Shell {
         let mut replies: Vec<Reply> = std::mem::take(&mut self.deferred);
         replies.extend(self.backend.replies());
         for reply in replies {
-            match reply {
-                Reply::Canvas { song_id, clip } => {
-                    if self.current.as_ref().is_some_and(|s| s.id == song_id) && settings_prefs::animated_covers_enabled(&self.settings) {
-                        if let Some(old) = self.canvas.take() {
-                            old.dispose(renderer);
-                            self.canvas_image = None;
-                            self.canvas_bg = None;
-                        }
-                        if let Some(path) = clip {
-                            let hq = settings_prefs::canvas_high_quality(&self.settings);
-                            self.canvas = Some(crate::canvas::CanvasPlayer::start(song_id, path, hq, self.wake.clone()));
-                        }
-                    }
-                }
-                Reply::CollectionCanvas { key, clip } => {
-                    let matches_route = self.route.as_ref().is_some_and(|p| format!("{:?}", p.opened.id) == key);
-                    if matches_route && settings_prefs::animated_covers_enabled(&self.settings) {
-                        if let Some(old) = self.col_canvas.take() {
-                            old.dispose(renderer);
-                            self.col_canvas_image = None;
-                        }
-                        if let Some(path) = clip {
-                            let hq = settings_prefs::canvas_high_quality(&self.settings);
-                            self.col_canvas = Some(crate::canvas::CanvasPlayer::start(key, path, hq, self.wake.clone()));
-                        }
-                    }
-                }
-                Reply::ArtistClip { id, clip } => {
-                    if self.artist.as_ref().is_some_and(|a| a.id == id) && settings_prefs::animated_covers_enabled(&self.settings) {
-                        if let Some(old) = self.artist_canvas.take() {
-                            old.dispose(renderer);
-                        }
-                        self.artist_canvas_image = None;
-                        if let Some(path) = clip {
-                            let (bw, bh) = if settings_prefs::canvas_high_quality(&self.settings) { crate::canvas::BANNER_HQ } else { crate::canvas::BANNER_LQ };
-                            self.artist_canvas = Some(crate::canvas::CanvasPlayer::start_sized(id, path, bw, bh, self.wake.clone()));
-                        }
-                    }
-                }
-                Reply::VideoStream { song_id, stream } => {
-                    if self.current.as_ref().is_some_and(|s| s.id == song_id) && settings_prefs::yt_video_enabled(&self.settings) {
-                        if let Some(old) = self.yt_video.take() {
-                            old.dispose(renderer);
-                            self.yt_video_image = None;
-                        }
-                        self.yt_ambient.reset();
-                        if let Some(info) = stream {
-                            let hq = settings_prefs::canvas_high_quality(&self.settings);
-                            self.yt_video = Some(crate::video::YoutubeVideoPlayer::start(
-                                song_id,
-                                info,
-                                hq,
-                                self.position(),
-                                !self.playing(),
-                                self.wake.clone(),
-                            ));
-                        }
-                    }
-                }
-                other => self.take_reply(other),
-            }
-        }
-        // the artist's banner moves only while their page and hero are on screen
-        let artist_showing = !self.main_hidden
-            && settings_prefs::animated_covers_enabled(&self.settings)
-            && self.artist.as_ref().is_some_and(|a| self.artist_canvas.as_ref().is_some_and(|c| c.song_id() == a.id));
-        if !artist_showing {
-            if let Some(old) = self.artist_canvas.take() {
-                old.dispose(renderer);
-                self.artist_canvas_image = None;
-            }
-        } else if let Some(c) = self.artist_canvas.as_mut() {
-            let visible = !self.hidden && !self.restricted && !self.full_open && self.route.is_none() && self.artist_banner_visible;
-            c.set_visible(visible);
-            if visible {
-                self.artist_canvas_image = c.upload(gpu, renderer);
+            if let Some(other) = self.take_moving_art(reply, renderer) {
+                self.take_reply(other);
             }
         }
         let mut uploaded = 0;
@@ -124,67 +48,7 @@ impl Shell {
             self.images.accept(gpu, renderer, key, pixels);
             uploaded += 1;
         }
-        // manage synced youtube music video playback and edge color adaptation when enabled in the player menu
-        let yt_pos = self.position();
-        let yt_paused = !self.playing();
-        let want_yt = !self.main_hidden
-            && settings_prefs::yt_video_enabled(&self.settings)
-            && self.current.as_ref().is_some_and(|s| self.yt_video.as_ref().is_some_and(|v| v.song_id() == s.id));
-        if !want_yt {
-            if let Some(old) = self.yt_video.take() {
-                old.dispose(renderer);
-                self.yt_video_image = None;
-                self.yt_ambient.reset();
-            }
-        } else if let Some(yt) = self.yt_video.as_mut() {
-            let showing = (self.full_open || self.full_progress.is_some()) && !self.hidden && !self.restricted;
-            yt.sync_clock(yt_pos, yt_paused);
-            yt.set_visible(showing);
-            if showing {
-                self.yt_video_image = yt.upload(gpu, renderer);
-                if let Some(edges) = yt.take_edges() {
-                    self.yt_ambient.follow(edges, self.clock_at);
-                }
-            }
-        }
-        // stop animated cover if disabled or song changed, otherwise upload its newest decoded frame in place
-        let want_canvas = !self.main_hidden
-            && settings_prefs::animated_covers_enabled(&self.settings)
-            && self.current.as_ref().is_some_and(|s| self.canvas.as_ref().is_some_and(|c| c.song_id() == s.id));
-        if !want_canvas {
-            if let Some(old) = self.canvas.take() {
-                old.dispose(renderer);
-                self.canvas_image = None;
-                self.canvas_bg = None;
-            }
-        } else if let Some(canvas) = self.canvas.as_mut() {
-            // rest the animated cover while a youtube video is actively drawing frames over it
-            let showing = (self.full_open || self.full_progress.is_some()) && !self.hidden && !self.restricted && self.yt_video_image.is_none();
-            let behind = settings_prefs::canvas_background_enabled(&self.settings);
-            canvas.set_visible(showing);
-            canvas.set_background(showing && behind);
-            if showing {
-                self.canvas_image = canvas.upload(gpu, renderer);
-                self.canvas_bg = if behind { canvas.upload_bg(gpu, renderer) } else { None };
-            }
-        }
-        // manage the album/playlist page's animated canvas lifecycle (auto-stops when leaving the page)
-        let want_col_canvas = !self.main_hidden
-            && settings_prefs::animated_covers_enabled(&self.settings)
-            && !self.full_open
-            && self.route.as_ref().is_some_and(|r| self.col_canvas.as_ref().is_some_and(|c| c.song_id() == format!("{:?}", r.opened.id)));
-        if !want_col_canvas {
-            if let Some(old) = self.col_canvas.take() {
-                old.dispose(renderer);
-                self.col_canvas_image = None;
-            }
-        } else if let Some(c) = self.col_canvas.as_mut() {
-            let visible = !self.hidden && !self.restricted;
-            c.set_visible(visible);
-            if visible {
-                self.col_canvas_image = c.upload(gpu, renderer);
-            }
-        }
+        self.pump_moving_art(gpu, renderer);
         self.take_side_replies();
         self.pump_mcp();
     }
@@ -205,7 +69,7 @@ impl Shell {
             }
             Reply::Image { key, pixels } => {
                 // drop decoded bitmaps that land while hidden and clear their Loading slot so covers re-fetch cleanly
-                if self.hidden {
+                if self.window.hidden {
                     self.images.cancel_loading(&key);
                 } else {
                     const MAX_PENDING_IMAGES: usize = 256;
@@ -218,22 +82,22 @@ impl Shell {
                 }
             }
             Reply::Lyrics { song_id, lyrics, picked } => {
-                self.lyrics_url_busy = false;
+                self.lyrics_menu.url_busy = false;
                 if self.current.as_ref().is_some_and(|s| s.id == song_id) {
                     self.lyrics = lyrics.map_or(LyricsState::Missing, LyricsState::Found);
-                    self.lyrics_source = picked;
+                    self.lyrics_menu.source = picked;
                     // auto-sync lyrics offset once per Music Video when offset is still 0
                     if settings_prefs::sync_lyrics_to_video(&self.settings) && self.song_lyrics_offset_ms() == 0 {
                         let is_mv = self.current.as_ref().is_some_and(|s| {
                             s.music_video_type.as_deref().is_some_and(|t| {
                                 matches!(t, "MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC")
                             })
-                        }) || self.song_edits.get(&song_id).and_then(|e| e.video_id.as_ref()).is_some();
+                        }) || self.notes.edit(&song_id).and_then(|e| e.video_id.as_ref()).is_some();
                         if is_mv {
                             if let LyricsState::Found(ref l) = self.lyrics {
-                                if l.is_synced && self.mv_synced_songs.insert(song_id.clone()) {
+                                if l.is_synced && self.notes.first_timing(&song_id) {
                                     if let Some(src) = self.player.current_source() {
-                                        self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Running));
+                                        self.lyrics_menu.auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Running));
                                         self.backend.auto_sync_lyrics(song_id, src, l.lines.clone(), false);
                                     }
                                 }
@@ -243,18 +107,18 @@ impl Shell {
                 }
             }
             Reply::LyricsSynced => {
-                if self.lyrics_source.is_none() {
+                if self.lyrics_menu.source.is_none() {
                     if let Some(song) = self.current.clone() {
                         self.backend.lyrics(song, crate::backend::LyricsPick::Usual);
                     }
                 }
             }
             Reply::LyricsScan { song_id, found, module_found, recovered } => {
-                self.lyrics_scanning = false;
+                self.lyrics_menu.scanning = false;
                 let same_song = self.current.as_ref().is_some_and(|s| s.id == song_id);
-                self.lyrics_found = Some((song_id, found, module_found));
+                self.lyrics_menu.found = Some((song_id, found, module_found));
                 // If Automatic previously came up empty (e.g. transient network hiccup), display what the scan just found.
-                if same_song && self.lyrics_source.is_none() && matches!(self.lyrics, LyricsState::Missing) {
+                if same_song && self.lyrics_menu.source.is_none() && matches!(self.lyrics, LyricsState::Missing) {
                     if let Some(lyrics) = recovered {
                         self.lyrics = LyricsState::Found(lyrics);
                     }
@@ -281,15 +145,13 @@ impl Shell {
             Reply::LyricsAutoSynced { song_id, manual, result } => match result {
                 Ok(res) => {
                     if !manual && (!res.sure || res.offset_ms.abs() < 120) {
-                        if self.lyrics_auto_sync.as_ref().is_some_and(|(sid, _)| sid == &song_id) {
-                            self.lyrics_auto_sync = None;
-                        }
+                        self.lyrics_menu.end_auto_sync(&song_id);
                     } else {
                         let off = res.offset_ms;
-                        let prev = self.lyrics_offsets.get(&song_id).copied().unwrap_or(0);
-                        self.prev_lyrics_offset = Some((song_id.clone(), prev));
-                        self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Done(res.clone())));
-                        self.lyrics_offsets.insert(song_id.clone(), off);
+                        let prev = self.notes.lyrics_offset(&song_id);
+                        self.lyrics_menu.undo_offset = Some((song_id.clone(), prev));
+                        self.lyrics_menu.auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Done(res.clone())));
+                        self.notes.set_lyrics_offset(&song_id, off);
                         self.backend.set_lyrics_offset(song_id, off);
                         let drift_note = match res.drift_ms {
                             Some(d) => format!(" · drift {:+.0}ms", d),
@@ -301,10 +163,10 @@ impl Shell {
                 }
                 Err(msg) => {
                     if manual {
-                        self.lyrics_auto_sync = Some((song_id, lyrics_menu::AutoSyncState::Error));
+                        self.lyrics_menu.auto_sync = Some((song_id, lyrics_menu::AutoSyncState::Error));
                         self.toast(msg);
-                    } else if self.lyrics_auto_sync.as_ref().is_some_and(|(sid, _)| sid == &song_id) {
-                        self.lyrics_auto_sync = None;
+                    } else {
+                        self.lyrics_menu.end_auto_sync(&song_id);
                     }
                 }
             },
@@ -344,7 +206,7 @@ impl Shell {
             Reply::More { seed, result } => self.accept_more(seed, result),
             Reply::Collection { id, result } => {
                 sheet::collection_arrived(self, &id, result.as_ref().ok().map(|c| c.songs.clone()));
-                if let Some(page) = self.route.as_mut().filter(|p| p.opened.id == id) {
+                if let Some(page) = self.pages.collection.get_mut().filter(|p| p.opened.id == id) {
                     if let Ok(col_data) = &result {
                         if settings_prefs::animated_covers_enabled(&self.settings) {
                             let key = format!("{:?}", id);
@@ -504,51 +366,35 @@ impl Shell {
             },
             Reply::Offline(news) => match news {
                 crate::backend::OfflineNews::Snapshot(snap) => {
-                    use natki_core::offline::{DownloadOrigin, OfflineStatus};
-                    self.offline_dir = snap.downloads_dir;
-                    self.offline_ids = snap.entries.iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song.id.clone()).collect();
-                    self.smart_offline_ids = snap
-                        .entries
-                        .iter()
-                        .filter(|e| e.status == OfflineStatus::Ready && e.origin == DownloadOrigin::Smart)
-                        .map(|e| e.song.id.clone())
-                        .collect();
-                    self.offline_broken = snap.entries.iter().filter(|e| e.status == OfflineStatus::Broken).map(|e| e.song.id.clone()).collect();
-                    for id in &self.offline_ids {
-                        self.offline_active.remove(id);
-                    }
-                    let songs: Vec<SongItem> = snap.entries.into_iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song).collect();
-                    self.home.set_offline_songs(songs.clone(), self.smart_offline_ids.clone());
-                    self.library.set_offline_songs(songs, self.smart_offline_ids.clone());
+                    let songs = self.downloads.accept(snap);
+                    self.home.set_offline_songs(songs.clone(), self.downloads.smart_ids.clone());
+                    self.library.set_offline_songs(songs, self.downloads.smart_ids.clone());
                     self.images.clear_failed();
                 }
-                crate::backend::OfflineNews::Queued { song_id, title, artist } => {
-                    self.offline_active.entry(song_id.clone()).or_insert(0.0);
-                    self.download_bar.on_queued(song_id, title, artist);
-                }
+                crate::backend::OfflineNews::Queued { song_id, title, artist } => self.downloads.queued(song_id, title, artist),
                 crate::backend::OfflineNews::Progress { song_id, fraction, downloaded_bytes, total_bytes } => {
-                    self.offline_active.insert(song_id.clone(), fraction);
-                    self.download_bar.on_progress(&song_id, fraction, downloaded_bytes, total_bytes);
+                    self.downloads.progress(song_id, fraction, downloaded_bytes, total_bytes);
                 }
                 crate::backend::OfflineNews::Finished { song_id, ok, message } => {
-                    self.offline_active.remove(&song_id);
-                    self.download_bar.on_finished(&song_id, ok);
-                    if let Some(msg) = message {
-                        self.toast(msg);
+                    // a reason of its own says more than how the batch went
+                    match (message, self.downloads.finished(&song_id, ok)) {
+                        (Some(msg), _) => self.toast(msg),
+                        (None, Some(end)) => {
+                            let (message, tone, icon) = end.notice();
+                            self.toast_as(message, tone, icon);
+                        }
+                        (None, None) => {}
                     }
                 }
                 crate::backend::OfflineNews::Halted { cancelled_ids, message } => {
-                    for id in &cancelled_ids {
-                        self.offline_active.remove(id);
-                    }
-                    self.download_bar.on_halted(&cancelled_ids);
+                    self.downloads.halted(&cancelled_ids);
                     self.toast(message);
                 }
             },
             Reply::Outputs(list) => self.accept_outputs(list),
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             Reply::Toast(msg) => {
-                self.lyrics_url_busy = false;
+                self.lyrics_menu.url_busy = false;
                 self.modules.adding = false;
                 self.toast(msg);
             }
@@ -581,12 +427,12 @@ impl Shell {
                 self.modules.loaded = true;
                 self.modules.list = list;
                 if was_loaded && prev_sig != next_sig {
-                    self.lyrics_found = None;
-                    let picked_gone = matches!(&self.lyrics_source, Some(LyricsSource::Module(id)) if !next_sig.iter().any(|(mid, _)| mid == id));
-                    if self.lyrics_source.is_none() || picked_gone {
+                    self.lyrics_menu.found = None;
+                    let picked_gone = matches!(&self.lyrics_menu.source, Some(LyricsSource::Module(id)) if !next_sig.iter().any(|(mid, _)| mid == id));
+                    if self.lyrics_menu.source.is_none() || picked_gone {
                         if let Some(song) = self.current.clone() {
                             self.lyrics = LyricsState::Finding;
-                            self.lyrics_source = None;
+                            self.lyrics_menu.source = None;
                             self.backend.lyrics(song, crate::backend::LyricsPick::Auto);
                         }
                     }
@@ -614,12 +460,12 @@ impl Shell {
                         });
                     }
                 }
-                if let Some(view) = self.artist.as_mut().filter(|a| a.id == id) {
+                if let Some(view) = self.pages.artist.get_mut().filter(|a| a.id == id) {
                     if let Ok(data) = &result {
                         view.name = data.page.artist.title.clone();
                     }
                     view.loaded = Some(result);
-                    let already_playing = self.artist_canvas.as_ref().is_some_and(|c| c.song_id() == id);
+                    let already_playing = self.moving.artist.is_for(&id);
                     if !already_playing {
                         if let (Some(url), true) = (view.video().map(str::to_string), settings_prefs::animated_covers_enabled(&self.settings)) {
                             self.backend.artist_clip(&id, &url, settings_prefs::canvas_high_quality(&self.settings));
@@ -628,11 +474,11 @@ impl Shell {
                 }
             }
             Reply::ArtistEditorial { id, apple } => {
-                if let Some(view) = self.artist.as_mut().filter(|a| a.id == id) {
+                if let Some(view) = self.pages.artist.get_mut().filter(|a| a.id == id) {
                     if apple.is_some() {
                         view.apple = apple;
                     }
-                    let already_playing = self.artist_canvas.as_ref().is_some_and(|c| c.song_id() == id);
+                    let already_playing = self.moving.artist.is_for(&id);
                     if !already_playing {
                         if let (Some(url), true) = (view.video().map(str::to_string), settings_prefs::animated_covers_enabled(&self.settings)) {
                             self.backend.artist_clip(&id, &url, settings_prefs::canvas_high_quality(&self.settings));
@@ -655,7 +501,7 @@ impl Shell {
         let tuning = self
             .current
             .as_ref()
-            .and_then(|s| self.song_tunings.get(&s.id))
+            .and_then(|s| self.notes.tuning(&s.id))
             .cloned()
             .unwrap_or_default();
         self.player.set_tempo_pitch(tuning.speed, tuning.pitch_semitones);
@@ -667,14 +513,7 @@ impl Shell {
 
     pub(crate) fn set_song_tuning(&mut self, song_id: String, tuning: Option<natki_core::library::SongTuning>) {
         let normalized = tuning.map(natki_core::library::SongTuning::clamped).filter(|t| !t.is_default());
-        match &normalized {
-            Some(t) => {
-                self.song_tunings.insert(song_id.clone(), t.clone());
-            }
-            None => {
-                self.song_tunings.remove(&song_id);
-            }
-        }
+        self.notes.set_tuning(&song_id, normalized.clone());
         self.backend.set_song_tuning(song_id.clone(), normalized);
         if self.current.as_ref().is_some_and(|s| s.id == song_id) {
             self.apply_song_tuning();
@@ -683,30 +522,19 @@ impl Shell {
 
     pub(crate) fn set_song_edit(&mut self, song_id: String, edit: Option<natki_core::library::SongEdit>) {
         let normalized = edit.map(natki_core::library::SongEdit::normalized).filter(|e| !e.is_empty());
-        match &normalized {
-            Some(e) => {
-                self.song_edits.insert(song_id.clone(), e.clone());
-                if let Some(ref mut cur) = self.current {
-                    if cur.id == song_id {
-                        e.apply_to(cur);
-                    }
-                }
-                for q in &mut self.queue {
-                    if q.id == song_id {
-                        e.apply_to(q);
-                    }
-                }
-            }
-            None => {
-                self.song_edits.remove(&song_id);
-            }
-        }
+        self.notes.set_edit(&song_id, normalized.clone());
+        self.dress_queue();
         self.backend.set_song_edit(song_id.clone(), normalized);
         if self.current.as_ref().is_some_and(|s| s.id == song_id) {
-            self.yt_video_asked = None;
-            self.yt_video = None;
-            self.yt_video_image = None;
+            self.moving.drop_video();
             self.maybe_request_yt_video(true);
+        }
+    }
+
+    // the queue and the playing song under the names given to them by hand
+    fn dress_queue(&mut self) {
+        for song in self.current.iter_mut().chain(&mut self.queue) {
+            self.notes.dress(song);
         }
     }
 
@@ -716,24 +544,12 @@ impl Shell {
             match reply {
                 LibraryReply::Snapshot(snapshot) => {
                     self.liked_ids = snapshot.liked_ids.iter().cloned().collect();
-                    self.lyrics_offsets = snapshot.lyrics_offsets.clone();
-                    self.song_tunings = snapshot.song_tunings.clone();
-                    self.song_edits = snapshot.song_edits.clone();
-                    self.ai_artists = snapshot.ai_artists.clone();
-                    self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.ai_artists.clone());
-                    if let Some(ref mut cur) = self.current {
-                        if let Some(edit) = self.song_edits.get(&cur.id) {
-                            edit.apply_to(cur);
-                        }
-                    }
-                    for q in &mut self.queue {
-                        if let Some(edit) = self.song_edits.get(&q.id) {
-                            edit.apply_to(q);
-                        }
-                    }
+                    self.notes.accept(&snapshot);
+                    self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.notes.ai_artists.clone());
+                    self.dress_queue();
                     self.apply_song_tuning();
                     // cross-view sync: refresh an already-open local playlist or Liked Songs page when the library changes
-                    if let Some(CollectionId::Playlist(pid)) = self.route.as_ref().map(|r| &r.opened.id) {
+                    if let Some(CollectionId::Playlist(pid)) = self.pages.collection.get().map(|r| &r.opened.id) {
                         if pid == crate::backend::LOCAL_LIKED_ID || snapshot.playlists.iter().any(|p| p.id == *pid) {
                             self.backend.collection(CollectionId::Playlist(pid.clone()));
                         }

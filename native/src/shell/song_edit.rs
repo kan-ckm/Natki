@@ -79,7 +79,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui, song: &SongItem) {
 }
 
 pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, song: &SongItem) -> (Vec<El<'a>>, f32) {
-    let existing = shell.song_edits.get(&song.id).cloned();
+    let existing = shell.notes.edit(&song.id).cloned();
     shell.song_edit_ui.prepare(song, existing.as_ref());
 
     let head = row()

@@ -1,8 +1,8 @@
 // the full player's square look, the cover as a rounded card in the middle of its side with the seek bar and song under it, and nothing dissolving or reflected
 
 use super::cover_fade;
-use super::player::{action_discs, seek_line_with_dur, time_row, transport_row, Stage, LYRICS_FROM};
-use super::settings_prefs::{animations_enabled, blur_enabled};
+use super::player::{action_discs, seek_line, time_row, transport_row, Stage, LYRICS_FROM, SEEK_H};
+use super::settings_prefs::blur_enabled;
 use super::Shell;
 use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::theme::{display, font, surface, text_color};
@@ -57,7 +57,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let lift = card.lift_room * controls_vis;
     let rect = Rect::new(card.x, card.y - lift, side, side);
     let still = cover_fade::cover(ui, id("fp-cover"), url, anim, |u| shell.images.get(&shell.backend, u, side, side, s));
-    let live = shell.yt_video_image.or(shell.canvas_image);
+    let live = shell.moving.playing();
     let live_fade = ui.flag(sub(id("fp-canvas-fade"), song), live.is_some(), if anim { 0.45 } else { 0.0 });
     scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.45));
     if super::settings_prefs::player_visualizer_enabled(&shell.settings) {
@@ -92,7 +92,6 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
         None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string(), false),
     };
     let (position, duration) = (shell.shown_position(), shell.duration());
-    let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
     let info_id = id("fp-song-info");
     let artist_id = id("fp-artist-link");
     let lit = if shell.current.is_some() { hover(ui, info_id) } else { 0.0 };
@@ -118,7 +117,7 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
     col()
         .w_full()
         .child_opt(vis_strip)
-        .child(col().w_full().px(inset).child(time_row(position, duration)).child(seek_line_with_dur(ui, progress, duration, animations_enabled(&shell.settings)).margin(4.0, 0.0, 0.0, 0.0)))
+        .child(col().w_full().px(inset).child(time_row(position, duration)).child(seek_line(shell, ui, SEEK_H).margin(4.0, 0.0, 0.0, 0.0)))
         .child(
             row()
                 .w_full()

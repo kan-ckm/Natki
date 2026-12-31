@@ -90,10 +90,9 @@ impl Ctx {
             active.remove(&song_id).map(|h| h.abort()).is_some()
         };
         if aborted {
-            let _ = outgoing.send(Reply::Offline(OfflineNews::Finished {
-                song_id,
-                ok: false,
-                message: Some("Download cancelled.".into()),
+            let _ = outgoing.send(Reply::Offline(OfflineNews::Halted {
+                cancelled_ids: vec![song_id],
+                message: "Download cancelled.".into(),
             }));
             wake();
         }
@@ -101,22 +100,15 @@ impl Ctx {
     }
 
     pub(in crate::backend) async fn cancel_all_downloads(self) -> Option<Reply> {
-        let Ctx { active_downloads, outgoing, .. } = self;
-        let cancelled: Vec<String> = {
+        let Ctx { active_downloads, .. } = self;
+        let cancelled_ids: Vec<String> = {
             let mut active = active_downloads.lock().await;
             active.drain().map(|(id, h)| {
                 h.abort();
                 id
             }).collect()
         };
-        for song_id in cancelled {
-            let _ = outgoing.send(Reply::Offline(OfflineNews::Finished {
-                song_id,
-                ok: false,
-                message: None,
-            }));
-        }
-        Some(Reply::Toast("Cancelled active downloads.".into()))
+        Some(Reply::Offline(OfflineNews::Halted { cancelled_ids, message: "Cancelled active downloads.".into() }))
     }
 
     pub(in crate::backend) async fn remove_offline(self, song_id: String, delete_file: bool) -> Option<Reply> {
@@ -185,7 +177,10 @@ impl Ctx {
         let rep = tokio::task::spawn_blocking(move || off_work.reconcile()).await.unwrap_or_default();
         let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
         let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
-        let msg = if rep.changed() {
+        let msg = if rep.changed() && rep.broken == 0 {
+            // a message that says "damaged" is shown as an error
+            format!("Verified downloads: {} healed, {} updated, {} removed.", rep.healed, rep.updated, rep.removed)
+        } else if rep.changed() {
             format!("Verified downloads: {} healed, {} updated, {} removed, {} damaged.", rep.healed, rep.updated, rep.removed, rep.broken)
         } else {
             "All downloads look good.".into()

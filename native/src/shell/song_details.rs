@@ -266,7 +266,7 @@ fn build_details<'a>(
             .find(|a| a.id == artist.id || a.name.eq_ignore_ascii_case(&artist.name))
             .and_then(|a| a.image_url.as_deref());
         let badge = detail_image(covers, avatar_url, 13.0, "artist");
-        nav_group = nav_group.child(menu_detail_row(ui, id_at("sd-artist", i), format!("View {}", artist.name), true, badge, false));
+        nav_group = nav_group.child(menu_detail_row(ui, id_at("sd-artist", i), crate::i18n::tr(format!("View {}", artist.name).into()).into_owned(), true, badge, false));
         nav_rows += 1;
     }
     if let Some(album) = &song.album {
@@ -582,7 +582,7 @@ fn build_stream<'a>(
     };
     // a song streaming from a paired phone says which one
     let quality_sub = match meta.and_then(|m| m.device.as_deref()) {
-        Some(device) => format!("From {device} · {quality_sub}"),
+        Some(device) => crate::i18n::tr(format!("From {device} · {quality_sub}").into()).into_owned(),
         None => quality_sub,
     };
 
