@@ -166,7 +166,7 @@ fn close_button<'a>(ui: &mut Ui) -> El<'a> {
 // the name on the source chip, the source in use or what's happening
 pub(super) fn source_name(shell: &Shell) -> String {
     match &shell.lyrics {
-        super::LyricsState::Found(l) if shell.lyrics_source.is_none() => format!("Auto · {}", l.provider_name),
+        super::LyricsState::Found(l) if shell.lyrics_menu.source.is_none() => format!("Auto · {}", l.provider_name),
         super::LyricsState::Found(l) => l.provider_name.clone(),
         super::LyricsState::Finding => "Looking...".into(),
         _ => "Pick a source".into(),

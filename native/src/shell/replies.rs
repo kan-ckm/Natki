@@ -82,10 +82,10 @@ impl Shell {
                 }
             }
             Reply::Lyrics { song_id, lyrics, picked } => {
-                self.lyrics_url_busy = false;
+                self.lyrics_menu.url_busy = false;
                 if self.current.as_ref().is_some_and(|s| s.id == song_id) {
                     self.lyrics = lyrics.map_or(LyricsState::Missing, LyricsState::Found);
-                    self.lyrics_source = picked;
+                    self.lyrics_menu.source = picked;
                     // auto-sync lyrics offset once per Music Video when offset is still 0
                     if settings_prefs::sync_lyrics_to_video(&self.settings) && self.song_lyrics_offset_ms() == 0 {
                         let is_mv = self.current.as_ref().is_some_and(|s| {
@@ -97,7 +97,7 @@ impl Shell {
                             if let LyricsState::Found(ref l) = self.lyrics {
                                 if l.is_synced && self.notes.first_timing(&song_id) {
                                     if let Some(src) = self.player.current_source() {
-                                        self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Running));
+                                        self.lyrics_menu.auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Running));
                                         self.backend.auto_sync_lyrics(song_id, src, l.lines.clone(), false);
                                     }
                                 }
@@ -107,18 +107,18 @@ impl Shell {
                 }
             }
             Reply::LyricsSynced => {
-                if self.lyrics_source.is_none() {
+                if self.lyrics_menu.source.is_none() {
                     if let Some(song) = self.current.clone() {
                         self.backend.lyrics(song, crate::backend::LyricsPick::Usual);
                     }
                 }
             }
             Reply::LyricsScan { song_id, found, module_found, recovered } => {
-                self.lyrics_scanning = false;
+                self.lyrics_menu.scanning = false;
                 let same_song = self.current.as_ref().is_some_and(|s| s.id == song_id);
-                self.lyrics_found = Some((song_id, found, module_found));
+                self.lyrics_menu.found = Some((song_id, found, module_found));
                 // If Automatic previously came up empty (e.g. transient network hiccup), display what the scan just found.
-                if same_song && self.lyrics_source.is_none() && matches!(self.lyrics, LyricsState::Missing) {
+                if same_song && self.lyrics_menu.source.is_none() && matches!(self.lyrics, LyricsState::Missing) {
                     if let Some(lyrics) = recovered {
                         self.lyrics = LyricsState::Found(lyrics);
                     }
@@ -145,14 +145,12 @@ impl Shell {
             Reply::LyricsAutoSynced { song_id, manual, result } => match result {
                 Ok(res) => {
                     if !manual && (!res.sure || res.offset_ms.abs() < 120) {
-                        if self.lyrics_auto_sync.as_ref().is_some_and(|(sid, _)| sid == &song_id) {
-                            self.lyrics_auto_sync = None;
-                        }
+                        self.lyrics_menu.end_auto_sync(&song_id);
                     } else {
                         let off = res.offset_ms;
                         let prev = self.notes.lyrics_offset(&song_id);
-                        self.prev_lyrics_offset = Some((song_id.clone(), prev));
-                        self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Done(res.clone())));
+                        self.lyrics_menu.undo_offset = Some((song_id.clone(), prev));
+                        self.lyrics_menu.auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Done(res.clone())));
                         self.notes.set_lyrics_offset(&song_id, off);
                         self.backend.set_lyrics_offset(song_id, off);
                         let drift_note = match res.drift_ms {
@@ -165,10 +163,10 @@ impl Shell {
                 }
                 Err(msg) => {
                     if manual {
-                        self.lyrics_auto_sync = Some((song_id, lyrics_menu::AutoSyncState::Error));
+                        self.lyrics_menu.auto_sync = Some((song_id, lyrics_menu::AutoSyncState::Error));
                         self.toast(msg);
-                    } else if self.lyrics_auto_sync.as_ref().is_some_and(|(sid, _)| sid == &song_id) {
-                        self.lyrics_auto_sync = None;
+                    } else {
+                        self.lyrics_menu.end_auto_sync(&song_id);
                     }
                 }
             },
@@ -391,7 +389,7 @@ impl Shell {
             Reply::Outputs(list) => self.accept_outputs(list),
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             Reply::Toast(msg) => {
-                self.lyrics_url_busy = false;
+                self.lyrics_menu.url_busy = false;
                 self.modules.adding = false;
                 self.toast(msg);
             }
@@ -424,12 +422,12 @@ impl Shell {
                 self.modules.loaded = true;
                 self.modules.list = list;
                 if was_loaded && prev_sig != next_sig {
-                    self.lyrics_found = None;
-                    let picked_gone = matches!(&self.lyrics_source, Some(LyricsSource::Module(id)) if !next_sig.iter().any(|(mid, _)| mid == id));
-                    if self.lyrics_source.is_none() || picked_gone {
+                    self.lyrics_menu.found = None;
+                    let picked_gone = matches!(&self.lyrics_menu.source, Some(LyricsSource::Module(id)) if !next_sig.iter().any(|(mid, _)| mid == id));
+                    if self.lyrics_menu.source.is_none() || picked_gone {
                         if let Some(song) = self.current.clone() {
                             self.lyrics = LyricsState::Finding;
-                            self.lyrics_source = None;
+                            self.lyrics_menu.source = None;
                             self.backend.lyrics(song, crate::backend::LyricsPick::Auto);
                         }
                     }

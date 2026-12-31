@@ -175,7 +175,7 @@ pub(super) fn open(shell: &mut Shell, target: Target, anchor: Id, at: Option<(f3
 
 // opens song details right over the title and artist text in the same menu panel style
 pub(super) fn open_song_details(shell: &mut Shell, song: SongItem, anchor: Id) {
-    shell.lyrics_menu = None;
+    shell.lyrics_menu.button = None;
     shell.song_about.prepare(&song);
     shell.backend.song_about(song.clone());
     let s = &mut shell.sheet;
@@ -190,7 +190,7 @@ pub(super) fn open_song_details(shell: &mut Shell, song: SongItem, anchor: Id) {
 // opens the sleep timer right over its badge in the same menu panel style
 pub(super) fn open_sleep_timer(shell: &mut Shell, anchor: Id) {
     let Some(song) = shell.current.clone() else { return };
-    shell.lyrics_menu = None;
+    shell.lyrics_menu.button = None;
     let s = &mut shell.sheet;
     s.open = true;
     s.target = Some(Target::Song { song, playlist: None, queued: None });
@@ -210,7 +210,7 @@ pub(super) fn open_batch_playlists(shell: &mut Shell, songs: Vec<SongItem>, anch
     if songs.is_empty() {
         return;
     }
-    shell.lyrics_menu = None;
+    shell.lyrics_menu.button = None;
     let s = &mut shell.sheet;
     s.open = true;
     s.target = Some(Target::Batch(songs));

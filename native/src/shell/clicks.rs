@@ -116,9 +116,8 @@ impl Shell {
         } else if self.playlist_form.is_open() {
             self.playlist_form.close();
         } else if self.sheet.step_back() {
-        } else if self.lyrics_menu.is_some() {
-            self.lyrics_menu = None;
-            self.lyrics_url_open = false;
+        } else if self.lyrics_menu.is_open() {
+            self.lyrics_menu.close();
         } else if self.queue_open {
             self.queue_open = false;
         } else if self.fullscreen {

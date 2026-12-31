@@ -71,7 +71,7 @@ fn show(shell: &mut Shell, remote: &RemoteView) {
     match remote.song.clone() {
         Some(song) => {
             shell.lyrics = LyricsState::Finding;
-            shell.lyrics_source = None;
+            shell.lyrics_menu.source = None;
             shell.backend.lyrics(song, LyricsPick::Usual);
         }
         None => shell.lyrics = LyricsState::Nothing,

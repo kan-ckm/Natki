@@ -502,7 +502,7 @@ impl Shell {
             }
             // defer YouTube video lookup until accept_stream lands so it reuses video_cache from audio /player
         }
-        self.lyrics_source = None;
+        self.lyrics_menu.source = None;
         if let Some((done, started, heard)) = self.integrations.take_listen() {
             self.backend.record_listen(done, started, heard);
         }

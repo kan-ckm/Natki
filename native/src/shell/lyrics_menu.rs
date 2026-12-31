@@ -10,12 +10,64 @@ use crate::theme::{accent, accent_ink, bold, font, surface, surface_hover, text_
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use natki_core::lyrics::models::LyricsProvider;
+use natki_core::youtube::models::SongItem;
 
 #[derive(Clone, Debug)]
 pub(crate) enum AutoSyncState {
     Running,
     Done(AutoSyncResult),
     Error,
+}
+
+// where the playing song's lyrics come from, and the menu that picks it
+pub(crate) struct LyricsMenu {
+    // the source picked for this song, none is automatic
+    pub(crate) source: Option<LyricsSource>,
+    // the song last scanned, with the sources and modules that have lyrics for it
+    pub(super) found: Option<(String, Vec<(LyricsProvider, i32)>, Vec<(String, i32)>)>,
+    pub(super) scanning: bool,
+    // the button it opened from, kept a little longer while the menu fades out
+    pub(super) button: Option<Id>,
+    shown_from: Id,
+    url_open: bool,
+    url_input: String,
+    pub(super) url_busy: bool,
+    pub(super) auto_sync: Option<(String, AutoSyncState)>,
+    // a song's timing before auto-sync moved it
+    pub(super) undo_offset: Option<(String, i32)>,
+}
+
+impl Default for LyricsMenu {
+    fn default() -> Self {
+        Self {
+            source: None,
+            found: None,
+            scanning: false,
+            button: None,
+            shown_from: id("fp-lyrics-src"),
+            url_open: false,
+            url_input: String::new(),
+            url_busy: false,
+            auto_sync: None,
+            undo_offset: None,
+        }
+    }
+}
+
+impl LyricsMenu {
+    pub(super) fn is_open(&self) -> bool {
+        self.button.is_some()
+    }
+
+    pub(super) fn close(&mut self) {
+        self.button = None;
+        self.url_open = false;
+    }
+
+    // forgets a sync that came to nothing, unless another song's has started since
+    pub(super) fn end_auto_sync(&mut self, song_id: &str) {
+        self.auto_sync.take_if(|(id, _)| id == song_id);
+    }
 }
 
 const WIDTH: f32 = 308.0;
@@ -29,34 +81,44 @@ pub(super) fn open(shell: &mut Shell, anchor: Id) {
         shell.toast("Play a song to pick where its lyrics come from.".into());
         return;
     };
-    shell.lyrics_menu = Some(anchor);
+    shell.lyrics_menu.button = Some(anchor);
     if !shell.modules.asked {
         shell.modules.asked = true;
         shell.backend.modules();
     }
-    if shell.lyrics_found.as_ref().is_none_or(|(id, _, _)| *id != song.id) {
-        shell.lyrics_found = Some((song.id.clone(), Vec::new(), Vec::new()));
-        shell.lyrics_scanning = true;
+    if shell.lyrics_menu.found.as_ref().is_none_or(|(id, _, _)| *id != song.id) {
+        shell.lyrics_menu.found = Some((song.id.clone(), Vec::new(), Vec::new()));
+        shell.lyrics_menu.scanning = true;
         shell.backend.lyrics_scan(song);
     }
+}
+
+fn import_url(shell: &mut Shell, song: SongItem) {
+    let url = std::mem::take(&mut shell.lyrics_menu.url_input).trim().to_string();
+    if url.is_empty() {
+        shell.toast("Enter a lyrics URL first.".into());
+        return;
+    }
+    shell.lyrics_menu.url_busy = true;
+    shell.lyrics_menu.close();
+    shell.backend.import_lyrics_url(song, url);
 }
 
 pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     for me in ["fp-lyrics-src", "pane-lyrics-src"] {
         if ui.clicked(id(me)) {
-            if shell.lyrics_menu.is_some() {
-                shell.lyrics_menu = None;
+            if shell.lyrics_menu.is_open() {
+                shell.lyrics_menu.button = None;
             } else {
                 open(shell, id(me));
             }
         }
     }
-    if shell.lyrics_menu.is_none() {
+    if !shell.lyrics_menu.is_open() {
         return;
     }
     if ui.clicked(id("lm-scrim")) {
-        shell.lyrics_menu = None;
-        shell.lyrics_url_open = false;
+        shell.lyrics_menu.close();
         return;
     }
     let Some(song) = shell.current.clone() else { return };
@@ -81,7 +143,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         return;
     }
     if ui.clicked(id("lm-off-undo")) {
-        if let Some((_, prev_off)) = shell.prev_lyrics_offset.take_if(|(sid, _)| sid == &song.id) {
+        if let Some((_, prev_off)) = shell.lyrics_menu.undo_offset.take_if(|(sid, _)| sid == &song.id) {
             shell.notes.set_lyrics_offset(&song.id, prev_off);
             shell.backend.set_lyrics_offset(song.id, prev_off);
         }
@@ -90,7 +152,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     if ui.clicked(id("lm-autosync")) {
         if let (Some(src), LyricsState::Found(l)) = (shell.player.current_source(), &shell.lyrics) {
             if l.is_synced {
-                shell.lyrics_auto_sync = Some((song.id.clone(), AutoSyncState::Running));
+                shell.lyrics_menu.auto_sync = Some((song.id.clone(), AutoSyncState::Running));
                 shell.backend.auto_sync_lyrics(song.id.clone(), src, l.lines.clone(), true);
             } else {
                 shell.toast("Auto-sync requires timed lyrics.".into());
@@ -101,23 +163,21 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         return;
     }
     if ui.clicked(id("lm-auto")) {
-        shell.lyrics_menu = None;
+        shell.lyrics_menu.button = None;
         shell.lyrics = LyricsState::Finding;
-        shell.lyrics_source = None;
+        shell.lyrics_menu.source = None;
         shell.backend.lyrics(song, LyricsPick::Auto);
         return;
     }
     if ui.clicked(id("lm-import")) {
-        shell.lyrics_menu = None;
-        shell.lyrics_url_open = false;
+        shell.lyrics_menu.close();
         shell.backend.import_lyrics(song);
         return;
     }
     if ui.clicked(id("lm-import-paste")) {
         match crate::system::paste_text() {
             Some(raw) if !raw.trim().is_empty() => {
-                shell.lyrics_menu = None;
-                shell.lyrics_url_open = false;
+                shell.lyrics_menu.close();
                 shell.backend.import_lyrics_text(song, raw);
             }
             _ => {
@@ -127,33 +187,22 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         return;
     }
     if ui.clicked(id("lm-import-url")) {
-        shell.lyrics_url_open = !shell.lyrics_url_open;
+        shell.lyrics_menu.url_open = !shell.lyrics_menu.url_open;
         return;
     }
-    if shell.lyrics_url_open && ui.clicked(id("lm-url-go")) {
-        let trimmed = shell.lyrics_url_input.trim().to_string();
-        if trimmed.is_empty() {
-            shell.toast("Enter a lyrics URL first.".into());
-        } else {
-            shell.lyrics_url_busy = true;
-            shell.backend.import_lyrics_url(song, trimmed);
-            shell.lyrics_url_input.clear();
-            shell.lyrics_url_open = false;
-            shell.lyrics_menu = None;
-        }
+    if shell.lyrics_menu.url_open && ui.clicked(id("lm-url-go")) {
+        import_url(shell, song);
         return;
     }
     if ui.clicked(id("lm-remove-import")) {
-        shell.lyrics_menu = None;
-        shell.lyrics_url_open = false;
+        shell.lyrics_menu.close();
         shell.lyrics = LyricsState::Finding;
-        shell.lyrics_source = None;
+        shell.lyrics_menu.source = None;
         shell.backend.remove_imported_lyrics(song);
         return;
     }
     if ui.clicked(id("lm-order")) {
-        shell.lyrics_menu = None;
-        shell.lyrics_url_open = false;
+        shell.lyrics_menu.close();
         shell.open_settings(Some("advanced"), None);
         return;
     }
@@ -165,17 +214,17 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         .map(|m| m.id.clone())
         .collect();
     if let Some(mid) = lyric_mods.iter().enumerate().find(|(i, _)| ui.clicked(id_at("lm-mod", *i))).map(|(_, id)| id.clone()) {
-        shell.lyrics_menu = None;
+        shell.lyrics_menu.button = None;
         shell.lyrics = LyricsState::Finding;
-        shell.lyrics_source = Some(LyricsSource::Module(mid.clone()));
+        shell.lyrics_menu.source = Some(LyricsSource::Module(mid.clone()));
         shell.backend.lyrics(song, LyricsPick::Module(mid));
         return;
     }
     let order = shell.settings.ordered_enabled_providers();
     if let Some(p) = order.iter().enumerate().find(|(i, _)| ui.clicked(id_at("lm-src", *i))).map(|(_, p)| *p) {
-        shell.lyrics_menu = None;
+        shell.lyrics_menu.button = None;
         shell.lyrics = LyricsState::Finding;
-        shell.lyrics_source = Some(LyricsSource::Provider(p));
+        shell.lyrics_menu.source = Some(LyricsSource::Provider(p));
         shell.backend.lyrics(song, LyricsPick::Provider(p));
     }
 }
@@ -189,12 +238,12 @@ fn format_offset(ms: i32) -> String {
 }
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
-    let open = ui.flag(id("lyrics-menu"), shell.lyrics_menu.is_some(), if shell.lyrics_menu.is_some() { 0.32 } else { 0.22 });
+    let open = ui.flag(id("lyrics-menu"), shell.lyrics_menu.is_open(), if shell.lyrics_menu.is_open() { 0.32 } else { 0.22 });
     if open < 0.001 {
         return;
     }
-    if let Some(a) = shell.lyrics_menu {
-        shell.lyrics_menu_shown = a;
+    if let Some(a) = shell.lyrics_menu.button {
+        shell.lyrics_menu.shown_from = a;
     }
     scrim(ui, scene, text_system, id("lm-scrim"), open, w, h);
 
@@ -207,12 +256,12 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .map(|m| (m.id.clone(), m.name.clone()))
         .collect();
     let (found, module_found): (Vec<(LyricsProvider, i32)>, Vec<(String, i32)>) = shell
-        .lyrics_found
+        .lyrics_menu.found
         .as_ref()
         .filter(|(sid, _, _)| shell.current.as_ref().is_some_and(|c| c.id == *sid))
         .map(|(_, f, mf)| (f.clone(), mf.clone()))
         .unwrap_or_default();
-    let scanning = shell.lyrics_scanning;
+    let scanning = shell.lyrics_menu.scanning;
     let current_name = match &shell.lyrics {
         LyricsState::Found(l) => l.provider_name.clone(),
         LyricsState::Finding => "Looking...".into(),
@@ -223,10 +272,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let imported = matches!(&shell.lyrics, LyricsState::Found(l) if l.is_imported());
     let extra_rows = 4.0 + if imported { 1.0 } else { 0.0 };
-    let url_extra = if shell.lyrics_url_open { URL_BOX_H } else { 0.0 };
+    let url_extra = if shell.lyrics_menu.url_open { URL_BOX_H } else { 0.0 };
     let list_h = ((lyric_mods.len() + order.len()) as f32 * ROW_H).min((h * 0.40).max(140.0));
     let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 8.0 + extra_rows * ROW_H + url_extra;
-    let (rect, rise) = place(ui, shell.lyrics_menu_shown, None, w, h, WIDTH, ph);
+    let (rect, rise) = place(ui, shell.lyrics_menu.shown_from, None, w, h, WIDTH, ph);
 
     let header = row()
         .h(52.0)
@@ -261,7 +310,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         format_offset(song_offset)
     };
     let sync_state = shell
-        .lyrics_auto_sync
+        .lyrics_menu.auto_sync
         .as_ref()
         .filter(|(sid, _)| shell.current.as_ref().is_some_and(|c| &c.id == sid))
         .map(|(_, st)| st);
@@ -274,7 +323,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     };
     let sync_btn_id = id("lm-autosync");
     let sync_lit = hover(ui, sync_btn_id);
-    let can_undo = shell.prev_lyrics_offset.as_ref().is_some_and(|(sid, _)| shell.current.as_ref().is_some_and(|c| &c.id == sid));
+    let can_undo = shell.lyrics_menu.undo_offset.as_ref().is_some_and(|(sid, _)| shell.current.as_ref().is_some_and(|c| &c.id == sid));
     let undo_btn_id = id("lm-off-undo");
     let undo_lit = hover(ui, undo_btn_id);
     let offset_card = col()
@@ -339,7 +388,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let auto_me = id("lm-auto");
     let auto_lit = hover(ui, auto_me);
     let auto_press = bounce(ui, auto_me, 1.0, 0.96);
-    let auto_on = shell.lyrics_source.is_none();
+    let auto_on = shell.lyrics_menu.source.is_none();
     let auto_t = ui.active_t(auto_me, auto_on);
     let auto_fg = text_color().lerp(accent_ink(), auto_t);
     let auto = row()
@@ -355,7 +404,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(text("Automatic", bold(14.0, auto_fg)).grow(1.0))
         .child_if(auto_on, || icon("check", 15.0, auto_fg));
 
-    let picked = shell.lyrics_source.clone();
+    let picked = shell.lyrics_menu.source.clone();
     let mut list = col().scroll_y(id("lm-list")).h(list_h).radius(16.0).bg(surface()).clip();
     for (i, (mid, mname)) in lyric_mods.iter().enumerate() {
         let me = id_at("lm-mod", i);
@@ -415,11 +464,11 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let paste_lit = hover(ui, paste_me);
     let import_url_me = id("lm-import-url");
     let import_url_lit = hover(ui, import_url_me);
-    let url_row = shell.lyrics_url_open.then(|| {
+    let url_row = shell.lyrics_menu.url_open.then(|| {
         let (field, _, submitted) = text_field(
             ui,
             id("lm-url-input"),
-            &mut shell.lyrics_url_input,
+            &mut shell.lyrics_menu.url_input,
             TextFieldOpts {
                 placeholder: "Paste .lrc or .txt URL",
                 height: 32.0,
@@ -430,17 +479,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             },
         );
         if submitted {
-            let trimmed = shell.lyrics_url_input.trim().to_string();
             if let Some(song) = shell.current.clone() {
-                if trimmed.is_empty() {
-                    shell.toast("Enter a lyrics URL first.".into());
-                } else {
-                    shell.lyrics_url_busy = true;
-                    shell.backend.import_lyrics_url(song, trimmed);
-                    shell.lyrics_url_input.clear();
-                    shell.lyrics_url_open = false;
-                    shell.lyrics_menu = None;
-                }
+                import_url(shell, song);
             }
         }
         let go_id = id("lm-url-go");
@@ -462,7 +502,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                     .no_shrink()
                     .bg(accent().with_alpha(0.90 + 0.10 * go_lit))
                     .scale(go_press)
-                    .child(text(if shell.lyrics_url_busy { "Loading..." } else { "Import" }, bold(12.0, accent_ink()))),
+                    .child(text(if shell.lyrics_menu.url_busy { "Loading..." } else { "Import" }, bold(12.0, accent_ink()))),
             )
     });
     let remove_me = id("lm-remove-import");
@@ -555,4 +595,18 @@ pub(super) fn chip<'a>(ui: &mut Ui, me: Id, label: String) -> El<'a> {
         .scale(press)
         .child(text(label, bold(12.0, Color::WHITE.with_alpha(0.8 + 0.2 * lit)).lines(1)).max_w(140.0))
         .child(icon("chevron", 10.0, Color::WHITE.with_alpha(0.6)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_sync_only_ends_its_own() {
+        let mut menu = LyricsMenu { auto_sync: Some(("new".into(), AutoSyncState::Running)), ..LyricsMenu::default() };
+        menu.end_auto_sync("old");
+        assert!(menu.auto_sync.is_some());
+        menu.end_auto_sync("new");
+        assert!(menu.auto_sync.is_none());
+    }
 }

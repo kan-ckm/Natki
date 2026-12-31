@@ -1122,7 +1122,7 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         set_pref(&mut shell.settings, &["nowPlaying", "hangulReadings"], json!(!hangul));
         super::romanize::HANGUL.store(!hangul, std::sync::atomic::Ordering::Relaxed);
         if let (Some(song), super::LyricsState::Found(_)) = (shell.current.clone(), &shell.lyrics) {
-            let pick = crate::backend::LyricsPick::from_source(shell.lyrics_source.as_ref());
+            let pick = crate::backend::LyricsPick::from_source(shell.lyrics_menu.source.as_ref());
             shell.backend.lyrics(song, pick);
         }
         *dirty = true;
@@ -1831,7 +1831,7 @@ pub(super) fn set_language(shell: &mut Shell, value: &str) {
     crate::i18n::set_choice(value);
     // korean lyrics drop their romanised line in korean, so the song playing now loads its lyrics again
     if let (Some(song), super::LyricsState::Found(_)) = (shell.current.clone(), &shell.lyrics) {
-        let pick = crate::backend::LyricsPick::from_source(shell.lyrics_source.as_ref());
+        let pick = crate::backend::LyricsPick::from_source(shell.lyrics_menu.source.as_ref());
         shell.backend.lyrics(song, pick);
     }
 }

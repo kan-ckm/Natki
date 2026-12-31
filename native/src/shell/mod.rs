@@ -81,7 +81,6 @@ use crate::backend::{Backend, CollectionId, LibraryReply, LinkReply, LyricsSourc
 use alert::Alert;
 use integrations::Integrations;
 use natki_core::library::SavedCollectionKind;
-use natki_core::lyrics::models::LyricsProvider;
 use playback::PlayQueue;
 use crate::gfx::{Color, Gpu, Rect, Renderer, RuntimeShader, Scene, TextSystem};
 use crate::images::Images;
@@ -97,7 +96,7 @@ use crate::pages::{Covers, Opened, Picks};
 use crate::theme::{
     bg, border_subtle, BOTTOM_BAR_H, DOCK_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, panel, panel_radius, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, surface,
 };
-use crate::ui::{id, id_at, sub, Curve, Id, Ui};
+use crate::ui::{id, id_at, sub, Curve, Ui};
 use natki_core::library::AppSettings;
 use natki_core::link::LinkStateView;
 use natki_core::lyrics::models::Lyrics;
@@ -206,20 +205,9 @@ pub struct Shell {
     pub(crate) mcp_status: natki_core::mcp::McpStatus,
     pub(crate) mcp_advanced: bool,
     pub(crate) accounts: accounts::Accounts,
-    // the lyrics source people picked for this song (none is automatic), and which sources have lyrics for it
-    pub(crate) lyrics_source: Option<LyricsSource>,
-    pub(crate) lyrics_found: Option<(String, Vec<(LyricsProvider, i32)>, Vec<(String, i32)>)>,
-    lyrics_scanning: bool,
-    // the lyrics source picker, the button it opened from, and that button kept while the picker fades out
-    lyrics_menu: Option<Id>,
-    lyrics_menu_shown: Id,
-    pub(crate) lyrics_url_open: bool,
-    pub(crate) lyrics_url_input: String,
-    pub(crate) lyrics_url_busy: bool,
-    pub(crate) prev_lyrics_offset: Option<(String, i32)>,
+    pub(crate) lyrics_menu: lyrics_menu::LyricsMenu,
     pub(crate) notes: song_notes::SongNotes,
     pub(crate) audio_analysis: Option<(String, song_details::AnalysisState)>,
-    pub(crate) lyrics_auto_sync: Option<(String, lyrics_menu::AutoSyncState)>,
     pub(crate) song_edit_ui: song_edit::SongEditDraft,
     pub(crate) pending_transport: Option<playback::PendingTransport>,
     // replies that need the gpu, kept until the window draws again
@@ -427,18 +415,9 @@ impl Shell {
                 p.load();
                 p
             },
-            lyrics_source: None,
-            lyrics_found: None,
-            lyrics_scanning: false,
-            lyrics_menu: None,
-            lyrics_menu_shown: id("fp-lyrics-src"),
-            lyrics_url_open: false,
-            lyrics_url_input: String::new(),
-            lyrics_url_busy: false,
-            prev_lyrics_offset: None,
+            lyrics_menu: lyrics_menu::LyricsMenu::default(),
             notes: song_notes::SongNotes::default(),
             audio_analysis: None,
-            lyrics_auto_sync: None,
             song_edit_ui: song_edit::SongEditDraft::default(),
             pending_transport: None,
             deferred: Vec::new(),

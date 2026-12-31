@@ -159,7 +159,7 @@ pub(super) fn controls_hide_in(shell: &Shell, time: f32) -> Option<f32> {
     if !shell.playing()
         || shell.queue_open
         || shell.sheet.is_open()
-        || shell.lyrics_menu.is_some()
+        || shell.lyrics_menu.is_open()
         || shell.settings_ui.open
         || shell.full_progress.is_some()
         || shell.fp_controls_at <= 0.0
@@ -231,7 +231,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
         || !shell.playing()
         || shell.queue_open
         || shell.sheet.is_open()
-        || shell.lyrics_menu.is_some()
+        || shell.lyrics_menu.is_open()
         || shell.settings_ui.open
         || shell.full_progress.is_some();
     if keep_shown || shell.fp_controls_at <= 0.0 {
@@ -1098,7 +1098,7 @@ fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>, glass
         buttons = buttons.child(speaker);
     }
     buttons
-        .child(disc(ui, source, "lyrics", "Lyrics", shell.lyrics_menu.is_some()))
+        .child(disc(ui, source, "lyrics", "Lyrics", shell.lyrics_menu.is_open()))
         .child(disc(ui, more, "more", "More", shell.sheet.is_open()))
         .child(disc(ui, queue, "queue", "Queue", shell.queue_open))
 }
