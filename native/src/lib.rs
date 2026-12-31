@@ -1059,7 +1059,7 @@ impl Running {
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("Couldn't open the window ({e})."))?);
         #[cfg(target_os = "macos")]
         style_macos_window(&window);
-        let (gpu, surface) = gfx::Gpu::open_window(window.clone(), gpu_prefs, Arc::new(diag::log))?;
+        let (gpu, surface) = gfx::Gpu::open_window(window.clone(), event_loop.owned_display_handle(), gpu_prefs, Arc::new(diag::log))?;
 
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = pick_surface_format(&caps).ok_or("This window can't be drawn into.")?;

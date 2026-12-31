@@ -15,7 +15,7 @@ name = "natki-mcp"
 path = "src/bin/natki_mcp.rs"
 
 [dependencies]
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "glsl", "naga-ir", "metal", "vulkan", "dx12"] }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "glsl", "naga-ir", "metal", "vulkan", "dx12", "gles"] }
 winit = "0.30.13"
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }

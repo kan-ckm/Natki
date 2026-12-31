@@ -54,7 +54,7 @@ Natki is a lightweight desktop music player rendered directly on the GPU — no 
 - **Library & Portability:** Playlists, liked songs, followed artists with release checks, drag-and-drop ordering, standard file import/export (`CSV`, `JSON`, `XML`), local offline caching, and selective **Backup & Restore v2** (`Merge` / `Replace` with safety snapshots).
 - **Audio Lab:** Real-time DSP built for low overhead — `20-band Parametric EQ` with **AutoEq** profiles, BS2B headphone crossfeed, Reverb & 8D audio, look-ahead peak limiter, ReplayGain (`Track` / `Album`), Skip Silence, logarithmic Volume Curve, and pause/skip Transport FX.
 - **Synced Lyrics:** Embedded tag and `.lrc` / `.txt` lyrics support, vocal timing alignment with one-tap Undo, and offline CJK / Hangul romanization.
-- **Native Desktop UX:** Smooth `wgpu` interface (Vulkan / DirectX 12), adaptive Home Hero Banner, **Miniplayer (PiP)** (`Ctrl+M`), **Focus Mode** with Pomodoro & FFT visualizer, **Listening Insights** (`4:5` PNG export), **Command Palette** (`Ctrl+K`), crisp **UI Zoom** (`Ctrl++` / `Ctrl+-` / `Ctrl+0`), MPRIS / SMTC / tray controls, and **English / Tiếng Việt** localization.
+- **Native Desktop UX:** Smooth `wgpu` interface (Vulkan / DirectX 12, OpenGL on older Linux GPUs), adaptive Home Hero Banner, **Miniplayer (PiP)** (`Ctrl+M`), **Focus Mode** with Pomodoro & FFT visualizer, **Listening Insights** (`4:5` PNG export), **Command Palette** (`Ctrl+K`), crisp **UI Zoom** (`Ctrl++` / `Ctrl+-` / `Ctrl+0`), MPRIS / SMTC / tray controls, and **English / Tiếng Việt** localization.
 
 ---
 
