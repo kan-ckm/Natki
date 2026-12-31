@@ -326,6 +326,8 @@ pub struct InnerTube {
     builtin_potoken_fail_until: std::sync::Mutex<Option<std::time::Instant>>,
     stream_cache: RwLock<HashMap<String, StreamInfo>>,
     video_cache: RwLock<HashMap<String, CachedVideo>>,
+    // the video each song turned out to have, or that it has none, so coming back to a song doesn't look again
+    found_videos: std::sync::Mutex<HashMap<String, Option<String>>>,
     proxy_port: RwLock<u16>,
     last_http_error: std::sync::Mutex<Option<String>>,
     last_playability: std::sync::Mutex<Option<String>>,
@@ -401,6 +403,7 @@ impl InnerTube {
             builtin_potoken_fail_until: std::sync::Mutex::new(None),
             stream_cache: RwLock::new(HashMap::new()),
             video_cache: RwLock::new(HashMap::new()),
+            found_videos: std::sync::Mutex::new(HashMap::new()),
             proxy_port: RwLock::new(0),
             last_http_error: std::sync::Mutex::new(None),
             last_playability: std::sync::Mutex::new(None),
@@ -905,43 +908,107 @@ fn title_token_overlap(a: &str, b: &str) -> f32 {
     inter / union
 }
 
-pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Option<String> {
-    const MV_REJECT_WORDS: &[&str] = &[
-        "live",
-        "remix",
-        "cover",
-        "karaoke",
-        "reaction",
-        "lyric",
-        "lyrics",
-        "vietsub",
-        "engsub",
-        "teaser",
-        "trailer",
-        "behind the scenes",
-        "making of",
-        "sped up",
-        "slowed",
-        "nightcore",
-        "8d",
-        "amv",
-        "mmv",
-        "concert",
-        "fancam",
-        "dance practice",
-        "audio only",
-    ];
+// words for something other than the song's own video
+const MV_REJECT_WORDS: &[&str] = &[
+    "live",
+    "remix",
+    "cover",
+    "karaoke",
+    "reaction",
+    "lyric",
+    "lyrics",
+    "vietsub",
+    "engsub",
+    "teaser",
+    "trailer",
+    "behind the scenes",
+    "making of",
+    "sped up",
+    "slowed",
+    "nightcore",
+    "8d",
+    "amv",
+    "mmv",
+    "concert",
+    "fancam",
+    "dance practice",
+    "audio only",
+    "instrumental",
+    "acoustic",
+];
+
+// what a video is called on youtube itself and who posted it. youtube music lists some strangers' lyric videos as the artist's
+// own, under the song's clean title
+pub(super) struct PostedAs {
+    title: String,
+    channel: String,
+}
+
+// lobster 2.0 and part 2 are other songs than the one they're named after
+fn names_song(posted: &str, song: &str) -> bool {
+    let (posted, song) = (search::search_words(posted), search::search_words(song));
+    !song.is_empty()
+        && posted.windows(song.len()).enumerate().any(|(i, words)| {
+            let next = posted.get(i + song.len()).map(String::as_str).unwrap_or("");
+            words == song && !matches!(next, "pt" | "part") && (next.is_empty() || !next.chars().all(|c| c.is_ascii_digit()))
+        })
+}
+
+// how sure it is that this is the song's real video, none when it isn't. the artist's channel comes first, and another one,
+// like a label's, has to call it official
+fn realness(song: &SongItem, posted: &PostedAs) -> Option<u8> {
+    let says = |words: &[&str]| words.iter().any(|w| search::has_whole_word(&posted.title, w));
+    let title = song.title.trim();
+    let bare = strip_mv_noise_tags(title);
+    // a title in two languages, 違う曲にしようよ - Flow Different, may be posted under either
+    let named = [title, bare.as_str()].into_iter().chain(bare.split(" - ")).any(|part| names_song(&posted.title, part));
+    // a remix has no use for the plain song's video either
+    let another_kind = MV_REJECT_WORDS.iter().any(|w| says(&[w]) != search::has_whole_word(title, w));
+    if !named || another_kind {
+        return None;
+    }
+    let joined = |name: &str| name.split_whitespace().collect::<String>();
+    let channel = clean_channel_name(&posted.channel);
+    let by_artist = split_artists(&song.artist_names()).iter().any(|a| joined(a) == joined(&channel) || search::has_whole_word(&channel, a));
+    let video = says(&["official video", "music video", "mv", "m v", "pv"]);
+    match (by_artist, video) {
+        (true, true) => Some(3),
+        (true, false) => Some(2),
+        (false, true) => Some(1),
+        (false, false) => (says(&["official", "公式", "官方"]) && !says(&["audio"])).then_some(0),
+    }
+}
+
+// the first of the surest ones. a video youtube wouldn't tell about is only taken when nothing better turned up
+fn pick_real(song: &SongItem, posted: Vec<(String, Option<PostedAs>)>) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+    let mut unknown = None;
+    for (id, posted) in posted {
+        match posted {
+            Some(posted) => {
+                if let Some(sure) = realness(song, &posted).filter(|sure| best.as_ref().is_none_or(|(had, _)| sure > had)) {
+                    best = Some((sure, id));
+                }
+            }
+            None => unknown = unknown.or(Some(id)),
+        }
+    }
+    best.map(|(_, id)| id).or(unknown)
+}
+
+// likely videos for a song, the best match first
+pub(crate) fn rank_music_videos(song: &SongItem, items: &[YTItem]) -> Vec<String> {
 
     let want_title = fold_match(&song.title);
     if want_title.is_empty() {
-        return None;
+        return Vec::new();
     }
     let artist = song.artist_names();
     let want_artists: Vec<String> = split_artists(&artist);
     let primary_artist = want_artists.first().map(String::as_str).unwrap_or("");
     let want_title_words: HashSet<&str> = want_title.split_whitespace().collect();
 
-    let mut best: Option<(f32, String)> = None;
+    let mut ranked: Vec<(f32, String)> = Vec::new();
     for cand in items.iter().filter_map(YTItem::song) {
         if cand.id.is_empty() {
             continue;
@@ -979,6 +1046,10 @@ pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Opt
                 v
             })
             .collect();
+        // anyone can put the singer's name in a title, so an ordinary upload only counts from the artist's own channel. a
+        // stranger's is a cover, a game or a still picture, and the song's cover art is better than that
+        let by_anyone = cand.music_video_type.as_deref() == Some("MUSIC_VIDEO_TYPE_UGC");
+        let channel_hint = channel_hint.filter(|_| !by_anyone);
         let artist_hit = |target: &str| {
             !target.is_empty()
                 && (cand_artists.iter().any(|ca| {
@@ -1033,12 +1104,13 @@ pub(crate) fn pick_best_music_video_id(song: &SongItem, items: &[YTItem]) -> Opt
             score += 0.12;
         }
 
-        if best.as_ref().is_none_or(|(prev, _)| score > *prev) {
-            best = Some((score, cand.id.clone()));
+        if score >= 0.55 {
+            ranked.push((score, cand.id.clone()));
         }
     }
 
-    best.filter(|(score, _)| *score >= 0.55).map(|(_, id)| id)
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ranked.into_iter().map(|(_, id)| id).collect()
 }
 
 fn is_youtube_video_id(id: &str) -> bool {

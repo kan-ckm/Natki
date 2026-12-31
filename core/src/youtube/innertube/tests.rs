@@ -134,7 +134,7 @@
     }
 
     #[test]
-    fn pick_best_music_video_id_prefers_omv_and_rejects_noise() {
+    fn ranking_videos_prefers_omv_and_rejects_noise() {
         let mk = |id: &str, title: &str, artist: &str, dur: i64, mvt: Option<&str>| SongItem {
             id: id.into(),
             title: title.into(),
@@ -194,7 +194,7 @@
             )),
         ];
         assert_eq!(
-            pick_best_music_video_id(&song, &items).as_deref(),
+            rank_music_videos(&song, &items).first().map(String::as_str),
             Some("mv1")
         );
 
@@ -214,7 +214,66 @@
                 Some("MUSIC_VIDEO_TYPE_UGC"),
             )),
         ];
-        assert!(pick_best_music_video_id(&song, &only_noise).is_none());
+        assert!(rank_music_videos(&song, &only_noise).is_empty());
+    }
+
+    #[test]
+    fn a_strangers_upload_is_never_the_songs_video() {
+        let mk = |id: &str, title: &str, channel: &str, dur: i64, kind: &str| {
+            YTItem::Song(SongItem {
+                id: id.into(),
+                title: title.into(),
+                artists: vec![ArtistRef { name: channel.into(), id: None }],
+                album: None,
+                duration: Some(dur),
+                thumbnail: String::new(),
+                explicit: false,
+                music_video_type: Some(kind.into()),
+                source: None,
+            })
+        };
+        let song = mk("zPOMR2tenHE", "Bad Apple!!", "nomico", 316, "MUSIC_VIDEO_TYPE_ATV").song().unwrap().clone();
+        // someone playing the song on their own gear, with the singer's name in the title and nearly the same length
+        let fan = mk("fan", "Alstroemeria Records ft. nomico - Bad Apple!! (SC-8850)", "Abstract 64", 314, "MUSIC_VIDEO_TYPE_UGC");
+        assert!(rank_music_videos(&song, std::slice::from_ref(&fan)).is_empty());
+        // a label's official upload under its own name still counts, and so does the artist's own channel
+        let label = mk("label", "nomico - Bad Apple!!", "Some Label", 316, "MUSIC_VIDEO_TYPE_OMV");
+        assert_eq!(rank_music_videos(&song, &[fan.clone(), label]), ["label"]);
+        let own = mk("own", "Bad Apple!!", "nomico", 316, "MUSIC_VIDEO_TYPE_UGC");
+        assert_eq!(rank_music_videos(&song, &[fan, own]), ["own"]);
+    }
+
+    #[test]
+    fn the_name_on_youtube_tells_a_real_video_from_a_mislabelled_one() {
+        let song = SongItem {
+            id: "HfpR4tAmI7E".into(),
+            title: "Love Me Not".into(),
+            artists: vec![ArtistRef { name: "Ravyn Lenae".into(), id: None }],
+            album: None,
+            duration: Some(214),
+            thumbnail: String::new(),
+            explicit: false,
+            music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
+            source: None,
+        };
+        let posted = |id: &str, title: &str, channel: &str| (id.to_string(), Some(PostedAs { title: title.into(), channel: channel.into() }));
+        // youtube music gives both the same title, singer and official mark
+        let lyrics = || posted("lyrics", "Love Me Not - Ravyn Lenae (Lyrics)", "HyperTunes");
+        let real = posted("real", "Ravyn Lenae - Love Me Not (Official Music Video)", "Ravyn Lenae");
+        assert_eq!(pick_real(&song, vec![lyrics(), real]).as_deref(), Some("real"));
+        assert_eq!(pick_real(&song, vec![lyrics()]), None);
+        assert_eq!(pick_real(&song, vec![posted("still", "Ravyn Lenae - Love Me Not", "Minimal Sounds")]), None);
+        assert_eq!(pick_real(&song, vec![posted("label", "Ravyn Lenae - Love Me Not (Official Video)", "Atlantic"), posted("vevo", "Love Me Not", "RavynLenaeVEVO")]).as_deref(), Some("vevo"));
+        assert_eq!(pick_real(&song, vec![posted("label", "Ravyn Lenae - Love Me Not | OFFICIAL MV", "Atlantic")]).as_deref(), Some("label"));
+        // another song by someone whose name only starts the same, and the same song without the singing
+        assert_eq!(pick_real(&song, vec![posted("other", "RAVYN LENAE NATURE - LOVE ME (OFFICIAL MUSIC VIDEO)", "RavynLenaeNatureVEVO")]), None);
+        assert_eq!(pick_real(&song, vec![posted("bare", "Love Me Not Instrumental", "Ravyn Lenae")]), None);
+        assert_eq!(pick_real(&song, vec![posted("sequel", "Ravyn Lenae - Love Me Not 2.0 (Official Music Video)", "Ravyn Lenae")]), None);
+        let remix = SongItem { title: "Love Me Not (Opium Remix)".into(), ..song.clone() };
+        assert_eq!(pick_real(&remix, vec![posted("plain", "Ravyn Lenae - Love Me Not (Official Music Video)", "Ravyn Lenae")]), None);
+        assert_eq!(pick_real(&remix, vec![posted("remix", "Ravyn Lenae - Love Me Not (Opium Remix)", "Ravyn Lenae")]).as_deref(), Some("remix"));
+        // no word from youtube
+        assert_eq!(pick_real(&song, vec![lyrics(), ("quiet".into(), None)]).as_deref(), Some("quiet"));
     }
 
     #[test]
