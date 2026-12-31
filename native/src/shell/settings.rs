@@ -1592,7 +1592,11 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         .child(rows_pills.no_shrink());
 
     let accent_row = accent_can_be_chosen(&shell.settings).then(|| {
-        let note = if cover_accent { "Matches current song" } else { "Fixed theme accent" };
+        let note = match (cover_accent, mode.as_str()) {
+            (true, _) => "Matches current song",
+            (false, "native") => "Follows your desktop's colors",
+            (false, _) => "Fixed theme accent",
+        };
         let (el, flipped) = toggle_row_note(ui, id("ap-cover-accent"), None, COVER_ACCENT_TITLE, (note, text_tertiary()), cover_accent);
         if flipped {
             let (key, value) = if mode == "native" { ("coverAccent", json!(!cover_accent)) } else { ("themeMode", json!("cover")) };

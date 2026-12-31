@@ -1,6 +1,6 @@
 // Ctrl+K Command Palette for quick navigation, playback, theme switching, and playlist jumping
 
-use super::settings_prefs::{animations_enabled, blur_enabled, cover_accent_enabled, floating_island_enabled, set_pref};
+use super::settings_prefs::{animations_enabled, blur_enabled, floating_island_enabled, follows_cover, set_pref};
 use super::{PaneTab, Shell, Tab};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
@@ -442,7 +442,7 @@ fn apply_action(shell: &mut Shell, action: PaletteAction) {
             shell.backend.update_settings(shell.settings.clone());
         }
         PaletteAction::ToggleCoverAccent => {
-            let next = !cover_accent_enabled(&shell.settings);
+            let next = !follows_cover(&shell.settings);
             set_pref(&mut shell.settings, &["appearance", "coverAccent"], json!(next));
             shell.backend.update_settings(shell.settings.clone());
         }

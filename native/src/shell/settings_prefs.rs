@@ -861,13 +861,13 @@ pub(crate) fn theme_mode(s: &AppSettings) -> &'static str {
     }
 }
 
-// whether the colours follow the cover. someone who had turned that off in the old blue look keeps it still until they
-// pick cover colours themselves
+// whether the colours follow the cover. the system's look keeps the system's accent unless someone asks for the cover's,
+// and someone who had turned it off in the old blue look keeps it still until they pick cover colours themselves
 pub(crate) fn follows_cover(s: &AppSettings) -> bool {
     match theme_mode(s) {
         "monochrome" => false,
-        "native" => cover_accent_enabled(s),
-        _ => pref_str(s, &["appearance", "themeMode"], "") == "cover" || cover_accent_enabled(s),
+        "native" => pref_bool(s, &["appearance", "coverAccent"], false),
+        _ => pref_str(s, &["appearance", "themeMode"], "") == "cover" || pref_bool(s, &["appearance", "coverAccent"], true),
     }
 }
 
@@ -889,10 +889,6 @@ pub(crate) fn set_newcomer_defaults(s: &mut AppSettings) {
             set_pref(s, &path, value);
         }
     }
-}
-
-pub(crate) fn cover_accent_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["appearance", "coverAccent"], true)
 }
 
 pub(crate) fn floating_island_enabled(s: &AppSettings) -> bool {
@@ -1901,6 +1897,18 @@ mod tests {
     }
 
     #[test]
+    fn the_systems_look_keeps_its_own_accent_until_asked() {
+        let mut s = AppSettings::default();
+        set_pref(&mut s, &["appearance", "themeMode"], json!("native"));
+        assert!(!follows_cover(&s));
+        // a choice made before stays as it was
+        set_pref(&mut s, &["appearance", "coverAccent"], json!(true));
+        assert!(follows_cover(&s));
+        set_pref(&mut s, &["appearance", "coverAccent"], json!(false));
+        assert!(!follows_cover(&s));
+    }
+
+    #[test]
     fn the_accent_is_offered_only_where_it_changes_something() {
         let mut s = AppSettings::default();
         let offered = |s: &AppSettings| {
@@ -1957,7 +1965,7 @@ mod tests {
     fn appearance_theme_prefs_default_and_clamp() {
         let mut s = AppSettings::default();
         assert_eq!(theme_mode(&s), "cover");
-        assert!(cover_accent_enabled(&s));
+        assert!(follows_cover(&s));
         assert!(floating_island_enabled(&s));
         assert_eq!(panel_radius(&s), crate::theme::PANEL_RADIUS);
         set_pref(&mut s, &["appearance", "themeMode"], json!("native"));
