@@ -1843,5 +1843,5 @@ pub(super) const ZH_HANT: &[(&str, &str)] = &[
     ("The player bar glides to wherever you place it, and the full player has the same waveform to scrub. On Windows, the taskbar preview has previous, play and next.", "播放列會滑到你選擇的位置，完整播放器也有相同的波形可拖曳。在 Windows 上，工作列預覽提供上一首、播放與下一首。"),
     ("Fixed", "已修正"),
     ("Volume You Can Hear", "聽得出的音量變化"),
-    ("Turning the volume down now makes a real difference. Music videos are checked so they match the song, and older Linux graphics cards do the drawing instead of your processor.", "調低音量現在真的會變小聲。音樂影片會先核對是否與歌曲相符，較舊的 Linux 顯示卡也會負責繪圖，不再由處理器代勞。"),
+    ("Turning the volume down now makes a real difference. Songs also start when YouTube refuses one kind of connection, instead of failing one after another, and music videos are checked so they match.", "調低音量現在真的會變小聲。當 YouTube 拒絕某種連線方式時，歌曲仍會播放，不再接連失敗；音樂影片也會先核對是否與歌曲相符。"),
 ];

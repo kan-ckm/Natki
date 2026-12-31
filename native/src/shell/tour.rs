@@ -55,7 +55,7 @@ pub(crate) const TOUR_SLIDES: &[TourSlideSpec] = &[
         id: "heard_and_fixed",
         badge: "Fixed",
         title: "Volume You Can Hear",
-        body: "Turning the volume down now makes a real difference. Music videos are checked so they match the song, and older Linux graphics cards do the drawing instead of your processor.",
+        body: "Turning the volume down now makes a real difference. Songs also start when YouTube refuses one kind of connection, instead of failing one after another, and music videos are checked so they match.",
         stage: TourStage::Volume,
     },
 ];

@@ -1843,5 +1843,5 @@ pub(super) const DE: &[(&str, &str)] = &[
     ("The player bar glides to wherever you place it, and the full player has the same waveform to scrub. On Windows, the taskbar preview has previous, play and next.", "Die Playerleiste gleitet dorthin, wo du sie haben willst, und der große Player hat dieselbe Wellenform zum Spulen. Unter Windows zeigt die Taskleistenvorschau Zurück, Wiedergabe und Weiter."),
     ("Fixed", "Behoben"),
     ("Volume You Can Hear", "Lautstärke, die man hört"),
-    ("Turning the volume down now makes a real difference. Music videos are checked so they match the song, and older Linux graphics cards do the drawing instead of your processor.", "Leiser stellen macht jetzt wirklich einen Unterschied. Musikvideos werden geprüft, damit sie zum Song passen, und ältere Linux-Grafikkarten zeichnen selbst statt des Prozessors."),
+    ("Turning the volume down now makes a real difference. Songs also start when YouTube refuses one kind of connection, instead of failing one after another, and music videos are checked so they match.", "Leiser stellen macht jetzt wirklich einen Unterschied. Songs starten auch dann, wenn YouTube eine Verbindungsart ablehnt, statt nacheinander zu scheitern, und Musikvideos werden auf den passenden Song geprüft."),
 ];

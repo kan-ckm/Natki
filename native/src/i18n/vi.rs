@@ -2163,6 +2163,6 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("The player bar glides to wherever you place it, and the full player has the same waveform to scrub. On Windows, the taskbar preview has previous, play and next.", "Thanh phát lướt tới vị trí bạn chọn, và trình phát lớn có cùng thanh sóng để tua. Trên Windows, ảnh xem trước ở taskbar có nút lùi, phát và tiến."),
     ("Fixed", "Đã sửa"),
     ("Volume You Can Hear", "Âm lượng nghe rõ khác biệt"),
-    ("Turning the volume down now makes a real difference. Music videos are checked so they match the song, and older Linux graphics cards do the drawing instead of your processor.", "Giảm âm lượng giờ nhỏ đi thật sự. Video được kiểm tra để khớp với bài hát, và máy Linux đời cũ vẽ bằng card đồ họa thay vì CPU."),
+    ("Turning the volume down now makes a real difference. Songs also start when YouTube refuses one kind of connection, instead of failing one after another, and music videos are checked so they match.", "Giảm âm lượng giờ nhỏ đi thật sự. Khi YouTube từ chối một kiểu kết nối, bài hát vẫn phát thay vì lỗi liên tiếp, và video được kiểm tra để khớp với bài."),
 ];
 
