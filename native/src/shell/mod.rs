@@ -237,19 +237,10 @@ pub struct Shell {
     pub full_open: bool,
     pub queue_open: bool,
     pub lyrics_open: bool,
-    // single-window floating miniplayer state and remembered bar/square dimensions
-    pub mini_open: bool,
-    pub mini_pinned: bool,
-    pub mini_lyrics_open: bool,
-    pub mini_queue_open: bool,
-    pub(crate) mini_last_tab: mini_player::MiniTab,
+    pub(crate) mini: mini_control::MiniWindow,
     pub wayland: bool,
     pub main_transparent: bool,
     pub(crate) cards: crate::gfx::Cards,
-    mini_last_size: (f32, f32),
-    mini_last_bar_size: (f32, f32),
-    mini_last_square_size: (f32, f32),
-    pub(crate) mini_volume_at: f32,
     pub(crate) palette_ui: command_palette::CommandPaletteUi,
     pub(crate) insights_ui: crate::pages::insights::InsightsUi,
     pub(crate) backup_ui: backup_sheet::BackupSheetUi,
@@ -278,7 +269,6 @@ pub struct Shell {
     pub playlist_form: playlist_form::PlaylistForm,
     // this computer's own queue set aside while the player shows the phone it steers
     pub steer: Option<steer::Steer>,
-    // the steered phone's own settings, shown at the top of the settings window
     // the playhead the lyrics follow, smoothed onto the frame clock, and when it was last worked out
     clock: f64,
     clock_at: f32,
@@ -488,18 +478,10 @@ impl Shell {
             full_open: false,
             queue_open: false,
             lyrics_open: false,
-            mini_open: false,
-            mini_pinned: true,
-            mini_lyrics_open: false,
-            mini_queue_open: false,
-            mini_last_tab: mini_player::MiniTab::Lyrics,
+            mini: mini_control::MiniWindow::default(),
             wayland: false,
             main_transparent: false,
             cards: crate::gfx::Cards::new(gpu),
-            mini_last_size: settings_prefs::MINI_DEFAULT_BAR,
-            mini_last_bar_size: settings_prefs::MINI_DEFAULT_BAR,
-            mini_last_square_size: settings_prefs::MINI_DEFAULT_SQUARE,
-            mini_volume_at: 0.0,
             palette_ui: command_palette::CommandPaletteUi::default(),
             insights_ui: crate::pages::insights::InsightsUi::default(),
             backup_ui: backup_sheet::BackupSheetUi::default(),
@@ -706,20 +688,10 @@ impl Shell {
         self.backend.discord_client(integrations::resolve_discord_client_id(&self.settings));
         self.restore_volume();
         crate::theme::set_panel_radius(settings_prefs::panel_radius(&self.settings));
-        if !self.mini_open {
-            let size = settings_prefs::mini_player_size(&self.settings);
-            self.mini_last_size = size;
-            if mini_player::is_square(size.0, size.1) {
-                self.mini_last_square_size = size;
-            } else {
-                self.mini_last_bar_size = size;
-            }
-            self.mini_pinned = settings_prefs::mini_player_pinned(&self.settings);
-            self.mini_lyrics_open = settings_prefs::mini_player_lyrics(&self.settings);
-            if self.mini_lyrics_open {
-                self.mini_queue_open = false;
-                self.mini_last_tab = mini_player::MiniTab::Lyrics;
-            }
+        if !self.mini.open {
+            self.mini.remember(settings_prefs::mini_player_size(&self.settings));
+            self.mini.pinned = settings_prefs::mini_player_pinned(&self.settings);
+            self.mini.show_lyrics(settings_prefs::mini_player_lyrics(&self.settings));
         }
     }
 

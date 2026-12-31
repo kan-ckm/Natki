@@ -31,7 +31,7 @@ impl Shell {
             }
         }
         if self.lyrics_bloom.is_none()
-            && (self.full_open || self.full_progress.is_some() || self.pane == Some(PaneTab::Lyrics) || (self.mini_open && self.mini_lyrics_open))
+            && (self.full_open || self.full_progress.is_some() || self.pane == Some(PaneTab::Lyrics) || (self.mini.open && self.mini.lyrics_open))
         {
             if let Ok(shader) = renderer.shader(gpu, include_str!("../shaders/lyrics_bloom.agsl")) {
                 self.lyrics_bloom = Some(shader);

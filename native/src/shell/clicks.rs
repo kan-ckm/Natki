@@ -72,7 +72,7 @@ impl Shell {
             ("left", true) => self.previous(),
             ("m", true) | ("escape", false) => self.close_mini_player(true),
             ("l", true) => {
-                let (w, h) = self.mini_last_size;
+                let (w, h) = self.mini.last_size;
                 self.toggle_mini_lyrics(w, h);
             }
             ("media_play_pause", false) => self.toggle_play(),

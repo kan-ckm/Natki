@@ -326,7 +326,7 @@ pub(super) fn draw(
     let mini_id = id("pill-mini");
     let mini_lit = hover(ui, mini_id);
     let mini_press = bounce(ui, mini_id, 1.0, 0.92);
-    let mini_on = shell.mini_open;
+    let mini_on = shell.mini.open;
     let mini_t = ui.active_t(mini_id, mini_on);
     track_tip(ui, mini_id, if mini_on { "Close Miniplayer" } else { "Miniplayer" }, mini_lit);
     let mini_btn = row()

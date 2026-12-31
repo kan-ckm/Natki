@@ -174,7 +174,7 @@ impl Shell {
             return Some(Duration::ZERO);
         }
         let synced_lyrics = matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced);
-        if self.mini_lyrics_open && self.playing() && synced_lyrics {
+        if self.mini.lyrics_open && self.playing() && synced_lyrics {
             return Some(Duration::ZERO);
         }
         let mut soonest: Option<Duration> = None;

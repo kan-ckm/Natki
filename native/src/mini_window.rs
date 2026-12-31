@@ -84,8 +84,8 @@ impl Running {
         };
         mini.queue_redraw();
         self.mini = Some(mini);
-        self.shell.mini_open = true;
-        self.shell.mini_pinned = req.pinned;
+        self.shell.mini.open = true;
+        self.shell.mini.pinned = req.pinned;
         self.sync_background_state();
         if !self.is_main_hidden() {
             self.dirty = true;
