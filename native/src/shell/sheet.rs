@@ -285,7 +285,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             let ai_marked = song
                 .artists
                 .iter()
-                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.ai_artists));
+                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.notes.ai_artists));
             let ai_label = if ai_marked { "Unmark AI artist" } else { "Mark artist as AI" };
             if from_player {
                 groups.push(vec![
@@ -664,7 +664,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             let already = song
                 .artists
                 .iter()
-                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.ai_artists));
+                .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.notes.ai_artists));
             if already {
                 for (key, _) in entries {
                     shell.backend.unmark_ai_artist(key);

@@ -234,7 +234,7 @@ impl Shell {
     pub(super) fn want_video_for_open_player(&mut self) {
         let Some(song) = self.current.as_ref() else { return };
         let asked = self.moving.video.asked.as_ref().is_some_and(|(id, _)| *id == song.id);
-        let kept_off = self.song_edits.get(&song.id).is_some_and(|e| e.no_video);
+        let kept_off = self.notes.edit(&song.id).is_some_and(|e| e.no_video);
         if self.player_showing() && !asked && !kept_off && self.play.want_now.is_none() && self.stream_meta.is_some() {
             self.maybe_request_yt_video(false);
         }
@@ -254,7 +254,7 @@ impl Shell {
             return;
         }
         let Some(song) = self.current.clone() else { return };
-        let edit = self.song_edits.get(&song.id);
+        let edit = self.notes.edit(&song.id);
         // the song keeps its own id, the answer is matched to the playing song by it
         let picked = edit.and_then(|e| e.video_id.clone());
         if edit.is_some_and(|e| e.no_video) {

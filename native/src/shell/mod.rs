@@ -61,6 +61,7 @@ mod song_drag;
 mod sleep_timer;
 mod song_details;
 mod song_edit;
+mod song_notes;
 mod song_tuning;
 mod steer;
 pub(crate) mod tour;
@@ -101,7 +102,7 @@ use natki_core::library::AppSettings;
 use natki_core::link::LinkStateView;
 use natki_core::lyrics::models::Lyrics;
 use natki_core::youtube::models::SongItem;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -215,13 +216,8 @@ pub struct Shell {
     pub(crate) lyrics_url_open: bool,
     pub(crate) lyrics_url_input: String,
     pub(crate) lyrics_url_busy: bool,
-    // per-song lyrics timing offsets in milliseconds, mirrored from the library snapshot
-    pub(crate) lyrics_offsets: HashMap<String, i32>,
     pub(crate) prev_lyrics_offset: Option<(String, i32)>,
-    pub(crate) mv_synced_songs: std::collections::HashSet<String>,
-    pub(crate) song_tunings: HashMap<String, natki_core::library::SongTuning>,
-    pub(crate) song_edits: HashMap<String, natki_core::library::SongEdit>,
-    pub(crate) ai_artists: HashMap<String, String>,
+    pub(crate) notes: song_notes::SongNotes,
     pub(crate) audio_analysis: Option<(String, song_details::AnalysisState)>,
     pub(crate) lyrics_auto_sync: Option<(String, lyrics_menu::AutoSyncState)>,
     pub(crate) song_edit_ui: song_edit::SongEditDraft,
@@ -439,12 +435,8 @@ impl Shell {
             lyrics_url_open: false,
             lyrics_url_input: String::new(),
             lyrics_url_busy: false,
-            lyrics_offsets: HashMap::new(),
             prev_lyrics_offset: None,
-            mv_synced_songs: std::collections::HashSet::new(),
-            song_tunings: HashMap::new(),
-            song_edits: HashMap::new(),
-            ai_artists: HashMap::new(),
+            notes: song_notes::SongNotes::default(),
             audio_analysis: None,
             lyrics_auto_sync: None,
             song_edit_ui: song_edit::SongEditDraft::default(),
@@ -634,7 +626,7 @@ impl Shell {
         self.player.set_reverb(settings_prefs::reverb_params(&self.settings));
         self.player.set_eight_d(settings_prefs::eight_d_params(&self.settings));
         self.player.set_volume_curve(settings_prefs::volume_curve_params(&self.settings));
-        self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.ai_artists.clone());
+        self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.notes.ai_artists.clone());
         self.apply_song_tuning();
         self.player.set_output(play_on::picked_output(self));
         self.backend.discord_set_enabled(settings_prefs::pref_bool(&self.settings, &["integrations", "discord", "enabled"], true));

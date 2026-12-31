@@ -92,10 +92,10 @@ impl Shell {
                             s.music_video_type.as_deref().is_some_and(|t| {
                                 matches!(t, "MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC")
                             })
-                        }) || self.song_edits.get(&song_id).and_then(|e| e.video_id.as_ref()).is_some();
+                        }) || self.notes.edit(&song_id).and_then(|e| e.video_id.as_ref()).is_some();
                         if is_mv {
                             if let LyricsState::Found(ref l) = self.lyrics {
-                                if l.is_synced && self.mv_synced_songs.insert(song_id.clone()) {
+                                if l.is_synced && self.notes.first_timing(&song_id) {
                                     if let Some(src) = self.player.current_source() {
                                         self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Running));
                                         self.backend.auto_sync_lyrics(song_id, src, l.lines.clone(), false);
@@ -150,10 +150,10 @@ impl Shell {
                         }
                     } else {
                         let off = res.offset_ms;
-                        let prev = self.lyrics_offsets.get(&song_id).copied().unwrap_or(0);
+                        let prev = self.notes.lyrics_offset(&song_id);
                         self.prev_lyrics_offset = Some((song_id.clone(), prev));
                         self.lyrics_auto_sync = Some((song_id.clone(), lyrics_menu::AutoSyncState::Done(res.clone())));
-                        self.lyrics_offsets.insert(song_id.clone(), off);
+                        self.notes.set_lyrics_offset(&song_id, off);
                         self.backend.set_lyrics_offset(song_id, off);
                         let drift_note = match res.drift_ms {
                             Some(d) => format!(" · drift {:+.0}ms", d),
@@ -498,7 +498,7 @@ impl Shell {
         let tuning = self
             .current
             .as_ref()
-            .and_then(|s| self.song_tunings.get(&s.id))
+            .and_then(|s| self.notes.tuning(&s.id))
             .cloned()
             .unwrap_or_default();
         self.player.set_tempo_pitch(tuning.speed, tuning.pitch_semitones);
@@ -510,14 +510,7 @@ impl Shell {
 
     pub(crate) fn set_song_tuning(&mut self, song_id: String, tuning: Option<natki_core::library::SongTuning>) {
         let normalized = tuning.map(natki_core::library::SongTuning::clamped).filter(|t| !t.is_default());
-        match &normalized {
-            Some(t) => {
-                self.song_tunings.insert(song_id.clone(), t.clone());
-            }
-            None => {
-                self.song_tunings.remove(&song_id);
-            }
-        }
+        self.notes.set_tuning(&song_id, normalized.clone());
         self.backend.set_song_tuning(song_id.clone(), normalized);
         if self.current.as_ref().is_some_and(|s| s.id == song_id) {
             self.apply_song_tuning();
@@ -526,28 +519,19 @@ impl Shell {
 
     pub(crate) fn set_song_edit(&mut self, song_id: String, edit: Option<natki_core::library::SongEdit>) {
         let normalized = edit.map(natki_core::library::SongEdit::normalized).filter(|e| !e.is_empty());
-        match &normalized {
-            Some(e) => {
-                self.song_edits.insert(song_id.clone(), e.clone());
-                if let Some(ref mut cur) = self.current {
-                    if cur.id == song_id {
-                        e.apply_to(cur);
-                    }
-                }
-                for q in &mut self.queue {
-                    if q.id == song_id {
-                        e.apply_to(q);
-                    }
-                }
-            }
-            None => {
-                self.song_edits.remove(&song_id);
-            }
-        }
+        self.notes.set_edit(&song_id, normalized.clone());
+        self.dress_queue();
         self.backend.set_song_edit(song_id.clone(), normalized);
         if self.current.as_ref().is_some_and(|s| s.id == song_id) {
             self.moving.drop_video();
             self.maybe_request_yt_video(true);
+        }
+    }
+
+    // the queue and the playing song under the names given to them by hand
+    fn dress_queue(&mut self) {
+        for song in self.current.iter_mut().chain(&mut self.queue) {
+            self.notes.dress(song);
         }
     }
 
@@ -557,21 +541,9 @@ impl Shell {
             match reply {
                 LibraryReply::Snapshot(snapshot) => {
                     self.liked_ids = snapshot.liked_ids.iter().cloned().collect();
-                    self.lyrics_offsets = snapshot.lyrics_offsets.clone();
-                    self.song_tunings = snapshot.song_tunings.clone();
-                    self.song_edits = snapshot.song_edits.clone();
-                    self.ai_artists = snapshot.ai_artists.clone();
-                    self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.ai_artists.clone());
-                    if let Some(ref mut cur) = self.current {
-                        if let Some(edit) = self.song_edits.get(&cur.id) {
-                            edit.apply_to(cur);
-                        }
-                    }
-                    for q in &mut self.queue {
-                        if let Some(edit) = self.song_edits.get(&q.id) {
-                            edit.apply_to(q);
-                        }
-                    }
+                    self.notes.accept(&snapshot);
+                    self.home.set_ai_filter(settings_prefs::ai_filter_enabled(&self.settings), self.notes.ai_artists.clone());
+                    self.dress_queue();
                     self.apply_song_tuning();
                     // cross-view sync: refresh an already-open local playlist or Liked Songs page when the library changes
                     if let Some(CollectionId::Playlist(pid)) = self.route.as_ref().map(|r| &r.opened.id) {

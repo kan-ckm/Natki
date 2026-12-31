@@ -509,9 +509,7 @@ impl Shell {
         self.integrations.song_started(&song, self.clock_at);
         self.backend.record_play(song.clone(), self.integrations.started_ms());
         let mut song = song;
-        if let Some(edit) = self.song_edits.get(&song.id) {
-            edit.apply_to(&mut song);
-        }
+        self.notes.dress(&mut song);
         self.current = Some(song);
         self.apply_song_tuning();
         self.push_player_mirror(true);
@@ -884,12 +882,10 @@ impl Shell {
         let mut items: Vec<SongItem> = next
             .items
             .into_iter()
-            .filter(|s| s.id == song_id || !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.ai_artists))
+            .filter(|s| s.id == song_id || !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.notes.ai_artists))
             .collect();
         for item in &mut items {
-            if let Some(edit) = self.song_edits.get(&item.id) {
-                edit.apply_to(item);
-            }
+            self.notes.dress(item);
         }
         if items.len() < 2 {
             return;
@@ -924,12 +920,10 @@ impl Shell {
             .items
             .into_iter()
             .filter(|s| !known.contains(s.id.as_str()))
-            .filter(|s| !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.ai_artists))
+            .filter(|s| !filter_ai || !natki_core::ai_filter::looks_ai_song(s, &self.notes.ai_artists))
             .collect();
         for item in &mut fresh {
-            if let Some(edit) = self.song_edits.get(&item.id) {
-                edit.apply_to(item);
-            }
+            self.notes.dress(item);
         }
         // a radio page that ran dry makes the next ask start a new radio from the queue's last song
         self.play.radio = next.continuation.map(|c| Radio { seed, continuation: Some(c) });
@@ -977,7 +971,7 @@ impl Shell {
 
     // per-song lyrics timing offset in milliseconds, saved beside the song in the library
     pub(crate) fn song_lyrics_offset_ms(&self) -> i32 {
-        self.current.as_ref().and_then(|s| self.lyrics_offsets.get(&s.id).copied()).unwrap_or(0)
+        self.current.as_ref().map_or(0, |s| self.notes.lyrics_offset(&s.id))
     }
 
     // combined global + per-song lyrics timing offset in milliseconds (positive advances lyrics earlier)
@@ -1002,11 +996,7 @@ impl Shell {
             Some(delta) => self.song_lyrics_offset_ms().saturating_add(delta).clamp(-15_000, 15_000),
             None => 0,
         };
-        if next == 0 {
-            self.lyrics_offsets.remove(&song_id);
-        } else {
-            self.lyrics_offsets.insert(song_id.clone(), next);
-        }
+        self.notes.set_lyrics_offset(&song_id, next);
         self.backend.set_lyrics_offset(song_id, next);
     }
 
@@ -1336,9 +1326,7 @@ impl Shell {
         self.play.saved_at = self.clock_at;
         self.play.seek_on_load = (at >= 1.0).then(|| (song.id.clone(), at));
         let mut song = song;
-        if let Some(edit) = self.song_edits.get(&song.id) {
-            edit.apply_to(&mut song);
-        }
+        self.notes.dress(&mut song);
         self.queue = session.queue;
         self.index = session.index;
         self.current = Some(song);

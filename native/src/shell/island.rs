@@ -285,7 +285,7 @@ pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui, now: f32) {
             let ov = shell
                 .current
                 .as_ref()
-                .and_then(|s| shell.song_tunings.get(&s.id))
+                .and_then(|s| shell.notes.tuning(&s.id))
                 .and_then(|t| t.eq_preset_id.as_deref());
             shell.player.set_eq(settings_prefs::build_eq_settings_for(&shell.settings, ov));
             shell.backend.update_settings(shell.settings.clone());
@@ -317,7 +317,7 @@ pub(crate) fn handle_clicks(shell: &mut Shell, ui: &Ui, now: f32) {
             let ov = shell
                 .current
                 .as_ref()
-                .and_then(|s| shell.song_tunings.get(&s.id))
+                .and_then(|s| shell.notes.tuning(&s.id))
                 .and_then(|t| t.eq_preset_id.as_deref());
             shell.player.set_eq(settings_prefs::build_eq_settings_for(&shell.settings, ov));
             shell.backend.update_settings(shell.settings.clone());

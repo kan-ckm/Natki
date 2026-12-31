@@ -82,7 +82,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     if ui.clicked(id("lm-off-undo")) {
         if let Some((_, prev_off)) = shell.prev_lyrics_offset.take_if(|(sid, _)| sid == &song.id) {
-            shell.lyrics_offsets.insert(song.id.clone(), prev_off);
+            shell.notes.set_lyrics_offset(&song.id, prev_off);
             shell.backend.set_lyrics_offset(song.id, prev_off);
         }
         return;

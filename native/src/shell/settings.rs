@@ -1365,7 +1365,7 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     #[cfg(any(target_os = "linux", windows))]
     let group = tray_rows(shell, ui, dirty, group);
 
-    let mut marked: Vec<(String, String)> = shell.ai_artists.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut marked: Vec<(String, String)> = shell.notes.ai_artists.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     marked.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
     let mut ai_card = None;
     if !marked.is_empty() {
