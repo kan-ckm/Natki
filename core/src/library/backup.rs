@@ -561,6 +561,7 @@ impl Library {
                 if scope.keep_machine_prefs {
                     crate::backup::preserve_machine_prefs(&mut next, &store.settings);
                 }
+                crate::backup::keep_sign_ins(&mut next, &store.settings);
                 store.settings = next;
             }
 

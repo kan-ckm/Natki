@@ -973,7 +973,7 @@ impl Library {
         if disk.blocked {
             return;
         }
-        match storage::write_json(&self.path, store, WriteOptions::BACKED_UP) {
+        match storage::write_json(&self.path, store, WriteOptions::PRIVATE_BACKED_UP) {
             Ok(()) => {
                 disk.stamp = file_stamp(&self.path);
                 disk.unsaved = false;

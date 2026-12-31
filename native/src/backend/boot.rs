@@ -262,6 +262,8 @@ impl Ctx {
 
     // everything that goes on by itself, each kept from slowing the start down
     fn start_background_jobs(&self, settings: &AppSettings) {
+        let data_dir = self.library.data_dir();
+        tokio::task::spawn_blocking(move || natki_core::backup::strip_old_auto_backups(&data_dir));
         // Smart Downloads wait 45s after launch so startup/sync/first stream stay uncontended
         let ctx = self.clone();
         tokio::spawn(async move {

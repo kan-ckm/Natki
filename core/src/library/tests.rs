@@ -1081,7 +1081,11 @@ async fn backup_v2_selective_export_preview_and_song_edit_cover_roundtrip() {
     )
     .await;
     let mut st = src.get_settings().await;
-    st.prefs = serde_json::json!({ "network": { "proxyPass": "topsecret" }, "appearance": { "blur": false } });
+    st.prefs = serde_json::json!({
+        "network": { "proxyPass": "topsecret" },
+        "integrations": { "lastfm": { "session": "topsecret" }, "listenbrainz": { "token": "topsecret" } },
+        "appearance": { "blur": false }
+    });
     src.update_settings(st).await;
 
     let scope = crate::backup::BackupScope {
