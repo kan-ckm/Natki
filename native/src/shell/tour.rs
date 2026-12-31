@@ -14,6 +14,7 @@ use natki_core::library::AppSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TourStage {
+    Backup,
     Planet,
     Covers,
     Controls,
@@ -30,6 +31,13 @@ pub(crate) struct TourSlideSpec {
 }
 
 pub(crate) const TOUR_SLIDES: &[TourSlideSpec] = &[
+    TourSlideSpec {
+        id: "safer_backups",
+        badge: "Privacy",
+        title: "Backups Without Your Sign-ins",
+        body: "Backup files no longer hold your Last.fm or ListenBrainz sign-ins, and restoring one keeps you signed in. If you shared a backup before, remove Natki in your Last.fm settings and reset your ListenBrainz token.",
+        stage: TourStage::Backup,
+    },
     TourSlideSpec {
         id: "planet",
         badge: "New look",
@@ -371,6 +379,23 @@ fn draw_stage<'a>(stage: TourStage, time: f32, anim: bool) -> El<'a> {
     let t = if anim { time } else { 4.0 };
     let stage_row = row().w_full().h_full().p(12.0).gap(12.0).align_center();
     let inner = match stage {
+        TourStage::Backup => {
+            let kept = |glyph: &'static str, wide: f32| {
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .align_center()
+                    .child(icon(glyph, 15.0, accent()))
+                    .child(div().w_pct(wide).h(7.0).radius(3.5).bg(text_tertiary().with_alpha(0.5)))
+            };
+            let file = stage_card(1.4, true).px(24.0).gap(20.0).child(kept("music", 0.72)).child(kept("playlistPlay", 0.54)).child(kept("settings", 0.64));
+            let sign_ins = stage_card(1.0, false)
+                .align_center()
+                .gap(14.0)
+                .child(row().size(64.0, 64.0).radius(32.0).center().no_shrink().bg(accent().with_alpha(0.16)).child(icon("lock", 28.0, accent())))
+                .child(div().w(70.0).h(7.0).radius(3.5).bg(text_tertiary().with_alpha(0.5)));
+            stage_row.child(file).child(sign_ins)
+        }
         TourStage::Planet => {
             // one lap of the moon, then a rest before the next
             let look = if anim { Look::lap((t % 5.0) / 1.8, 0.62, t) } else { Look::STILL };
