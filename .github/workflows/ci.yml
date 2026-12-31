@@ -97,3 +97,7 @@ jobs:
       # the key that seals the sign-ins is kept by windows itself, so only a real windows can tell whether that works
       - name: Keep a key in Credential Manager
         run: cargo test --locked --manifest-path native/Cargo.toml --lib -- --ignored --exact keyring::tests::the_system_keeps_one_key
+
+      # the taskbar's player buttons hang off a real window and explorer's own interface
+      - name: Press the taskbar buttons
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib -- thumb_bar::

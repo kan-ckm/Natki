@@ -37,6 +37,8 @@ mod webview_login;
 pub mod ytmusic_webview;
 mod system;
 mod theme;
+#[cfg(windows)]
+mod thumb_bar;
 mod transport;
 mod tray_types;
 #[cfg(target_os = "linux")]
@@ -1106,6 +1108,7 @@ impl Running {
         let shell = {
             let mut shell = shell;
             shell.start_smtc(window_hwnd(&window));
+            shell.start_thumb_bar(window_hwnd(&window));
             shell
         };
         let (external_drag_tx, external_drag_rx) = std::sync::mpsc::channel();
