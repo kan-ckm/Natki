@@ -383,10 +383,10 @@ impl Shell {
                 _ if natki_core::sources::is_live_remote_song(&song) => {
                     self.toast("Live radio streams can't be downloaded.".into());
                 }
-                _ if self.offline_active.contains_key(&song.id) => {
+                _ if self.downloads.is_active(&song.id) => {
                     self.backend.cancel_download(song.id);
                 }
-                _ if self.offline_ids.contains(&song.id) && !self.offline_broken.contains(&song.id) => {
+                _ if self.downloads.has(&song.id) => {
                     self.toast("Already saved for offline listening.".into());
                 }
                 _ => {

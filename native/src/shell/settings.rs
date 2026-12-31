@@ -1943,27 +1943,27 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.backend.preview_backup_path(path);
     }
     if ui.clicked(id("st-dl-all")) {
-        shell.offline_clear_armed = false;
-        if shell.offline_active.is_empty() {
+        shell.downloads.clear_armed = false;
+        if shell.downloads.active.is_empty() {
             shell.backend.download_all_library(high_quality_stream(&shell.settings));
         } else {
             shell.backend.cancel_all_downloads();
         }
     }
     if ui.clicked(id("st-dl-dir")) {
-        shell.offline_clear_armed = false;
+        shell.downloads.clear_armed = false;
         shell.backend.pick_downloads_dir();
     }
     if ui.clicked(id("st-dl-verify")) {
-        shell.offline_clear_armed = false;
+        shell.downloads.clear_armed = false;
         shell.backend.verify_offline();
     }
     if ui.clicked(id("st-dl-clear")) {
-        if shell.offline_clear_armed {
-            shell.offline_clear_armed = false;
+        if shell.downloads.clear_armed {
+            shell.downloads.clear_armed = false;
             shell.backend.clear_offline(true);
         } else {
-            shell.offline_clear_armed = true;
+            shell.downloads.clear_armed = true;
         }
     }
     let smart_cfg = natki_core::offline::smart_config_from_settings(&shell.settings);
@@ -1999,19 +1999,19 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         }
     }
     if smart_changed.is_some() {
-        shell.smart_clear_armed = false;
+        shell.downloads.smart_clear_armed = false;
         shell.backend.update_settings(shell.settings.clone());
     }
     if ui.clicked(id("st-smart-run")) {
-        shell.smart_clear_armed = false;
+        shell.downloads.smart_clear_armed = false;
         shell.backend.run_smart_downloads_now();
     }
     if ui.clicked(id("st-smart-clear")) {
-        if shell.smart_clear_armed {
-            shell.smart_clear_armed = false;
+        if shell.downloads.smart_clear_armed {
+            shell.downloads.smart_clear_armed = false;
             shell.backend.clear_smart_downloads();
         } else {
-            shell.smart_clear_armed = true;
+            shell.downloads.smart_clear_armed = true;
         }
     }
     let smart_cfg = natki_core::offline::smart_config_from_settings(&shell.settings);
@@ -2046,14 +2046,14 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(stat_box("Playlist Covers", format_bytes(st.covers_bytes)))
         .child(stat_box("Offline Downloads", offline_summary));
 
-    let dl_dir = if shell.offline_dir.is_empty() {
+    let dl_dir = if shell.downloads.dir.is_empty() {
         "~/Music/Natki/Downloads".to_string()
     } else {
-        shell.offline_dir.clone()
+        shell.downloads.dir.clone()
     };
-    let armed = shell.offline_clear_armed;
-    let smart_armed = shell.smart_clear_armed;
-    let active_dl = shell.offline_active.len();
+    let armed = shell.downloads.clear_armed;
+    let smart_armed = shell.downloads.smart_clear_armed;
+    let active_dl = shell.downloads.active.len();
     let breakdown = format!(
         "Manual: {} ({}) · Smart: {} ({})",
         st.manual_tracks,

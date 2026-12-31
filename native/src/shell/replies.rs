@@ -506,44 +506,23 @@ impl Shell {
             },
             Reply::Offline(news) => match news {
                 crate::backend::OfflineNews::Snapshot(snap) => {
-                    use natki_core::offline::{DownloadOrigin, OfflineStatus};
-                    self.offline_dir = snap.downloads_dir;
-                    self.offline_ids = snap.entries.iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song.id.clone()).collect();
-                    self.smart_offline_ids = snap
-                        .entries
-                        .iter()
-                        .filter(|e| e.status == OfflineStatus::Ready && e.origin == DownloadOrigin::Smart)
-                        .map(|e| e.song.id.clone())
-                        .collect();
-                    self.offline_broken = snap.entries.iter().filter(|e| e.status == OfflineStatus::Broken).map(|e| e.song.id.clone()).collect();
-                    for id in &self.offline_ids {
-                        self.offline_active.remove(id);
-                    }
-                    let songs: Vec<SongItem> = snap.entries.into_iter().filter(|e| e.status == OfflineStatus::Ready).map(|e| e.song).collect();
-                    self.home.set_offline_songs(songs.clone(), self.smart_offline_ids.clone());
-                    self.library.set_offline_songs(songs, self.smart_offline_ids.clone());
+                    let songs = self.downloads.accept(snap);
+                    self.home.set_offline_songs(songs.clone(), self.downloads.smart_ids.clone());
+                    self.library.set_offline_songs(songs, self.downloads.smart_ids.clone());
                     self.images.clear_failed();
                 }
-                crate::backend::OfflineNews::Queued { song_id, title, artist } => {
-                    self.offline_active.entry(song_id.clone()).or_insert(0.0);
-                    self.download_bar.on_queued(song_id, title, artist);
-                }
+                crate::backend::OfflineNews::Queued { song_id, title, artist } => self.downloads.queued(song_id, title, artist),
                 crate::backend::OfflineNews::Progress { song_id, fraction, downloaded_bytes, total_bytes } => {
-                    self.offline_active.insert(song_id.clone(), fraction);
-                    self.download_bar.on_progress(&song_id, fraction, downloaded_bytes, total_bytes);
+                    self.downloads.progress(song_id, fraction, downloaded_bytes, total_bytes);
                 }
                 crate::backend::OfflineNews::Finished { song_id, ok, message } => {
-                    self.offline_active.remove(&song_id);
-                    self.download_bar.on_finished(&song_id, ok);
+                    self.downloads.finished(&song_id, ok);
                     if let Some(msg) = message {
                         self.toast(msg);
                     }
                 }
                 crate::backend::OfflineNews::Halted { cancelled_ids, message } => {
-                    for id in &cancelled_ids {
-                        self.offline_active.remove(id);
-                    }
-                    self.download_bar.on_halted(&cancelled_ids);
+                    self.downloads.halted(&cancelled_ids);
                     self.toast(message);
                 }
             },

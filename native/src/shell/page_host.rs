@@ -314,8 +314,8 @@ impl Shell {
                         frame: &frame,
                         area: main,
                         liked_drag: &liked_drag,
-                        offline_ids: &self.offline_ids,
-                        offline_active: &self.offline_active,
+                        offline_ids: &self.downloads.ids,
+                        offline_active: &self.downloads.active,
                         release_check_busy: self.release_check_busy,
                         playback,
                         animations,
@@ -591,9 +591,9 @@ impl Shell {
                     playback,
                     drag: &drag,
                     liked_ids: &self.liked_ids,
-                    offline_ids: &self.offline_ids,
-                    offline_broken: &self.offline_broken,
-                    offline_active: &self.offline_active,
+                    offline_ids: &self.downloads.ids,
+                    offline_broken: &self.downloads.broken,
+                    offline_active: &self.downloads.active,
                     save_state,
                     animations,
                     glass,
@@ -637,7 +637,7 @@ impl Shell {
             }
             Action::CancelDownloads => {
                 for song in &songs {
-                    if self.offline_active.contains_key(&song.id) {
+                    if self.downloads.is_active(&song.id) {
                         self.backend.cancel_download(song.id.clone());
                     }
                 }

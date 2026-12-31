@@ -316,16 +316,16 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             if !take_out.is_empty() {
                 groups.push(take_out);
             }
-            if shell.smart_offline_ids.contains(&song.id) && !shell.offline_broken.contains(&song.id) {
+            if shell.downloads.smart_ids.contains(&song.id) && !shell.downloads.broken.contains(&song.id) {
                 groups.push(vec![Item(Act::KeepPermanently, "pin", "Keep permanently")]);
             }
             let (dl_icon, download) = match song.source.as_deref() {
                 Some(s) if s.starts_with("link:") => ("download", "Copy to this computer"),
                 Some("local") => ("check", "Already on computer"),
                 _ if natki_core::sources::is_live_remote_song(song) => ("radio", "Live stream"),
-                _ if shell.offline_active.contains_key(&song.id) => ("close", "Cancel download"),
-                _ if shell.offline_broken.contains(&song.id) => ("download", "Re-download"),
-                _ if shell.offline_ids.contains(&song.id) => ("check", "Remove download"),
+                _ if shell.downloads.is_active(&song.id) => ("close", "Cancel download"),
+                _ if shell.downloads.broken.contains(&song.id) => ("download", "Re-download"),
+                _ if shell.downloads.ids.contains(&song.id) => ("check", "Remove download"),
                 _ => ("download", "Download"),
             };
             ([Item(Act::Download, dl_icon, download), Item(Act::PlayNext, "playlistPlay", "Play next")], groups)
@@ -528,10 +528,10 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             _ if natki_core::sources::is_live_remote_song(song) => {
                 shell.toast("Live radio streams can't be downloaded.".into());
             }
-            _ if shell.offline_active.contains_key(&song.id) => {
+            _ if shell.downloads.is_active(&song.id) => {
                 shell.backend.cancel_download(song.id.clone());
             }
-            _ if shell.offline_ids.contains(&song.id) && !shell.offline_broken.contains(&song.id) => {
+            _ if shell.downloads.has(&song.id) => {
                 shell.backend.remove_offline(song.id.clone(), true);
             }
             _ => {

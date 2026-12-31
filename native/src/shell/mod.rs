@@ -18,6 +18,7 @@ mod cover_fade;
 mod devices;
 mod dock;
 mod download_bar;
+mod downloads;
 pub(crate) mod integrations;
 mod island;
 mod launch_splash;
@@ -322,14 +323,7 @@ pub struct Shell {
     settings_loaded: bool,
     library_empty: Option<bool>,
     liked_ids: HashSet<String>,
-    pub(crate) offline_ids: HashSet<String>,
-    pub(crate) smart_offline_ids: HashSet<String>,
-    pub(crate) offline_broken: HashSet<String>,
-    pub(crate) offline_active: std::collections::HashMap<String, f32>,
-    pub(crate) offline_dir: String,
-    pub(crate) offline_clear_armed: bool,
-    pub(crate) smart_clear_armed: bool,
-    pub(crate) download_bar: download_bar::DownloadBarState,
+    pub(crate) downloads: downloads::Downloads,
     mirror_pushed_at: f32,
     mirror_sig: u64,
     home: Home,
@@ -541,14 +535,7 @@ impl Shell {
             settings_loaded: false,
             library_empty: None,
             liked_ids: HashSet::new(),
-            offline_ids: HashSet::new(),
-            smart_offline_ids: HashSet::new(),
-            offline_broken: HashSet::new(),
-            offline_active: std::collections::HashMap::new(),
-            offline_dir: String::new(),
-            offline_clear_armed: false,
-            smart_clear_armed: false,
-            download_bar: download_bar::DownloadBarState::default(),
+            downloads: downloads::Downloads::default(),
             mirror_pushed_at: -10.0,
             mirror_sig: 0,
             home: Home::new(),

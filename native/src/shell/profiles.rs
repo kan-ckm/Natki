@@ -900,7 +900,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let joined_label = profile_joined_label(&shell.settings);
     let anim = animations_enabled(&shell.settings);
     let greeting_name = if card_name.trim().is_empty() { "friend".to_string() } else { card_name.trim().to_string() };
-    let stats = (shell.liked_ids.len(), shell.offline_ids.len(), shell.local.tracks.len());
+    let stats = (shell.liked_ids.len(), shell.downloads.ids.len(), shell.local.tracks.len());
     let locked = me_profile.as_ref().is_some_and(Profile::locked);
 
     if ui.clicked(id("pf-card-edit-name")) {

@@ -29,10 +29,10 @@ pub(super) fn draw(
     let has_song = song.is_some();
     let liked = shell.current_liked();
     let is_local = song.as_ref().is_some_and(|s| s.source.as_deref() == Some("local"));
-    let is_downloading = song.as_ref().is_some_and(|s| shell.offline_active.contains_key(&s.id));
+    let is_downloading = song.as_ref().is_some_and(|s| shell.downloads.is_active(&s.id));
     let is_downloaded = song
         .as_ref()
-        .is_some_and(|s| shell.offline_ids.contains(&s.id) && !shell.offline_broken.contains(&s.id));
+        .is_some_and(|s| shell.downloads.has(&s.id));
     let floating = super::settings_prefs::floating_island_enabled(&shell.settings);
     let playing = shell.playing();
     let art_size = if floating { 46.0 } else { 44.0 };

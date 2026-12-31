@@ -147,29 +147,29 @@ impl DownloadBarState {
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, bounds: Rect, now: f32) {
     if ui.clicked(id("dl-bar-toggle")) {
-        shell.download_bar.expanded = !shell.download_bar.expanded;
+        shell.downloads.bar.expanded = !shell.downloads.bar.expanded;
     }
     if ui.clicked(id("dl-bar-cancel")) {
-        if !shell.download_bar.items.is_empty() {
+        if !shell.downloads.bar.items.is_empty() {
             shell.backend.cancel_all_downloads();
-            shell.offline_active.clear();
+            shell.downloads.active.clear();
         }
-        shell.download_bar.clear();
+        shell.downloads.bar.clear();
     }
 
-    let sorted_for_clicks = shell.download_bar.sorted_items();
-    if shell.download_bar.expanded {
+    let sorted_for_clicks = shell.downloads.bar.sorted_items();
+    if shell.downloads.bar.expanded {
         for (idx, item) in sorted_for_clicks.iter().take(MAX_EXPANDED_ITEMS).enumerate() {
             if ui.clicked(id_at("dl-bar-x", idx)) {
                 shell.backend.cancel_download(item.song_id.clone());
-                shell.offline_active.remove(&item.song_id);
-                shell.download_bar.items.remove(&item.song_id);
-                if shell.download_bar.items.is_empty() {
-                    if shell.download_bar.completed == 0 {
-                        shell.download_bar.clear();
+                shell.downloads.active.remove(&item.song_id);
+                shell.downloads.bar.items.remove(&item.song_id);
+                if shell.downloads.bar.items.is_empty() {
+                    if shell.downloads.bar.completed == 0 {
+                        shell.downloads.bar.clear();
                     } else {
-                        shell.download_bar.done_at = Some(None);
-                        shell.download_bar.expanded = false;
+                        shell.downloads.bar.done_at = Some(None);
+                        shell.downloads.bar.expanded = false;
                     }
                 }
                 break;
@@ -177,15 +177,15 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         }
     }
 
-    if let Some(slot) = &mut shell.download_bar.done_at {
+    if let Some(slot) = &mut shell.downloads.bar.done_at {
         let since = *slot.get_or_insert(now);
         if now - since > HOLD_SECS {
-            shell.download_bar.clear();
+            shell.downloads.bar.clear();
         }
     }
 
     let anim_on = animations_enabled(&shell.settings);
-    let visible = shell.download_bar.is_visible();
+    let visible = shell.downloads.bar.is_visible();
     let open_dur = if !anim_on {
         0.0
     } else if visible {
@@ -199,15 +199,15 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
 
     let glass_on = blur_enabled(&shell.settings);
-    let is_active = !shell.download_bar.items.is_empty();
-    let target_overall = if is_active { shell.download_bar.overall_fraction() } else { 1.0 };
+    let is_active = !shell.downloads.bar.items.is_empty();
+    let target_overall = if is_active { shell.downloads.bar.overall_fraction() } else { 1.0 };
     let smooth_overall = ui.anim(id("dl-bar-overall"), target_overall, if anim_on { 0.16 } else { 0.0 }, Curve::Ease);
-    let sorted = shell.download_bar.sorted_items();
-    let expanded = shell.download_bar.expanded && sorted.len() > 1;
-    let batch_total = shell.download_bar.batch_total;
-    let completed = shell.download_bar.completed;
-    let failed = shell.download_bar.failed;
-    let last_title = shell.download_bar.last_title.clone();
+    let sorted = shell.downloads.bar.sorted_items();
+    let expanded = shell.downloads.bar.expanded && sorted.len() > 1;
+    let batch_total = shell.downloads.bar.batch_total;
+    let completed = shell.downloads.bar.completed;
+    let failed = shell.downloads.bar.failed;
+    let last_title = shell.downloads.bar.last_title.clone();
 
     let shown: Vec<DownloadItem> = if !is_active {
         Vec::new()

@@ -1138,7 +1138,7 @@ impl Shell {
         }
         // skip online-only prefetch while cooling down from a YouTube bot-check
         if self.play.bot_cooldown_until.is_some_and(|until| self.clock_at < until)
-            && next_song.as_ref().is_some_and(|s| s.source.is_none() && !self.offline_ids.contains(&s.id))
+            && next_song.as_ref().is_some_and(|s| s.source.is_none() && !self.downloads.ids.contains(&s.id))
         {
             return;
         }

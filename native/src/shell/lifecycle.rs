@@ -224,7 +224,7 @@ impl Shell {
                 return Some(Duration::ZERO);
             }
             // while unfocused with background restriction on, skip decorative animations and tick slowly only when playing
-            if self.playing() || self.sleep_timer.is_running() || self.toast.is_some() || self.download_bar.done_at.is_some() {
+            if self.playing() || self.sleep_timer.is_running() || self.toast.is_some() || self.downloads.bar.done_at.is_some() {
                 return Some(Duration::from_secs(1));
             }
             return None;
@@ -304,7 +304,7 @@ impl Shell {
                 None => return Some(Duration::ZERO),
             }
         }
-        if let Some(shown) = self.download_bar.done_at {
+        if let Some(shown) = self.downloads.bar.done_at {
             match shown {
                 Some(since) => {
                     let left = (3.55 - (time - since)).max(0.0);
