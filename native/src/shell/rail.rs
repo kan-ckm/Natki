@@ -1,5 +1,6 @@
 // the docked matte left rail, compact 60px by default and expandable to 216px with labels and pinned playlists
 
+use super::profiles::RAIL_AVATAR;
 use super::{Shell, Tab};
 use crate::backend::{CollectionId, PlaylistEdit};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
@@ -566,11 +567,11 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let profile_press = bounce(ui, profile, 1.0, 0.95);
     let profile_name = super::settings_prefs::profile_name(&shell.settings);
     let profile_label = if profile_name.is_empty() { crate::i18n::tr_str("Profile").to_string() } else { profile_name };
-    let avatar = match shell.profiles.avatar_tex {
-        Some(tex) => image(tex).size(26.0, 26.0).radius(13.0),
+    let avatar = match shell.profiles.avatar_small_tex {
+        Some(tex) => image(tex).size(RAIL_AVATAR, RAIL_AVATAR).radius(RAIL_AVATAR / 2.0),
         None => row()
-            .size(26.0, 26.0)
-            .radius(13.0)
+            .size(RAIL_AVATAR, RAIL_AVATAR)
+            .radius(RAIL_AVATAR / 2.0)
             .center()
             .bg(surface())
             .stroke(1.0, border_subtle())
@@ -580,8 +581,9 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .id(profile)
         .w_full()
         .h(36.0)
-        .px(if expanded { 9.0 } else { 0.0 })
-        .gap(10.0)
+        // the photo's middle and the name line up with the icons and labels above
+        .px(if expanded { 6.0 } else { 0.0 })
+        .gap(6.0)
         .radius(10.0)
         .align_center()
         .justify_center()

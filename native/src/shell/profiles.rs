@@ -29,6 +29,10 @@ enum Setup {
     Again(String),
 }
 
+// the rail's circle, and its picture at twice that. the card's picture shrunk straight down to it skipped most of its pixels
+pub(crate) const RAIL_AVATAR: f32 = 28.0;
+const SMALL_AVATAR: u32 = 2 * RAIL_AVATAR as u32;
+
 pub(crate) struct AvatarTextures {
     pub sharp: ImageId,
     pub blurred: ImageId,
@@ -52,9 +56,10 @@ pub(crate) struct ProfilesUi {
     setup: Option<Setup>,
     setup_pin: String,
     delete_armed: Option<String>,
-    // synced or picked avatar textures (sharp for avatar circle/rail + blurred 64x64 cover backdrop + sampled accent tint)
+    // synced or picked avatar textures (sharp for the card, small for the rail + blurred 64x64 cover backdrop + sampled accent tint)
     avatar_path: Option<String>,
     pub(crate) avatar_tex: Option<ImageId>,
+    pub(crate) avatar_small_tex: Option<ImageId>,
     pub(crate) avatar_blur_tex: Option<ImageId>,
     pub(crate) avatar_tint: Option<Color>,
     avatar_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
@@ -76,13 +81,19 @@ impl ProfilesUi {
     }
 
     fn clear_avatar(&mut self, renderer: &mut Renderer) {
-        if let Some(old) = self.avatar_tex.take() {
-            renderer.remove_image(old);
-        }
-        if let Some(old) = self.avatar_blur_tex.take() {
+        for old in [self.avatar_tex.take(), self.avatar_small_tex.take(), self.avatar_blur_tex.take()].into_iter().flatten() {
             renderer.remove_image(old);
         }
         self.avatar_tint = None;
+    }
+
+    fn show_avatar(&mut self, gpu: &Gpu, renderer: &mut Renderer, path: &Path) {
+        let Some(photo) = read_avatar(path) else { return };
+        let tex = avatar_textures(gpu, renderer, &photo);
+        self.avatar_tex = Some(tex.sharp);
+        self.avatar_small_tex = Some(upload_avatar(gpu, renderer, &photo, SMALL_AVATAR));
+        self.avatar_blur_tex = Some(tex.blurred);
+        self.avatar_tint = Some(tex.tint);
     }
 
     pub(crate) fn sync_resources(
@@ -97,11 +108,7 @@ impl ProfilesUi {
                 if let Some(path) = picked {
                     let path_str = path.to_string_lossy().to_string();
                     self.clear_avatar(renderer);
-                    if let Some(tex) = load_avatar_textures(gpu, renderer, &path) {
-                        self.avatar_tex = Some(tex.sharp);
-                        self.avatar_blur_tex = Some(tex.blurred);
-                        self.avatar_tint = Some(tex.tint);
-                    }
+                    self.show_avatar(gpu, renderer, &path);
                     self.avatar_path = Some(path_str.clone());
                     self.picked_avatar = Some(path_str);
                 }
@@ -111,10 +118,8 @@ impl ProfilesUi {
         let desired_path = profile_avatar_path(settings);
         if desired_path != self.avatar_path && self.picked_avatar.is_none() {
             self.clear_avatar(renderer);
-            if let Some(tex) = desired_path.as_deref().and_then(|p| load_avatar_textures(gpu, renderer, Path::new(p))) {
-                self.avatar_tex = Some(tex.sharp);
-                self.avatar_blur_tex = Some(tex.blurred);
-                self.avatar_tint = Some(tex.tint);
+            if let Some(path) = desired_path.as_deref() {
+                self.show_avatar(gpu, renderer, Path::new(path));
             }
             self.avatar_path = desired_path;
         }
@@ -173,17 +178,29 @@ fn rasterize_avatar_blur(cropped: &image::RgbaImage) -> (Vec<u8>, Color) {
 }
 
 pub(crate) fn load_avatar_textures(gpu: &Gpu, renderer: &mut Renderer, path: &Path) -> Option<AvatarTextures> {
+    Some(avatar_textures(gpu, renderer, &read_avatar(path)?))
+}
+
+// the middle square of the photo
+fn read_avatar(path: &Path) -> Option<image::RgbaImage> {
     let img = image::open(path).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     let side = w.min(h);
-    let cropped = image::imageops::crop_imm(&img, (w - side) / 2, (h - side) / 2, side, side).to_image();
-    let sharp_rgba = premultiply_rgba(image::imageops::resize(&cropped, 256, 256, image::imageops::FilterType::CatmullRom).into_raw());
-    let (blur_rgba, tint) = rasterize_avatar_blur(&cropped);
-    Some(AvatarTextures {
-        sharp: renderer.upload_image_premul(gpu, 256, 256, &sharp_rgba),
+    Some(image::imageops::crop_imm(&img, (w - side) / 2, (h - side) / 2, side, side).to_image())
+}
+
+fn upload_avatar(gpu: &Gpu, renderer: &mut Renderer, photo: &image::RgbaImage, side: u32) -> ImageId {
+    let pixels = premultiply_rgba(image::imageops::resize(photo, side, side, image::imageops::FilterType::CatmullRom).into_raw());
+    renderer.upload_image_premul(gpu, side, side, &pixels)
+}
+
+fn avatar_textures(gpu: &Gpu, renderer: &mut Renderer, photo: &image::RgbaImage) -> AvatarTextures {
+    let (blur_rgba, tint) = rasterize_avatar_blur(photo);
+    AvatarTextures {
+        sharp: upload_avatar(gpu, renderer, photo, 256),
         blurred: renderer.upload_image_premul(gpu, 64, 64, &blur_rgba),
         tint,
-    })
+    }
 }
 
 #[derive(Clone, Copy, Default)]
