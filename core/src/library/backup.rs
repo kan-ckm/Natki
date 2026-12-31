@@ -558,11 +558,12 @@ impl Library {
 
             if scope.settings && preview.summary.has_settings {
                 let mut next = parsed.settings;
+                let current = self.with_sign_ins(&store.settings);
                 if scope.keep_machine_prefs {
-                    crate::backup::preserve_machine_prefs(&mut next, &store.settings);
+                    crate::backup::preserve_machine_prefs(&mut next, &current);
                 }
-                crate::backup::keep_sign_ins(&mut next, &store.settings);
-                store.settings = next;
+                crate::backup::keep_sign_ins(&mut next, &current);
+                store.settings = self.without_sign_ins(next);
             }
 
             self.save(&store).await;

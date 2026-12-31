@@ -121,6 +121,15 @@ impl SealedFile {
         Self::load_with(keyring(), path, fields)
     }
 
+    // as if the keyring gave this key, or stayed shut
+    #[cfg(all(test, feature = "desktop"))]
+    pub(crate) fn load_with_key<T: Serialize + DeserializeOwned + Default>(key: Option<Key>, path: PathBuf, fields: &'static [&'static str]) -> (Self, T) {
+        let ring: &'static Keyring = Box::leak(Box::default());
+        let _ = ring.source.set(|_| None);
+        ring.state.lock().unwrap().key = key;
+        Self::load_with(ring, path, fields)
+    }
+
     fn load_with<T: Serialize + DeserializeOwned + Default>(keyring: &'static Keyring, path: PathBuf, fields: &'static [&'static str]) -> (Self, T) {
         let (data, state): (T, _) = storage::load_json(&path, storage::salvage);
         let file = Self { path, fields, keyring, kept: Mutex::default() };

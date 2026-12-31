@@ -51,6 +51,9 @@ impl Channels {
         innertube.set_builtin_potoken_provider(crate::potoken_webview::builtin_provider());
         let lyrics = LyricsService::new(innertube.clone());
         let library = Library::new();
+        // before the stores with sign-ins in them are opened, and before anything can change the settings
+        natki_core::secrets::use_key_from(crate::keyring::key);
+        library.open_sign_ins().await;
         let (notice_out, notice_wake) = (outgoing.clone(), wake.clone());
         library.on_notice(move |notice| {
             crate::diag::log(&format!("[library] {notice:?}"));
@@ -78,8 +81,6 @@ impl Channels {
         // phones reach this computer only once windows firewall lets this exe take calls, asked once per exe
         open_firewall(false, &link_outgoing, &wake);
 
-        // before the stores with sign-ins in them are opened
-        natki_core::secrets::use_key_from(crate::keyring::key);
         crate::webview_login::desktop::clear_all_webview_sessions(&data_dir);
 
         let settings = library.get_settings().await;

@@ -3,6 +3,7 @@ mod devices;
 mod doctor;
 mod follows;
 mod playlists;
+mod sign_ins;
 mod stats;
 #[cfg(test)]
 mod tests;
@@ -857,6 +858,8 @@ pub struct Library {
     path: PathBuf,
     data: RwLock<StoreData>,
     disk: std::sync::Mutex<DiskState>,
+    // none until the keyring is ready, and then the settings below have no sign-ins in them
+    sign_ins: std::sync::Mutex<Option<sign_ins::SignIns>>,
 }
 
 impl Library {
@@ -889,6 +892,7 @@ impl Library {
             path,
             data: RwLock::new(data),
             disk: std::sync::Mutex::new(disk),
+            sign_ins: std::sync::Mutex::default(),
         })
     }
 
@@ -1355,12 +1359,12 @@ impl Library {
     }
 
     pub async fn get_settings(&self) -> AppSettings {
-        self.data.read().await.settings.clone()
+        self.with_sign_ins(&self.data.read().await.settings)
     }
 
     pub async fn update_settings(&self, settings: AppSettings) -> AppSettings {
         let mut store = self.data.write().await;
-        store.settings = settings.clone();
+        store.settings = self.without_sign_ins(settings.clone());
         self.save(&store).await;
         settings
     }
