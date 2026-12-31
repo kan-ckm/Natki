@@ -28,6 +28,11 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         shell.settings_ui.close(&shell.backend);
         shell.open_tour();
     }
+    let first_run = id("about-first-run");
+    if ui.clicked(first_run) {
+        shell.settings_ui.close(&shell.backend);
+        shell.launch_onboarding();
+    }
     if ui.clicked(site) {
         open(WEBSITE_URL);
     }
@@ -80,6 +85,8 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         .child(section_title("Help"))
         .child(
             card_group()
+                .child(tap_row(ui, first_run, "sparkles", "First-user onboarding", text("See the first steps again", note())))
+                .child(row_divider())
                 .child(link_row(ui, report, "edit", "Report a problem", text("Opens GitHub in your browser", note())))
                 .child(row_divider())
                 .child(tap_row(ui, copy, "info", "Copy app details", text_raw(details, note()))),
@@ -107,7 +114,7 @@ fn link_row<'a>(ui: &mut Ui, me: Id, glyph: &'static str, title: &'static str, l
     tap_row(ui, me, glyph, title, line).child(icon("arrowRight", 13.0, text_tertiary()))
 }
 
-fn tap_row<'a>(ui: &mut Ui, me: Id, glyph: &'static str, title: &'static str, line: El<'a>) -> El<'a> {
+pub(super) fn tap_row<'a>(ui: &mut Ui, me: Id, glyph: &'static str, title: &'static str, line: El<'a>) -> El<'a> {
     row()
         .id(me)
         .w_full()

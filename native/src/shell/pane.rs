@@ -1,6 +1,6 @@
 // the right pane with the queue or lyrics, beside the page on wide windows and over it with a scrim on narrow ones
 
-use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
+use super::settings_prefs::{animations_enabled, blur_enabled, high_bloom_enabled, lyrics_blur_enabled, romanize_enabled};
 use super::{cover_fade, lyrics, Metrics, PaneTab, Shell};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{
@@ -184,7 +184,7 @@ fn pane_lyrics(shell: &Shell) -> lyrics::LyricsLook {
         pad: (14.0, 30.0, 48.0, 20.0),
         follow_at: 0.32,
         blur_step: 2.5,
-        blur_enabled: shell.settings.lyrics_blur && element_blur_enabled(&shell.settings),
+        blur_enabled: lyrics_blur_enabled(&shell.settings),
         high_bloom: high_bloom_enabled(&shell.settings),
         romanize: romanize_enabled(&shell.settings),
         animations: animations_enabled(&shell.settings),

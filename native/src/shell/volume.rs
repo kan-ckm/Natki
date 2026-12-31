@@ -41,6 +41,38 @@ pub(crate) struct VolumeUi {
     // the bottom bar's horizontal slider drag state and pre-mute memory
     mini_unsaved: bool,
     prev_volume: f32,
+    mute: MuteWatch,
+}
+
+// whether the sound was off when last looked at, and whether turning it off is what paused the song
+#[derive(Default)]
+struct MuteWatch {
+    muted: bool,
+    paused_song: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum MuteTurn {
+    Pause,
+    Resume,
+}
+
+impl MuteWatch {
+    fn turn(&mut self, muted: bool, playing: bool, wanted: bool) -> Option<MuteTurn> {
+        let changed = muted != std::mem::replace(&mut self.muted, muted);
+        // played again by hand, so it's no longer the sound's to bring back
+        if playing {
+            self.paused_song = false;
+        }
+        if !changed || !wanted {
+            return None;
+        }
+        if muted {
+            self.paused_song = playing;
+            return playing.then_some(MuteTurn::Pause);
+        }
+        std::mem::take(&mut self.paused_song).then_some(MuteTurn::Resume)
+    }
 }
 
 impl Default for VolumeUi {
@@ -58,6 +90,7 @@ impl Default for VolumeUi {
             bar_unsaved: false,
             mini_unsaved: false,
             prev_volume: 0.7,
+            mute: MuteWatch::default(),
         }
     }
 }
@@ -79,6 +112,21 @@ impl Shell {
     pub(crate) fn save_volume(&mut self) {
         self.settings.player_volume = self.player.volume() as f64;
         self.backend.update_settings(self.settings.clone());
+    }
+
+    // pauses as the sound is turned off, wherever that was done, and goes on as it comes back
+    pub(super) fn follow_mute(&mut self) {
+        let (muted, playing) = (self.player.volume() < 0.005, self.playing());
+        let wanted = settings_prefs::pause_when_muted(&self.settings) && self.steered().is_none();
+        match self.volume.mute.turn(muted, playing, wanted) {
+            // at once, there's no sound left to fade
+            Some(MuteTurn::Pause) => {
+                self.player.set_paused(true);
+                self.push_player_mirror(true);
+            }
+            Some(MuteTurn::Resume) => self.resume_or_retry(),
+            None => {}
+        }
     }
 
     // the level the slider shows, a steered phone's when it says, otherwise this computer's
@@ -322,4 +370,34 @@ fn dragged_level(ui: &Ui, me: Id, nudge: Option<(f32, f32)>, pointer_y: Option<f
         }
     };
     Some(level.clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_song_the_mute_paused_comes_back_with_the_sound() {
+        let mut watch = MuteWatch::default();
+        assert_eq!(watch.turn(true, true, true), Some(MuteTurn::Pause));
+        assert_eq!(watch.turn(true, false, true), None);
+        assert_eq!(watch.turn(false, false, true), Some(MuteTurn::Resume));
+
+        // paused by hand before the sound went off
+        assert_eq!(watch.turn(true, false, true), None);
+        assert_eq!(watch.turn(false, false, true), None);
+
+        // played and paused again by hand while muted
+        assert_eq!(watch.turn(true, true, true), Some(MuteTurn::Pause));
+        assert_eq!(watch.turn(true, true, true), None);
+        assert_eq!(watch.turn(true, false, true), None);
+        assert_eq!(watch.turn(false, false, true), None);
+    }
+
+    #[test]
+    fn muting_leaves_the_song_alone_unless_asked() {
+        let mut watch = MuteWatch::default();
+        assert_eq!(watch.turn(true, true, false), None);
+        assert_eq!(watch.turn(false, true, false), None);
+    }
 }

@@ -2,7 +2,7 @@
 
 use super::cover_fade;
 use super::player::{clock, seek_line, Stage};
-use super::settings_prefs::{blur_enabled, element_blur_enabled, player_visualizer_enabled};
+use super::settings_prefs::{blur_enabled, lyrics_blur_enabled, player_visualizer_enabled};
 use super::lyrics_peek::{self, PeekLook};
 use super::{sheet, Shell};
 use crate::audio::spectrum::BANDS;
@@ -447,7 +447,7 @@ pub(super) fn draw(
     });
 
     // the line being sung, on its own
-    let peek = PeekLook { id: id("fp-focus-lyric"), width: (w - SIDE_DOCK * 2.0).clamp(240.0, 760.0), animations: anim, blur: element_blur_enabled(&shell.settings) };
+    let peek = PeekLook { id: id("fp-focus-lyric"), width: (w - SIDE_DOCK * 2.0).clamp(240.0, 760.0), animations: anim, blur: lyrics_blur_enabled(&shell.settings) };
     let lyric_line = lyrics_peek::draw(ui, text_system, &shell.lyrics, &peek, shell.lyrics_clock());
 
     // compact centered now-playing dock reusing fp-seek / fp-prev / fp-play / fp-next

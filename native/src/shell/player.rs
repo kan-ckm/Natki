@@ -3,7 +3,7 @@
 use super::cover_fade;
 use super::player_focus;
 use super::player_square::{self, Card};
-use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, floating_island_enabled, high_bloom_enabled, player_visualizer_enabled, pref_bool, romanize_enabled, square_player};
+use super::settings_prefs::{animations_enabled, blur_enabled, floating_island_enabled, high_bloom_enabled, lyrics_blur_enabled, player_visualizer_enabled, pref_bool, romanize_enabled, square_player};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
 use crate::theme::{bold, display, font, mono, accent, accent_ink, border_glass, border_subtle, glass_tint, surface, surface_hover, text_color, text_secondary, DOCK_GLASS_BLUR, DOCK_GLASS_SATURATION, HOVER};
@@ -325,7 +325,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             pad: (h * 0.20, pad_right, h * 0.54, pad_left),
             follow_at: if square { 0.42 } else { 0.34 },
             blur_step: size * 0.055,
-            blur_enabled: shell.settings.lyrics_blur && element_blur_enabled(&shell.settings),
+            blur_enabled: lyrics_blur_enabled(&shell.settings),
             high_bloom: high_bloom_enabled(&shell.settings),
             romanize: romanize_enabled(&shell.settings),
             animations: anim,

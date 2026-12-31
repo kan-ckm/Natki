@@ -1023,6 +1023,7 @@ impl Shell {
 
     // the player's news since the last frame, a song that finished, moved on by itself or couldn't play, and it runs while the window is hidden too
     pub(crate) fn tick_playback(&mut self, now: f32) {
+        self.follow_mute();
         self.player.keep_output_alive();
         if let Some(pending) = self.pending_transport {
             if self.player.transport_done_seq().wrapping_sub(pending.seq) < (1u32 << 31) {

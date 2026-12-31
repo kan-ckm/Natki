@@ -21,12 +21,11 @@ pub(crate) enum Category {
     Profiles,
     Local,
     Advanced,
-    Experimental,
     About,
 }
 
 impl Category {
-    pub(crate) const ALL: [Category; 16] = [
+    pub(crate) const ALL: [Category; 15] = [
         Category::AudioLab,
         Category::Playback,
         Category::NowPlaying,
@@ -41,7 +40,6 @@ impl Category {
         Category::Profiles,
         Category::Local,
         Category::Advanced,
-        Category::Experimental,
         Category::About,
     ];
 
@@ -61,7 +59,6 @@ impl Category {
             Self::Profiles => "Profiles",
             Self::Local => "Local music",
             Self::Advanced => "Advanced",
-            Self::Experimental => "Experimental",
             Self::About => "About",
         }
     }
@@ -82,7 +79,6 @@ impl Category {
             Self::Profiles => "artist",
             Self::Local => "music",
             Self::Advanced => "settings",
-            Self::Experimental => "flask",
             Self::About => "info",
         }
     }
@@ -103,7 +99,6 @@ impl Category {
             "profiles" | "profile" => Some(Self::Profiles),
             "local" => Some(Self::Local),
             "advanced" => Some(Self::Advanced),
-            "experimental" | "exp" | "labs" => Some(Self::Experimental),
             "about" | "updates" => Some(Self::About),
             _ => None,
         }
@@ -142,7 +137,9 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Keep shuffle on", keywords: "persistent shuffle", cat: Category::Playback, sub: None },
     SearchEntry { title: "Skip silence", keywords: "trim quiet", cat: Category::Playback, sub: None },
     SearchEntry { title: "Autoplay", keywords: "endless radio infinite continue", cat: Category::Playback, sub: None },
-    SearchEntry { title: "Crossfade", keywords: "transition gapless fade blend mix audio lab", cat: Category::AudioLab, sub: Some("transition") },
+    SearchEntry { title: "Crossfade", keywords: "transition gapless fade blend mix", cat: Category::Playback, sub: None },
+    SearchEntry { title: "Don't skip on failure", keywords: "error stop next recovery", cat: Category::Playback, sub: None },
+    SearchEntry { title: "Skip timeout", keywords: "wait seconds stuck slow recovery", cat: Category::Playback, sub: None },
     SearchEntry { title: "Lyrics source", keywords: "provider auto apple musixmatch lrclib", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Player style", keywords: "square cover edge full player look lyrics fade", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Discord", keywords: "rich presence status rpc", cat: Category::Integrations, sub: Some("discord") },
@@ -158,6 +155,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Updates", keywords: "update version github release", cat: Category::About, sub: None },
     SearchEntry { title: "About", keywords: "version about website source code licence license credits mochy report bug problem help phiên bản báo lỗi giấy phép", cat: Category::About, sub: None },
     SearchEntry { title: "Lyrics text size", keywords: "scale size font", cat: Category::NowPlaying, sub: None },
+    SearchEntry { title: "Lyrics timing offset", keywords: "delay early late sync", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Romanise lyrics", keywords: "romaji korean hangul pinyin", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Hangul pronunciation", keywords: "korean hangul pronunciation japanese chinese 한글 발음", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Apple Music animated covers", keywords: "animated covers apple music tidal motion canvas moving background mirror", cat: Category::NowPlaying, sub: None },
@@ -165,7 +163,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "YouTube video background", keywords: "youtube video music video cover mv", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Audio-reactive visualizer", keywords: "visualizer spectrum fft eq bars glow audio reactive", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Auto-sync MV lyrics", keywords: "music video mv lyrics sync offset auto", cat: Category::NowPlaying, sub: None },
-    SearchEntry { title: "Distance blur", keywords: "lyrics blur", cat: Category::NowPlaying, sub: None },
+    SearchEntry { title: "Distance blur", keywords: "lyrics blur soft sections", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality bloom", keywords: "glow bloom lyrics", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Language", keywords: "language english vietnamese tiếng việt ngon ngu ngôn ngữ german deutsch sprache chinese traditional 繁體中文 語言", cat: Category::Behavior, sub: None },
@@ -178,9 +176,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     #[cfg(target_os = "linux")]
     SearchEntry { title: "Show playback buttons in top bar", keywords: "tray panel gnome top bar pill buttons controls", cat: Category::Behavior, sub: None },
     //some olaceholder for corner sadius
-    SearchEntry { title: "Cover rounding", keywords: "corner radius artwork", cat: Category::Appearance, sub: None },
-    SearchEntry { title: "Theme", keywords: "cover colors obsidian native matugen monochrome black white palette", cat: Category::Appearance, sub: None },
-    SearchEntry { title: "Native theme", keywords: "dotfiles quickshell hyprland matugen material you colors.json", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Theme", keywords: "cover colors obsidian native matugen monochrome black white palette dotfiles quickshell hyprland material you colors.json", cat: Category::Appearance, sub: None },
     SearchEntry { title: COVER_ACCENT_TITLE, keywords: "dynamic accent album artwork color", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Floating player island", keywords: "dock bottom bar glass island", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Up next songs shown", keywords: "queue island dock list count rows scroll", cat: Category::Appearance, sub: None },
@@ -195,17 +191,19 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Animations", keywords: "motion springs", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Storage & backups", keywords: "cache export import json", cat: Category::Storage, sub: None },
     SearchEntry { title: "Backup & restore", keywords: "backup export import restore snapshot merge replace preview", cat: Category::Storage, sub: None },
+    SearchEntry { title: "Library Doctor", keywords: "repair check broken missing files diagnose", cat: Category::Storage, sub: None },
     SearchEntry { title: "Smart downloads", keywords: "offline auto cache lru liked recent limit", cat: Category::Storage, sub: None },
     SearchEntry { title: "Companion", keywords: "pet 3d vrm avatar ai chat", cat: Category::Companion, sub: None },
     SearchEntry { title: "Device integration", keywords: "phone pair remote sync", cat: Category::Devices, sub: None },
     SearchEntry { title: "Local music folders", keywords: "flac mp3 m4a local", cat: Category::Local, sub: None },
+    SearchEntry { title: "Show where songs play from", keywords: "stream source toast origin", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Use my source order", keywords: "lyrics provider order priority custom sort override", cat: Category::Advanced, sub: None },
     SearchEntry { title: "IP version", keywords: "ipv4 ipv6 auto network stack bot check youtube", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Proxy", keywords: "http socks5 proxy network bypass bot youtube", cat: Category::Advanced, sub: None },
     SearchEntry { title: "PoToken server", keywords: "potoken bgutil botguard youtube guest network", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Reset YouTube session", keywords: "visitor id bot check clear youtube session", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Use account for playback", keywords: "youtube music cookie login auth playback bot check", cat: Category::Integrations, sub: Some("youtube_music") },
-    SearchEntry { title: "First-user onboarding", keywords: "welcome setup intro wizard", cat: Category::Experimental, sub: None },
+    SearchEntry { title: "First-user onboarding", keywords: "welcome setup intro wizard", cat: Category::About, sub: None },
 ];
 
 #[derive(Clone, Copy)]
@@ -583,8 +581,24 @@ pub(crate) fn blur_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["appearance", "blur"], true)
 }
 
-pub(crate) fn element_blur_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["appearance", "elementBlur"], true)
+// this used to be two switches on two pages, and lyrics were only soft with both on
+pub(crate) fn lyrics_blur_enabled(s: &AppSettings) -> bool {
+    s.lyrics_blur && pref_bool(s, &["appearance", "elementBlur"], true)
+}
+
+pub(crate) fn set_lyrics_blur(s: &mut AppSettings, on: bool) {
+    s.lyrics_blur = on;
+    if on {
+        set_pref(s, &["appearance", "elementBlur"], json!(true));
+    }
+}
+
+pub(crate) fn data_saver_enabled(s: &AppSettings) -> bool {
+    pref_bool(s, &["behavior", "dataSaver"], false)
+}
+
+pub(crate) fn pause_when_muted(s: &AppSettings) -> bool {
+    pref_bool(s, &["playback", "pauseOnMute"], false)
 }
 
 // ultra low stays the default since it's what the intel macs can afford every frame
@@ -625,17 +639,17 @@ pub(crate) fn square_player(s: &AppSettings) -> bool {
 
 // covers move unless they're switched off or data saver is on, the way the phone keeps them still to save data
 pub(crate) fn animated_covers_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "animatedCovers"], true) && !pref_bool(s, &["behavior", "dataSaver"], false)
+    pref_bool(s, &["nowPlaying", "animatedCovers"], true) && !data_saver_enabled(s)
 }
 
 // sharpest animated cover quality is on by default unless turned off or data saver is active
 pub(crate) fn canvas_high_quality(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "canvasBestQuality"], true) && !pref_bool(s, &["behavior", "dataSaver"], false)
+    pref_bool(s, &["nowPlaying", "canvasBestQuality"], true) && !data_saver_enabled(s)
 }
 
 // youtube music video playback in the player cover, toggled from the player sheet or settings
 pub(crate) fn yt_video_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "ytVideoBackground"], false) && !pref_bool(s, &["behavior", "dataSaver"], false)
+    pref_bool(s, &["nowPlaying", "ytVideoBackground"], false) && !data_saver_enabled(s)
 }
 
 pub(crate) fn onboarding_completed(s: &AppSettings) -> bool {
@@ -935,6 +949,17 @@ pub(crate) fn native_theme_path(s: &AppSettings) -> &str {
     pref_str(s, &["appearance", "nativeThemePath"], "")
 }
 
+// some settings leave their page while they'd change nothing, and a result shouldn't lead to one that isn't there
+fn on_its_page(s: &AppSettings, title: &str) -> bool {
+    match title {
+        COVER_ACCENT_TITLE => accent_can_be_chosen(s),
+        "Up next songs shown" => floating_island_enabled(s),
+        "Hangul pronunciation" => romanize_enabled(s),
+        "High quality animated covers" => pref_bool(s, &["nowPlaying", "animatedCovers"], true),
+        _ => true,
+    }
+}
+
 pub(crate) fn search_matches(s: &AppSettings, query: &str) -> Vec<&'static SearchEntry> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -942,7 +967,7 @@ pub(crate) fn search_matches(s: &AppSettings, query: &str) -> Vec<&'static Searc
     }
     SEARCH_INDEX
         .iter()
-        .filter(|e| e.title != COVER_ACCENT_TITLE || accent_can_be_chosen(s))
+        .filter(|e| on_its_page(s, e.title))
         .filter(|e| {
             let vi = |s: &str| crate::i18n::vi(s).is_some_and(|v| v.to_lowercase().contains(&q));
             let shown = |s: &'static str| crate::i18n::tr_str(s).to_lowercase().contains(&q);
@@ -1610,7 +1635,7 @@ mod tests {
         assert!(search_matches(&s, "equalizer").iter().any(|e| e.cat == Category::AudioLab));
         assert!(search_matches(&s, "phone").iter().any(|e| e.cat == Category::Devices));
         assert!(search_matches(&s, "bloom").iter().any(|e| e.cat == Category::NowPlaying));
-        assert!(search_matches(&s, "onboarding").iter().any(|e| e.cat == Category::Experimental));
+        assert!(search_matches(&s, "onboarding").iter().any(|e| e.cat == Category::About));
         assert!(search_matches(&s, "descriptions").is_empty());
         assert!(search_matches(&s, "한글").iter().any(|e| e.cat == Category::NowPlaying));
         assert!(search_matches(&s, "tiếng việt").iter().any(|e| e.title == "Language"));
@@ -1891,6 +1916,27 @@ mod tests {
         assert!(offered(&s));
         set_pref(&mut s, &["appearance", "themeMode"], json!("obsidian"));
         assert!(offered(&s));
+    }
+
+    #[test]
+    fn lyrics_blur_is_one_switch_and_keeps_what_either_old_one_said() {
+        let mut s = AppSettings { lyrics_blur: true, ..AppSettings::default() };
+        assert!(lyrics_blur_enabled(&s));
+        set_pref(&mut s, &["appearance", "elementBlur"], json!(false));
+        assert!(!lyrics_blur_enabled(&s));
+        set_lyrics_blur(&mut s, true);
+        assert!(lyrics_blur_enabled(&s));
+        set_lyrics_blur(&mut s, false);
+        assert!(!lyrics_blur_enabled(&s));
+    }
+
+    #[test]
+    fn search_leaves_out_settings_that_left_their_page() {
+        let mut s = AppSettings::default();
+        let found = |s: &AppSettings| search_matches(s, "up next songs").len();
+        assert_eq!(found(&s), 1);
+        set_pref(&mut s, &["appearance", "floatingIsland"], json!(false));
+        assert_eq!(found(&s), 0);
     }
 
     #[test]

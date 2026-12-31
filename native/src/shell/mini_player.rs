@@ -1,7 +1,7 @@
 // single-window miniplayer with responsive Compact Bar and Square Cover layouts
 
 use super::player::{self, clock};
-use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
+use super::settings_prefs::{animations_enabled, blur_enabled, high_bloom_enabled, lyrics_blur_enabled, romanize_enabled};
 use super::{cover_fade, lyrics, Shell};
 use crate::gfx::{Align, Color, Fill, Rect, Scene, TextSystem};
 use crate::theme::{
@@ -660,7 +660,7 @@ fn draw_square(
                     pad: m.pad,
                     follow_at: m.follow_at,
                     blur_step: 0.9,
-                    blur_enabled: !m.compact && element_blur_enabled(&shell.settings),
+                    blur_enabled: !m.compact && lyrics_blur_enabled(&shell.settings),
                     high_bloom: high_bloom_enabled(&shell.settings),
                     romanize: romanize_enabled(&shell.settings),
                     animations: anim,

@@ -5,8 +5,8 @@ use super::audiolab_pictures::{
     StageCtx,
 };
 use super::settings::{
-    action_pill, back_button, bento_badge, bento_card_frame, bento_row, bento_toggle_card, card_group, page_title, row_divider, section_title, slider_row,
-    toggle_row, transition_section, BentoMotif, PresetModalKind, MOTIF_AMBER, MOTIF_PLUM, MOTIF_SAGE, MOTIF_SLATE,
+    action_pill, back_button, bento_badge, bento_card_frame, bento_row, card_group, page_title, row_divider, section_title, slider_row,
+    toggle_row, BentoMotif, PresetModalKind, MOTIF_AMBER, MOTIF_PLUM, MOTIF_SAGE, MOTIF_SLATE,
 };
 use super::settings_prefs::{
     animations_enabled, apply_fx_preset, build_eq_settings, clear_eq_presets, clear_fx_presets, delete_eq_preset, delete_fx_preset, eight_d_params, eq_bands,
@@ -15,7 +15,6 @@ use super::settings_prefs::{
     spatial_params, transport_effect, transport_fade_enabled, transport_fade_ms, volume_curve_params, FxPreset, SavedEqPreset, EQ_FREQS, EQ_PRESETS,
     EQ_TYPES,
 };
-use super::transition_picture;
 use super::Shell;
 use crate::audio::eq::{Band, BandKind, MAX_BANDS};
 use crate::audio::reverb::{EightDParams, REVERB_PRESETS};
@@ -552,19 +551,10 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         _ => "Room acoustics & 8D".into(),
     };
 
-    let t_mode = pref_str(&shell.settings, &["playback", "transition"], "gapless");
-    let t_secs = pref_f32(&shell.settings, &["playback", "crossfadeSecs"], 6.0).clamp(1.0, 12.0);
-    let t_cross = t_mode == "crossfade";
     let tfx_on = transport_fade_enabled(&shell.settings);
     let tfx_eff = transport_effect(&shell.settings);
-    let t_sub = if tfx_on && tfx_eff != TransportEffect::Off {
-        format!("{} · {}", if t_cross { "Crossfade" } else { "Gapless" }, tfx_eff.label())
-    } else if t_cross {
-        format!("Crossfade · {}s", t_secs.round() as i32)
-    } else {
-        "Gapless playback".into()
-    };
-    let t_overlap = if t_cross { 0.18 + 0.62 * (t_secs - 1.0) / 11.0 } else { 0.04 };
+    let tfx_live = tfx_on && tfx_eff != TransportEffect::Off;
+    let t_sub = if tfx_live { tfx_eff.label() } else { "Pause & Skip Effects" }.to_string();
 
     let loud = loudness_params(&shell.settings);
     let quality_label = match shell.settings.audio_quality.as_str() {
@@ -592,29 +582,12 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     } else {
         stage_frame(60.0, rv_on, reverb_picture(ui, id("alab-rv-mini"), rv, ctx))
     };
-    let tr_stage = if tfx_on {
-        stage_frame(60.0, true, transport_fade_picture(ui, id("alab-tfx-mini"), true, transport_fade_ms(&shell.settings), tfx_eff, ctx))
-    } else {
-        stage_frame(60.0, t_cross, transition_picture::picture(ui, id("alab-trans-pic"), t_overlap, t_cross))
-    };
+    let tr_stage = stage_frame(60.0, tfx_on, transport_fade_picture(ui, id("alab-tfx-mini"), tfx_on, transport_fade_ms(&shell.settings), tfx_eff, ctx));
 
     let eq_card = hub_card(ui, id("alab-open-eq"), eq_on, BentoMotif::Bars, MOTIF_SLATE, "volume", if eq_on { "Active" } else { "Off" }, "Equalizer", eq_sub, eq_stage);
     let sp_card = hub_card(ui, id("alab-open-spatial"), sp_on, BentoMotif::Arcs, MOTIF_TEAL, "radio", if sp_on { "Active" } else { "Off" }, "Spatial & Utility", sp_sub, sp_stage);
     let rv_card = hub_card(ui, id("alab-open-reverb"), rv_on, BentoMotif::Pills, MOTIF_PLUM, "music", if rv_on { "Active" } else { "Off" }, "Reverb & 8D", rv_sub, rv_stage);
-    let tr_card = hub_card(ui, id("alab-open-transition"), t_cross || tfx_on, BentoMotif::Arcs, MOTIF_SAGE, "shuffle", if t_cross || tfx_on { "Active" } else { "Gapless" }, "Transition", t_sub, tr_stage);
-
-    let (norm_card, flip_norm) = bento_toggle_card(ui, id("alab-norm-toggle"), super::settings::BentoToggle {
-            icon_name: "volume",
-            title: "Even out songs",
-            subtitle: if shell.settings.normalize_volume { "ReplayGain / Loudness" } else { "Original dynamics" },
-            on: shell.settings.normalize_volume,
-            motif: BentoMotif::Pills,
-            tint: MOTIF_PLUM,
-        });
-    if flip_norm {
-        shell.settings.normalize_volume = !shell.settings.normalize_volume;
-        *dirty = true;
-    }
+    let tr_card = hub_card(ui, id("alab-open-transition"), tfx_live, BentoMotif::Arcs, MOTIF_SAGE, "shuffle", if tfx_live { "Active" } else { "Off" }, "Transition", t_sub, tr_stage);
 
     let q_id = id("alab-open-quality");
     let q_h = hover(ui, q_id);
@@ -759,7 +732,7 @@ fn render_hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .child(bento_row(eq_card, sp_card))
         .child(bento_row(rv_card, tr_card))
         .child(bento_row(loud_banner, vol_card))
-        .child(bento_row(q_card, norm_card))
+        .child(q_card.w_full())
 }
 
 fn render_volume_curve<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
@@ -875,7 +848,6 @@ fn render_volume_curve<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> 
 
 fn render_transition_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let ctx = stage_ctx(shell);
-    let body = transition_section(shell, ui, dirty);
     let tfx_on = transport_fade_enabled(&shell.settings);
     let tfx_ms = transport_fade_ms(&shell.settings);
     let tfx_eff = transport_effect(&shell.settings);
@@ -938,6 +910,14 @@ fn render_transition_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) 
         );
     }
 
+    // how songs follow on from each other is a playback setting, and has one place
+    let go = id("tfx-to-playback");
+    if ui.clicked(go) {
+        shell.open_settings(Some("playback"), None);
+    }
+    let to_playback = super::about::tap_row(ui, go, "shuffle", "Gapless & crossfade", text("In Playback", font(12.0, text_secondary()).lines(1)))
+        .child(icon("chevron", 13.0, text_tertiary()));
+
     let tfx_stage = stage_frame(124.0, tfx_on, transport_fade_picture(ui, id("tfx-stage-pic"), tfx_on, tfx_ms, tfx_eff, ctx));
 
     col()
@@ -945,8 +925,6 @@ fn render_transition_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) 
         .gap(12.0)
         .child(back_button(ui, id("alab-back"), "Audio Lab"))
         .child(page_title("Transition"))
-        .child(body)
-        .child(section_title("Pause & Skip Effects"))
         .child(tfx_stage)
         .child(
             card_group()
@@ -955,6 +933,8 @@ fn render_transition_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) 
                 .child(row_divider())
                 .child(r_len),
         )
+        .child(section_title("Between songs"))
+        .child(card_group().child(to_playback))
 }
 
 fn render_reverb_and_8d<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {

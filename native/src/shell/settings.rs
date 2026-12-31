@@ -4,7 +4,7 @@ use super::devices;
 use super::settings_integrations::{self, IntegrationsUi};
 use super::settings_prefs::{
     accent_can_be_chosen, animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality,
-    canvas_background_enabled, canvas_high_quality, element_blur_enabled, high_bloom_enabled, high_quality_stream, pref_bool, pref_f32, pref_str,
+    canvas_background_enabled, canvas_high_quality, data_saver_enabled, high_bloom_enabled, high_quality_stream, lyrics_blur_enabled, pref_bool, pref_f32, pref_str,
     replay_gain_mode, romanize_enabled, search_matches, set_pref, square_player, yt_video_enabled, Category, COVER_ACCENT_TITLE, ISLAND_ROWS,
     network_ip_version, network_potoken_url, network_proxy_enabled, network_proxy_host_port, network_proxy_pass, network_proxy_scheme, network_proxy_user,
 };
@@ -37,7 +37,7 @@ const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
     ("Listening", &[Category::AudioLab, Category::Playback, Category::Local]),
     ("Look & feel", &[Category::NowPlaying, Category::Appearance, Category::Behavior]),
     ("Library & sync", &[Category::Integrations, Category::MediaServers, Category::Companion, Category::Storage, Category::Devices, Category::Modules]),
-    ("System", &[Category::Profiles, Category::Advanced, Category::Experimental, Category::About]),
+    ("System", &[Category::Profiles, Category::Advanced, Category::About]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -456,7 +456,6 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
         Category::Profiles => super::profiles::settings_page(shell, ui),
         Category::Local => render_local(shell, ui, dirty),
         Category::Advanced => render_advanced(shell, ui, dirty, reset_defaults),
-        Category::Experimental => render_experimental(shell, ui),
         Category::About => super::about::render(shell, ui, dirty),
     };
     // while a phone is steered, these same settings win on it too, so a line up top says so
@@ -556,20 +555,6 @@ pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a
         .margin(0.0, 0.0, 14.0, 0.0)
         .child(icon("arrowLeft", 14.0, text_color()))
         .child(text(label, bold(13.0, text_color())))
-}
-
-pub(super) fn coming_soon_row<'a>(icon_name: &'static str, title: &'static str) -> El<'a> {
-    row()
-        .w_full()
-        .min_h(52.0)
-        .px(14.0)
-        .py(10.0)
-        .gap(13.0)
-        .align_center()
-        .opacity(0.68)
-        .child(light_badge(icon_name))
-        .child(text(title, bold(14.0, text_secondary())).grow(1.0).min_w(0.0))
-        .child(crate::widgets::coming_soon_pill())
 }
 
 pub(super) fn toggle_row<'a>(
@@ -833,7 +818,12 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     let timeout = pref_f32(&shell.settings, &["playback", "skipTimeoutSecs"], 12.0);
 
     let (r_norm, f_norm) = toggle_row(ui, id("pb-norm"), Some("volume"), "Even out songs", shell.settings.normalize_volume);
-    let r_mute = coming_soon_row("mute", "Pause when muted");
+    let pause_muted = super::settings_prefs::pause_when_muted(&shell.settings);
+    let (r_mute, f_mute) = toggle_row(ui, id("pb-mute"), Some("mute"), "Pause when muted", pause_muted);
+    if f_mute {
+        set_pref(&mut shell.settings, &["playback", "pauseOnMute"], json!(!pause_muted));
+        *dirty = true;
+    }
     let (r_rem, f_rem) = toggle_row(ui, id("pb-rem"), Some("clock"), "Save last state", remember);
     let (r_shuf, f_shuf) = toggle_row(ui, id("pb-shuf"), Some("shuffle"), "Keep shuffle on", keep_shuffle);
     let (r_sil, f_sil) = toggle_row(ui, id("pb-sil"), Some("next"), "Skip silence", skip_silence);
@@ -952,11 +942,11 @@ fn replaygain_mode_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> 
         .gap(13.0)
         .child(light_badge("volume"))
         .child(copy)
-        .child(pills)
+        .child(pills.no_shrink())
 }
 
 // gapless or crossfade, each a card with a sliding liquid droplet selection ring and fade length below
-pub(super) fn transition_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+fn transition_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let mode = pref_str(&shell.settings, &["playback", "transition"], "gapless").to_string();
     let secs = pref_f32(&shell.settings, &["playback", "crossfadeSecs"], 6.0).clamp(1.0, 12.0);
     let modes = [("gapless", "Gapless", 0.04), ("crossfade", "Crossfade", 0.18 + 0.62 * (secs - 1.0) / 11.0)];
@@ -1061,11 +1051,12 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         });
     let hangul = super::settings_prefs::hangul_readings(&shell.settings);
     let (r_hangul, f_hangul) = toggle_row(ui, id("np-ly-hangul"), Some("lyrics"), "Hangul pronunciation", hangul);
+    let lyrics_blur = lyrics_blur_enabled(&shell.settings);
     let (r_blur, f_blur) = bento_toggle_card(ui, id("np-ly-blur"), BentoToggle {
             icon_name: "expand",
             title: "Distance blur",
-            subtitle: if shell.settings.lyrics_blur { "Soft focus (<= 2.4px)" } else { "Sharp lyrics" },
-            on: shell.settings.lyrics_blur,
+            subtitle: if lyrics_blur { "Soft focus (<= 2.4px)" } else { "Sharp lyrics" },
+            on: lyrics_blur,
             motif: BentoMotif::Arcs,
             tint: MOTIF_SLATE,
         });
@@ -1077,18 +1068,23 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
             motif: BentoMotif::Blocks,
             tint: MOTIF_ROSE,
         });
+    let saving = data_saver_enabled(&shell.settings);
     let (r_cov, f_cov) = bento_toggle_card(ui, id("np-anim-cov"), BentoToggle {
             icon_name: "album",
             title: "Animated covers",
-            subtitle: if anim_covers { "Apple Music motion" } else { "Static covers" },
+            subtitle: match (anim_covers, saving) {
+                (true, true) => "Paused by Data saver",
+                (true, false) => "Apple Music motion",
+                _ => "Static covers",
+            },
             on: anim_covers,
             motif: BentoMotif::Grid,
             tint: MOTIF_AMBER,
         });
     let hq_cov = pref_bool(&shell.settings, &["nowPlaying", "canvasBestQuality"], true);
-    let (r_hq, f_hq) = toggle_row(ui, id("np-anim-hq"), Some("expand"), "High quality animated covers", hq_cov);
+    let (r_hq, f_hq) = saved_row(ui, id("np-anim-hq"), "expand", "High quality animated covers", hq_cov, saving);
     let yt_vid = pref_bool(&shell.settings, &["nowPlaying", "ytVideoBackground"], false);
-    let (r_yt, f_yt) = toggle_row(ui, id("np-yt-vid"), Some("play"), "YouTube video background", yt_vid);
+    let (r_yt, f_yt) = saved_row(ui, id("np-yt-vid"), "play", "YouTube video background", yt_vid, saving);
     let canvas_bg = canvas_background_enabled(&shell.settings);
     let (r_cbg, f_cbg) = toggle_row(ui, id("np-canvas-bg"), Some("expand"), "Show it behind the player too", canvas_bg);
     let vis_on = super::settings_prefs::player_visualizer_enabled(&shell.settings);
@@ -1132,7 +1128,7 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         *dirty = true;
     }
     if f_blur {
-        shell.settings.lyrics_blur = !shell.settings.lyrics_blur;
+        super::settings_prefs::set_lyrics_blur(&mut shell.settings, !lyrics_blur);
         *dirty = true;
     }
     if f_bloom {
@@ -1204,6 +1200,12 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
                 .child(row_divider())
                 .child(r_mv_sync),
         )
+}
+
+// a switch data saver overrules, which says so while it does
+fn saved_row<'a>(ui: &mut Ui, me: Id, icon_name: &'static str, title: &'static str, on: bool, saving: bool) -> (El<'a>, bool) {
+    let note = (on && saving).then(|| ("Paused by Data saver", text_tertiary()));
+    toggle_row_inner(ui, me, Some(icon_name), title, note, on)
 }
 
 // square card or edge to edge, each card a tiny full player drawn with the playing song's cover
@@ -1322,7 +1324,7 @@ fn style_picture(p: &mut Painter<'_>, r: Rect, square: bool, cover: Option<Image
 // app behaviour
 
 fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let data_saver = pref_bool(&shell.settings, &["behavior", "dataSaver"], false);
+    let data_saver = data_saver_enabled(&shell.settings);
     let bg_restrict = background_restriction_enabled(&shell.settings);
     let ai_filter = super::settings_prefs::ai_filter_enabled(&shell.settings);
 
@@ -1482,9 +1484,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let cover_accent = super::settings_prefs::follows_cover(&shell.settings);
     let floating_island = super::settings_prefs::floating_island_enabled(&shell.settings);
     let blur = blur_enabled(&shell.settings);
-    let el_blur = element_blur_enabled(&shell.settings);
     let anim = animations_enabled(&shell.settings);
-    let sq = square_player(&shell.settings);
     let amb = shell.settings.animated_backgrounds;
 
     let mut theme_opts = vec![("monochrome", "Monochrome"), ("cover", "Cover colors")];
@@ -1609,14 +1609,6 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
             motif: BentoMotif::Pills,
             tint: MOTIF_SLATE,
         });
-    let (c_sq, f_sq) = bento_toggle_card(ui, id("ap-square"), BentoToggle {
-            icon_name: "album",
-            title: "Square player",
-            subtitle: if sq { "16px cover card" } else { "Edge dissolve" },
-            on: sq,
-            motif: BentoMotif::Blocks,
-            tint: MOTIF_SLATE,
-        });
     let (c_blur, f_blur) = bento_toggle_card(ui, id("ap-blur"), BentoToggle {
             icon_name: "expand",
             title: "Blur",
@@ -1731,21 +1723,13 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         )
         .child(zoom_bar);
     let (r_prad, prad_changed) = slider_row(ui, id("ap-prad"), "Panel rounding", format!("{} px", panel_r.round() as i32), panel_r, 0.0, 22.0, 2.0);
-    let r_rad = coming_soon_row("album", "Cover rounding");
     let r_bq = blur_quality_row(shell, ui, dirty);
-    let (r_eb, f_eb) = toggle_row(ui, id("ap-eb"), Some("lyrics"), "Soft blur on lyrics & sections", el_blur);
     let (r_hero, f_hero) = toggle_row(ui, id("ap-hero"), Some("home"), "Auto-advance Home hero", shell.settings.hero_auto_turn);
     let bento_home = super::settings_prefs::home_bento_enabled(&shell.settings);
     let (r_bento, f_bento) = toggle_row(ui, id("ap-bento"), Some("grid"), "Quick Resume Bento", bento_home);
 
     if f_fi {
         set_pref(&mut shell.settings, &["appearance", "floatingIsland"], json!(!floating_island));
-        *dirty = true;
-    }
-    if f_sq {
-        let next = !sq;
-        set_pref(&mut shell.settings, &["nowPlaying", "squarePlayer"], json!(next));
-        set_pref(&mut shell.settings, &["nowPlaying", "playerStyle"], json!(if next { "square" } else { "edge" }));
         *dirty = true;
     }
     if let Some(v) = prad_changed {
@@ -1769,10 +1753,6 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         set_pref(&mut shell.settings, &["appearance", "blur"], json!(!blur));
         *dirty = true;
     }
-    if f_eb {
-        set_pref(&mut shell.settings, &["appearance", "elementBlur"], json!(!el_blur));
-        *dirty = true;
-    }
     if f_anim {
         set_pref(&mut shell.settings, &["appearance", "animations"], json!(!anim));
         *dirty = true;
@@ -1785,15 +1765,14 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     col()
         .w_full()
         .child(page_title("Customisation"))
-        .child(looks.child(row_divider()).child(bar_pos_row).child(row_divider()).child(island_rows_row))
+        .child(looks.child(row_divider()).child(bar_pos_row).child_if(floating_island, row_divider).child_if(floating_island, || island_rows_row))
         .child(section_title("Style"))
         .child(
             col()
                 .w_full()
                 .gap(12.0)
-                .child(bento_row(c_fi, c_sq))
-                .child(bento_row(c_blur, c_anim))
-                .child(c_amb.w_full()),
+                .child(bento_row(c_fi, c_blur))
+                .child(bento_row(c_anim, c_amb)),
         )
         .child(section_title("Fine-tuning"))
         .child(
@@ -1802,11 +1781,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .child(row_divider())
                 .child(r_prad)
                 .child(row_divider())
-                .child(r_rad)
-                .child(row_divider())
                 .child(r_bq)
-                .child(row_divider())
-                .child(r_eb)
                 .child(row_divider())
                 .child(r_bento)
                 .child(row_divider())
@@ -2753,27 +2728,3 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
 
 // experimental
 
-fn render_experimental<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    if ui.clicked(id("exp-onboarding")) {
-        shell.settings_ui.close(&shell.backend);
-        shell.launch_onboarding();
-    }
-
-    let row_el = row()
-        .w_full()
-        .min_h(56.0)
-        .px(14.0)
-        .py(10.0)
-        .gap(13.0)
-        .radius((panel_radius() + 2.0).clamp(4.0, 22.0))
-        .align_center()
-        .child(logo_badge())
-        .child(text("First-user onboarding", bold(14.0, text_color())).grow(1.0).min_w(0.0))
-        .child(action_pill(ui, id("exp-onboarding"), "Launch", false, true));
-
-    col()
-        .w_full()
-        .child(page_title("Experimental"))
-        .child(section_title("Onboarding"))
-        .child(card_group().child(row_el))
-}
