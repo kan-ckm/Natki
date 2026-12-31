@@ -684,7 +684,7 @@ impl Shell {
             return;
         }
         match std::env::current_exe().map(|exe| std::process::Command::new(exe).arg("--wait-instance").spawn()) {
-            Ok(Ok(_)) => self.window_request = Some(super::WindowRequest::Quit),
+            Ok(Ok(_)) => self.window.request = Some(super::WindowRequest::Quit),
             _ => self.toast("Close and open Natki again to switch profiles.".into()),
         }
     }

@@ -259,10 +259,10 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
 
     // step lock-free audio-reactive visualizer tap (zero CPU when off/paused/restricted)
     let vis_pref = player_visualizer_enabled(&shell.settings);
-    let want_vis = shell.full_open && shell.playing() && vis_pref && anim && !shell.restricted;
+    let want_vis = shell.full_open && shell.playing() && vis_pref && anim && !shell.window.restricted;
     shell.player.set_spectrum_enabled(want_vis);
     let raw_spec = if want_vis { shell.player.spectrum() } else { ([0.0; crate::audio::spectrum::BANDS], 0.0, 0.0) };
-    if shell.visualizer.step(raw_spec, shell.playing(), vis_pref && anim && !shell.restricted, ui.dt()) {
+    if shell.visualizer.step(raw_spec, shell.playing(), vis_pref && anim && !shell.window.restricted, ui.dt()) {
         ui.keep_drifting();
     }
 
@@ -399,7 +399,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             .opacity(corner_alpha)
             .child(mode_capsule)
             .child(vis_btn)
-            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on))
+            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.window.fullscreen, glass_on))
             .child(close);
         ui.render(scene, text_system, top_bar, Rect::new(w - 310.0 - 24.0, 24.0, 310.0, 36.0));
     } else {
@@ -408,7 +408,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             .align_center()
             .opacity(corner_alpha)
             .child(close)
-            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on))
+            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.window.fullscreen, glass_on))
             .child(vis_btn)
             .child(mode_capsule);
         ui.render(scene, text_system, top_bar, Rect::new(24.0, 24.0, 310.0, 36.0));

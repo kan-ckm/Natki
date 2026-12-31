@@ -29,7 +29,7 @@ impl Shell {
 
     // the window was covered, minimised or shown again, and animated covers rest while nobody can see them
     pub fn set_hidden(&mut self, hidden: bool) {
-        self.hidden = hidden;
+        self.window.hidden = hidden;
         if hidden {
             self.moving.rest();
         } else {
@@ -39,20 +39,20 @@ impl Shell {
     }
 
     pub fn is_hidden(&self) -> bool {
-        self.hidden
+        self.window.hidden
     }
 
     pub fn set_main_hidden(&mut self, hidden: bool) {
-        self.main_hidden = hidden;
+        self.window.main_hidden = hidden;
         if hidden {
             self.moving.rest();
-        } else if !self.hidden && !self.restricted {
+        } else if self.window.is_awake() {
             self.resume_foreground_media();
         }
     }
 
     pub fn is_restricted(&self) -> bool {
-        self.restricted
+        self.window.restricted
     }
 
     pub fn background_restriction(&self) -> bool {
@@ -72,18 +72,18 @@ impl Shell {
     }
 
     pub fn set_restricted(&mut self, restricted: bool) {
-        self.restricted = restricted;
+        self.window.restricted = restricted;
         if restricted {
             self.moving.rest();
-        } else if !self.hidden {
+        } else if !self.window.hidden {
             self.resume_foreground_media();
         }
     }
 
     // frees cover textures, video buffers and the japanese dictionary when hidden so background ram stays tiny
     pub fn enter_background(&mut self, renderer: &mut Renderer) {
-        self.hidden = true;
-        self.restricted = true;
+        self.window.hidden = true;
+        self.window.restricted = true;
         self.moving.release(renderer);
         self.pending_images.clear();
         self.pending_images.shrink_to_fit();
@@ -93,7 +93,7 @@ impl Shell {
 
     // trims video decoders, offscreen covers and the dictionary while unfocused so the app stays light behind other windows
     pub fn trim_unfocused(&mut self, renderer: &mut Renderer) {
-        self.restricted = true;
+        self.window.restricted = true;
         self.moving.release(renderer);
         self.images.trim_offscreen(renderer, Duration::from_secs(5));
         romanize::unload_dictionary();
@@ -101,22 +101,22 @@ impl Shell {
 
     // fetches lyrics and animated media skipped while a track changed in the background
     pub(super) fn resume_foreground_media(&mut self) {
-        if !self.bg_media_pending {
+        if !self.window.media_pending {
             return;
         }
         let Some(song) = self.current.clone() else {
-            self.bg_media_pending = false;
+            self.window.media_pending = false;
             return;
         };
         if matches!(self.lyrics, LyricsState::Nothing) {
             self.lyrics = LyricsState::Finding;
             self.backend.lyrics(song.clone(), crate::backend::LyricsPick::Usual);
         }
-        if self.restricted {
+        if self.window.restricted {
             // keep video deferred until the window is focused too
             return;
         }
-        self.bg_media_pending = false;
+        self.window.media_pending = false;
         let hq = settings_prefs::canvas_high_quality(&self.settings);
         if settings_prefs::animated_covers_enabled(&self.settings) && !self.moving.cover.is_for(&song.id) {
             self.backend.canvas(song.clone(), hq);
@@ -152,7 +152,7 @@ impl Shell {
             push(Duration::from_secs_f32(left.max(0.05)));
         }
         if self.playing() {
-            push(Duration::from_millis(if self.restricted { 1000 } else { 250 }));
+            push(Duration::from_millis(if self.window.restricted { 1000 } else { 250 }));
         }
         if self.sleep_timer.is_running() {
             push(Duration::from_millis(500));
@@ -182,7 +182,7 @@ impl Shell {
         if self.pending_transport.is_some() {
             return Some(Duration::from_millis(8));
         }
-        if self.restricted {
+        if self.window.restricted {
             // lyrics on a second screen are still being read, so they keep flowing at the capped rate, focus mode only shows one still line
             if self.lyrics_flowing() && !(self.full_open && self.fp_focus_mode) {
                 return Some(Duration::ZERO);

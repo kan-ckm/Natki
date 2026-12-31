@@ -74,6 +74,7 @@ mod tray_bridge;
 mod update;
 mod volume;
 mod window_controls;
+mod window_state;
 pub use window_controls::WindowRequest;
 pub(crate) use mini_player::{MAX_H as MINI_MAX_H, MAX_W as MINI_MAX_W, MIN_H as MINI_MIN_H, MIN_W as MINI_MIN_W};
 
@@ -170,18 +171,7 @@ pub struct Shell {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub mac: bool,
-    // what the custom window buttons asked the window to do, and whether it's maximised or fullscreen
-    pub window_request: Option<WindowRequest>,
-    pub maximized: bool,
-    pub fullscreen: bool,
-    // the window is covered or minimised, so nothing on screen needs moving pictures
-    hidden: bool,
-    // true while the main window itself is hidden/minimized (even if the floating miniplayer is still open)
-    main_hidden: bool,
-    // background restriction is active so decorative animations and decoders rest until the window is back
-    restricted: bool,
-    // a track changed while hidden or restricted, so lyrics and animated covers load when the window comes back
-    bg_media_pending: bool,
+    pub(crate) window: window_state::WindowState,
     // the pane's tab while it slides shut, so its content doesn't vanish halfway out
     shown_pane: PaneTab,
     // the song playing (or loading), what's queued around it, and where it sits in that queue
@@ -221,8 +211,6 @@ pub struct Shell {
     pub queue_open: bool,
     pub lyrics_open: bool,
     pub(crate) mini: mini_control::MiniWindow,
-    pub wayland: bool,
-    pub main_transparent: bool,
     pub(crate) cards: crate::gfx::Cards,
     pub(crate) palette_ui: command_palette::CommandPaletteUi,
     pub(crate) insights_ui: crate::pages::insights::InsightsUi,
@@ -378,13 +366,7 @@ impl Shell {
             shuffle: false,
             repeat: RepeatMode::Off,
             mac: cfg!(target_os = "macos"),
-            window_request: None,
-            maximized: false,
-            fullscreen: false,
-            hidden: false,
-            main_hidden: false,
-            restricted: false,
-            bg_media_pending: false,
+            window: window_state::WindowState::default(),
             shown_pane: PaneTab::Lyrics,
             current: None,
             queue: Vec::new(),
@@ -419,8 +401,6 @@ impl Shell {
             queue_open: false,
             lyrics_open: false,
             mini: mini_control::MiniWindow::default(),
-            wayland: false,
-            main_transparent: false,
             cards: crate::gfx::Cards::new(gpu),
             palette_ui: command_palette::CommandPaletteUi::default(),
             insights_ui: crate::pages::insights::InsightsUi::default(),
@@ -870,10 +850,10 @@ impl Shell {
             && self.settings_ui.category == settings_prefs::Category::AudioLab
             && self.playing()
             && ui.animations
-            && !self.restricted;
-        let want_tune_spec = self.sheet.is_song_tuning() && self.playing() && ui.animations && !self.restricted;
+            && !self.window.restricted;
+        let want_tune_spec = self.sheet.is_song_tuning() && self.playing() && ui.animations && !self.window.restricted;
         let floating_check = settings_prefs::floating_island_enabled(&self.settings);
-        let want_dock_spec = floating_check && self.playing() && ui.animations && !self.restricted;
+        let want_dock_spec = floating_check && self.playing() && ui.animations && !self.window.restricted;
         if !self.full_open {
             self.player.set_spectrum_enabled(want_lab_spec || want_tune_spec || want_dock_spec);
         }
@@ -961,7 +941,7 @@ impl Shell {
         if island_on {
             island::handle_clicks(self, ui, time);
             let playing = self.playing();
-            let restricted = self.restricted;
+            let restricted = self.window.restricted;
             let has_toast = self.toast.is_some();
             let has_multi = self.multi_select.is_active();
             let song_id = self.current.as_ref().map(|s| s.id.as_str());
@@ -987,7 +967,7 @@ impl Shell {
         // what floats beside the bar keeps clear of it on whichever side it opens to
         let bar_edge = island_frame.map_or(if down { bar_rect.bottom() } else { bar_rect.y }, |f| if down { f.rect.bottom() } else { f.rect.y });
 
-        scene.background = if self.main_transparent { bg().with_alpha(0.84) } else { bg() };
+        scene.background = if self.window.transparent { bg().with_alpha(0.84) } else { bg() };
         if !self.onboarding.covers_app() {
             // once the player covers everything, nothing under it is drawn at all
             if full < 0.999 {

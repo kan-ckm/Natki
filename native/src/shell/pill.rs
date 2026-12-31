@@ -47,7 +47,7 @@ pub(super) fn draw(
         None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string(), text_secondary()),
     };
     let source_tag = song.as_ref().map(|s| source_badge_label(s.source.as_deref()));
-    let live_vu = floating && playing && anim && !shell.restricted;
+    let live_vu = floating && playing && anim && !shell.window.restricted;
     let (spec_bands, spec_bass, _) = if live_vu {
         ui.keep_moving();
         shell.player.spectrum()

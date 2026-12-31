@@ -94,7 +94,7 @@ impl Shell {
         }
         let (width, height) = mini_player::clamp_size(self.mini.last_size.0, self.mini.last_size.1);
         self.mini.volume_at = 0.0;
-        self.window_request = Some(WindowRequest::OpenMiniPlayer {
+        self.window.request = Some(WindowRequest::OpenMiniPlayer {
             width: width.round() as u32,
             height: height.round() as u32,
             pinned: self.mini.pinned,
@@ -108,7 +108,7 @@ impl Shell {
         self.mini.volume_at = 0.0;
         settings_prefs::set_mini_player_size(&mut self.settings, self.mini.last_size.0, self.mini.last_size.1);
         self.backend.update_settings(self.settings.clone());
-        self.window_request = Some(WindowRequest::CloseMiniPlayer { focus_main });
+        self.window.request = Some(WindowRequest::CloseMiniPlayer { focus_main });
     }
 
     pub fn on_mini_closed(&mut self) {
@@ -130,8 +130,8 @@ impl Shell {
         self.mini.pinned = !self.mini.pinned;
         settings_prefs::set_mini_player_pinned(&mut self.settings, self.mini.pinned);
         self.backend.update_settings(self.settings.clone());
-        self.window_request = Some(WindowRequest::SetMiniPinned(self.mini.pinned));
-        if self.wayland && self.mini.pinned {
+        self.window.request = Some(WindowRequest::SetMiniPinned(self.mini.pinned));
+        if self.window.wayland && self.mini.pinned {
             self.toast("Wayland: pin 'Natki Mini' via your compositor rules.".into());
         }
     }
@@ -171,7 +171,7 @@ impl Shell {
     // asks the window for a new size and notes it in the settings, which the caller saves
     fn resize_mini(&mut self, (w, h): (f32, f32)) {
         settings_prefs::set_mini_player_size(&mut self.settings, w, h);
-        self.window_request = Some(WindowRequest::ResizeMiniPlayer { width: w.round() as u32, height: h.round() as u32 });
+        self.window.request = Some(WindowRequest::ResizeMiniPlayer { width: w.round() as u32, height: h.round() as u32 });
     }
 
     pub fn frame_mini(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32, transparent: bool) {

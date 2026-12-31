@@ -120,8 +120,8 @@ impl Shell {
             self.lyrics_menu.close();
         } else if self.queue_open {
             self.queue_open = false;
-        } else if self.fullscreen {
-            self.window_request = Some(WindowRequest::ExitFullscreen);
+        } else if self.window.fullscreen {
+            self.window.request = Some(WindowRequest::ExitFullscreen);
         } else if self.full_open {
             self.full_open = false;
         } else if self.island.expanded {
@@ -192,7 +192,7 @@ impl Shell {
             self.sheet.close();
         }
         if ui.clicked(id("fp-fullscreen")) {
-            self.window_request = Some(WindowRequest::ToggleFullscreen);
+            self.window.request = Some(WindowRequest::ToggleFullscreen);
         }
         if ui.clicked(id("fp-mode-std")) {
             self.fp_focus_mode = false;

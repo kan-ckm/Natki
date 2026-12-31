@@ -182,9 +182,9 @@ impl Shell {
     pub(super) fn pump_moving_art(&mut self, gpu: &Gpu, renderer: &mut Renderer) {
         self.want_video_for_open_player();
         let player_up = self.player_showing();
-        let awake = !self.hidden && !self.restricted;
-        let covers = !self.main_hidden && settings_prefs::animated_covers_enabled(&self.settings);
-        let videos = !self.main_hidden && settings_prefs::yt_video_enabled(&self.settings);
+        let awake = self.window.is_awake();
+        let covers = !self.window.main_hidden && settings_prefs::animated_covers_enabled(&self.settings);
+        let videos = !self.window.main_hidden && settings_prefs::yt_video_enabled(&self.settings);
         let (at, paused) = (self.position(), !self.playing());
         let song_id = self.current.as_ref().map(|s| s.id.as_str());
 
@@ -245,8 +245,8 @@ impl Shell {
         if !settings_prefs::yt_video_enabled(&self.settings) {
             return;
         }
-        if self.hidden || self.restricted {
-            self.bg_media_pending = true;
+        if !self.window.is_awake() {
+            self.window.media_pending = true;
             return;
         }
         // nobody sees a video while the player is closed, so it's asked for once the player opens

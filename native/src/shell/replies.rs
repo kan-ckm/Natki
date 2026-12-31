@@ -69,7 +69,7 @@ impl Shell {
             }
             Reply::Image { key, pixels } => {
                 // drop decoded bitmaps that land while hidden and clear their Loading slot so covers re-fetch cleanly
-                if self.hidden {
+                if self.window.hidden {
                     self.images.cancel_loading(&key);
                 } else {
                     const MAX_PENDING_IMAGES: usize = 256;

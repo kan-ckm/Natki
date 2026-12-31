@@ -31,7 +31,7 @@ use serde_json::json;
 const MOTIF_TEAL: Color = Color::hex(0x4ea8a8);
 
 fn stage_ctx(shell: &Shell) -> StageCtx {
-    let anim = animations_enabled(&shell.settings) && !shell.restricted;
+    let anim = animations_enabled(&shell.settings) && !shell.window.restricted;
     let playing = shell.playing();
     let (spectrum, bass, level) = if playing && anim {
         shell.player.spectrum()

@@ -131,11 +131,11 @@ impl Shell {
             match cmd {
                 TrayCommand::ShowWindow(token) => {
                     self.tray.activation_token = token;
-                    self.window_request = Some(WindowRequest::Show);
+                    self.window.request = Some(WindowRequest::Show);
                 }
-                TrayCommand::HideWindow => self.window_request = Some(WindowRequest::Hide),
-                TrayCommand::ToggleWindow(token) => self.window_request = Some(toggle_window_request(&mut self.tray, token)),
-                TrayCommand::Quit => self.window_request = Some(WindowRequest::Quit),
+                TrayCommand::HideWindow => self.window.request = Some(WindowRequest::Hide),
+                TrayCommand::ToggleWindow(token) => self.window.request = Some(toggle_window_request(&mut self.tray, token)),
+                TrayCommand::Quit => self.window.request = Some(WindowRequest::Quit),
                 _ if self.profiles.gate => {}
                 TrayCommand::PlayPause => self.toggle_play(),
                 TrayCommand::Next => self.next(),

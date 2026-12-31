@@ -47,9 +47,9 @@ impl Shell {
             match cmd {
                 // raise goes through the tray's show, which also brings back a window hidden to the tray
                 #[cfg(target_os = "linux")]
-                MprisCommand::Raise => self.window_request = Some(WindowRequest::Show),
+                MprisCommand::Raise => self.window.request = Some(WindowRequest::Show),
                 #[cfg(target_os = "linux")]
-                MprisCommand::Quit => self.window_request = Some(WindowRequest::Quit),
+                MprisCommand::Quit => self.window.request = Some(WindowRequest::Quit),
                 _ if self.profiles.gate => {}
                 MprisCommand::Play => self.resume_or_retry(),
                 MprisCommand::Pause => self.pause_playback(),

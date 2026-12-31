@@ -484,18 +484,18 @@ impl Shell {
     fn begin_song(&mut self, song: SongItem) {
         self.pending_seek = None;
         self.moving.drop_song();
-        if self.hidden {
+        if self.window.hidden {
             self.lyrics = LyricsState::Nothing;
         } else {
             // an unfocused window can still be visible on another monitor, so fetch lyrics right away
             self.lyrics = LyricsState::Finding;
             self.backend.lyrics(song.clone(), crate::backend::LyricsPick::Usual);
         }
-        if self.hidden || self.restricted {
+        if !self.window.is_awake() {
             // defer video fetches until the window comes back so background playback stays tiny
-            self.bg_media_pending = true;
+            self.window.media_pending = true;
         } else {
-            self.bg_media_pending = false;
+            self.window.media_pending = false;
             let hq = canvas_high_quality(&self.settings);
             if animated_covers_enabled(&self.settings) {
                 self.backend.canvas(song.clone(), hq);

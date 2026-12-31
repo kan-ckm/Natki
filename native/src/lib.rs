@@ -1090,10 +1090,10 @@ impl Running {
             shell.set_ctl(bridge, rx);
         }
         startup_demo.apply(&mut shell);
-        shell.main_transparent = main_transparent;
+        shell.window.transparent = main_transparent;
         #[cfg(target_os = "linux")]
         {
-            shell.wayland = is_wayland(&window);
+            shell.window.wayland = is_wayland(&window);
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let shell = {
@@ -1375,7 +1375,7 @@ impl Running {
     fn update_edge(&mut self, x: f32, y: f32) {
         let Some(window) = self.window.clone() else { return };
         // the maximised and fullscreen flags are read once a frame so mouse moves never query the display server
-        if cfg!(target_os = "macos") || self.shell.maximized || self.shell.fullscreen {
+        if cfg!(target_os = "macos") || self.shell.window.fills_screen() {
             if self.edge.take().is_some() {
                 window.set_cursor(CursorIcon::Default);
             }
@@ -1541,8 +1541,8 @@ impl Running {
         }
         let _ = self.gpu.device.poll(wgpu::PollType::Poll);
         self.post_frame_poll = Some(Instant::now() + POST_FRAME_POLL_DELAY);
-        self.shell.maximized = window.is_maximized();
-        self.shell.fullscreen = window.fullscreen().is_some();
+        self.shell.window.maximized = window.is_maximized();
+        self.shell.window.fullscreen = window.fullscreen().is_some();
         self.apply_window_request();
 
         if self.is_hidden() {
@@ -1592,7 +1592,7 @@ impl Running {
 
     // carries out what the shell asked of the window, from a button, a shortcut, the tray or mpris
     fn apply_window_request(&mut self) {
-        let Some(request) = self.shell.window_request.take() else { return };
+        let Some(request) = self.shell.window.request.take() else { return };
         match (request, self.window.clone()) {
             (shell::WindowRequest::Close, _) => {
                 if !self.close_to_tray() {
@@ -1773,7 +1773,7 @@ impl Running {
         }
         match event_loop.create_window(attrs) {
             Ok(window) => {
-                self.shell.wayland = is_wayland(&window);
+                self.shell.window.wayland = is_wayland(&window);
                 self.window = Some(Arc::new(window));
             }
             Err(e) => return diag::log(&format!("couldn't bring the window back ({e})")),

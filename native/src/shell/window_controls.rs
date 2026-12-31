@@ -50,13 +50,13 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         return;
     }
     if ui.clicked(id("win-min")) {
-        shell.window_request = Some(WindowRequest::Minimize);
+        shell.window.request = Some(WindowRequest::Minimize);
     }
     if ui.clicked(id("win-max")) {
-        shell.window_request = Some(WindowRequest::ToggleMaximize);
+        shell.window.request = Some(WindowRequest::ToggleMaximize);
     }
     if ui.clicked(id("win-close")) {
-        shell.window_request = Some(WindowRequest::Close);
+        shell.window.request = Some(WindowRequest::Close);
     }
 }
 
@@ -67,7 +67,7 @@ pub(super) fn draw(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
     let near = ui.input.pointer.is_some_and(|(x, y)| x > w - CAPSULE_W - RIGHT - 40.0 && y < TOP + CAPSULE_H + 36.0);
     let target_alpha = if shell.full_open && !near { 0.34 } else { 1.0 };
     let alpha = ui.anim(id("win-controls-alpha"), target_alpha, 0.24, Curve::Ios);
-    let max_glyph = if shell.maximized || shell.fullscreen { "winRestore" } else { "winMax" };
+    let max_glyph = if shell.window.fills_screen() { "winRestore" } else { "winMax" };
     let bar = row()
         .gap(GAP)
         .pad(PAD_Y, PAD_X, PAD_Y, PAD_X)
