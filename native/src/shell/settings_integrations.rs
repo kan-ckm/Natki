@@ -280,15 +280,15 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
 
     let connected_names: Vec<&str> = [
-        shell.spotify.connected.then_some("Spotify"),
-        shell.apple_music.connected.then_some("Apple Music"),
-        shell.ytmusic.connected.then_some("YouTube Music"),
+        shell.accounts.spotify.connected.then_some("Spotify"),
+        shell.accounts.apple_music.connected.then_some("Apple Music"),
+        shell.accounts.ytmusic.connected.then_some("YouTube Music"),
     ]
     .into_iter()
     .flatten()
     .collect();
-    let sync_live = !connected_names.is_empty() || shell.any_sync_active();
-    let sync_line = if shell.any_sync_active() {
+    let sync_live = !connected_names.is_empty() || shell.accounts.syncing();
+    let sync_line = if shell.accounts.syncing() {
         crate::i18n::tr_str("Syncing...").to_string()
     } else if !connected_names.is_empty() {
         crate::i18n::tr(format!("{} connected", connected_names.join(" \u{b7} ")).into()).into_owned()

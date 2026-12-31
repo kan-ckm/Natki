@@ -498,7 +498,7 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let gear = id("rail-settings");
     let cmd = id("rail-cmd");
     let sync_on = shell.sync_page_open();
-    let sync_busy = shell.any_sync_active();
+    let sync_busy = shell.accounts.syncing();
     let whats_new_on = shell.tour.tour_open;
     let gear_on = shell.settings_ui.open;
     let cmd_on = shell.palette_ui.open;

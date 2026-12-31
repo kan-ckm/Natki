@@ -1218,7 +1218,7 @@ impl Shell {
         self.alert_song = Some(self.index);
         let actions = alert_actions_for_failure(
             &kind,
-            self.ytmusic.connected,
+            self.accounts.ytmusic.connected,
             super::settings_prefs::yt_auth_playback(&self.settings),
         );
         if auto_skip && self.index + 1 < self.queue.len() {

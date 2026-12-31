@@ -1,6 +1,7 @@
 // the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane
 
 mod about;
+mod accounts;
 mod clicks;
 mod lifecycle;
 mod mini_control;
@@ -205,12 +206,7 @@ pub struct Shell {
     pub(crate) modules: settings_modules::ModulesUi,
     pub(crate) mcp_status: natki_core::mcp::McpStatus,
     pub(crate) mcp_advanced: bool,
-    pub(crate) spotify: natki_core::integrations::spotify::SpotifySnapshot,
-    pub(crate) spotify_progress: Option<SpotifyProgress>,
-    pub(crate) apple_music: natki_core::integrations::apple_music::AppleMusicSnapshot,
-    pub(crate) apple_music_progress: Option<SpotifyProgress>,
-    pub(crate) ytmusic: natki_core::integrations::youtube_music::YouTubeMusicSnapshot,
-    pub(crate) ytmusic_progress: Option<SpotifyProgress>,
+    pub(crate) accounts: accounts::Accounts,
     // the lyrics source people picked for this song (none is automatic), and which sources have lyrics for it
     pub(crate) lyrics_source: Option<LyricsSource>,
     pub(crate) lyrics_found: Option<(String, Vec<(LyricsProvider, i32)>, Vec<(String, i32)>)>,
@@ -372,15 +368,6 @@ pub struct Shell {
     tray: tray_bridge::TrayState,
 }
 
-#[derive(Clone)]
-pub(crate) struct SpotifyProgress {
-    pub stage: String,
-    pub done: usize,
-    pub total: usize,
-    pub matched: usize,
-    pub unmatched: usize,
-}
-
 pub(crate) enum LyricsState {
     Nothing,
     Finding,
@@ -471,12 +458,7 @@ impl Shell {
             modules: settings_modules::ModulesUi::default(),
             mcp_status: natki_core::mcp::McpStatus::default(),
             mcp_advanced: false,
-            spotify: natki_core::integrations::spotify::SpotifySnapshot::default(),
-            spotify_progress: None,
-            apple_music: natki_core::integrations::apple_music::AppleMusicSnapshot::default(),
-            apple_music_progress: None,
-            ytmusic: natki_core::integrations::youtube_music::YouTubeMusicSnapshot::default(),
-            ytmusic_progress: None,
+            accounts: accounts::Accounts::default(),
             profiles: {
                 let mut p = profiles::ProfilesUi::default();
                 p.load();
@@ -610,10 +592,6 @@ impl Shell {
             #[cfg(any(target_os = "linux", windows))]
             tray: tray_bridge::TrayState::default(),
         })
-    }
-
-    pub(crate) fn any_sync_active(&self) -> bool {
-        self.spotify_progress.is_some() || self.apple_music_progress.is_some() || self.ytmusic_progress.is_some()
     }
 
     pub(crate) fn sync_page_open(&self) -> bool {
