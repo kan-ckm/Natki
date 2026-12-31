@@ -499,12 +499,15 @@ impl InnerTube {
                         client.name,
                         fmts.len()
                     ));
-                    if let Some(info) = self.hls_stream(&response, client, prefer_high_quality, now_unix).await {
-                        self.accept_stream(video_id, client, is_auth_client, &response, &info, now_unix)
-                            .await;
-                        return Ok(info);
+                    match self.hls_stream(&response, client, prefer_high_quality, now_unix).await {
+                        Ok(Some(info)) => {
+                            self.accept_stream(video_id, client, is_auth_client, &response, &info, now_unix)
+                                .await;
+                            return Ok(info);
+                        }
+                        Ok(None) => tally.failed(client, "no playable stream found"),
+                        Err(detail) => tally.only_partial(client, &detail),
                     }
-                    tally.failed(client, "no playable stream found");
                     continue;
                 }
                 Err(detail) => {
@@ -514,11 +517,15 @@ impl InnerTube {
                 }
             };
             if client.needs_whole_song_probe {
-                if let Err(detail) = self.serves_whole_song(&info, size).await {
-                    if let Some(info) = self.hls_stream(&response, client, prefer_high_quality, now_unix).await {
-                        self.accept_stream(video_id, client, is_auth_client, &response, &info, now_unix)
-                            .await;
-                        return Ok(info);
+                if let Err(mut detail) = self.serves_whole_song(&info, size).await {
+                    match self.hls_stream(&response, client, prefer_high_quality, now_unix).await {
+                        Ok(Some(info)) => {
+                            self.accept_stream(video_id, client, is_auth_client, &response, &info, now_unix)
+                                .await;
+                            return Ok(info);
+                        }
+                        Ok(None) => {}
+                        Err(refused) => detail = format!("{detail}, {refused}"),
                     }
                     tally.only_partial(
                         client,

@@ -32,29 +32,39 @@ fn pick_hls_audio(master: &str, high_quality: bool) -> Option<String> {
     picked.map(|(_, url)| url)
 }
 
+// the last piece of the song in an audio playlist
+fn last_hls_piece(playlist: &str, playlist_url: &str) -> Option<String> {
+    let piece = playlist.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('#'))?;
+    Some(url::Url::parse(playlist_url).ok()?.join(piece).ok()?.to_string())
+}
+
 impl InnerTube {
+    // nothing when youtube offers no hls version, an error when it does but refuses to serve the song through it.
+    // over a refused ip family the playlists still open and only the pieces give 403, so one of those is asked for too
     pub(super) async fn hls_stream(
         &self,
         response: &Json,
         client: &YouTubeClient,
         high_quality: bool,
         now_unix: i64,
-    ) -> Option<StreamInfo> {
+    ) -> Result<Option<StreamInfo>, String> {
         if matches!(self.player, Player::Desktop) {
-            return None;
+            return Ok(None);
         }
         let streaming = response.get("streamingData");
-        let master_url = streaming.get("hlsManifestUrl").string()?;
+        let Some(master_url) = streaming.get("hlsManifestUrl").string() else {
+            return Ok(None);
+        };
         let headers = client.stream_headers();
-        let (active, bound) = self.align_ip_family_for_url(&master_url);
-        let mut req = self.stream_http_for_url(&master_url).get(&master_url).timeout(Duration::from_secs(10));
-        for (k, v) in &headers {
-            req = req.header(k, v);
-        }
-        let answer = self.exchange(req, bound.unwrap_or(active)).await.ok().filter(|a| a.status == 200)?;
-        let url = pick_hls_audio(&String::from_utf8_lossy(&answer.body), high_quality)?;
+        let master = self.hls_playlist(&master_url, &headers).await?;
+        let Some(url) = pick_hls_audio(&master, high_quality) else {
+            return Ok(None);
+        };
+        let playlist = self.hls_playlist(&url, &headers).await?;
+        let piece = last_hls_piece(&playlist, &url).ok_or("hls playlist is empty")?;
+        self.probe_byte_range(&piece, &headers, 0, false).await.map_err(|e| format!("hls {e}"))?;
         let seconds = response.get("videoDetails").get("lengthSeconds").string().and_then(|s| s.parse().ok());
-        Some(StreamInfo {
+        Ok(Some(StreamInfo {
             url,
             proxy_url: String::new(),
             headers,
@@ -70,7 +80,20 @@ impl InnerTube {
             mime_type: Some("application/x-mpegURL".to_string()),
             patched_init: None,
             client_name: Some(client.name),
-        })
+        }))
+    }
+
+    async fn hls_playlist(&self, url: &str, headers: &HashMap<String, String>) -> Result<String, String> {
+        let (active, bound) = self.align_ip_family_for_url(url);
+        let mut req = self.stream_http_for_url(url).get(url).timeout(Duration::from_secs(10));
+        for (k, v) in headers {
+            req = req.header(k, v);
+        }
+        let answer = self.exchange(req, bound.unwrap_or(active)).await.map_err(|e| format!("hls playlist net={e}"))?;
+        if answer.status != 200 {
+            return Err(format!("hls playlist HTTP {}", answer.status));
+        }
+        Ok(String::from_utf8_lossy(&answer.body).into_owned())
     }
 }
 
@@ -114,9 +137,23 @@ https://m.example/video.m3u8"#;
         assert_eq!(pick(&InnerTube::new(), true), "https://r.example/140");
     }
 
-    // a youtube that refuses ipv6 and cuts direct links short, the way it often treats phones
-    #[tokio::test]
-    async fn a_phone_gets_past_a_bot_check_and_a_cut_off_link() {
+    #[test]
+    fn the_last_piece_of_a_song_is_found_in_its_playlist() {
+        let full = "#EXTM3U\n#EXTINF:5,\nhttps://p.example/1.ts\n#EXTINF:5,\nhttps://p.example/2.ts\n#EXT-X-ENDLIST\n";
+        assert_eq!(last_hls_piece(full, "https://m.example/a/b.m3u8").as_deref(), Some("https://p.example/2.ts"));
+        assert_eq!(last_hls_piece("#EXTM3U\n2.ts", "https://m.example/a/b.m3u8").as_deref(), Some("https://m.example/a/2.ts"));
+        assert_eq!(last_hls_piece("#EXTM3U\n#EXT-X-ENDLIST", "https://m.example/a/b.m3u8"), None);
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum OverV6 {
+        BotCheck,
+        // playlists open, but every piece of the song gives 403
+        RefusedPieces,
+    }
+
+    // a youtube that cuts every direct link short and lets no song through over ipv6
+    fn youtube_without_v6(over_v6: OverV6) -> (Arc<InnerTube>, Arc<std::sync::Mutex<Vec<ApiRequest>>>) {
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = asked.clone();
         let send: SendFn = Arc::new(move |request: ApiRequest| {
@@ -124,7 +161,7 @@ https://m.example/video.m3u8"#;
             Box::pin(async move {
                 let family = if request.family == IpFamily::V4 { IpFamily::V4 } else { IpFamily::V6 };
                 let (status, body) = if request.url.contains("/player") {
-                    let refused = family == IpFamily::V6;
+                    let refused = family == IpFamily::V6 && over_v6 == OverV6::BotCheck;
                     let mut answer = player_answer();
                     answer["streamingData"]["hlsManifestUrl"] = json!("https://m.example/master.m3u8");
                     answer["playabilityStatus"] = if refused {
@@ -135,6 +172,10 @@ https://m.example/video.m3u8"#;
                     (200, answer.to_string())
                 } else if request.url.ends_with("master.m3u8") {
                     (200, MASTER.to_string())
+                } else if request.url.ends_with("b.m3u8") {
+                    (200, "#EXTM3U\n#EXTINF:5,\nhttps://p.example/last.ts\n#EXT-X-ENDLIST".to_string())
+                } else if request.url.ends_with("last.ts") && family == IpFamily::V4 {
+                    (206, "x".to_string())
                 } else if request.url.contains("visitor_id") {
                     (200, json!({ "responseContext": { "visitorData": "visitor" } }).to_string())
                 } else {
@@ -143,12 +184,36 @@ https://m.example/video.m3u8"#;
                 Ok(ApiAnswer { status, body: body.into_bytes(), family: Some(family), ..Default::default() })
             })
         });
-        let phone = InnerTube::for_phone(send);
+        (InnerTube::for_phone(send), asked)
+    }
+
+    #[tokio::test]
+    async fn a_phone_gets_past_a_bot_check_and_a_cut_off_link() {
+        let (phone, asked) = youtube_without_v6(OverV6::BotCheck);
         let info = phone.stream("song", true).await.unwrap();
         assert!(info.is_hls);
         assert_eq!(info.url, "https://m.example/itag/234/b.m3u8");
         assert_eq!(phone.current_ip_family_label(), "V4");
         assert_eq!(asked.lock().unwrap().iter().filter(|r| r.url.contains("/player")).count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_phone_leaves_an_ip_family_that_refuses_the_song_itself() {
+        let (phone, asked) = youtube_without_v6(OverV6::RefusedPieces);
+        let info = phone.stream("song", true).await.unwrap();
+        assert!(info.is_hls);
+        assert_eq!(phone.current_ip_family_label(), "V4");
+        // the next song goes straight to where this one played
+        asked.lock().unwrap().clear();
+        phone.stream("another song", true).await.unwrap();
+        assert!(asked.lock().unwrap().iter().all(|r| r.family == IpFamily::V4));
+    }
+
+    #[tokio::test]
+    async fn a_phone_kept_on_a_refused_ip_family_says_so_instead_of_giving_a_dead_link() {
+        let (phone, _) = youtube_without_v6(OverV6::RefusedPieces);
+        phone.apply_network_config(YouTubeNetworkConfig { ip_family: IpFamily::V6, ..Default::default() }).await.unwrap();
+        assert!(phone.stream("song", true).await.is_err());
     }
 
     #[test]
