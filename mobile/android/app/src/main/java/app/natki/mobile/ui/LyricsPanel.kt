@@ -5,10 +5,14 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -58,11 +62,11 @@ import app.natki.mobile.ui.components.fadeEdges
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 
 data class LyricsUi(
     val lyrics: LyricsData?,
@@ -202,8 +206,8 @@ fun LyricsPanel(
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = userPausedAutoScroll && lyrics.isSynced && activeIndex >= 0,
-                    enter = fadeIn(tween(if (reduceMotion) 0 else NatkiMotion.MICRO_MS)),
-                    exit = fadeOut(tween(if (reduceMotion) 0 else NatkiMotion.MICRO_MS)),
+                    enter = if (reduceMotion) EnterTransition.None else fadeIn() + scaleIn(NatkiMotion.makeRoom(), 0.7f),
+                    exit = if (reduceMotion) ExitTransition.None else fadeOut() + scaleOut(NatkiMotion.giveBackRoom(), 0.7f),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 8.dp),

@@ -52,6 +52,7 @@ import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.components.editRows
 import app.natki.mobile.ui.components.rememberRowOrder
+import app.natki.mobile.ui.components.stepsAside
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 import coil.compose.AsyncImage
@@ -156,7 +157,7 @@ fun CollectionDetailScreen(
                 if (!editing) {
                     item(key = "actions") {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            modifier = stepsAside().padding(horizontal = 8.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             val canPlay = displayedSongs.isNotEmpty()
@@ -180,7 +181,7 @@ fun CollectionDetailScreen(
                 if (detail.songs.size > 1 && !editing) {
                     item(key = "find") {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp).padding(bottom = 8.dp),
+                            modifier = stepsAside().padding(horizontal = 8.dp).padding(bottom = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -227,6 +228,7 @@ fun CollectionDetailScreen(
                         TrackRow(
                             track = track,
                             onPlay = { actions.play(displayedSongs, index, false) },
+                            modifier = stepsAside(),
                             onRemove = if (isUserPlaylist) ({ actions.removeSong(track) }) else null,
                         )
                     }

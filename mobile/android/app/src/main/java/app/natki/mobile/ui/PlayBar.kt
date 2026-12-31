@@ -64,7 +64,7 @@ import app.natki.mobile.ui.theme.formatDurationMs
 val DOCK_CORNER = 24.dp
 val BAR_COVER_CORNER = 10.dp
 
-/** Settings open from Home and belong to it. */
+/** In the order they stand, a page comes in from the side its tab is on. */
 private val DOCK_TABS = listOf(AppTab.HOME, AppTab.SEARCH, AppTab.LIBRARY, AppTab.SETTINGS)
 
 class DockActions(

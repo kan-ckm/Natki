@@ -1,5 +1,6 @@
 package app.natki.mobile.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -26,7 +29,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
+import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
+import kotlinx.coroutines.delay
 
 @Composable
 private fun Planet(size: Dp, modifier: Modifier = Modifier) {
@@ -66,17 +71,24 @@ fun PlanetNote(
     }
 }
 
-/** A page that is still loading. */
+/** A page that is still loading. It keeps quiet at first, most pages are there before anyone wonders. */
 @Composable
 fun PlanetLoading(modifier: Modifier = Modifier) {
+    val calm = NatkiTheme.reduceMotion
+    val shown = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(450)
+        shown.animateTo(1f, tween(if (calm) 0 else NatkiMotion.TOGGLE_MS))
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 40.dp)
-            .progressSemantics(),
+            .progressSemantics()
+            .graphicsLayer { alpha = shown.value },
         contentAlignment = Alignment.Center,
     ) {
-        if (NatkiTheme.reduceMotion) {
+        if (calm) {
             Planet(size = 84.dp)
         } else {
             val glow = rememberInfiniteTransition(label = "planet").animateFloat(

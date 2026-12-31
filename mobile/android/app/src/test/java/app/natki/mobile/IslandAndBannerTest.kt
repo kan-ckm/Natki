@@ -11,6 +11,7 @@ import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.ui.BannerKind
 import app.natki.mobile.ui.bannerCards
 import app.natki.mobile.ui.components.IslandPath
+import app.natki.mobile.ui.components.UnfoldState
 import app.natki.mobile.ui.reelDistance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +35,36 @@ class IslandAndBannerTest {
         assertEquals(0f, IslandPath.corner(24f, 34f, 1f), 0.01f)
         assertTrue("Rounds out on the way", IslandPath.corner(24f, 34f, 0.5f) > 24f)
         assertTrue("A spring that shoots over the end keeps a drawable corner", IslandPath.corner(24f, 34f, 1.05f) >= 0f)
+    }
+
+    @Test
+    fun aSheetGrowsOutOfTheButtonIntoItsOwnPlace() {
+        val button = Rect(300f, 200f, 348f, 248f)
+        val sheet = Rect(8f, 400f, 352f, 790f)
+        assertEquals(button, IslandPath.frame(button, sheet, 0f))
+        assertEquals(sheet, IslandPath.frame(button, sheet, 1f))
+        val past = IslandPath.frame(button, sheet, 1.05f)
+        assertTrue("Past the end it swells on every side", past.left < 8f && past.top < 400f && past.right > 352f && past.bottom > 790f)
+    }
+
+    @Test
+    fun aSheetNeverStartsSmallerThanItCanBeRead() {
+        val button = Rect(300f, 200f, 348f, 248f)
+        val sheet = Rect(8f, 400f, 352f, 800f)
+        val start = UnfoldState.startsAt(button, sheet, 0.5f)
+        assertEquals("Stays inside the edge the button is next to", sheet.right, start.right, 0.01f)
+        assertEquals(button.center.y, start.center.y, 0.01f)
+        assertEquals(172f, start.width, 0.01f)
+        assertEquals(200f, start.height, 0.01f)
+        assertEquals("A page starts as the tile itself", button, UnfoldState.startsAt(button, sheet, 0f))
+    }
+
+    @Test
+    fun aSheetGoesWithAFlickOrAQuarterOfTheWay() {
+        assertTrue(UnfoldState.letsGo(pull = 10f, height = 400f, velocity = 2000f, flick = 700f))
+        assertFalse(UnfoldState.letsGo(pull = 300f, height = 400f, velocity = -2000f, flick = 700f))
+        assertTrue(UnfoldState.letsGo(pull = 120f, height = 400f, velocity = 0f, flick = 700f))
+        assertFalse(UnfoldState.letsGo(pull = 80f, height = 400f, velocity = 0f, flick = 700f))
     }
 
     @Test

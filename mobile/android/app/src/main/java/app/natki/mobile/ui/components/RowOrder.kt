@@ -1,5 +1,6 @@
 package app.natki.mobile.ui.components
 
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -46,6 +48,7 @@ import app.natki.mobile.core.Track
 import app.natki.mobile.ui.ArtworkBox
 import app.natki.mobile.ui.Glyph
 import app.natki.mobile.ui.GlyphButton
+import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import kotlinx.coroutines.flow.map
 
@@ -153,6 +156,11 @@ fun rememberRowOrder(tracks: List<Track>, list: LazyListState, onMoved: (Int, In
     return order
 }
 
+/** Rows make room and close up again like everything else. */
+@Composable
+fun LazyItemScope.stepsAside(): Modifier =
+    if (NatkiTheme.reduceMotion) Modifier else Modifier.animateItem(placementSpec = NatkiMotion.close(IntOffset.VisibilityThreshold))
+
 fun LazyListScope.editRows(order: RowOrder, onRemove: (Int, Track) -> Unit) {
     items(order.rows, key = { it.key }) { row -> EditRow(row, order, onRemove) }
 }
@@ -165,8 +173,7 @@ private fun LazyItemScope.EditRow(row: KeyedTrack, order: RowOrder, onRemove: (I
     val held = order.held == row.key
     val placed = when {
         held -> Modifier.zIndex(1f).graphicsLayer { translationY = order.offset }
-        NatkiTheme.reduceMotion -> Modifier
-        else -> Modifier.animateItem()
+        else -> stepsAside()
     }
     Row(
         modifier = placed

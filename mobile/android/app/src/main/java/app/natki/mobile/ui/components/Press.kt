@@ -32,6 +32,7 @@ import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,7 +58,10 @@ object PressWash : IndicationNodeFactory {
             coroutineScope.launch {
                 source.interactions.collectLatest {
                     when (it) {
-                        is PressInteraction.Press -> light.animateTo(0.08f, tween(60))
+                        is PressInteraction.Press -> {
+                            Touched.note(requireLayoutCoordinates())
+                            light.animateTo(0.08f, tween(60))
+                        }
                         is FocusInteraction.Focus -> light.animateTo(0.12f, tween(NatkiMotion.MICRO_MS))
                         is PressInteraction.Release, is PressInteraction.Cancel, is FocusInteraction.Unfocus -> light.animateTo(0f, tween(NatkiMotion.TOGGLE_MS))
                     }
@@ -80,7 +84,7 @@ fun rememberPress(deepest: Float = 0.94f): Press {
     val calm = NatkiTheme.reduceMotion
     return remember(deepest, calm) {
         val source = MutableInteractionSource()
-        Press(source, if (calm) Modifier else SinkElement(source, deepest))
+        Press(source, SinkElement(source, if (calm) 1f else deepest))
     }
 }
 
@@ -106,6 +110,7 @@ private class SinkNode(private var source: InteractionSource, private var deepes
         watching?.cancel()
         watching = coroutineScope.launch {
             source.interactions.filterIsInstance<PressInteraction>().collectLatest {
+                if (it is PressInteraction.Press) Touched.note(requireLayoutCoordinates())
                 scale.animateTo(if (it is PressInteraction.Press) deepest else 1f, spring(dampingRatio = 0.55f, stiffness = 700f))
             }
         }

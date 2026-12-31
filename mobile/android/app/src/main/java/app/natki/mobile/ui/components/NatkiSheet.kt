@@ -2,7 +2,6 @@ package app.natki.mobile.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,20 +11,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -34,17 +27,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import app.natki.mobile.R
 import app.natki.mobile.ui.Glyph
 import app.natki.mobile.ui.NatkiPill
 import app.natki.mobile.ui.PillTone
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
-import kotlinx.coroutines.launch
 
-/** Everything that opens from the bottom. The content gets a way to slide it shut again, which does its work at once. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** A menu or a list of choices. The content gets a way to close it that does its work at once. */
 @Composable
 fun NatkiSheet(
     onDismiss: () -> Unit,
@@ -52,47 +42,31 @@ fun NatkiSheet(
     detail: String? = null,
     content: @Composable ColumnScope.(close: (() -> Unit) -> Unit) -> Unit,
 ) {
-    val colors = NatkiTheme.colors
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = state,
-        modifier = Modifier.statusBarsPadding(),
-        containerColor = colors.panel,
-        contentColor = colors.textPrimary,
-        scrimColor = colors.artworkScrim.copy(alpha = 0.6f),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            Box(
+    Overlay(OverlayPlace.BOTTOM, title, onDismiss) {
+        val colors = NatkiTheme.colors
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.padding(vertical = 10.dp).size(width = 36.dp, height = 4.dp).clip(CircleShape).background(colors.surfaceHover))
+            Column(
                 modifier = Modifier
-                    .padding(vertical = 10.dp)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceHover),
-            )
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp)
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (title != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(title, style = NatkiTypography.display(20f, colors.textPrimary), modifier = Modifier.weight(1f))
-                    if (detail != null) Text(detail, style = NatkiTypography.mono(12f, colors.textSecondary))
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (title != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(title, style = NatkiTypography.display(20f, colors.textPrimary), modifier = Modifier.weight(1f))
+                        if (detail != null) Text(detail, style = NatkiTypography.mono(12f, colors.textSecondary))
+                    }
                 }
-            }
-            content { work ->
-                work()
-                scope.launch { state.hide() }.invokeOnCompletion { onDismiss() }
+                content { work ->
+                    work()
+                    onDismiss()
+                }
             }
         }
     }
@@ -175,18 +149,8 @@ fun NatkiDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = NatkiTheme.colors
-    val shape = RoundedCornerShape(24.dp)
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .clip(shape)
-                .background(colors.panel)
-                .border(1.dp, colors.borderGlass, shape)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+    Overlay(OverlayPlace.MIDDLE, title, onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(title, style = NatkiTypography.display(19f, colors.textPrimary))
             Column(
                 modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),

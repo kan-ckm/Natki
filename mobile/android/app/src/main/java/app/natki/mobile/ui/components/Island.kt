@@ -1,7 +1,6 @@
 package app.natki.mobile.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -59,11 +59,13 @@ import kotlin.math.sin
 
 /** Where the island is on its way from the play bar (0) to the whole screen (1), as draw() in native/src/shell/player.rs has it. */
 object IslandPath {
-    fun frame(bar: Rect, screen: Size, progress: Float): Rect {
-        if (progress <= 1f) return lerp(bar, Rect(Offset.Zero, screen), progress)
+    fun frame(bar: Rect, screen: Size, progress: Float): Rect = frame(bar, Rect(Offset.Zero, screen), progress)
+
+    fun frame(from: Rect, to: Rect, progress: Float): Rect {
+        if (progress <= 1f) return lerp(from, to, progress)
         // The spring goes a little past the end. Growing on all sides alike never uncovers what lies behind an edge.
-        val (dx, dy) = screen * ((progress - 1f) / 2f)
-        return Rect(-dx, -dy, screen.width + dx, screen.height + dy)
+        val (dx, dy) = to.size * ((progress - 1f) / 2f)
+        return Rect(to.left - dx, to.top - dy, to.right + dx, to.bottom + dy)
     }
 
     /** Rounds out in mid flight and lands square. */
@@ -131,8 +133,7 @@ class IslandState(startsOpen: Boolean, private val scope: CoroutineScope) {
                 // Putting the player together takes a frame or two, the movement starts after that and doesn't skip its beginning
                 repeat(2) { withFrameNanos {} }
             }
-            // OPEN and CLOSE in native/src/shell/island.rs
-            motion.animateTo(target, if (open) spring(0.78f, 340f, 0.0005f) else spring(0.92f, 680f, 0.0005f), velocity)
+            motion.animateTo(target, if (open) NatkiMotion.open(0.0005f) else NatkiMotion.close(0.0005f), velocity)
             isShown = open
         }
     }
@@ -175,7 +176,7 @@ fun Modifier.islandCover(state: IslandState, corner: Dp): Modifier = onGloballyP
     state.coverCorner = corner
 }.graphicsLayer { alpha = if (state.progress == 1f) 1f else 0f }
 
-private class Rounded(private val size: Size, private val corner: Float) : Shape {
+internal class Rounded(private val size: Size, private val corner: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
         Outline.Rounded(RoundRect(Rect(Offset.Zero, this.size), CornerRadius(corner)))
 }
@@ -213,7 +214,7 @@ fun Island(state: IslandState, barCorner: Dp, barCoverCorner: Dp, cover: @Compos
                     scaleY = scale
                     translationX = frame.left
                     translationY = frame.top
-                    alpha = (at * 3f).coerceIn(0f, 1f)
+                    alpha = NatkiMotion.ease(at, 0f, 0.4f)
                     shape = Rounded(Size(size.width, frame.height / scale), IslandPath.corner(barCorner.toPx(), 34.dp.toPx(), at) / scale)
                     clip = true
                 }

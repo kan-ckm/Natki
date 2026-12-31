@@ -1,9 +1,14 @@
 package app.natki.mobile.ui.theme
 
 import android.provider.Settings
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,11 +41,28 @@ object NatkiMotion {
     val IosEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
     const val MICRO_MS = 160
     const val TOGGLE_MS = 260
-    const val SHEET_OPEN_MS = 340
-    const val SHEET_CLOSE_MS = 240
-    const val TOAST_OPEN_MS = 300
-    const val TOAST_CLOSE_MS = 220
     const val COVER_FADE_MS = 450
+
+    /**
+     * Whatever opens and closes moves like the desktop's island, only slower: here it crosses the whole screen,
+     * and takes about as long as the big player does there.
+     */
+    fun <T> open(threshold: T? = null) = spring(0.88f, 150f, threshold)
+    fun <T> close(threshold: T? = null) = spring(0.95f, 230f, threshold)
+
+    /** Room made for a line or two. */
+    fun <T> makeRoom(threshold: T? = null) = spring(0.9f, 220f, threshold)
+    fun <T> giveBackRoom(threshold: T? = null) = spring(1f, 340f, threshold)
+
+    /** One text gives way before the next one comes, two on top of each other can't be read. */
+    fun textIn(): EnterTransition = fadeIn(tween(TOGGLE_MS, delayMillis = 70))
+    fun textOut(): ExitTransition = fadeOut(tween(100))
+
+    /** From 0 to 1 while [at] goes from [start] to [end], without a kink at either end. */
+    fun ease(at: Float, start: Float, end: Float): Float {
+        val t = ((at - start) / (end - start)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
 }
 
 /** The desktop app's font. It has no regular weight there either, lighter text is only a dimmer colour. */

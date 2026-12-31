@@ -263,6 +263,8 @@ fun ArtworkBox(
             val request = remember(url, reduceMotion) {
                 ImageRequest.Builder(context)
                     .data(url)
+                    // The same cover in another size is there at once and only gets sharper
+                    .placeholderMemoryCacheKey(url)
                     .crossfade(if (reduceMotion) 0 else NatkiMotion.COVER_FADE_MS)
                     .build()
             }

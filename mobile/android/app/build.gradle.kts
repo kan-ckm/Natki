@@ -6,8 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val natkiVersionCode = System.getenv("NATKI_VERSION_CODE")?.toIntOrNull() ?: 8
-val natkiVersionName = System.getenv("NATKI_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "beta-0.8"
+val natkiVersionCode = System.getenv("NATKI_VERSION_CODE")?.toIntOrNull() ?: 9
+val natkiVersionName = System.getenv("NATKI_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "beta-0.9"
 
 val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
 val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")

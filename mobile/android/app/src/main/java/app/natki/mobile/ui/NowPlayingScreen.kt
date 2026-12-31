@@ -13,8 +13,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -152,8 +150,7 @@ fun NowPlayingScreen(
                 AnimatedContent(
                     targetState = panel,
                     transitionSpec = {
-                        val ms = if (reduceMotion) 0 else NatkiMotion.TOGGLE_MS
-                        fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))
+                        if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None else NatkiMotion.textIn() togetherWith NatkiMotion.textOut()
                     },
                     label = "playerPanel",
                     modifier = Modifier.fillMaxSize(),
@@ -167,7 +164,7 @@ fun NowPlayingScreen(
                             this,
                             enter = EnterTransition.None,
                             exit = ExitTransition.None,
-                            boundsTransform = { _, _ -> spring(0.86f, 380f) },
+                            boundsTransform = { before, after -> if (after.width > before.width) NatkiMotion.open() else NatkiMotion.close() },
                             resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(ContentScale.Crop),
                         )
                     }

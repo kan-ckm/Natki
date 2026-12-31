@@ -177,6 +177,8 @@ private fun TurnPages(pager: PagerState, cards: List<BannerCard>, paused: Boolea
     var taken by remember { mutableStateOf(false) }
     if (dragged) taken = true
     LaunchedEffect(pager.settledPage, cards.size, paused, taken, calm) {
+        // Covered in the middle of a turn it would be found again standing between two pages
+        if (!dragged && pager.currentPageOffsetFraction != 0f) pager.scrollToPage(pager.currentPage)
         if (calm || paused || taken || cards.size < 2) return@LaunchedEffect
         delay(if (cards.getOrNull(pager.settledPage)?.kind == BannerKind.RANDOM) 11_000L else 7_000L)
         pager.animateScrollToPage((pager.settledPage + 1) % cards.size, animationSpec = tween(620, easing = NatkiMotion.IosEasing))

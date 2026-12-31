@@ -3,7 +3,6 @@ package app.natki.mobile.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -80,9 +79,8 @@ fun NatkiToastHost(toast: ToastEvent?, onDismiss: () -> Unit, modifier: Modifier
     if (toast != null) last = toast
     AnimatedVisibility(
         visible = toast != null,
-        // BAY_OPEN and BAY_CLOSE in native/src/shell/island.rs
-        enter = if (calm) EnterTransition.None else fadeIn(tween(NatkiMotion.TOAST_OPEN_MS)) + expandVertically(spring(0.88f, 380f), Alignment.Bottom),
-        exit = if (calm) ExitTransition.None else fadeOut(tween(NatkiMotion.MICRO_MS)) + shrinkVertically(spring(0.96f, 760f), Alignment.Bottom),
+        enter = if (calm) EnterTransition.None else fadeIn(tween(NatkiMotion.TOGGLE_MS)) + expandVertically(NatkiMotion.makeRoom(), Alignment.Bottom),
+        exit = if (calm) ExitTransition.None else fadeOut(tween(NatkiMotion.MICRO_MS)) + shrinkVertically(NatkiMotion.giveBackRoom(), Alignment.Bottom),
         modifier = modifier,
     ) { last?.let { ToastRow(it, onDismiss) } }
 }
