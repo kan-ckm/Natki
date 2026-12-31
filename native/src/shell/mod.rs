@@ -1052,7 +1052,7 @@ impl Shell {
                 } else {
                     main
                 };
-                download_bar::draw(self, ui, scene, text, dl_bounds, time);
+                download_bar::draw(self, ui, scene, text, dl_bounds);
             }
             sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());
             playlist_form::draw(self, ui, scene, text, m.width, m.height, scene.scale());

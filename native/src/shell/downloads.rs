@@ -1,6 +1,6 @@
 // what's saved for offline listening and what's on its way, as the last news from the backend had it
 
-use super::download_bar::DownloadBarState;
+use super::download_bar::{BatchEnd, DownloadBarState};
 use natki_core::offline::{DownloadOrigin, OfflineSnapshot, OfflineStatus};
 use natki_core::youtube::models::SongItem;
 use std::collections::{HashMap, HashSet};
@@ -68,9 +68,9 @@ impl Downloads {
         self.active.insert(song_id, fraction);
     }
 
-    pub(super) fn finished(&mut self, song_id: &str, ok: bool) {
+    pub(super) fn finished(&mut self, song_id: &str, ok: bool) -> Option<BatchEnd> {
         self.active.remove(song_id);
-        self.bar.on_finished(song_id, ok);
+        self.bar.on_finished(song_id, ok)
     }
 
     pub(super) fn halted(&mut self, cancelled_ids: &[String]) {

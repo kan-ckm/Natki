@@ -156,8 +156,9 @@ fn fill_with(en: &str, target_pat: &str, s: &str, lookup: impl Fn(&str) -> Optio
         if cap.is_empty() || (numeric[i - 1] && !cap.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.')) {
             return None;
         }
-        // a hole holding a ui word (a playlist called "Liked songs") reads in the active language too
-        caps.push(lookup(cap).unwrap_or(cap));
+        // a hole holding a ui word (a playlist called "Liked songs") reads in the active language too, but a name in quotes stays as it's written
+        let quoted = pieces[i - 1].ends_with('\u{201c}');
+        caps.push(lookup(cap).filter(|_| !quoted).unwrap_or(cap));
         rest = &rest[at + part.len()..];
     }
     let mut out = String::with_capacity(target_pat.len() + s.len());
@@ -197,6 +198,19 @@ mod tests {
             Some("Đang tải 2/5 · 1 lỗi")
         );
         assert_eq!(fill_with("{n} songs", "{} bài hát", "Love songs", vi), None);
+    }
+
+    #[test]
+    fn broad_patterns_leave_the_closer_ones_alone() {
+        assert_eq!(VI.line("Syncing library with Pixel...").as_deref(), Some("Đang đồng bộ thư viện với Pixel..."));
+        assert_eq!(VI.line("Syncing Mưa đêm...").as_deref(), Some("Đang đồng bộ Mưa đêm..."));
+        assert_eq!(VI.line("Spotify is up to date (12 checked, 3 unmatched).").as_deref(), Some("Spotify đã đồng bộ mới nhất (đã kiểm tra 12, 3 bài chưa khớp)."));
+    }
+
+    #[test]
+    fn a_song_named_like_a_ui_word_keeps_its_name() {
+        assert!(VI.word("Home").is_some());
+        assert_eq!(VI.line("Downloaded \u{201c}Home\u{201d}.").as_deref(), Some("Đã tải xuống “Home”."));
     }
 
     #[test]

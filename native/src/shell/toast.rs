@@ -25,6 +25,15 @@ pub(crate) enum ToastTone {
 }
 
 impl ToastTone {
+    fn secs(self) -> f32 {
+        match self {
+            Self::Success => SHORT_SECS,
+            Self::Info => INFO_SECS,
+            Self::Warn => WARN_SECS,
+            Self::Error => ERROR_SECS,
+        }
+    }
+
     pub(crate) fn glyph_color(self) -> Color {
         match self {
             Self::Success | Self::Info => text_color().with_alpha(0.90),
@@ -45,9 +54,18 @@ pub(crate) struct ToastItem {
 impl Shell {
     // classify on the original english key before translating so tones/icons stay consistent across languages
     pub(crate) fn toast(&mut self, message: String) {
-        let (tone, icon_name, duration) = classify_toast(&message);
+        let (tone, icon, duration) = classify_toast(&message);
+        self.show_toast(message, tone, icon, duration);
+    }
+
+    // for messages that name a song, whose title shouldn't be read for the tone
+    pub(crate) fn toast_as(&mut self, message: String, tone: ToastTone, icon: &'static str) {
+        self.show_toast(message, tone, icon, tone.secs());
+    }
+
+    fn show_toast(&mut self, message: String, tone: ToastTone, icon: &'static str, duration: f32) {
         let text = crate::i18n::tr(message.into()).into_owned();
-        self.toast = Some((ToastItem { message: text, tone, icon: icon_name, duration }, None));
+        self.toast = Some((ToastItem { message: text, tone, icon, duration }, None));
     }
 }
 

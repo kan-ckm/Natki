@@ -376,9 +376,14 @@ impl Shell {
                     self.downloads.progress(song_id, fraction, downloaded_bytes, total_bytes);
                 }
                 crate::backend::OfflineNews::Finished { song_id, ok, message } => {
-                    self.downloads.finished(&song_id, ok);
-                    if let Some(msg) = message {
-                        self.toast(msg);
+                    // a reason of its own says more than how the batch went
+                    match (message, self.downloads.finished(&song_id, ok)) {
+                        (Some(msg), _) => self.toast(msg),
+                        (None, Some(end)) => {
+                            let (message, tone, icon) = end.notice();
+                            self.toast_as(message, tone, icon);
+                        }
+                        (None, None) => {}
                     }
                 }
                 crate::backend::OfflineNews::Halted { cancelled_ids, message } => {
