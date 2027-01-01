@@ -1,5 +1,6 @@
 // one sync in one call: the phone says what's new there and how far it has heard, and the answer is what it hasn't
 
+use super::first::LyricsText;
 use super::marks::Mark;
 use super::seal;
 use crate::youtube::models::SongItem;
@@ -9,6 +10,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 pub const PATH: &str = "/sync";
+pub const UNDO_PATH: &str = "/sync/undo";
 const LABEL: &[u8] = b"natki-sync-v1";
 // far more than any library, and a stop for something that only unpacks into more
 const MAX_PLAIN: u64 = 64 << 20;
@@ -23,9 +25,22 @@ pub struct Play {
     pub ms: i64,
 }
 
+// who is listening, told only so that a device without a name or a picture gets one
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Card {
+    pub name: String,
+    pub has_photo: bool,
+    // in base64, only when the other side is without one
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SyncAsk {
+    // these two libraries never met before, as far as the phone knows
+    pub first: bool,
     // the run of marks the counts below belong to, and another one there means they count for nothing
     pub epoch: String,
     pub since: u64,
@@ -34,6 +49,10 @@ pub struct SyncAsk {
     // what the songs above are, for a side that never met them
     pub songs: Vec<SongItem>,
     pub plays: Vec<Play>,
+    // the computer's time up to which its lyrics are known
+    pub lyrics_since: i64,
+    pub lyrics: Vec<LyricsText>,
+    pub card: Card,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -47,6 +66,9 @@ pub struct SyncReply {
     pub marks: Vec<Mark>,
     pub songs: Vec<SongItem>,
     pub plays: Vec<Play>,
+    pub lyrics_head: i64,
+    pub lyrics: Vec<LyricsText>,
+    pub card: Card,
 }
 
 pub fn lock_ask(key: &str, ask: &SyncAsk) -> Option<Vec<u8>> {

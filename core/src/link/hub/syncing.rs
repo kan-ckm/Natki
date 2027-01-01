@@ -1,6 +1,11 @@
 // keeping the libraries, lyrics and profile of paired devices the same
 
 use super::*;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+
+// a picture bigger than this stays where it is
+const MOST_PHOTO: usize = 2 << 20;
 
 impl LinkHub {
     // a like or a playlist edit comes over within a heartbeat, while plays alone wait for the longer gap
@@ -368,5 +373,38 @@ impl LinkHub {
             let saved = self.library.update_settings(settings).await;
             self.emit("settings://changed", serde_json::to_value(saved).unwrap_or(Value::Null));
         }
+    }
+
+    // whatever a phone knows about who is listening fills what is blank here, and what is blank there is told. nothing is ever replaced
+    pub(super) async fn swap_cards(&self, theirs: sync::Card) -> sync::Card {
+        let mut settings = self.library.get_settings().await;
+        let mut changed = false;
+        let name = theirs.name.trim();
+        if effective_profile_name(&settings).is_empty() && !name.is_empty() {
+            settings.profile_name = name.to_string();
+            pref_set(&mut settings, &["profile", "name"], json!(name));
+            changed = true;
+        }
+        let photo = theirs.photo.and_then(|text| BASE64.decode(text).ok()).filter(|bytes| !bytes.is_empty() && bytes.len() <= MOST_PHOTO);
+        if let (None, Some(bytes)) = (avatar_file_info(&settings), photo) {
+            let path = self.library.data_dir().join(format!("profile-avatar.{}", avatar_mime_from_bytes(&bytes).1));
+            if storage::write_atomic(&path, &bytes, WriteOptions::PLAIN).is_ok() {
+                pref_set(&mut settings, &["profile", "avatarPath"], json!(path.to_string_lossy()));
+                pref_set(&mut settings, &["profile", "avatarSynced"], json!(true));
+                changed = true;
+            }
+        }
+        let mine = avatar_file_info(&settings).map(|(path, _)| path);
+        let photo = mine.as_ref().filter(|_| !theirs.has_photo).and_then(|path| std::fs::read(path).ok()).filter(|bytes| bytes.len() <= MOST_PHOTO);
+        let card = sync::Card {
+            name: if name.is_empty() { effective_profile_name(&settings) } else { String::new() },
+            has_photo: mine.is_some(),
+            photo: photo.map(|bytes| BASE64.encode(bytes)),
+        };
+        if changed {
+            let saved = self.library.update_settings(settings).await;
+            self.emit("settings://changed", serde_json::to_value(saved).unwrap_or(Value::Null));
+        }
+        card
     }
 }

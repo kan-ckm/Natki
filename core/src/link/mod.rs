@@ -4,8 +4,10 @@
 pub mod auth;
 pub mod caller;
 pub mod door;
+pub mod first;
 pub mod http;
 pub mod marks;
+pub mod pocket;
 mod seal;
 pub mod sync;
 

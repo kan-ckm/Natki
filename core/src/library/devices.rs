@@ -92,7 +92,7 @@ impl Library {
             }
         }
 
-        changed += store.add_plays(remote.events);
+        changed += store.add_plays(remote.events).len();
         self.save(&store).await;
         changed
     }

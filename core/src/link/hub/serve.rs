@@ -60,6 +60,7 @@ impl LinkHub {
                 None => Response::status(404, ""),
             },
             sync::PATH if req.method == "POST" => self.on_sync(&req, &device).await,
+            sync::UNDO_PATH if req.method == "POST" => self.on_undo(&device).await,
             "/changes" if req.method == "POST" => {
                 if device.mirror_library {
                     self.apply_incoming(&req.json(), device.kind != KIND).await;
@@ -125,11 +126,13 @@ impl LinkHub {
         if !device.mirror_library {
             return Response::status(403, "library sharing is off");
         }
-        let Some(ask) = sync::open_ask(&device.key, &req.body) else { return Response::status(400, "") };
+        let Some(mut ask) = sync::open_ask(&device.key, &req.body) else { return Response::status(400, "") };
         let heard = if ask.epoch.is_empty() { 0 } else { ask.plays_since };
-        let Some((reply, changed)) = self.library.sync_with_phone(&self.me, &device.id, ask).await else {
+        let card = std::mem::take(&mut ask.card);
+        let Some(PhoneSynced { mut reply, library, lyrics }) = self.library.sync_with_phone(&self.me, &device.id, ask).await else {
             return Response::status(503, "the library can't be read");
         };
+        reply.card = self.swap_cards(card).await;
         let Some(sealed) = sync::lock_reply(&device.key, &req.body, &reply) else { return Response::status(500, "") };
         // only what the phone says it has counts as heard, since this answer may not get there
         self.with_device(&device.id, |d| {
@@ -139,11 +142,26 @@ impl LinkHub {
         .await;
         self.prune_journal().await;
         self.set_status(&device.id, "synced", None).await;
-        if changed {
+        if library {
             self.bump();
             self.emit("library://changed", Value::Null);
         }
+        if lyrics {
+            self.emit("lyrics://changed", Value::Null);
+        }
         Response::bytes(sealed, "application/octet-stream")
+    }
+
+    // someone didn't mean to put the two libraries together
+    async fn on_undo(&self, device: &PairedDevice) -> Response {
+        if self.library.undo_first_sync(&device.id).await.is_none() {
+            return Response::status(503, "the library can't be read");
+        }
+        self.with_device(&device.id, |d| d.last_sync_at = 0).await;
+        self.bump();
+        self.emit("library://changed", Value::Null);
+        self.emit("lyrics://changed", Value::Null);
+        Response::ok()
     }
 
     pub(super) async fn serve_avatar(&self) -> Response {

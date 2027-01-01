@@ -1,9 +1,13 @@
 // a phone and a computer over a real connection on this machine, pairing and keeping one library
 
 use super::caller::{self, Door, Partner};
-use super::marks::{Marks, Shelf, ShelfList};
+use crate::link::first::LyricsText;
+use crate::link::marks::ShelfList;
+use crate::link::pocket::{Belongings, Brought, Deed, Done, Pocket};
 use super::sync::{Play, SyncAsk, SyncReply};
 use super::*;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 
 const PHONE_ID: &str = "0f9e8d7c-phone";
 
@@ -56,54 +60,102 @@ impl Desk {
     }
 }
 
-// a phone's library and how far it has heard, kept the way the app will
-struct Pocket {
+// a phone as the app is one: a library, a list of what was done to it, and what it was told to remember
+struct Phone {
     partner: Partner,
-    marks: Marks,
-    shelf: Shelf,
-    plays: Vec<Play>,
-    last: SyncReply,
+    have: Belongings,
+    memory: Option<String>,
+    last: Brought,
+    asked: SyncAsk,
 }
 
-impl Pocket {
+impl Phone {
     fn new(partner: Partner, likes: &[(&str, i64)], lists: &[(&str, &str, &[&str])]) -> Self {
-        let mut shelf = Shelf { likes: likes.iter().map(|(s, at)| (s.to_string(), *at)).collect(), ..Shelf::default() };
+        let mut phone = Self { partner, have: Belongings::default(), memory: None, last: Brought::default(), asked: SyncAsk::default() };
+        phone.have.shelf.likes = likes.iter().map(|(s, at)| (s.to_string(), *at)).collect();
         for (id, name, songs) in lists {
-            shelf.lists.push(ShelfList { id: id.to_string(), name: name.to_string(), created_at: 50, songs: songs.iter().map(|s| s.to_string()).collect() });
+            phone.have.shelf.lists.push(ShelfList { id: id.to_string(), name: name.to_string(), created_at: 50, songs: songs.iter().map(|s| s.to_string()).collect() });
         }
-        Self { partner, marks: Marks::default(), shelf, plays: vec![], last: SyncReply::default() }
+        phone.meet_songs();
+        phone
+    }
+
+    fn meet_songs(&mut self) {
+        let shelf = &self.have.shelf;
+        let ids: Vec<String> = shelf.likes.iter().map(|(s, _)| s.clone()).chain(shelf.lists.iter().flat_map(|l| l.songs.clone())).chain(self.have.plays.iter().map(|p| p.song.clone())).collect();
+        for id in ids {
+            self.have.songs.entry(id.clone()).or_insert_with(|| song(&id, &["One, Two"]));
+        }
+    }
+
+    fn did(&mut self, deed: Deed, list: &str, song: &str) {
+        self.have.done.push(Done { deed, list: list.into(), song: song.into(), at: now_ms() });
+    }
+
+    async fn send(&mut self, client: &reqwest::Client) -> Result<(Pocket, SyncReply), Trouble> {
+        self.meet_songs();
+        let mut pocket = Pocket::open(self.memory.as_deref(), PHONE_ID, &self.partner.id);
+        self.asked = pocket.ask(&self.have, now_ms());
+        let reply = caller::sync(client, &self.partner, PHONE_ID, &self.asked).await?;
+        Ok((pocket, reply))
     }
 
     async fn sync(&mut self, client: &reqwest::Client) -> Result<(), Trouble> {
-        let now = now_ms();
-        self.marks.refresh(&self.shelf, PHONE_ID, now);
-        let marks = self.marks.since(0, &self.partner.id);
-        let songs = marks.iter().filter(|m| m.alive && !m.song.is_empty()).map(|m| song(&m.song, &["One, Two"])).collect();
-        let ask = SyncAsk { epoch: self.last.epoch.clone(), since: self.last.head, plays_since: self.last.plays_head, marks, songs, plays: self.plays.clone() };
-        let reply = caller::sync(client, &self.partner, PHONE_ID, &ask).await?;
-        for (old, new) in &reply.same_lists {
-            self.marks.rename_list(old, new);
-            self.shelf.lists.iter_mut().filter(|l| l.id == *old).for_each(|l| l.id = new.clone());
+        loop {
+            let (mut pocket, reply) = self.send(client).await?;
+            let brought = pocket.take(reply, &self.have, now_ms());
+            self.memory = Some(pocket.memory());
+            self.apply(brought);
+            if !self.last.again {
+                return Ok(());
+            }
         }
-        let turned = self.marks.take(reply.marks.clone(), &self.partner.id, now);
-        for (id, at) in turned.likes {
-            self.shelf.likes.retain(|(s, _)| *s != id);
-            self.shelf.likes.extend(at.map(|at| (id, at)));
-        }
-        for id in turned.lists {
-            self.shelf.lists.retain(|l| l.id != id);
-            self.shelf.lists.extend(self.marks.list(&id));
-        }
-        self.last = reply;
+    }
+
+    async fn undo(&mut self, client: &reqwest::Client) -> Result<(), Trouble> {
+        caller::undo(client, &self.partner, PHONE_ID).await?;
+        let brought = Pocket::open(self.memory.as_deref(), PHONE_ID, &self.partner.id).undo(&self.have).unwrap();
+        self.memory = None;
+        self.apply(brought);
         Ok(())
     }
 
+    fn apply(&mut self, brought: Brought) {
+        let Belongings { shelf, lyrics, .. } = &mut self.have;
+        for list in &mut shelf.lists {
+            if let Some(new) = brought.renamed.get(&list.id) {
+                list.id = new.clone();
+            }
+        }
+        for (id, at) in &brought.likes {
+            shelf.likes.retain(|(s, _)| s != id);
+            shelf.likes.extend(at.map(|at| (id.clone(), at)));
+        }
+        for (id, list) in &brought.lists {
+            shelf.lists.retain(|l| l.id != *id);
+            shelf.lists.extend(list.clone());
+        }
+        for (id, ms) in &brought.offsets {
+            shelf.offsets.retain(|(s, _)| s != id);
+            shelf.offsets.extend((*ms != 0).then(|| (id.clone(), *ms)));
+        }
+        for (id, text) in &brought.lyrics {
+            lyrics.retain(|l| l.song != *id);
+            lyrics.extend(text.clone());
+        }
+        self.have.songs.extend(brought.songs.clone());
+        // the app sends each play once
+        self.have.plays.clear();
+        self.have.done.clear();
+        self.last = brought;
+    }
+
     fn songs(&self, list: &str) -> Vec<String> {
-        self.shelf.lists.iter().find(|l| l.id == list).map(|l| l.songs.clone()).unwrap_or_default()
+        self.have.shelf.lists.iter().find(|l| l.id == list).map(|l| l.songs.clone()).unwrap_or_default()
     }
 
     fn likes(&self) -> Vec<&str> {
-        let mut out: Vec<&str> = self.shelf.likes.iter().map(|(s, _)| s.as_str()).collect();
+        let mut out: Vec<&str> = self.have.shelf.likes.iter().map(|(s, _)| s.as_str()).collect();
         out.sort();
         out
     }
@@ -140,16 +192,16 @@ async fn a_first_sync_keeps_everything_from_both_sides() {
     desk.library.record_play(song("b", &["Ben"]), heard).await;
     desk.library.record_listen(song("b", &["Ben"]), heard, 90_000).await;
 
-    let mut phone = Pocket::new(desk.pair().await, &[("c", 20)], &[("there", "Sun", &["c", "a"]), ("twin", "rain", &["a", "b"])]);
-    phone.plays = vec![Play { song: "c".into(), at: heard + 5, ms: 60_000 }];
+    let mut phone = Phone::new(desk.pair().await, &[("c", 20)], &[("there", "Sun", &["c", "a"]), ("twin", "rain", &["a", "b"])]);
+    phone.have.plays = vec![Play { song: "c".into(), at: heard + 5, ms: 60_000 }];
     phone.sync(&desk.hub.client).await.unwrap();
 
     // one rain instead of two, and the file stays on the computer
-    assert_eq!(phone.last.same_lists.get("twin").map(String::as_str), Some("here"));
+    assert_eq!(phone.last.renamed.get("twin").map(String::as_str), Some("here"));
     assert_eq!(phone.likes(), ["a", "c"]);
     assert_eq!((phone.songs("here"), phone.songs("there")), (vec!["a".into(), "b".into()], vec!["c".into(), "a".into()]));
     assert_eq!(phone.last.plays, [Play { song: "b".into(), at: heard, ms: 90_000 }]);
-    assert!(phone.last.songs.iter().all(|s| s.source.is_none()));
+    assert!(phone.last.songs.values().all(|s| s.source.is_none()));
     assert_eq!(desk.playlist("here").await.unwrap(), ["a", file.id.as_str(), "b"]);
     assert_eq!(desk.playlist("there").await.unwrap(), ["c", "a"]);
     assert!(desk.library.is_liked("c").await && desk.library.is_liked(&file.id).await);
@@ -158,8 +210,10 @@ async fn a_first_sync_keeps_everything_from_both_sides() {
     assert!(desk.dir.join("Library.before-sync.json").exists());
 
     // told again, the same play still counts once, and there's nothing left to say
+    phone.have.plays = vec![Play { song: "c".into(), at: heard + 5, ms: 60_000 }];
     phone.sync(&desk.hub.client).await.unwrap();
-    assert!(phone.last.marks.is_empty() && phone.last.plays.is_empty() && phone.last.songs.is_empty());
+    assert!(phone.asked.marks.is_empty(), "{:?}", phone.asked.marks);
+    assert_eq!(phone.last, Brought { songs: phone.last.songs.clone(), card: phone.last.card.clone(), ..Brought::default() });
     assert_eq!(desk.library.snapshot().await.recent_songs.iter().filter(|s| s.id == "c").count(), 1);
 }
 
@@ -171,15 +225,16 @@ async fn changes_go_both_ways_and_deleting_goes_as_far_as_asked() {
         desk.library.add_all_to_playlist(vec![song("a", &[]), song("b", &[])], id).await;
     }
     desk.library.toggle_like(song("a", &[])).await;
-    let mut phone = Pocket::new(desk.pair().await, &[], &[]);
+    let mut phone = Phone::new(desk.pair().await, &[], &[]);
     phone.sync(&desk.hub.client).await.unwrap();
 
     desk.library.remove_from_playlist("a", "p").await;
     desk.library.add_all_to_playlist(vec![song("d", &[])], "p").await;
     desk.library.toggle_like(song("a", &[])).await;
-    phone.shelf.likes.push(("b".into(), now_ms()));
-    let p = phone.shelf.lists.iter_mut().find(|l| l.id == "p").unwrap();
+    phone.have.shelf.likes.push(("b".into(), now_ms()));
+    let p = phone.have.shelf.lists.iter_mut().find(|l| l.id == "p").unwrap();
     p.songs.push("e".into());
+    phone.did(Deed::PutIn, "p", "e");
     phone.sync(&desk.hub.client).await.unwrap();
     assert_eq!(desk.playlist("p").await.unwrap(), phone.songs("p"));
     assert_eq!(phone.songs("p").iter().collect::<HashSet<_>>(), ["b".to_string(), "d".into(), "e".into()].iter().collect());
@@ -193,6 +248,110 @@ async fn changes_go_both_ways_and_deleting_goes_as_far_as_asked() {
     assert!(desk.playlist("p").await.is_none() && desk.playlist("q").await.is_none());
 }
 
+#[tokio::test]
+async fn what_was_done_on_the_phone_counts_from_when_it_was_done() {
+    let desk = desk().await;
+    for id in ["p", "here", "gone"] {
+        desk.library.create_playlist(id.into(), format!("List {id}"), None, None).await;
+        desk.library.add_all_to_playlist(vec![song("a", &[]), song("b", &[])], id).await;
+    }
+    desk.library.toggle_like(song("a", &[])).await;
+    let mut phone = Phone::new(desk.pair().await, &[], &[]);
+    phone.sync(&desk.hub.client).await.unwrap();
+
+    // on the way, with the computer out of reach: a is let go and taken out, and two playlists are deleted
+    phone.have.shelf.likes.clear();
+    phone.did(Deed::Unliked, "", "a");
+    phone.have.shelf.lists.retain(|l| l.id == "p");
+    phone.have.shelf.lists[0].songs = vec!["b".into()];
+    phone.did(Deed::TakenOut, "p", "a");
+    phone.did(Deed::ListGoneHere, "here", "");
+    phone.did(Deed::ListGoneEverywhere, "gone", "");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    // and at home a later word about one of them
+    desk.library.toggle_like(song("a", &[])).await;
+    desk.library.toggle_like(song("a", &[])).await;
+    phone.sync(&desk.hub.client).await.unwrap();
+    assert_eq!(phone.likes(), ["a"]);
+    assert_eq!(desk.playlist("p").await.unwrap(), ["b"]);
+    assert!(desk.playlist("here").await.is_some() && desk.playlist("gone").await.is_none());
+    assert!(phone.songs("here").is_empty());
+    phone.sync(&desk.hub.client).await.unwrap();
+    assert!(phone.songs("here").is_empty(), "deleted only here, it isn't sent again");
+}
+
+const PHOTO: &[u8] = b"\xff\xd8 a picture";
+
+#[tokio::test]
+async fn lyrics_and_whoever_listens_come_along() {
+    let desk = desk().await;
+    let (old, new) = ("[00:01.00]Old\n", "[00:01.00]New\n");
+    desk.library.toggle_like(song("a", &[])).await;
+    crate::offline::save_lyrics(&desk.dir, "a", old).unwrap();
+    crate::offline::save_lyrics(&desk.dir, "b", old).unwrap();
+    let mut phone = Phone::new(desk.pair().await, &[], &[]);
+    phone.have.lyrics = vec![
+        LyricsText { song: "b".into(), text: new.into(), at: now_ms() + 60_000 },
+        LyricsText { song: "c".into(), text: new.into(), at: 5 },
+    ];
+    phone.have.shelf.offsets = vec![("c".into(), 250)];
+    phone.have.card = sync::Card { name: "Mai".into(), has_photo: true, photo: Some(BASE64.encode(PHOTO)) };
+    // the clock here is ahead, and a word from the future is one from now
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    phone.sync(&desk.hub.client).await.unwrap();
+    let text = |id: &str| crate::offline::load_lyrics(&desk.dir, id);
+    assert_eq!((text("a").as_deref(), text("b").as_deref(), text("c").as_deref()), (Some(old), Some(new), Some(new)));
+    assert_eq!(phone.last.lyrics.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["a"]);
+    assert_eq!(desk.library.snapshot().await.lyrics_offsets.get("c"), Some(&250));
+    let settings = desk.library.get_settings().await;
+    assert_eq!(effective_profile_name(&settings), "Mai");
+    assert_eq!(std::fs::read(avatar_file_info(&settings).unwrap().0).unwrap(), PHOTO);
+
+    // nothing is told twice, and another name doesn't replace the one there is
+    phone.have.card = sync::Card { name: "Lan".into(), has_photo: false, photo: None };
+    phone.sync(&desk.hub.client).await.unwrap();
+    assert!(phone.asked.lyrics.is_empty() && phone.last.lyrics.is_empty());
+    assert_eq!(effective_profile_name(&desk.library.get_settings().await), "Mai");
+    assert_eq!(phone.last.card.photo.as_deref(), Some(BASE64.encode(PHOTO).as_str()));
+}
+
+#[tokio::test]
+async fn a_first_sync_can_be_taken_back_on_both_sides() {
+    let desk = desk().await;
+    desk.library.toggle_like(song("a", &[])).await;
+    desk.library.create_playlist("here".into(), "Rain".into(), None, None).await;
+    desk.library.add_all_to_playlist(vec![song("b", &[]), song("a", &[])], "here").await;
+    crate::offline::save_lyrics(&desk.dir, "a", "[00:01.00]Old\n").unwrap();
+    let mut phone = Phone::new(desk.pair().await, &[("c", 20)], &[("twin", "rain", &["a", "b"]), ("there", "Sun", &["c"])]);
+    phone.have.plays = vec![Play { song: "c".into(), at: 1_000, ms: 60_000 }];
+    phone.have.lyrics = vec![LyricsText { song: "c".into(), text: "[00:01.00]Mine\n".into(), at: 5 }];
+
+    // the first answer gets lost, and it is asked again
+    phone.send(&desk.hub.client).await.unwrap();
+    phone.sync(&desk.hub.client).await.unwrap();
+    assert!(desk.library.is_liked("c").await && desk.playlist("there").await.is_some());
+    assert_eq!(phone.likes(), ["a", "c"]);
+
+    // someone goes on listening before it is taken back
+    desk.library.toggle_like(song("z", &[])).await;
+    phone.have.shelf.likes.push(("y".into(), now_ms()));
+    phone.undo(&desk.hub.client).await.unwrap();
+    assert_eq!(phone.likes(), ["c", "y"]);
+    assert_eq!((phone.songs("here"), phone.songs("there")), (vec!["a".to_string(), "b".into()], vec!["c".to_string()]));
+    assert_eq!(phone.have.lyrics.iter().map(|l| l.song.as_str()).collect::<Vec<_>>(), ["c"]);
+    assert!(!desk.library.is_liked("c").await && desk.library.is_liked("a").await && desk.library.is_liked("z").await);
+    assert_eq!(desk.playlist("here").await.unwrap(), ["b", "a"]);
+    assert!(desk.playlist("there").await.is_none());
+    assert!(crate::offline::load_lyrics(&desk.dir, "c").is_none() && crate::offline::load_lyrics(&desk.dir, "a").is_some());
+    assert!(desk.library.snapshot().await.recent_songs.iter().all(|s| s.id != "c"));
+    // asked twice it's still fine
+    caller::undo(&desk.hub.client, &phone.partner, PHONE_ID).await.unwrap();
+
+    // and the next one is a first one again
+    phone.sync(&desk.hub.client).await.unwrap();
+    assert!(phone.asked.first && desk.library.is_liked("y").await);
+}
+
 // the worst that can happen to a file mustn't reach the other device
 #[tokio::test]
 async fn a_computer_that_lost_its_library_gets_it_back() {
@@ -201,7 +360,7 @@ async fn a_computer_that_lost_its_library_gets_it_back() {
     desk.library.create_playlist("p".into(), "Rain".into(), None, None).await;
     desk.library.add_all_to_playlist(vec![song("a", &[]), song("b", &[])], "p").await;
     let partner = desk.pair().await;
-    let mut phone = Pocket::new(partner, &[("c", 20)], &[]);
+    let mut phone = Phone::new(partner, &[("c", 20)], &[]);
     phone.sync(&desk.hub.client).await.unwrap();
 
     let path = desk.dir.join("Library.json");
@@ -223,7 +382,7 @@ async fn a_computer_that_lost_its_library_gets_it_back() {
 async fn sharing_can_be_switched_off_and_ends_with_the_pairing() {
     let desk = desk().await;
     desk.library.toggle_like(song("a", &[])).await;
-    let mut phone = Pocket::new(desk.pair().await, &[], &[]);
+    let mut phone = Phone::new(desk.pair().await, &[], &[]);
     desk.hub.update_device(PHONE_ID, json!({ "mirrorLibrary": false })).await;
     assert_eq!(phone.sync(&desk.hub.client).await, Err(Trouble::Off));
     desk.hub.update_device(PHONE_ID, json!({ "mirrorLibrary": true })).await;
@@ -300,4 +459,70 @@ async fn a_code_typed_on_the_computer_pairs_the_same_way() {
     // the computer said where it takes calls
     caller::hello(&desk.hub.client, &partner, PHONE_ID).await.unwrap();
     assert!(desk.hub.state().await.devices[0].live);
+}
+
+// whatever the two do to their libraries in between, each sync leaves them the same
+#[tokio::test]
+async fn any_mix_of_changes_ends_in_one_library() {
+    let desk = desk().await;
+    let mut phone = Phone::new(desk.pair().await, &[], &[]);
+    phone.sync(&desk.hub.client).await.unwrap();
+    let mut dice = 7u64;
+    let mut roll = |sides: u64| {
+        dice = dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (dice >> 33) % sides
+    };
+    for round in 0..60 {
+        for _ in 0..roll(5) {
+            let (id, list) = (format!("s{}", roll(6)), format!("l{}", roll(3)));
+            match roll(5) {
+                0 | 1 => drop(desk.library.toggle_like(song(&id, &[])).await),
+                2 if desk.playlist(&list).await.is_none() => drop(desk.library.create_playlist(list.clone(), format!("PC {list}{round}"), None, None).await),
+                2 => desk.library.delete_playlist(&list, true).await,
+                3 => desk.library.remove_from_playlist(&id, &list).await,
+                _ => drop(desk.library.add_all_to_playlist(vec![song(&id, &[])], &list).await),
+            }
+        }
+        for _ in 0..roll(5) {
+            let (id, list) = (format!("s{}", roll(6)), format!("l{}", roll(3)));
+            let at = phone.have.shelf.lists.iter().position(|l| l.id == list);
+            match (roll(4), at) {
+                (0, _) if phone.likes().contains(&id.as_str()) => {
+                    phone.have.shelf.likes.retain(|(s, _)| *s != id);
+                    phone.did(Deed::Unliked, "", &id);
+                }
+                (0, _) => phone.have.shelf.likes.push((id, now_ms())),
+                (1, Some(at)) => {
+                    phone.have.shelf.lists.remove(at);
+                    phone.did(Deed::ListGoneEverywhere, &list, "");
+                }
+                (1, None) => {
+                    phone.have.shelf.lists.push(ShelfList { id: list.clone(), name: format!("Phone {list}{round}"), created_at: now_ms(), songs: vec![] });
+                    phone.did(Deed::ListChanged, &list, "");
+                }
+                (2, Some(at)) if phone.have.shelf.lists[at].songs.contains(&id) => {
+                    phone.have.shelf.lists[at].songs.retain(|s| *s != id);
+                    phone.did(Deed::TakenOut, &list, &id);
+                }
+                (3, Some(at)) if !phone.have.shelf.lists[at].songs.contains(&id) => {
+                    phone.have.shelf.lists[at].songs.push(id.clone());
+                    phone.did(Deed::PutIn, &list, &id);
+                }
+                _ => {}
+            }
+        }
+        phone.sync(&desk.hub.client).await.unwrap();
+        let mut liked = Vec::new();
+        for id in (0..6).map(|n| format!("s{n}")) {
+            if desk.library.is_liked(&id).await {
+                liked.push(id);
+            }
+        }
+        assert_eq!(phone.likes(), liked, "round {round}");
+        for id in ["l0", "l1", "l2"] {
+            let there = desk.library.own_playlists().await.into_iter().find(|(p, _)| p.id == id).map(|(p, _)| (p.name, p.song_ids));
+            let here = phone.have.shelf.lists.iter().find(|l| l.id == id).map(|l| (l.name.clone(), l.songs.clone()));
+            assert_eq!(here, there, "round {round}");
+        }
+    }
 }

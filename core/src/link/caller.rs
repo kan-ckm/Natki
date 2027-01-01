@@ -127,6 +127,11 @@ pub async fn sync(client: &Client, partner: &Partner, my_id: &str, ask: &SyncAsk
     sync::open_reply(&partner.key, &body, &sealed).ok_or(Trouble::Away)
 }
 
+// the computer takes back what the first sync brought it
+pub async fn undo(client: &Client, partner: &Partner, my_id: &str) -> Result<(), Trouble> {
+    call(client, partner, my_id, sync::UNDO_PATH, Some(Vec::new()), SYNC).await.map(|_| ())
+}
+
 pub async fn unlink(client: &Client, partner: &Partner, my_id: &str) -> Result<(), Trouble> {
     call(client, partner, my_id, "/unlink", Some(Vec::new()), KNOCK).await.map(|_| ())
 }

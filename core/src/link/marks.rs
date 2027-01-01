@@ -65,14 +65,14 @@ impl Mark {
 }
 
 // a library as it stands, in the only terms a sync knows
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shelf {
     pub likes: Vec<(String, i64)>,
     pub lists: Vec<ShelfList>,
     pub offsets: Vec<(String, i32)>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ShelfList {
     pub id: String,
     pub name: String,
@@ -207,6 +207,13 @@ impl Marks {
         self.say(Kind::Offset, "", song, true, &ms.to_string(), now);
     }
 
+    // for a device that tells later what was done when; see_list has the rest
+    pub fn put_in(&mut self, list: &str, song: &str, at: i64) {
+        if self.get(Kind::List, list, "").is_some() && !self.get(Kind::ListSong, list, song).is_some_and(|m| m.alive) {
+            self.say(Kind::ListSong, list, song, true, "", at);
+        }
+    }
+
     pub fn unliked(&mut self, song: &str, now: i64) {
         self.gone(Kind::Like, "", song, now);
     }
@@ -286,8 +293,13 @@ impl Marks {
     }
 
     // a song that was named but never described can't be shown, and keeping its mark would look like a loss later
-    pub fn forget_song(&mut self, song: &str) {
-        self.rows.retain(|(kind, _, s), m| s != song || !m.alive || !matches!(kind, Kind::Like | Kind::ListSong));
+    pub fn forget_unknown(&mut self, turned: &Turned, is_known: impl Fn(&str) -> bool) {
+        let listed = turned.lists.iter().filter_map(|id| self.list(id)).flat_map(|l| l.songs);
+        let liked = turned.likes.iter().filter(|(_, at)| at.is_some()).map(|(id, _)| id.clone());
+        let unknown: HashSet<String> = liked.chain(listed).filter(|id| !is_known(id)).collect();
+        if !unknown.is_empty() {
+            self.rows.retain(|(kind, _, s), m| !unknown.contains(s) || !m.alive || !matches!(kind, Kind::Like | Kind::ListSong));
+        }
     }
 
     // playlists the other device made for itself that are really one of the playlists here, each of its ids with the one here

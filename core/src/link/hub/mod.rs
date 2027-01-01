@@ -7,15 +7,13 @@ mod remote;
 mod serve;
 mod syncing;
 #[cfg(test)]
-use super::marks;
-#[cfg(test)]
 mod phone_tests;
 #[cfg(test)]
 mod tests;
 
 use cloud_sync::*;
 
-use crate::library::{AppSettings, IncomingChanges, Library, LocalPlaylist, RemoteLibrary};
+use crate::library::{AppSettings, IncomingChanges, Library, LocalPlaylist, PhoneSynced, RemoteLibrary};
 use crate::local::LocalMusic;
 use crate::storage::{self, WriteOptions};
 use crate::youtube::models::{AlbumRef, ArtistRef, SongItem};
@@ -1103,6 +1101,7 @@ impl LinkHub {
         }
         self.save().await;
         self.library.forget_device(id).await;
+        self.library.forget_first_sync(id).await;
         if !self.store.read().await.devices.iter().any(|d| d.kind == PHONE) {
             self.library.stop_sharing().await;
         }
