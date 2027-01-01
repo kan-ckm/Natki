@@ -112,6 +112,7 @@ fun NatkiApp(
                 NatkiAppContent(ui, playback, viewModel, playbackController)
             }
             OverlayHost(overlays)
+            OpeningScene()
         }
     }
 }

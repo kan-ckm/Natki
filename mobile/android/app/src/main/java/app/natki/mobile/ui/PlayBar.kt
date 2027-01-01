@@ -2,7 +2,6 @@ package app.natki.mobile.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,17 +30,20 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import app.natki.mobile.R
 import app.natki.mobile.core.Track
 import app.natki.mobile.playback.PlaybackUiState
@@ -50,6 +52,8 @@ import app.natki.mobile.ui.components.DropletStyle
 import app.natki.mobile.ui.components.IslandState
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.NatkiToastHost
+import app.natki.mobile.ui.components.OpeningLap
+import app.natki.mobile.ui.components.PlanetMark
 import app.natki.mobile.ui.components.PlayGlyph
 import app.natki.mobile.ui.components.SeekWave
 import app.natki.mobile.ui.components.ToastEvent
@@ -293,7 +297,15 @@ private fun DockTabs(selectedTab: AppTab, onSelect: (AppTab) -> Unit, modifier: 
                     Glyph(icon, null, if (isSelected) colors.accent else contentColor, 19.dp)
                 } else {
                     // The planet is wider than the icons, so it may reach past their line without pushing the words down
-                    Image(painterResource(R.drawable.natki_logo), contentDescription = null, modifier = Modifier.height(19.dp).requiredSize(27.dp))
+                    PlanetMark(
+                        size = 27.dp,
+                        modifier = Modifier
+                            .height(19.dp)
+                            .requiredSize(27.dp)
+                            .onGloballyPositioned { if (!OpeningLap.isDone) OpeningLap.home = Rect(it.positionInRoot(), it.size.toSize()) }
+                            // It is on its way here from the opening
+                            .graphicsLayer { alpha = if (OpeningLap.isDone) 1f else 0f },
+                    )
                 }
                 Text(
                     text = labelText,

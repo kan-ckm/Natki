@@ -1,7 +1,6 @@
 package app.natki.mobile.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,7 +15,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
@@ -25,6 +22,7 @@ import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.diag.NatkiLog
 import app.natki.mobile.i18n.AppLanguage
+import app.natki.mobile.ui.components.PlanetMark
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 
@@ -124,7 +122,7 @@ private fun AboutSettings(state: NatkiUiState, actions: SettingsActions) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Image(painterResource(R.drawable.natki_logo), contentDescription = null, modifier = Modifier.size(56.dp))
+                PlanetMark(56.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(strings.aboutTitle, style = NatkiTypography.display(17f, colors.textPrimary))
                     Text(state.version, style = NatkiTypography.mono(11.5f, colors.textSecondary))

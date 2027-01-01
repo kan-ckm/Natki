@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,6 +39,7 @@ import app.natki.mobile.R
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.ui.components.NatkiSheet
+import app.natki.mobile.ui.components.PlanetMark
 import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.components.SoftCover
@@ -48,12 +47,12 @@ import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 import coil.compose.AsyncImage
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 class ProfileActions(
     val setName: (String) -> Unit,
@@ -94,7 +93,7 @@ fun ProfileCard(state: NatkiUiState, actions: ProfileActions) {
         }
         Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Image(painterResource(R.drawable.natki_logo), contentDescription = null, modifier = Modifier.size(28.dp))
+                PlanetMark(28.dp)
                 Text("NATKI LISTENER", color = colors.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.1.em)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {

@@ -134,6 +134,8 @@ data class NatkiColorScheme(
     val errorText: Color = Color(0xFFFF453A),
     val warnText: Color = Color(0xFFFF9F0A),
     val artworkScrim: Color = Color(0xFF000000),
+    // planet::GLOW, the light around the planet when the app opens
+    val planetGlow: Color = Color(0xFFB04CA8),
 )
 
 val MonochromeDarkScheme = NatkiColorScheme()
