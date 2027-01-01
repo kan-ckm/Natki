@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -334,7 +335,7 @@ private fun NatkiAppContent(
                             .fillMaxSize()
                             .drawWithContent { if (!openPage.isFull) drawContent() },
                     ) {
-                        TabPages(ui.selectedTab) { tab ->
+                        TabPages(ui.selectedTab, isCovered = { openPage.isFull }) { tab ->
                             // Home's banner runs up behind the clock, the other pages start under it
                             Box(modifier = Modifier.fillMaxSize().padding(top = if (tab == AppTab.HOME) 0.dp else topInset)) {
                                 when (tab) {
@@ -394,7 +395,7 @@ private fun NatkiAppContent(
                             }
                         }
                     }
-                    UnfoldingPage(openCol, openPage, cover = { CollectionCover(it, headerCoverSize()) }) { openCol ->
+                    UnfoldingPage(openCol, openPage, on = ui.selectedTab, cover = { CollectionCover(it, headerCoverSize()) }) { openCol ->
                         Box(modifier = Modifier.fillMaxSize().background(colors.canvas).padding(top = topInset)) {
                             CollectionDetailScreen(
                                 detail = openCol,
@@ -620,9 +621,12 @@ private fun NatkiAppContent(
     }
 }
 
-/** The pages of the dock. The new one comes from the side the droplet moves to, and each is found again as it was left. */
+/**
+ * The pages of the dock. The new one comes from the side the droplet moves to, and each is found again as it was left. One
+ * that [isCovered] goes at once, it would only shine through what fades away over it.
+ */
 @Composable
-private fun TabPages(selected: AppTab, page: @Composable (AppTab) -> Unit) {
+private fun TabPages(selected: AppTab, isCovered: () -> Boolean, page: @Composable (AppTab) -> Unit) {
     Swap(
         state = selected,
         keeps = { true },
@@ -630,6 +634,7 @@ private fun TabPages(selected: AppTab, page: @Composable (AppTab) -> Unit) {
             val side = if ((targetState as AppTab).ordinal > (initialState as AppTab).ordinal) 1 else -1
             slideInHorizontally(NatkiMotion.close()) { side * it / 10 }
         },
+        leaves = { if (isCovered()) fadeOut(snap()) else NatkiMotion.textOut() },
     ) { tab -> Box(Modifier.fillMaxSize()) { page(tab) } }
 }
 

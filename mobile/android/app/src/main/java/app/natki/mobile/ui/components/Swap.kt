@@ -48,6 +48,7 @@ fun <T : Any> Swap(
     keeps: (T) -> Boolean = { false },
     align: Alignment = Alignment.TopStart,
     comes: Comes = { EnterTransition.None },
+    leaves: () -> ExitTransition = NatkiMotion::textOut,
     content: @Composable (T) -> Unit,
 ) {
     val calm = NatkiTheme.reduceMotion
@@ -59,7 +60,7 @@ fun <T : Any> Swap(
             if (calm) {
                 EnterTransition.None togetherWith ExitTransition.None using null
             } else {
-                NatkiMotion.textIn() + comes() togetherWith NatkiMotion.textOut() using SizeTransform(clip = false) { _, _ -> NatkiMotion.close() }
+                NatkiMotion.textIn() + comes() togetherWith leaves() using SizeTransform(clip = false) { _, _ -> NatkiMotion.close() }
             }
         },
         contentAlignment = align,

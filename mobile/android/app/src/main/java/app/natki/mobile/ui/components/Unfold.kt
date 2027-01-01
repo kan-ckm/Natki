@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.DelegatableNode
@@ -41,15 +42,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /** What a finger last went down on. Whatever opens because of it grows out of there and folds back to it. */
 object Touched {
     private var bounds = Rect.Zero
     private var cover: Rect? = null
+    private var origin: Origin? = null
     private var at = 0L
 
     /** [cover] is the picture on it, if there is one. */
@@ -57,6 +62,7 @@ object Touched {
         if (!what.isAttached) return
         bounds = what.inWindow()
         this.cover = cover?.takeIf { it.isAttached }?.inWindow()
+        origin = Origin(what, cover)
         at = SystemClock.uptimeMillis()
     }
 
@@ -64,6 +70,22 @@ object Touched {
     fun recent(): Rect? = bounds.takeIf { !it.isEmpty && SystemClock.uptimeMillis() - at < 1_500 }
 
     fun recentCover(): Rect? = cover.takeIf { recent() != null }
+
+    fun recentOrigin(): Origin? = origin.takeIf { recent() != null }
+}
+
+/** The thing something was opened from. By the time it closes again that may have moved, or be gone. */
+class Origin(what: LayoutCoordinates, cover: LayoutCoordinates?) {
+    // Weak, or the last touch would hold on to a screen that is long closed
+    private val what = WeakReference(what)
+    private val cover = WeakReference(cover)
+
+    /** Null once it is no longer on the page. */
+    fun place(): Rect? = what.get()?.seen()
+
+    fun coverPlace(): Rect? = cover.get()?.seen()
+
+    private fun LayoutCoordinates.seen(): Rect? = takeIf { it.isAttached && !it.boundsInWindow().isEmpty }?.inWindow()
 }
 
 private fun LayoutCoordinates.inWindow() = Rect(positionInWindow(), size.toSize())
@@ -97,8 +119,10 @@ internal fun DelegatableNode.coverInside(): LayoutCoordinates? {
 class UnfoldState(isOpen: Boolean, private val scope: CoroutineScope) {
     private val motion = Animatable(if (isOpen) 1f else 0f, visibilityThreshold = 0.0005f)
     private val pulled = Animatable(0f)
+    private val faded = Animatable(0f)
     private var job: Job? = null
     private var flung = 0f
+    private var origin: Origin? = null
     private var from: Rect? = null
     private var coverFrom: Rect? = null
     internal var inside: LayoutCoordinates? = null
@@ -111,14 +135,22 @@ class UnfoldState(isOpen: Boolean, private val scope: CoroutineScope) {
     /** How far a finger has pulled it down, in pixels. */
     val pull: Float get() = pulled.value
 
+    /** Less than 1 only while it goes without having a place to go to. */
+    internal val alpha: Float get() = 1f - faded.value
+
     /** Changes only at the very end, so what waits for it isn't drawn again at every step on the way. */
-    val isFull by derivedStateOf { motion.value >= 1f }
+    val isFull by derivedStateOf { motion.value >= 1f && faded.value == 0f }
 
     /** How dark it is behind it. */
     val shade: Float get() = 0.6f * progress.coerceIn(0f, 1f) * (1f - pull / place.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
 
-    suspend fun open(touched: Rect?, cover: Rect? = null) {
+    suspend fun open(touched: Rect?, cover: Rect? = null, origin: Origin? = null) {
+        if (alpha < 1f) {
+            motion.snapTo(0f)
+            faded.snapTo(0f)
+        }
         if (progress >= 1f) return
+        this.origin = origin
         from = touched
         coverFrom = cover
         if (calm) return motion.snapTo(1f)
@@ -127,14 +159,45 @@ class UnfoldState(isOpen: Boolean, private val scope: CoroutineScope) {
         motion.animateTo(1f, NatkiMotion.open(0.0005f))
     }
 
-    /** Back to where it came from, or on down when a finger was already taking it there. */
-    suspend fun fold() {
+    /**
+     * Back to where it came from, or on down when a finger was already taking it there. When the place it came from is gone,
+     * or [isElsewhere] because another page is shown now, it only fades: it would land on something that isn't its own.
+     */
+    suspend fun fold(isElsewhere: Boolean = false) {
         job?.cancel()
+        val home = origin
         when {
             calm -> motion.snapTo(0f)
             pull > 0f -> pulled.animateTo(place.height * 1.2f, NatkiMotion.close(1f), flung)
-            else -> motion.animateTo(0f, NatkiMotion.close(0.0005f))
+            isElsewhere || (home != null && home.place() == null) -> fade()
+            else -> {
+                // A playlist that was just played may have moved to the front of the list
+                if (home != null && progress >= 1f) {
+                    from = home.place()
+                    if (coverFrom != null) coverFrom = home.coverPlace()
+                }
+                if (!returns(home)) fade()
+            }
         }
+    }
+
+    /** False when its place went away meanwhile, as that of a playlist that is being deleted. */
+    private suspend fun returns(home: Origin?): Boolean = coroutineScope {
+        val way = launch { motion.animateTo(0f, NatkiMotion.close(0.0005f)) }
+        while (home != null && way.isActive) {
+            withFrameNanos {}
+            if (home.place() == null) {
+                way.cancelAndJoin()
+                return@coroutineScope false
+            }
+        }
+        true
+    }
+
+    private suspend fun fade() {
+        faded.animateTo(1f, NatkiMotion.gone())
+        motion.snapTo(0f)
+        faded.snapTo(0f)
     }
 
     fun drag(dy: Float) {
@@ -248,22 +311,27 @@ fun Modifier.coverLandsHere(): Modifier {
 
 /**
  * A page over the one it was opened from, which stays as it was underneath. [page] is still shown while it folds away.
- * [cover] draws the one that flies between the two, as large as the page has it.
+ * [cover] draws the one that flies between the two, as large as the page has it. [on] is where in the app it is opened,
+ * for a page that can be left by going somewhere else.
  */
 @Composable
-fun <T : Any> UnfoldingPage(page: T?, state: UnfoldState, cover: (@Composable (T) -> Unit)? = null, content: @Composable (T) -> Unit) {
+fun <T : Any> UnfoldingPage(page: T?, state: UnfoldState, on: Any? = null, cover: (@Composable (T) -> Unit)? = null, content: @Composable (T) -> Unit) {
     var last by remember { mutableStateOf(page) }
-    if (page != null) last = page
+    var openedOn by remember { mutableStateOf(on) }
+    if (page != null) {
+        last = page
+        openedOn = on
+    }
     LaunchedEffect(page == null) {
         if (page != null) {
-            state.open(Touched.recent(), Touched.recentCover().takeIf { cover != null })
+            state.open(Touched.recent(), Touched.recentCover().takeIf { cover != null }, Touched.recentOrigin())
         } else if (last != null) {
-            state.fold()
+            state.fold(isElsewhere = openedOn != on)
             last = null
         }
     }
     val shown = last ?: return
-    Box(modifier = Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = state.shade) }) {
+    Box(modifier = Modifier.fillMaxSize().graphicsLayer { alpha = state.alpha }.drawBehind { drawRect(Color.Black, alpha = state.shade) }) {
         // A tap between the rows must not reach the page underneath
         val catching = if (page != null) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier
         Box(modifier = Modifier.fillMaxSize().unfold(state, 0.dp, NatkiTheme.colors.canvas).onGloballyPositioned { state.inside = it }.then(catching)) {

@@ -6,6 +6,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,7 +60,10 @@ object NatkiMotion {
 
     /** One text gives way before the next one comes, two on top of each other can't be read. They meet where both are faint, or the page would blink. */
     fun textIn(): EnterTransition = fadeIn(tween(130, delayMillis = 20))
-    fun textOut(): ExitTransition = fadeOut(tween(80))
+    fun textOut(): ExitTransition = fadeOut(gone())
+
+    /** Something that leaves without going anywhere. */
+    fun gone(): FiniteAnimationSpec<Float> = tween(80)
 
     /** From 0 to 1 while [at] goes from [start] to [end], without a kink at either end. */
     fun ease(at: Float, start: Float, end: Float): Float {
