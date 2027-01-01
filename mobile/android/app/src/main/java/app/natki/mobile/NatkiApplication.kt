@@ -12,6 +12,7 @@ import app.natki.mobile.core.db.NatkiDatabaseHelper
 import app.natki.mobile.core.db.SqliteLibraryStore
 import app.natki.mobile.core.db.SqliteOfflineStore
 import app.natki.mobile.core.db.SqliteQueueStore
+import app.natki.mobile.core.link.AutoSync
 import app.natki.mobile.core.link.ComputerLink
 import app.natki.mobile.core.link.LibrarySync
 import app.natki.mobile.core.link.LinkFile
@@ -55,7 +56,7 @@ class NatkiApplication : Application(), ImageLoaderFactory {
         )
     }
 
-    private val library by lazy { SqliteLibraryStore(this) }
+    private val library by lazy { SqliteLibraryStore(this, onDone = { autoSync.libraryChanged() }) }
 
     val core by lazy {
         val saved = prefsStore.load()
@@ -77,6 +78,8 @@ class NatkiApplication : Application(), ImageLoaderFactory {
     val computerLink by lazy { ComputerLink(linkFile, linkCalls, WifiFinder(this, { linkFile.phoneId }, { phoneName(this) }), appScope) }
 
     val librarySync by lazy { LibrarySync(computerLink, linkCalls, library, ::listener, appScope) }
+
+    val autoSync: AutoSync by lazy { AutoSync(this, librarySync, { prefsStore.load().autoSync }, appScope) }
 
     private suspend fun listener(): Listener = withContext(Dispatchers.IO) {
         val profile = prefsStore.load().profile

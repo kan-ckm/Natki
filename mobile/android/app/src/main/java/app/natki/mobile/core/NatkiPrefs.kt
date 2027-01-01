@@ -16,6 +16,8 @@ data class AppPreferences(
     val homeZenMode: Boolean = false,
     val ipFamily: IpFamilyMode = IpFamilyMode.AUTO,
     val downloadWifiOnly: Boolean = true,
+    /** With the paired computer, whenever there is Wi-Fi. */
+    val autoSync: Boolean = true,
     val smartDownloads: SmartConfig = SmartConfig(),
     val profile: Profile = Profile(),
     val libraryAsGrid: Boolean = true,
@@ -58,6 +60,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             homeZenMode = prefs.getBoolean(KEY_HOME_ZEN, false),
             ipFamily = ipMode,
             downloadWifiOnly = prefs.getBoolean(KEY_DOWNLOAD_WIFI_ONLY, true),
+            autoSync = prefs.getBoolean(KEY_AUTO_SYNC, true),
             smartDownloads = SmartConfig(
                 enabled = prefs.getBoolean(KEY_SMART_ENABLED, false),
                 source = prefs.getString(KEY_SMART_SOURCE, null)
@@ -131,6 +134,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putBoolean(KEY_HOME_ZEN, prefs.homeZenMode)
             .putString(KEY_IP_FAMILY, prefs.ipFamily.name)
             .putBoolean(KEY_DOWNLOAD_WIFI_ONLY, prefs.downloadWifiOnly)
+            .putBoolean(KEY_AUTO_SYNC, prefs.autoSync)
             .putBoolean(KEY_SMART_ENABLED, prefs.smartDownloads.enabled)
             .putString(KEY_SMART_SOURCE, prefs.smartDownloads.source.name)
             .putInt(KEY_SMART_MAX_MB, prefs.smartDownloads.maxMb)
@@ -170,6 +174,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_HOME_ZEN = "home_zen_mode"
         const val KEY_IP_FAMILY = "ip_family_mode"
         const val KEY_DOWNLOAD_WIFI_ONLY = "download_wifi_only"
+        const val KEY_AUTO_SYNC = "auto_sync"
         const val KEY_SMART_ENABLED = "smart_downloads_enabled"
         const val KEY_SMART_SOURCE = "smart_downloads_source"
         const val KEY_SMART_MAX_MB = "smart_downloads_max_mb"

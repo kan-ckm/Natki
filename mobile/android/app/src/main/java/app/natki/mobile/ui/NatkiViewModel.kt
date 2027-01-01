@@ -109,6 +109,7 @@ data class NatkiUiState(
     val offlineSongs: List<OfflineSong> = emptyList(),
     val downloadsPaused: Boolean = false,
     val downloadWifiOnly: Boolean = true,
+    val autoSync: Boolean = true,
     val smartDownloads: SmartConfig = SmartConfig(),
     val importLink: ImportLinkUi = ImportLinkUi(),
     val update: UpdateUiState = UpdateUiState(),
@@ -154,6 +155,7 @@ class NatkiViewModel(
             reduceMotion = initialPrefs.reduceMotion,
             ipFamily = initialPrefs.ipFamily,
             downloadWifiOnly = initialPrefs.downloadWifiOnly,
+            autoSync = initialPrefs.autoSync,
             smartDownloads = initialPrefs.smartDownloads,
             update = UpdateUiState(includeBeta = initialPrefs.includeBetaUpdates),
             profile = initialPrefs.profile,
@@ -235,6 +237,7 @@ class NatkiViewModel(
                 homeZenMode = s.homeZenMode,
                 ipFamily = s.ipFamily,
                 downloadWifiOnly = s.downloadWifiOnly,
+                autoSync = s.autoSync,
                 smartDownloads = s.smartDownloads,
                 profile = s.profile,
                 libraryAsGrid = s.libraryAsGrid,
@@ -294,6 +297,11 @@ class NatkiViewModel(
     fun setDownloadWifiOnly(enabled: Boolean) {
         _state.update { it.copy(downloadWifiOnly = enabled) }
         applyDownloadSettings()
+    }
+
+    fun setAutoSync(enabled: Boolean) {
+        _state.update { it.copy(autoSync = enabled) }
+        persistPrefs()
     }
 
     fun setSmartDownloads(config: SmartConfig) {

@@ -312,7 +312,8 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
     }
 }
 
-class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
+/** [onDone] hears of everything the computer may have to know of, not of what a sync wrote here. */
+class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) : LibraryStore, SyncStore {
     private val helper = NatkiDatabaseHelper.get(context)
     private val covers = PlaylistCovers(helper, File(context.filesDir, "playlist-covers"))
 
@@ -336,9 +337,15 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
 
     override fun forget() = helper.writableDatabase.transaction { it.forgetSync() }
 
+    /** Something the listener does to the library, which [noteDone] writes down for the next sync. */
+    private inline fun does(block: (SQLiteDatabase) -> Unit) {
+        helper.writableDatabase.transaction(block)
+        onDone()
+    }
+
     override fun toggleLike(track: Track): Boolean {
         var isLiked = false
-        helper.writableDatabase.transaction { db ->
+        does { db ->
             isLiked = db.delete("liked_songs", "id = ?", arrayOf(track.id)) == 0
             if (isLiked) db.putLike(track, System.currentTimeMillis())
             db.noteDone(if (isLiked) Deed.LIKED else Deed.UNLIKED, songId = track.id)
@@ -511,7 +518,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
     private fun newPlaylist(name: String, importKey: String?): UserPlaylist {
         val safeName = name.trim().ifBlank { "New playlist" }
         val id = UUID.randomUUID().toString()
-        helper.writableDatabase.transaction { db ->
+        does { db ->
             db.insert(
                 "playlists",
                 null,
@@ -531,7 +538,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
     override fun renamePlaylist(playlistId: String, newName: String) {
         val safeName = newName.trim()
         if (safeName.isEmpty()) return
-        helper.writableDatabase.transaction { db ->
+        does { db ->
             db.update("playlists", ContentValues().apply { put("name", safeName) }, "id = ?", arrayOf(playlistId))
             db.noteDone(Deed.LIST_CHANGED, playlistId)
         }
@@ -562,12 +569,12 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
         )
     }
 
-    override fun deletePlaylist(playlistId: String, everywhere: Boolean) = helper.writableDatabase.transaction { db ->
+    override fun deletePlaylist(playlistId: String, everywhere: Boolean) = does { db ->
         db.putAway(playlistId)
         db.noteDone(if (everywhere) Deed.LIST_GONE_EVERYWHERE else Deed.LIST_GONE_HERE, playlistId)
     }
 
-    override fun restorePlaylist(playlistId: String) = helper.writableDatabase.transaction { db ->
+    override fun restorePlaylist(playlistId: String) = does { db ->
         db.bringBack(playlistId)
         db.noteDone(Deed.LIST_CHANGED, playlistId)
     }
@@ -610,7 +617,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
         }
 
         var added = 0
-        helper.writableDatabase.transaction { db ->
+        does { db ->
             for (track in tracks) {
                 val key = dedupeKey(track)
                 if (track.id in seenIds || key in seenKeys) continue
@@ -644,7 +651,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
     }
 
     override fun removeSongFromPlaylist(playlistId: String, songId: String) {
-        helper.writableDatabase.transaction { db ->
+        does { db ->
             val gone = db.delete("playlist_songs", "playlist_id = ? AND song_id = ?", arrayOf(playlistId, songId))
             if (gone > 0) db.noteDone(Deed.TAKEN_OUT, playlistId, songId)
         }
@@ -655,7 +662,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
         if (fromIndex !in songs.indices || toIndex !in songs.indices || fromIndex == toIndex) return
         val moved = songs.removeAt(fromIndex)
         songs.add(toIndex, moved)
-        helper.writableDatabase.transaction { db ->
+        does { db ->
             songs.forEachIndexed { idx, track ->
                 db.update(
                     "playlist_songs",
@@ -711,17 +718,17 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
         }
     }
 
-    override fun saveCustomLyrics(songId: String, rawText: String) = helper.writableDatabase.transaction { db ->
+    override fun saveCustomLyrics(songId: String, rawText: String) = does { db ->
         db.putLyrics(songId, rawText.trim(), System.currentTimeMillis())
         db.noteDone(Deed.LYRICS, songId = songId)
     }
 
-    override fun updateLyricsOffset(songId: String, offsetMs: Long) = helper.writableDatabase.transaction { db ->
+    override fun updateLyricsOffset(songId: String, offsetMs: Long) = does { db ->
         db.putOffset(songId, offsetMs)
         db.noteDone(Deed.OFFSET_CHANGED, songId = songId)
     }
 
-    override fun deleteCustomLyrics(songId: String) = helper.writableDatabase.transaction { db ->
+    override fun deleteCustomLyrics(songId: String) = does { db ->
         db.delete("custom_lyrics", "song_id = ?", arrayOf(songId))
         db.noteDone(Deed.OFFSET_CHANGED, songId = songId)
     }

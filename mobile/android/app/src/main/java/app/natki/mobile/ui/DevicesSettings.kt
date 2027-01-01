@@ -121,7 +121,7 @@ private fun shortTime(atMs: Long): String {
 }
 
 @Composable
-fun DevicesSettings(link: ComputerLink, sync: LibrarySync, justCame: @Composable (Brought) -> Unit) {
+fun DevicesSettings(link: ComputerLink, sync: LibrarySync, isAuto: Boolean, setAuto: (Boolean) -> Unit, justCame: @Composable (Brought) -> Unit) {
     val state by link.state.collectAsState()
     val syncing by sync.state.collectAsState()
     val strings = NatkiTheme.strings
@@ -158,6 +158,7 @@ fun DevicesSettings(link: ComputerLink, sync: LibrarySync, justCame: @Composable
                             NatkiPill(sync::sync, label = words.syncNow, enabled = !syncing.isRunning, tone = if (syncing.isShared) PillTone.QUIET else PillTone.MAIN)
                         }
                     },
+                    { SettingToggleRow(R.drawable.ic_wifi, words.autoSync, null, isAuto, setAuto) },
                 )
                 syncing.brought?.let { justCame(it) }
                 if (syncing.memory.undoUntilMs > System.currentTimeMillis()) {

@@ -51,6 +51,7 @@ import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.lyrics.LyricsLoader
+import app.natki.mobile.core.link.AutoSync
 import app.natki.mobile.core.link.ComputerLink
 import app.natki.mobile.core.link.LibrarySync
 import app.natki.mobile.i18n.stringsFor
@@ -89,6 +90,7 @@ fun NatkiApp(
     playbackController: PlaybackController,
     link: ComputerLink,
     sync: LibrarySync,
+    autoSync: AutoSync,
 ) {
     val ui by viewModel.state.collectAsState()
     val steady = remember(playbackController) { playbackController.state.map { it.withoutPlace() }.distinctUntilChanged() }
@@ -120,7 +122,7 @@ fun NatkiApp(
             // A screen reader stays with what lies on top
             val app = Modifier.fillMaxSize().backdropSource(behind, NatkiTheme.colors.canvas) { !overlays.isEmpty }
             Box(modifier = if (overlays.isBusy) app.clearAndSetSemantics {} else app) {
-                NatkiAppContent(ui, playback, viewModel, playbackController, link, sync)
+                NatkiAppContent(ui, playback, viewModel, playbackController, link, sync, autoSync)
             }
             OverlayHost(overlays)
             OpeningScene()
@@ -136,6 +138,7 @@ private fun NatkiAppContent(
     playbackController: PlaybackController,
     link: ComputerLink,
     sync: LibrarySync,
+    autoSync: AutoSync,
 ) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
@@ -407,6 +410,10 @@ private fun NatkiAppContent(
                                             openLogs = { showDiagnostics = true },
                                             link = link,
                                             sync = sync,
+                                            setAutoSync = { isOn ->
+                                                viewModel.setAutoSync(isOn)
+                                                if (isOn) autoSync.libraryChanged() else autoSync.stop()
+                                            },
                                             openLiked = viewModel::openLikedCollection,
                                             openPlaylist = viewModel::openUserPlaylist,
                                         ),

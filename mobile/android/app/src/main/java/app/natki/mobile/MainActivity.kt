@@ -50,7 +50,10 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_START -> playbackController.setAppInForeground(true)
+                    Lifecycle.Event.ON_START -> {
+                        playbackController.setAppInForeground(true)
+                        app.autoSync.appOpened()
+                    }
                     Lifecycle.Event.ON_STOP -> playbackController.setAppInForeground(false)
                     else -> Unit
                 }
@@ -77,6 +80,7 @@ class MainActivity : ComponentActivity() {
                 playbackController = playbackController,
                 link = app.computerLink,
                 sync = app.librarySync,
+                autoSync = app.autoSync,
             )
         }
     }
