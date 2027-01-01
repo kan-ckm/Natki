@@ -140,7 +140,7 @@ private fun settingNames(strings: NatkiStrings): List<Pair<SettingsPage, String>
         fun on(page: SettingsPage, vararg names: String) = names.forEach { add(page to it) }
         SettingsPage.entries.forEach { on(it, title(it, strings)) }
         on(SettingsPage.PROFILE, strings.screens.profile.editName, strings.screens.profile.photo, strings.screens.profile.insights)
-        on(SettingsPage.PLAYBACK, words.autoplay, words.evenVolume, words.skipSilence, words.skipFailed, strings.highQualityAudio, words.video)
+        on(SettingsPage.PLAYBACK, words.autoplay, words.evenVolume, words.skipSilence, words.skipFailed, strings.highQualityAudio, words.beat, words.movingCover, words.video)
         on(SettingsPage.LYRICS, words.textSize, strings.lyricsSourceLabel)
         if (canBlur) on(SettingsPage.LYRICS, words.softLines)
         on(SettingsPage.LOOK, words.playerStyle, strings.coverAccentLabel)
@@ -317,6 +317,8 @@ private fun PlaybackSettings(state: NatkiUiState, actions: SettingsActions) {
         )
         SettingsGroup(
             { SettingToggleRow(R.drawable.ic_music, strings.highQualityAudio, strings.highQualityAudioDesc, state.highQualityAudio, actions.setHighQuality) },
+            { SettingToggleRow(R.drawable.ic_graphic_eq, words.beat, null, prefs.beat) { actions.setPlayback(prefs.copy(beat = it)) } },
+            { SettingChoiceRow(R.drawable.ic_image, words.movingCover, VideoUse.entries, prefs.movingCover, { actions.setPlayback(prefs.copy(movingCover = it)) }, whenUsed) },
             { SettingChoiceRow(R.drawable.ic_play, words.video, VideoUse.entries, prefs.video, { actions.setPlayback(prefs.copy(video = it)) }, whenUsed) },
         )
     }

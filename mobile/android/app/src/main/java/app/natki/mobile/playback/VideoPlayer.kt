@@ -8,6 +8,7 @@ import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
@@ -15,6 +16,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.DefaultDatabaseProvider
 import androidx.media3.datasource.cache.Cache
@@ -59,7 +61,10 @@ object VideoCache {
     }
 }
 
-/** Plays a song's video without a sound beside it. It has no part in the session, the song's own player stays in charge. */
+/**
+ * Plays a song's video without a sound beside it, or its moving cover over and over. It has no part in the session, the
+ * song's own player stays in charge.
+ */
 @Stable
 @OptIn(UnstableApi::class)
 class VideoPlayer(context: Context, private val video: SongVideo, cache: Cache, startMs: Long) {
@@ -70,7 +75,8 @@ class VideoPlayer(context: Context, private val video: SongVideo, cache: Cache, 
         private set
 
     /** How wide it is for its height. */
-    val shape = if (video.height > 0) video.width.toFloat() / video.height else 16f / 9f
+    var shape by mutableFloatStateOf(if (video.height > 0) video.width.toFloat() / video.height else 16f / 9f)
+        private set
 
     private val sync = VideoSync(SystemClock::elapsedRealtime)
     private val player = ExoPlayer.Builder(context) { handler, listener, _, _, _ ->
@@ -103,6 +109,11 @@ class VideoPlayer(context: Context, private val video: SongVideo, cache: Cache, 
     init {
         player.addListener(
             object : Player.Listener {
+                override fun onVideoSizeChanged(size: VideoSize) {
+                    // Some covers only have a tall clip, which isn't known before
+                    if (video.loops && size.height > 0) shape = size.width * size.pixelWidthHeightRatio / size.height
+                }
+
                 override fun onRenderedFirstFrame() {
                     isShown = true
                 }
@@ -119,7 +130,18 @@ class VideoPlayer(context: Context, private val video: SongVideo, cache: Cache, 
                 if (video.isHls) setMimeType(MimeTypes.APPLICATION_M3U8) else setCustomCacheKey("${video.id}-${video.height}")
             }
             .build()
-        player.setMediaItem(item, startMs + VideoSync.LEAD_MS)
+        if (video.loops) {
+            player.repeatMode = Player.REPEAT_MODE_ONE
+            // One size from the start, a short clip would be over before it has worked its way up
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(video.width, video.height)
+                .setMaxVideoBitrate(video.height * BITS_PER_LINE)
+                .setForceHighestSupportedBitrate(true)
+                .build()
+            player.setMediaItem(item)
+        } else {
+            player.setMediaItem(item, startMs + VideoSync.LEAD_MS)
+        }
         player.prepare()
     }
 
@@ -133,7 +155,7 @@ class VideoPlayer(context: Context, private val video: SongVideo, cache: Cache, 
 
     /** To be called every now and then while the song plays, and when it is moved. */
     fun follow(songMs: Long) {
-        if (isBroken) return
+        if (isBroken || video.loops) return
         val length = player.duration
         if (length != C.TIME_UNSET && songMs > length - END_MS) {
             isShown = false
@@ -169,5 +191,8 @@ class VideoPlayer(context: Context, private val video: SongVideo, cache: Cache, 
 
     private companion object {
         const val END_MS = 300L
+
+        /** 1080 lines come to 5 Mbit/s, above that only the download grows. */
+        const val BITS_PER_LINE = 4_700
     }
 }

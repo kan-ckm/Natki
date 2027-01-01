@@ -163,6 +163,12 @@ class SharedCore(dataDir: File) {
         SongVideo(video.id, video.url, video.isHls, video.width.toInt(), video.height.toInt(), video.headers)
     }
 
+    /** It comes in many sizes, this is the biggest one to take. */
+    suspend fun movingCover(track: Track, sharp: Boolean): SongVideo? = readable {
+        val side = if (sharp) 1080 else 768
+        core.movingCover(track.toSong())?.let { SongVideo(track.id, it, isHls = ".m3u8" in it, side, side, headers = emptyMap(), loops = true) }
+    }
+
     suspend fun forgetVideo(videoId: String) = core.forgetVideo(videoId)
 
     suspend fun radio(videoId: String): List<Track> = readable { core.radio(videoId).map { it.toTrack() } }

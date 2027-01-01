@@ -83,6 +83,9 @@ class PlaybackController(
     private val core: NatkiCoreClient,
     private val queueStore: QueueStore,
 ) {
+    /** The bass of what is heard, for the player to move with. */
+    val beat = BeatMeter()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -228,7 +231,11 @@ class PlaybackController(
 
     suspend fun findVideo(track: Track, sharp: Boolean): SongVideo? = core.songVideo(track, sharp).getOrNull()
 
-    suspend fun forgetVideo(video: SongVideo) = core.forgetVideo(video.id)
+    suspend fun findMovingCover(track: Track, sharp: Boolean): SongVideo? = core.movingCover(track, sharp).getOrNull()
+
+    suspend fun forgetVideo(video: SongVideo) {
+        if (!video.loops) core.forgetVideo(video.id)
+    }
 
     /** The player still holds the song before while the next one is being looked up. */
     private fun currentPosition(): Long {

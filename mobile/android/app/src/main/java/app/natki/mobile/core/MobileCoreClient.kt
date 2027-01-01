@@ -249,6 +249,9 @@ class MobileCoreClient(
             .onFailure { err -> NatkiLog.warn(LogCategory.CORE, "video of ${track.id} failed", throwable = err) }
     }
 
+    override suspend fun movingCover(track: Track, sharp: Boolean): Result<SongVideo?> =
+        asked("moving cover of ${track.id}", { if (it == null) 0 else 1 }) { shared.movingCover(track, sharp) }
+
     override suspend fun forgetVideo(videoId: String) = shared.forgetVideo(videoId)
 
     override suspend fun radio(videoId: String): Result<List<Track>> = asked("radio of $videoId", { it.size }) { shared.radio(videoId) }

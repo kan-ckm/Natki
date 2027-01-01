@@ -3242,6 +3242,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "unicode-normalization",
  "url",
  "uuid",
  "whoami",

@@ -692,6 +692,7 @@ class NatkiViewModelTest {
         }
         override suspend fun forgetStream(videoId: String) = Unit
         override suspend fun songVideo(track: Track, sharp: Boolean): Result<SongVideo?> = Result.success(null)
+        override suspend fun movingCover(track: Track, sharp: Boolean): Result<SongVideo?> = Result.success(null)
         override suspend fun forgetVideo(videoId: String) = Unit
         override suspend fun radio(videoId: String): Result<List<Track>> = Result.success(emptyList())
         override fun looksAiMade(title: String, by: String): Boolean = title.contains("AI cover")

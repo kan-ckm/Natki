@@ -149,7 +149,7 @@ pub enum Reply {
     Category { browse_id: String, result: Result<Vec<YTItem>, String> },
     MoodCovers { browse_id: String, params: Option<String>, covers: Vec<String> },
     Artist { id: String, result: Result<ArtistData, String> },
-    ArtistEditorial { id: String, apple: Option<crate::canvas::ArtistEditorial> },
+    ArtistEditorial { id: String, apple: Option<natki_core::moving_covers::ArtistEditorial> },
     ReleaseCheckBusy(bool),
     Profiles(ProfileNews),
     Modules(Vec<Module>),
@@ -217,7 +217,7 @@ pub struct SearchOutcome {
 #[derive(Clone)]
 pub struct ArtistData {
     pub page: ArtistPage,
-    pub apple: Option<crate::canvas::ArtistEditorial>,
+    pub apple: Option<natki_core::moving_covers::ArtistEditorial>,
 }
 
 // what github said about updates, and how a download is going

@@ -54,7 +54,9 @@ import kotlinx.coroutines.flow.first
 
 class VideoSource(
     val use: VideoUse,
+    val coverUse: VideoUse,
     val find: suspend (track: Track, sharp: Boolean) -> SongVideo?,
+    val findCover: suspend (track: Track, sharp: Boolean) -> SongVideo?,
     val forget: suspend (SongVideo) -> Unit,
     val songPlace: () -> Long,
 )
@@ -84,7 +86,7 @@ private fun connections(context: Context): Flow<Connection> = callbackFlow {
     awaitClose { manager.unregisterNetworkCallback(callback) }
 }.distinctUntilChanged()
 
-private fun batterySaver(context: Context): Flow<Boolean> = callbackFlow {
+internal fun batterySaver(context: Context): Flow<Boolean> = callbackFlow {
     val power = context.getSystemService(PowerManager::class.java)
     val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -100,23 +102,24 @@ private fun batterySaver(context: Context): Flow<Boolean> = callbackFlow {
 private const val SETTLE_MS = 700L
 private const val FOLLOW_EVERY_MS = 400L
 
-/** The video of the playing song while it can be seen. Null for everything that keeps its cover there. */
+/** The video of the playing song while it can be seen, or else its moving cover. Null for everything that keeps the still one there. */
 @Composable
 internal fun rememberVideo(source: VideoSource, playback: PlaybackUiState, island: IslandState, isOnCover: Boolean): VideoPlayer? {
     val track = playback.currentTrack
     val isAwake = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
-    if (source.use == VideoUse.OFF || NatkiTheme.reduceMotion || track == null) return null
+    if ((source.use == VideoUse.OFF && source.coverUse == VideoUse.OFF) || NatkiTheme.reduceMotion || track == null) return null
     val context = LocalContext.current
     val connection by remember(context) { connections(context) }.collectAsState(Connection.NONE)
     val savesBattery by remember(context) { batterySaver(context) }.collectAsState(true)
     val isSeen = isAwake && island.isOpen && isOnCover && !savesBattery
     val sharp = sharpVideo(source.use, connection).takeIf { isSeen }
+    val sharpCover = sharpVideo(source.coverUse, connection).takeIf { isSeen }
     val isPlaying by rememberUpdatedState(playback.isPlaying && !playback.isResolving)
     val clock = LocalSongClock.current
     var video by remember { mutableStateOf<VideoPlayer?>(null) }
 
-    LaunchedEffect(track.id, sharp, source) {
-        if (sharp == null) return@LaunchedEffect
+    LaunchedEffect(track.id, sharp, sharpCover, source) {
+        if (sharp == null && sharpCover == null) return@LaunchedEffect
         snapshotFlow { island.isFull && isPlaying }.first { it }
         delay(SETTLE_MS)
         val cache = VideoCache.open(context)
@@ -132,7 +135,8 @@ internal fun rememberVideo(source: VideoSource, playback: PlaybackUiState, islan
             source.forget(found)
         }
         // A link that has run out is worth asking for another one, once
-        for (attempt in 1..2) playUntilBroken(source.find(track, sharp) ?: break)
+        if (sharp != null) for (attempt in 1..2) playUntilBroken(source.find(track, sharp) ?: break)
+        if (sharpCover != null) source.findCover(track, sharpCover)?.let { playUntilBroken(it) }
     }
     LaunchedEffect(video, isPlaying) {
         val player = video ?: return@LaunchedEffect

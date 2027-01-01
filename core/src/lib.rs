@@ -30,6 +30,7 @@ pub mod profiles;
 pub mod recommend;
 #[cfg(feature = "desktop")]
 pub mod replaygain;
+pub mod moving_covers;
 pub mod romanize;
 pub mod secrets;
 #[cfg(feature = "desktop")]

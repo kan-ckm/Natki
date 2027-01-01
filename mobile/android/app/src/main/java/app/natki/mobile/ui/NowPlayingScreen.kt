@@ -151,6 +151,9 @@ class PlayerActions(
 internal val SHORT_SCREEN = 520.dp
 private val EDGE = 20.dp
 
+/** Enough to be felt, and the card still keeps clear of the screen's edges. */
+private const val BEAT_GROWS = 0.02f
+
 /** The song that is playing, over the whole screen. Lyrics and the queue take the cover's place and the controls make room. */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -468,6 +471,7 @@ private fun SwipeCover(island: IslandState, playback: PlaybackUiState, actions: 
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val reel = rememberCoverReel(playback)
+    val beat = LocalBeat.current
     val video = rememberVideo(actions.video, playback, island, isOnCover = pages.panel == PlayerPanel.COVER)
     val reduceMotion = NatkiTheme.reduceMotion
     val now by rememberUpdatedState(playback)
@@ -547,7 +551,13 @@ private fun SwipeCover(island: IslandState, playback: PlaybackUiState, actions: 
                         translationX = (step + reel.lean.value) * page
                         if (!isEdge) shrinkUnderPull(pages, hint.lifted * PEEK_ROOM)
                     }
-                    Box(beside.then(giving)) { PlayingCover(song, side, corner, video.takeIf { step == 0 }) }
+                    // A video has a movement of its own
+                    val beating = if (step != 0 || video?.isShown == true) Modifier else Modifier.graphicsLayer {
+                        if (isEdge) transformOrigin = TransformOrigin(0.5f, 0f)
+                        scaleX = 1f + BEAT_GROWS * beat()
+                        scaleY = scaleX
+                    }
+                    Box(beside.then(giving).then(beating)) { PlayingCover(song, side, corner, video.takeIf { step == 0 }) }
                 }
             }
             playback.currentTrack?.let { LyricsGlimpse(hint, it, corner, giving.align(Alignment.Center).width(min(side, this@BoxWithConstraints.maxWidth))) }
@@ -645,6 +655,7 @@ private fun SeekRow(playback: PlaybackUiState, track: Track, compact: Boolean, o
             onScrub = { scrubbing = it },
             onSeek = { onSeek((it * duration).toLong()) },
             modifier = Modifier.fillMaxWidth().height(animatedSize(if (compact) 36.dp else 52.dp)),
+            beat = LocalBeat.current,
         )
         Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             ClockText({ (progress() * duration).toLong() }, NatkiTypography.mono(11f, colors.textSecondary))

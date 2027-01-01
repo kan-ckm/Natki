@@ -166,13 +166,13 @@ impl Ctx {
                 let wk = wake.clone();
                 let aid = id.clone();
                 tokio::spawn(async move {
-                    let mut apple = crate::canvas::lookup_artist_editorial(&http, &artist_name).await;
+                    let mut apple = natki_core::moving_covers::lookup_artist_editorial(&http, &artist_name).await;
                     if apple.is_some() && out.send(Reply::ArtistEditorial { id: aid.clone(), apple: apple.clone() }).is_ok() {
                         wk();
                     }
                     let has_video = apple.as_ref().and_then(|a| a.preferred_video()).is_some();
                     if !has_video {
-                        if let Some(fb) = crate::canvas::lookup_artist_fallback_video(&http, &artist_name, &top_songs).await {
+                        if let Some(fb) = natki_core::moving_covers::lookup_artist_fallback_video(&http, &artist_name, &top_songs).await {
                             apple.get_or_insert_with(Default::default).video = Some(fb);
                             if out.send(Reply::ArtistEditorial { id: aid, apple }).is_ok() {
                                 wk();
@@ -189,7 +189,7 @@ impl Ctx {
 
     pub(in crate::backend) async fn artist_editorial(self, id: String, name: String) -> Option<Reply> {
         let Ctx { innertube, .. } = self;
-        let apple = crate::canvas::lookup_artist_editorial(&innertube.http, &name).await;
+        let apple = natki_core::moving_covers::lookup_artist_editorial(&innertube.http, &name).await;
         apple.map(|a| Reply::ArtistEditorial { id, apple: Some(a) })
     }
 

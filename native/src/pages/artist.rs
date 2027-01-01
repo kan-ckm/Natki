@@ -4,7 +4,7 @@ use super::sections::Look;
 use super::shelves::{self, Frame};
 use super::{play_pause_pill, play_pause_pill_interactive, shuffle_pill_interactive, sticky_progress, Covers, PagePlayback};
 use crate::backend::ArtistData;
-use crate::canvas::{apple_art, apple_art_format, ArtistEditorial};
+use natki_core::moving_covers::{apple_art, apple_art_format, ArtistEditorial};
 use crate::gfx::{Color, Fill, ImageId, Rect};
 use crate::theme::{bold, display, font, mono, accent, border_glass, border_subtle, GLASS_BLUR, GLASS_SATURATION, glass_tint, panel, pill_active, surface, surface_hover, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, image, paint, row, sub, text, text_raw, El, Id, Painter, Ui};

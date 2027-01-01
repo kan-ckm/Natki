@@ -55,7 +55,7 @@ object WaveShape {
 
 /**
  * The song as a waveform to scrub through. [onScrub] follows the finger and gets null once it lifts.
- * Without [tapSeeks] only a drag along it counts, a tap goes to whatever it lies on.
+ * Without [tapSeeks] only a drag along it counts, a tap goes to whatever it lies on. The bar being played jumps with [beat].
  */
 @Composable
 fun SeekWave(
@@ -66,6 +66,7 @@ fun SeekWave(
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
     tapSeeks: Boolean = true,
+    beat: () -> Float = { 0f },
 ) {
     val colors = NatkiTheme.colors
     val scrub by rememberUpdatedState(onScrub)
@@ -125,7 +126,8 @@ fun SeekWave(
         for (i in 0 until bars) {
             // The bar under the playhead fills up as it passes instead of flipping colour
             val filled = (head - i).coerceIn(0f, 1f)
-            val barHeight = (size.height * heights[i] * (0.86f + 0.14f * lit)).coerceIn(2.5.dp.toPx(), size.height)
+            val jump = if (filled > 0f && filled < 1f) 1f + 0.5f * beat() else 1f
+            val barHeight = (size.height * heights[i] * (0.86f + 0.14f * lit) * jump).coerceIn(2.5.dp.toPx(), size.height)
             drawRoundRect(
                 color = lerp(idle, colors.accent, filled),
                 topLeft = Offset(i * step + (step - barWidth) / 2f, (size.height - barHeight) / 2f),

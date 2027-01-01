@@ -14,6 +14,7 @@ use natki_core::integrations::matcher::SharedMatchCache;
 use natki_core::lyrics::models::{LyricsProvider, LyricsQuery, IMPORTED_LYRICS_NAME};
 use natki_core::lyrics::parser::LyricsParser;
 use natki_core::lyrics::service::LyricsService;
+use natki_core::moving_covers::lookup_apple_canvas_url;
 use natki_core::youtube::innertube::InnerTube;
 use natki_core::youtube::models::WatchEndpoint;
 use natki_core::youtube::session::{YouTubeLocale, YouTubeNetworkConfig};
@@ -235,6 +236,16 @@ impl NatkiCore {
         to_the_end(async move { Ok(Some(innertube.video_stream(&id, high_quality).await?.into())) }).await?
     }
 
+    // a short clip without an end that apple music has for the cover, to be played in a loop. none for most songs
+    pub async fn moving_cover(&self, song: Song) -> Result<Option<String>, CoreError> {
+        let http = self.innertube.http.clone();
+        cancellable(async move {
+            let album = Some(song.album.trim()).filter(|a| !a.is_empty());
+            lookup_apple_canvas_url(&http, &song.title, &song.artist, album, song.duration_secs).await
+        })
+        .await
+    }
+
     pub async fn forget_video(&self, video_id: String) {
         self.innertube.forget_video_stream(&video_id).await;
     }
@@ -398,6 +409,28 @@ mod tests {
                 assert_eq!(found.as_ref().map(|v| v.id.as_str()), video);
                 assert!(found.is_none_or(|v| v.height <= 480));
             }
+        });
+    }
+
+    // what the phone plays over the cover, and nothing for a song apple has no clip of
+    #[test]
+    #[ignore = "talks to Apple Music"]
+    fn live_songs_find_their_moving_covers() {
+        let core = core("moving");
+        let song = |title: &str, artist: &str, album: &str, secs: i64| Song {
+            id: "x".into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            duration_secs: Some(secs),
+            thumbnail: String::new(),
+            explicit: false,
+        };
+        RUNTIME.block_on(async {
+            let found = core.moving_cover(song("Blinding Lights", "The Weeknd", "After Hours", 200)).await.unwrap();
+            println!("{found:?}");
+            assert!(found.is_some_and(|url| url.starts_with("https://") && url.contains(".m3u8")));
+            assert_eq!(core.moving_cover(song("Qzxv Nothing Like It", "Nobody Qzxv", "", 100)).await.unwrap(), None);
         });
     }
 

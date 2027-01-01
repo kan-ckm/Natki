@@ -1,6 +1,6 @@
 package app.natki.mobile.core
 
-/** When the song's music video may take the cover's place, it costs data and battery. */
+/** When a moving picture may take the cover's place: the song's music video, or a short clip made for its cover. Both cost data and battery. */
 enum class VideoUse { OFF, WIFI, ALWAYS }
 
 /** The player's picture: a card, or up to the edges of the screen and melting into it. The desktop has the same two. */
@@ -12,6 +12,8 @@ data class PlaybackPrefs(
     val evenVolume: Boolean = true,
     val skipSilence: Boolean = false,
     val skipFailed: Boolean = true,
+    val beat: Boolean = true,
+    val movingCover: VideoUse = VideoUse.WIFI,
     val video: VideoUse = VideoUse.OFF,
     val look: PlayerLook = PlayerLook.SQUARE,
 )

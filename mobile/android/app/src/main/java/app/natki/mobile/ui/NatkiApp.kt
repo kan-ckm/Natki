@@ -512,11 +512,12 @@ private fun NatkiAppContent(
         // While the player is folded away nothing in it has to follow the song or spin
         val asleep = remember(playing.id, island.isShown) { playback.copy(isBuffering = false, isResolving = false) }
         val seen = if (island.isShown) playback else asleep
-        val videoUse = ui.playbackPrefs.video
-        val video = remember(playbackController, videoUse) {
-            VideoSource(videoUse, playbackController::findVideo, playbackController::forgetVideo, playbackController::placeNow)
+        val (videoUse, coverUse) = ui.playbackPrefs.video to ui.playbackPrefs.movingCover
+        val video = remember(playbackController, videoUse, coverUse) {
+            VideoSource(videoUse, coverUse, playbackController::findVideo, playbackController::findMovingCover, playbackController::forgetVideo, playbackController::placeNow)
         }
-        CompositionLocalProvider(LocalPlayerLook provides ui.playbackPrefs.look) {
+        val beat = rememberBeat(playbackController.beat, isOn = ui.playbackPrefs.beat && island.isFull && playback.isPlaying)
+        CompositionLocalProvider(LocalPlayerLook provides ui.playbackPrefs.look, LocalBeat provides beat) {
             NowPlayingScreen(
                 island = island,
                 playback = seen,

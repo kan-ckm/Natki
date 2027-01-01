@@ -71,7 +71,7 @@ class NatkiStringsTest {
                 s.screens.settings.find, s.screens.settings.nothingFound, s.screens.settings.listening, s.screens.settings.look,
                 s.screens.settings.library, s.screens.settings.system,
                 s.screens.settings.autoplay, s.screens.settings.autoplayNote, s.screens.settings.evenVolume, s.screens.settings.skipSilence,
-                s.screens.settings.video, s.screens.settings.skipFailed, s.screens.settings.skipped("Mix"), s.screens.settings.highQuality, s.screens.settings.dataSaving,
+                s.screens.settings.beat, s.screens.settings.movingCover, s.screens.settings.video, s.screens.settings.skipFailed, s.screens.settings.skipped("Mix"), s.screens.settings.highQuality, s.screens.settings.dataSaving,
                 s.screens.settings.textSize, s.screens.settings.small, s.screens.settings.medium, s.screens.settings.large, s.screens.settings.huge,
                 s.screens.settings.softLines, s.screens.settings.sampleBefore, s.screens.settings.sampleNow, s.screens.settings.sampleNext,
                 s.screens.settings.glass, s.screens.settings.bannerTurns, s.screens.settings.hideExplicit, s.screens.settings.hideAi,
