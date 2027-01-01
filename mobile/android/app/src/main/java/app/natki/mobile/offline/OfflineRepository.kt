@@ -43,6 +43,9 @@ private const val DISMISS_WINDOW_MS = 30L * 24 * 60 * 60 * 1000
 
 class NotEnoughStorageException : IOException("Not enough free storage.")
 
+/** The listener took the song off the list while it was coming in. */
+class CalledOffException : IOException("The download was called off.")
+
 /** Single source of truth for downloaded songs: the SQLite index plus the audio in [cache]. */
 @OptIn(UnstableApi::class)
 class OfflineRepository(
@@ -55,6 +58,18 @@ class OfflineRepository(
     private val dismissed by lazy { appContext.getSharedPreferences("natki_offline_dismissed", Context.MODE_PRIVATE) }
     private val indexLock = Mutex()
     private val downloadLock = Mutex()
+
+    private val queuePrefs by lazy { appContext.getSharedPreferences("natki_offline_queue", Context.MODE_PRIVATE) }
+    private val _isPaused = MutableStateFlow(false)
+    override val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
+
+    private class Running(val songId: String, val downloader: Downloader) {
+        @Volatile
+        var isCalledOff = false
+    }
+
+    @Volatile
+    private var running: Running? = null
 
     private val _songs = MutableStateFlow<List<OfflineSong>>(emptyList())
     override val songs: StateFlow<List<OfflineSong>> = _songs.asStateFlow()
@@ -70,6 +85,7 @@ class OfflineRepository(
 
     /** Drops index rows whose audio is gone and audio no row owns, e.g. after a restore or a killed download. */
     private suspend fun loadAndReconcile() = indexLock.withLock {
+        _isPaused.value = queuePrefs.getBoolean(KEY_PAUSED, false)
         val present = cache.keys()
         val requeue = mutableListOf<OfflineSong>()
         val songs = store.all().mapNotNull { song ->
@@ -89,7 +105,7 @@ class OfflineRepository(
         val owned = songs.flatMap { it.cacheKeys }.toSet()
         cache.remove(present - owned)
         _songs.value = songs
-        if (songs.any { it.status == OfflineStatus.QUEUED }) OfflineScheduler.drainQueue(appContext)
+        if (!_isPaused.value && songs.any { it.status == OfflineStatus.QUEUED }) OfflineScheduler.drainQueue(appContext)
     }
 
     suspend fun awaitLoaded() = loaded.await()
@@ -135,13 +151,32 @@ class OfflineRepository(
             }
             byId.values.sortedByDescending { it.addedAtMs }
         }
-        if (added > 0) OfflineScheduler.drainQueue(appContext)
+        // Whoever asks for a song wants it to come, paused or not
+        if (added > 0) resume()
         return added
     }
 
-    override suspend fun remove(songId: String) {
-        removeAll(setOf(songId))
-        withContext(Dispatchers.IO) { dismissed.edit().putLong(songId, System.currentTimeMillis()).apply() }
+    override suspend fun remove(songIds: Set<String>) {
+        removeAll(songIds)
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            dismissed.edit().apply { songIds.forEach { putLong(it, now) } }.apply()
+        }
+    }
+
+    override fun pause() {
+        setPaused(true)
+        OfflineScheduler.stopQueue(appContext)
+    }
+
+    override fun resume() {
+        setPaused(false)
+        OfflineScheduler.drainQueue(appContext)
+    }
+
+    private fun setPaused(paused: Boolean) {
+        _isPaused.value = paused
+        queuePrefs.edit().putBoolean(KEY_PAUSED, paused).apply()
     }
 
     /** Songs the user removed by hand; Smart Downloads bringing them straight back would undo that choice. */
@@ -158,6 +193,11 @@ class OfflineRepository(
         edit { list ->
             keys = list.filter { it.track.id in songIds }.flatMap { it.cacheKeys }
             list.filterNot { it.track.id in songIds }
+        }
+        // Off the list it would still come in to the end, on the listener's data
+        running?.takeIf { it.songId in songIds }?.let {
+            it.isCalledOff = true
+            it.downloader.cancel()
         }
         withContext(Dispatchers.IO) { cache.remove(keys) }
     }
@@ -211,6 +251,7 @@ class OfflineRepository(
 
     suspend fun nextQueued(): OfflineSong? {
         awaitLoaded()
+        if (_isPaused.value) return null
         return _songs.value.lastOrNull {
             it.status == OfflineStatus.QUEUED && it.origin == DownloadOrigin.MANUAL
         }
@@ -236,7 +277,8 @@ class OfflineRepository(
     suspend fun fetch(song: OfflineSong, stream: ResolvedStream) = downloadLock.withLock {
         val id = song.track.id
         // Smart Downloads and the manual queue can both be waiting here for the same song
-        if (find(id)?.status == OfflineStatus.READY) return@withLock
+        val known = find(id) ?: throw CalledOffException()
+        if (known.status == OfflineStatus.READY) return@withLock
         if (cache.freeBytes < MIN_FREE_BYTES) throw NotEnoughStorageException()
         editSong(id) { it.copy(status = OfflineStatus.DOWNLOADING) }
         val before = withContext(Dispatchers.IO) { cache.keys() }
@@ -280,20 +322,32 @@ class OfflineRepository(
         } else {
             ProgressiveDownloader(item.setCustomCacheKey("song:$songId").build(), factory)
         }
-        coroutineScope {
-            val job = async(Dispatchers.IO) {
-                downloader.download { _, _, percent ->
-                    // Whole 5% steps keep a fast download from recomposing the list on every buffer
-                    val step = (percent.coerceIn(0f, 100f) / 5f).toInt() / 20f
-                    if (_progress.value[songId] != step) _progress.update { it + (songId to step) }
+        val own = Running(songId, downloader)
+        running = own
+        try {
+            // Taken off the list between the last look at it and now
+            if (find(songId) == null) throw CalledOffException()
+            coroutineScope {
+                val job = async(Dispatchers.IO) {
+                    downloader.download { _, _, percent ->
+                        // Whole 5% steps keep a fast download from recomposing the list on every buffer
+                        val step = (percent.coerceIn(0f, 100f) / 5f).toInt() / 20f
+                        if (_progress.value[songId] != step) _progress.update { it + (songId to step) }
+                    }
+                }
+                try {
+                    job.await()
+                } catch (e: CancellationException) {
+                    downloader.cancel()
+                    throw e
                 }
             }
-            try {
-                job.await()
-            } catch (e: CancellationException) {
-                downloader.cancel()
-                throw e
-            }
+        } catch (e: Exception) {
+            // However the downloader words it, this is no failure and the next song may come
+            if (own.isCalledOff) throw CalledOffException()
+            throw e
+        } finally {
+            running = null
         }
     }
 
@@ -306,6 +360,7 @@ class OfflineRepository(
     )
 
     private companion object {
+        const val KEY_PAUSED = "paused"
         const val MIN_FREE_BYTES = 200L * 1024L * 1024L
     }
 }

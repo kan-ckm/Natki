@@ -6,9 +6,9 @@ import org.w3c.dom.Element
 val assets = rootDir.resolve("../../native/assets")
 val fonts = listOf("inter_semibold", "inter_bold")
 val icons = listOf(
-    "album", "arrowLeft", "chart", "check", "chevron", "clock", "close", "download", "edit", "folder", "graphicEq", "heart", "heartFilled",
+    "album", "arrowLeft", "chart", "check", "chevron", "clock", "close", "download", "edit", "folder", "graphicEq", "grid", "heart", "heartFilled",
     "home", "homeFilled", "info", "library", "libraryFilled", "link", "list", "lyrics", "more", "music", "next", "pause", "pin", "play",
-    "playlistAdd", "playlistPlay", "plus", "prev", "queueMusic", "repeat", "repeatOne", "search", "searchFilled", "settings", "share",
+    "playlistAdd", "playlistPlay", "plus", "prev", "queue", "queueMusic", "repeat", "repeatOne", "search", "searchFilled", "settings", "share",
     "shuffle", "update", "volume",
 )
 

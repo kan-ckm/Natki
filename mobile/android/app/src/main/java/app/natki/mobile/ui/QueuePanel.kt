@@ -78,7 +78,7 @@ fun QueuePanel(playback: PlaybackUiState, actions: PlayerActions, modifier: Modi
                     editRows(order) { index, _ -> actions.removeFromQueue(upcomingStart + index) }
                 } else {
                     itemsIndexed(order.rows, key = { _, row -> row.key }) { index, row ->
-                        QueueRow(row.track, onPlay = { actions.jumpTo(upcomingStart + index) })
+                        QueueRow(row.item, onPlay = { actions.jumpTo(upcomingStart + index) })
                     }
                 }
             }

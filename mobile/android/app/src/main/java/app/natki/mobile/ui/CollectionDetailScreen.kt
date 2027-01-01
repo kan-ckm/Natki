@@ -43,6 +43,7 @@ import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.MoreSongs
 import app.natki.mobile.core.TextFold
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiSheet
 import app.natki.mobile.ui.components.PlanetLoading
@@ -70,9 +71,7 @@ class CollectionActions(
     val retry: () -> Unit,
     val retryMore: () -> Unit,
     val play: (songs: List<Track>, start: Int, shuffle: Boolean) -> Unit,
-    val rename: (String) -> Unit,
-    val togglePin: () -> Unit,
-    val delete: () -> Unit,
+    val playlist: PlaylistActions,
     val removeSong: (Track) -> Unit,
     val moveSong: (Int, Int) -> Unit,
 )
@@ -84,6 +83,7 @@ fun CollectionDetailScreen(
     isLoadingMore: Boolean,
     error: String?,
     isCovered: Boolean,
+    isSaved: Boolean,
     actions: CollectionActions,
 ) {
     val colors = NatkiTheme.colors
@@ -95,8 +95,6 @@ fun CollectionDetailScreen(
     var sortDesc by remember(detail.id) { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf(false) }
-    var confirmDelete by remember(detail.id) { mutableStateOf(false) }
 
     val displayedSongs = remember(detail.songs, filterQuery, sortMode, sortDesc) {
         val needle = TextFold.normalizeVi(filterQuery)
@@ -176,6 +174,16 @@ fun CollectionDetailScreen(
                                 enabled = canPlay,
                             )
                             DownloadAllButton(detail.songs)
+                            if (detail.kind == CollectionKind.YT_ALBUM || detail.kind == CollectionKind.YT_PLAYLIST) {
+                                NatkiPill(
+                                    onClick = { actions.playlist.toggleSaved(detail) },
+                                    label = strings.screens.save.takeIf { !isSaved },
+                                    icon = if (isSaved) R.drawable.ic_library_filled else R.drawable.ic_library,
+                                    iconLabel = if (isSaved) strings.screens.removeFromLibrary else null,
+                                    // Saved before they are all here it would stay short
+                                    enabled = isSaved || detail.songs.isNotEmpty() && detail.more == null,
+                                )
+                            }
                         }
                     }
                 }
@@ -264,33 +272,8 @@ fun CollectionDetailScreen(
         }
     }
     if (showMenu) {
-        NatkiSheet({ showMenu = false }, title = detail.title) { close ->
-            SheetGroup {
-                SheetRow(R.drawable.ic_pin, if (detail.isPinned) strings.unpinFromHome else strings.pinToHome, { close(actions.togglePin) })
-                SheetRow(R.drawable.ic_edit, strings.renamePlaylist, { close { renaming = true } })
-            }
-            SheetGroup {
-                SheetRow(R.drawable.ic_close, strings.deletePlaylistAction, { close { confirmDelete = true } }, danger = true)
-            }
-        }
-    }
-    if (renaming) {
-        NameDialog(strings.renamePlaylist, detail.title, strings.saveLyrics, actions.rename) { renaming = false }
-    }
-    if (confirmDelete) {
-        NatkiDialog(
-            title = strings.screens.deletePlaylistTitle,
-            onDismiss = { confirmDelete = false },
-            confirm = strings.delete,
-            onConfirm = {
-                confirmDelete = false
-                actions.delete()
-            },
-            danger = true,
-            dismiss = strings.screens.keepIt,
-        ) {
-            Text(strings.screens.deletePlaylistNote(detail.title), color = colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
-        }
+        val playlist = UserPlaylist(detail.id, detail.title, detail.songs.size, detail.songs, detail.isPinned)
+        PlaylistMenu(playlist, actions.playlist, onPage = true) { showMenu = false }
     }
 }
 
@@ -314,10 +297,10 @@ private fun CollectionHeader(detail: CollectionDetail, cover: String, songCount:
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (detail.kind == CollectionKind.LIKED_SONGS) {
-            LikedCover(size = 116.dp, cornerRadius = 16.dp)
-        } else {
-            ArtworkBox(url = cover, size = 116.dp, cornerRadius = 16.dp)
+        when (detail.kind) {
+            CollectionKind.LIKED_SONGS -> LikedCover(size = 116.dp, cornerRadius = 16.dp)
+            CollectionKind.USER_PLAYLIST -> PlaylistCover(detail.songs, 116.dp, 16.dp)
+            else -> ArtworkBox(url = cover, size = 116.dp, cornerRadius = 16.dp)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             val kind = if (detail.kind == CollectionKind.YT_ALBUM) strings.screens.albumKind else strings.screens.playlistKind

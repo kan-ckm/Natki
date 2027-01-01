@@ -45,9 +45,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.Track
@@ -99,12 +99,14 @@ fun NatkiApp(
         val offlineActions = remember(viewModel) {
             OfflineActions(
                 onDownload = viewModel::downloadTracks,
-                onRemove = viewModel::removeDownload,
+                onRemove = viewModel::removeDownloads,
                 onKeep = viewModel::keepDownload,
+                onPause = viewModel::setDownloadsPaused,
             )
         }
-        val offlineUi = remember(ui.offlineSongs, ui.downloadProgress) {
-            OfflineUi(ui.offlineSongs.associateBy { it.track.id }, ui.downloadProgress, offlineActions)
+        val downloadProgress = viewModel.downloadProgress.collectAsState()
+        val offlineUi = remember(ui.offlineSongs, ui.downloadsPaused) {
+            OfflineUi(ui.offlineSongs.associateBy { it.track.id }, downloadProgress, ui.downloadsPaused, offlineActions)
         }
         val overlays = remember { Overlays() }
         CompositionLocalProvider(LocalOfflineUi provides offlineUi, LocalSongClock provides clock, LocalOverlays provides overlays) {
@@ -161,10 +163,9 @@ private fun NatkiAppContent(
 
     LaunchedEffect(playback.currentTrack?.id, ui.coverAccentEnabled) {
         viewModel.updateCoverPaletteFor(playback.currentTrack)
-        if (playback.currentTrack != null) {
-            viewModel.refreshLibrary()
-        }
     }
+
+    LaunchedEffect(playback.playsSaved) { if (playback.playsSaved > 0) viewModel.refreshLibrary() }
 
     LaunchedEffect(playback.error, playback.streamError) {
         val rawErr = playback.error ?: return@LaunchedEffect
@@ -239,7 +240,53 @@ private fun NatkiAppContent(
     val songRows = remember(playback.currentTrack?.id, ui.likedIds) {
         SongRowsUi(playback.currentTrack?.id, ui.likedIds, openMenu = { songMenu = it })
     }
-    val playQueue: (List<Track>, Int) -> Unit = { songs, index -> playbackController.playFromQueue(songs, index) }
+    // Made once: a page that gets new ones with every toast is composed all over with every toast
+    val playQueue: (List<Track>, Int) -> Unit = remember(playbackController) { { songs, index -> playbackController.playFromQueue(songs, index) } }
+    val playFrom: (List<Track>, Int, Boolean, String?) -> Unit = remember(playbackController) {
+        { songs, start, shuffle, source ->
+            if (shuffle != playbackController.state.value.shuffleEnabled) playbackController.toggleShuffle()
+            playbackController.playFromQueue(songs, start, source)
+        }
+    }
+    val playlistActions = remember(viewModel, playFrom) {
+        PlaylistActions(
+            play = { playlist, shuffle ->
+                playFrom(playlist.songs, 0, shuffle, playlist.id)
+                viewModel.playlistPlayed(playlist.id)
+            },
+            rename = viewModel::renamePlaylist,
+            togglePin = viewModel::togglePinPlaylist,
+            delete = {
+                viewModel.deletePlaylist(it)
+                if (viewModel.state.value.openCollection?.id == it) viewModel.closeCollection()
+            },
+            toggleSaved = viewModel::toggleSaved,
+            pinAll = viewModel::setPinned,
+            deleteAll = viewModel::deletePlaylists,
+            arrange = viewModel::arrangePlaylists,
+        )
+    }
+    val libraryActions = remember(viewModel, playQueue, playFrom, playlistActions) {
+        LibraryActions(
+            playQueue = playQueue,
+            playDownloads = { songs, start, shuffle -> playFrom(songs, start, shuffle, null) },
+            openLiked = viewModel::openLikedCollection,
+            openPlaylist = viewModel::openUserPlaylist,
+            openCollection = viewModel::openCollection,
+            createPlaylist = { viewModel.createPlaylist(it) },
+            importLink = { viewModel.showImportLink() },
+            openSearch = { viewModel.selectTab(AppTab.SEARCH) },
+            searchOnline = {
+                viewModel.selectTab(AppTab.SEARCH)
+                viewModel.search.submit(it)
+            },
+            download = viewModel::downloadTracks,
+            showAsGrid = viewModel::setLibraryAsGrid,
+            sort = viewModel::setPlaylistSort,
+            playlist = playlistActions,
+        )
+    }
+    val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly)
 
     val playerOpen = island.isOpen && playback.currentTrack != null
     // Without a song there is nothing for the player to show, and the next song shouldn't throw it open
@@ -274,58 +321,54 @@ private fun NatkiAppContent(
                             .fillMaxSize()
                             .drawWithContent { if (!openPage.isFull) drawContent() },
                     ) {
-                        TabPages(ui.selectedTab, topInset) { tab ->
-                            when (tab) {
-                                AppTab.HOME -> HomeScreen(
-                                    state = ui,
-                                    listening = remember(playback.currentTrack, playback.isPlaying, island.isShown, openCol == null) {
-                                        Listening(playback.currentTrack, playback.isPlaying, isCovered = island.isShown || openCol != null)
-                                    },
-                                    topInset = topInset,
-                                    actions = remember(viewModel, playbackController) {
-                                        HomeActions(
-                                            playQueue = { songs, at -> playbackController.playFromQueue(songs, at) },
-                                            togglePlay = playbackController::togglePlayPause,
-                                            openLiked = viewModel::openLikedCollection,
-                                            openUserPlaylist = viewModel::openUserPlaylist,
-                                            openCollection = viewModel::openCollection,
-                                            refresh = viewModel::refreshAll,
-                                        )
-                                    },
-                                )
-                                AppTab.SEARCH -> SearchScreen(viewModel.search, playQueue, viewModel::openCollection)
-                                AppTab.LIBRARY -> LibraryScreen(
-                                    state = ui,
-                                    onPlayQueue = playQueue,
-                                    onOpenLiked = viewModel::openLikedCollection,
-                                    onOpenPlaylist = viewModel::openUserPlaylist,
-                                    onCreatePlaylist = { viewModel.createPlaylist(it) },
-                                    onImportLink = { viewModel.showImportLink() },
-                                )
-                                AppTab.SETTINGS -> SettingsScreen(
-                                    state = ui,
-                                    actions = SettingsActions(
-                                        setHighQuality = viewModel::setHighQualityAudio,
-                                        profile = remember(viewModel, playbackController) {
-                                            ProfileActions(viewModel::setProfileName, viewModel::setProfilePhoto, viewModel::listens) { songs, at ->
-                                                playbackController.playFromQueue(songs, at)
-                                            }
+                        TabPages(ui.selectedTab) { tab ->
+                            // Home's banner runs up behind the clock, the other pages start under it
+                            Box(modifier = Modifier.fillMaxSize().padding(top = if (tab == AppTab.HOME) 0.dp else topInset)) {
+                                when (tab) {
+                                    AppTab.HOME -> HomeScreen(
+                                        state = ui,
+                                        listening = remember(playback.currentTrack, playback.isPlaying, island.isShown, openCol == null) {
+                                            Listening(playback.currentTrack, playback.isPlaying, isCovered = island.isShown || openCol != null)
                                         },
-                                        setLanguage = viewModel::setLanguage,
-                                        setCoverAccent = { viewModel.setCoverAccentEnabled(it, playback.currentTrack) },
-                                        setOwnMusicOnly = viewModel::setHomeZenMode,
-                                        setReduceMotion = viewModel::setReduceMotion,
-                                        setIpFamily = { viewModel.setIpFamily(it, notify = true) },
-                                        resetSession = viewModel::resetYouTubeSession,
-                                        setWifiOnly = viewModel::setDownloadWifiOnly,
-                                        setSmartDownloads = viewModel::setSmartDownloads,
-                                        clearSmartDownloads = viewModel::clearSmartDownloads,
-                                        setIncludeBeta = viewModel::setIncludeBetaUpdates,
-                                        checkForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
-                                        openUpdate = viewModel::reopenUpdateDialog,
-                                        openLogs = { showDiagnostics = true },
-                                    ),
-                                )
+                                        topInset = topInset,
+                                        actions = remember(viewModel, playbackController) {
+                                            HomeActions(
+                                                playQueue = { songs, at -> playbackController.playFromQueue(songs, at) },
+                                                togglePlay = playbackController::togglePlayPause,
+                                                openLiked = viewModel::openLikedCollection,
+                                                openUserPlaylist = viewModel::openUserPlaylist,
+                                                openCollection = viewModel::openCollection,
+                                                refresh = viewModel::refreshAll,
+                                            )
+                                        },
+                                    )
+                                    AppTab.SEARCH -> SearchScreen(viewModel.search, playQueue, viewModel::openCollection)
+                                    AppTab.LIBRARY -> LibraryScreen(library, libraryActions, isCovered = island.isOpen || openCol != null)
+                                    AppTab.SETTINGS -> SettingsScreen(
+                                        state = ui,
+                                        actions = SettingsActions(
+                                            setHighQuality = viewModel::setHighQualityAudio,
+                                            profile = remember(viewModel, playbackController) {
+                                                ProfileActions(viewModel::setProfileName, viewModel::setProfilePhoto, viewModel::listens) { songs, at ->
+                                                    playbackController.playFromQueue(songs, at)
+                                                }
+                                            },
+                                            setLanguage = viewModel::setLanguage,
+                                            setCoverAccent = { viewModel.setCoverAccentEnabled(it, playback.currentTrack) },
+                                            setOwnMusicOnly = viewModel::setHomeZenMode,
+                                            setReduceMotion = viewModel::setReduceMotion,
+                                            setIpFamily = { viewModel.setIpFamily(it, notify = true) },
+                                            resetSession = viewModel::resetYouTubeSession,
+                                            setWifiOnly = viewModel::setDownloadWifiOnly,
+                                            setSmartDownloads = viewModel::setSmartDownloads,
+                                            clearSmartDownloads = viewModel::clearSmartDownloads,
+                                            setIncludeBeta = viewModel::setIncludeBetaUpdates,
+                                            checkForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
+                                            openUpdate = viewModel::reopenUpdateDialog,
+                                            openLogs = { showDiagnostics = true },
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
@@ -337,21 +380,17 @@ private fun NatkiAppContent(
                                 isLoadingMore = ui.isLoadingMoreSongs,
                                 error = ui.collectionError,
                                 isCovered = island.isOpen,
+                                isSaved = ui.playlists.any { it.id == openCol.id && it.saved != null },
                                 actions = CollectionActions(
                                     back = viewModel::closeCollection,
                                     retry = { viewModel.openCollection(openCol.id, openCol.kind, openCol.title, openCol.thumbnail) },
                                     retryMore = viewModel::retryRemainingSongs,
                                     play = { songs, start, shuffle ->
-                                        if (shuffle != playback.shuffleEnabled) playbackController.toggleShuffle()
                                         // A filtered or sorted list is the user's own pick, later songs don't belong in it
-                                        playbackController.playFromQueue(songs, start, openCol.id.takeIf { songs == openCol.songs })
+                                        playFrom(songs, start, shuffle, openCol.id.takeIf { songs == openCol.songs })
+                                        if (ui.playlists.any { it.id == openCol.id }) viewModel.playlistPlayed(openCol.id)
                                     },
-                                    rename = { viewModel.renamePlaylist(openCol.id, it) },
-                                    togglePin = { viewModel.togglePinPlaylist(openCol.id) },
-                                    delete = {
-                                        viewModel.deletePlaylist(openCol.id)
-                                        viewModel.closeCollection()
-                                    },
+                                    playlist = playlistActions,
                                     removeSong = { viewModel.removeTrackFromPlaylist(openCol.id, it.id) },
                                     moveSong = { from, to -> viewModel.moveTrackInPlaylist(openCol.id, from, to) },
                                 ),
@@ -549,7 +588,7 @@ private fun NatkiAppContent(
 
 /** The pages of the dock. The new one comes from the side the droplet moves to, and each is found again as it was left. */
 @Composable
-private fun TabPages(selected: AppTab, topInset: Dp, page: @Composable (AppTab) -> Unit) {
+private fun TabPages(selected: AppTab, page: @Composable (AppTab) -> Unit) {
     val calm = NatkiTheme.reduceMotion
     val kept = rememberSaveableStateHolder()
     AnimatedContent(
@@ -561,10 +600,7 @@ private fun TabPages(selected: AppTab, topInset: Dp, page: @Composable (AppTab) 
         },
         label = "tabPage",
     ) { tab ->
-        kept.SaveableStateProvider(tab) {
-            // Home's banner runs up behind the clock, the other pages start under it
-            Box(modifier = Modifier.fillMaxSize().padding(top = if (tab == AppTab.HOME) 0.dp else topInset)) { page(tab) }
-        }
+        kept.SaveableStateProvider(tab) { Box(Modifier.fillMaxSize()) { page(tab) } }
     }
 }
 

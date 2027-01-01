@@ -12,15 +12,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -48,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -61,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.ui.components.Backdrop
 import app.natki.mobile.ui.components.blurredBackdrop
 import app.natki.mobile.ui.components.rememberPress
@@ -250,9 +261,6 @@ fun ArtworkBox(
     modifier: Modifier = Modifier,
 ) {
     val colors = NatkiTheme.colors
-    val reduceMotion = NatkiTheme.reduceMotion
-    val context = LocalContext.current
-
     Box(
         modifier = modifier
             .size(size)
@@ -261,24 +269,55 @@ fun ArtworkBox(
         contentAlignment = Alignment.Center,
     ) {
         if (url.isNotBlank()) {
-            val request = remember(url, reduceMotion) {
-                ImageRequest.Builder(context)
-                    .data(url)
-                    // The same cover in another size is there at once and only gets sharper
-                    .placeholderMemoryCacheKey(url)
-                    .crossfade(if (reduceMotion) 0 else NatkiMotion.COVER_FADE_MS)
-                    .build()
-            }
-            AsyncImage(
-                model = request,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
-            )
+            CoverPicture(url, Modifier.matchParentSize())
         } else {
             Glyph(R.drawable.ic_music, null, colors.textTertiary, size * 0.38f)
         }
     }
+}
+
+@Composable
+private fun CoverPicture(url: String, modifier: Modifier) {
+    val reduceMotion = NatkiTheme.reduceMotion
+    val context = LocalContext.current
+    val request = remember(url, reduceMotion) {
+        ImageRequest.Builder(context)
+            .data(url)
+            // The same cover in another size is there at once and only gets sharper
+            .placeholderMemoryCacheKey(url)
+            .crossfade(if (reduceMotion) 0 else NatkiMotion.PICTURE_MS)
+            .build()
+    }
+    AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
+}
+
+/** An album has its own cover, a playlist is known by what is in it. */
+@Composable
+fun PlaylistCover(playlist: UserPlaylist, size: Dp, cornerRadius: Dp) {
+    val own = playlist.saved?.cover.orEmpty()
+    if (own.isEmpty()) PlaylistCover(playlist.songs, size, cornerRadius) else ArtworkBox(own, size, cornerRadius)
+}
+
+/** The line under its name. */
+@Composable
+fun UserPlaylist.detail(): String = saved?.artist?.takeIf { it.isNotBlank() } ?: NatkiTheme.strings.songsCount(songCount)
+
+/** A playlist of one's own shows its first four covers, like on the desktop. */
+@Composable
+fun PlaylistCover(songs: List<Track>, size: Dp, cornerRadius: Dp) {
+    val covers = remember(songs) { collageCovers(songs) }
+    if (covers.size == 1 || covers.isEmpty()) return ArtworkBox(covers.firstOrNull().orEmpty(), size, cornerRadius)
+    Column(Modifier.size(size).clip(RoundedCornerShape(cornerRadius)).background(NatkiTheme.colors.surface)) {
+        covers.chunked(2).forEach { pair ->
+            Row(Modifier.weight(1f)) { pair.forEach { CoverPicture(it, Modifier.weight(1f).fillMaxHeight()) } }
+        }
+    }
+}
+
+/** Four different covers or a single one: with an album's songs in it all four would be the same picture. */
+internal fun collageCovers(songs: List<Track>): List<String> {
+    val covers = songs.asSequence().map { it.thumbnail }.filter { it.isNotBlank() }.distinct().take(4).toList()
+    return if (covers.size < 4) covers.take(1) else covers
 }
 
 /** Liked songs have a heart of their own, so they never borrow the cover of whichever song comes first. */
@@ -349,6 +388,7 @@ fun GlassSurface(
 }
 
 /** A cover with two lines next to it: a playlist, an album, or the song a sheet is about. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CoverRow(
     title: String,
@@ -356,15 +396,23 @@ fun CoverRow(
     modifier: Modifier = Modifier,
     pinned: Boolean = false,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     cover: @Composable () -> Unit,
 ) {
     val colors = NatkiTheme.colors
+    val moreOptions = NatkiTheme.strings.moreOptions
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick == null) {
+                    Modifier
+                } else {
+                    Modifier.combinedClickable(onLongClick = onLongClick, onLongClickLabel = moreOptions.takeIf { onLongClick != null }, onClick = onClick)
+                },
+            )
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -477,9 +525,23 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, on
 }
 
 /** A cover with its name below it, as they stand on a shelf or in a grid. */
+@Composable
+fun CoverCard(title: String, detail: String, cover: String, side: Dp = 136.dp, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) =
+    CoverCard(title, detail, side, onLongClick = onLongClick, onClick = onClick) { ArtworkBox(url = cover, size = side, cornerRadius = CARD_CORNER) }
+
+val CARD_CORNER = 14.dp
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun CoverCard(title: String, detail: String, cover: String, side: Dp = 136.dp, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+fun CoverCard(
+    title: String,
+    detail: String,
+    side: Dp,
+    pinned: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+    cover: @Composable () -> Unit,
+) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
     val press = rememberPress(0.96f)
@@ -488,7 +550,7 @@ fun CoverCard(title: String, detail: String, cover: String, side: Dp = 136.dp, o
             .width(side)
             .then(press.modifier)
             // Round only around the cover, the last line of text would lose its first letter
-            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+            .clip(RoundedCornerShape(topStart = CARD_CORNER, topEnd = CARD_CORNER))
             .combinedClickable(
                 interactionSource = press.source,
                 indication = LocalIndication.current,
@@ -498,7 +560,7 @@ fun CoverCard(title: String, detail: String, cover: String, side: Dp = 136.dp, o
             ),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        ArtworkBox(url = cover, size = side, cornerRadius = 14.dp)
+        cover()
         Text(
             text = title,
             color = colors.textPrimary,
@@ -508,10 +570,35 @@ fun CoverCard(title: String, detail: String, cover: String, side: Dp = 136.dp, o
             modifier = Modifier.padding(top = 6.dp),
         )
         if (detail.isNotBlank()) {
-            Text(detail, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (pinned) Glyph(R.drawable.ic_pin, strings.pinnedLabel, colors.textSecondary, 11.dp)
+                Text(detail, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
+
+val GRID_GAP = 14.dp
+
+/** Covers in as many columns as there is room for, side is how wide one is. */
+@Composable
+fun CoverGrid(state: LazyGridState, top: Dp = 14.dp, content: LazyGridScope.(side: Dp) -> Unit) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val room = maxWidth - TEXT_EDGE * 2
+        val columns = ((room + GRID_GAP) / (160.dp + GRID_GAP)).toInt().coerceAtLeast(2)
+        val side = (room - GRID_GAP * (columns - 1)) / columns
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            state = state,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = TEXT_EDGE, end = TEXT_EDGE, top = top, bottom = DOCK_ROOM),
+            horizontalArrangement = Arrangement.spacedBy(GRID_GAP),
+        ) { content(side) }
+    }
+}
+
+fun LazyGridScope.wide(key: String, content: @Composable () -> Unit) =
+    item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = key) { content() }
 
 /** Under a list that isn't complete yet. */
 @Composable
@@ -527,5 +614,45 @@ fun MoreRow(isLoading: Boolean, error: String, onRetry: () -> Unit) {
             Text(error, color = colors.textSecondary, fontSize = 13.sp)
             NatkiPill(onClick = onRetry, label = NatkiTheme.strings.retry)
         }
+    }
+}
+
+/** Out over the page's own margins, a shelf runs to the edge of the screen. */
+fun Modifier.toTheEdges(margin: Dp) = layout { measurable, constraints ->
+    val edge = margin.roundToPx()
+    val row = measurable.measure(constraints.copy(minWidth = constraints.maxWidth + edge * 2, maxWidth = constraints.maxWidth + edge * 2))
+    layout(constraints.maxWidth, row.height) { row.place(-edge, 0) }
+}
+
+@Composable
+fun QuickTile(
+    title: String,
+    detail: String,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+    cover: @Composable () -> Unit,
+) {
+    val colors = NatkiTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    val press = rememberPress(0.97f)
+    Row(
+        modifier = modifier
+            .then(press.modifier)
+            .height(60.dp)
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.borderSubtle, shape)
+            .clickable(press.source, LocalIndication.current, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        cover()
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, style = NatkiTypography.mono(10.5f, colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        trailing?.invoke()
     }
 }

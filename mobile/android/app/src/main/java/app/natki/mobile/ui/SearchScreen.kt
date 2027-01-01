@@ -53,7 +53,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -78,7 +77,6 @@ import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.components.rememberUnfoldState
 import app.natki.mobile.ui.theme.NatkiTheme
 
-private val GRID_GAP = 14.dp
 
 @Composable
 fun SearchScreen(
@@ -167,27 +165,12 @@ private fun PutKeyboardAway(list: ScrollableState) {
     LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) focus.clearFocus() }
 }
 
-/** Covers in as many columns as there is room for, [side] is how wide one is. */
 @Composable
-private fun CoverGrid(top: Dp = 14.dp, content: LazyGridScope.(side: Dp) -> Unit) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val room = maxWidth - TEXT_EDGE * 2
-        val columns = ((room + GRID_GAP) / (160.dp + GRID_GAP)).toInt().coerceAtLeast(2)
-        val side = (room - GRID_GAP * (columns - 1)) / columns
-        val grid = rememberLazyGridState()
-        PutKeyboardAway(grid)
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns),
-            state = grid,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = TEXT_EDGE, end = TEXT_EDGE, top = top, bottom = DOCK_ROOM),
-            horizontalArrangement = Arrangement.spacedBy(GRID_GAP),
-        ) { content(side) }
-    }
+private fun SearchGrid(top: Dp = 14.dp, content: LazyGridScope.(side: Dp) -> Unit) {
+    val grid = rememberLazyGridState()
+    PutKeyboardAway(grid)
+    CoverGrid(grid, top, content)
 }
-
-private fun LazyGridScope.wide(key: String, content: @Composable () -> Unit) =
-    item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = key) { content() }
 
 private fun LazyGridScope.covers(items: List<HomeItem>, side: Dp, open: OpenItem) =
     items(items, key = { it.key }, contentType = { "cover" }) { item ->
@@ -210,7 +193,7 @@ private fun IdlePage(state: SearchUiState, search: SearchModel, submit: (String)
     if (state.recent.isEmpty() && moods.isNullOrEmpty()) {
         return if (moods == null) PlanetLoading() else PlanetNote(title = NatkiTheme.strings.searchEmptyIdle)
     }
-    CoverGrid(top = 8.dp) {
+    SearchGrid(top = 8.dp) {
         if (state.recent.isNotEmpty()) wide("recent") { RecentSearches(state.recent, submit, search::forget, search::forgetAll) }
         moods.orEmpty().forEachIndexed { at, group ->
             wide("group-$at") { ShelfTitle(at + 1, group.title, Modifier.padding(top = if (at == 0 && state.recent.isEmpty()) 8.dp else 20.dp, bottom = 12.dp)) }
@@ -229,7 +212,7 @@ private fun RecentSearches(queries: List<String>, onSearch: (String) -> Unit, on
             TextButton(onClick = onClear) { Text(strings.clear, color = colors.textSecondary, fontSize = 13.sp) }
         }
         // One line of them, the moods below stay in sight
-        LazyRow(Modifier.toTheEdges(), contentPadding = PaddingValues(horizontal = TEXT_EDGE), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(Modifier.toTheEdges(TEXT_EDGE), contentPadding = PaddingValues(horizontal = TEXT_EDGE), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(queries, key = { it }) { query ->
                 Row(
                     modifier = Modifier
@@ -250,13 +233,6 @@ private fun RecentSearches(queries: List<String>, onSearch: (String) -> Unit, on
             }
         }
     }
-}
-
-/** Out over the grid's own margins, a shelf runs to the edge of the screen. */
-private fun Modifier.toTheEdges() = layout { measurable, constraints ->
-    val edge = TEXT_EDGE.roundToPx()
-    val row = measurable.measure(constraints.copy(minWidth = constraints.maxWidth + edge * 2, maxWidth = constraints.maxWidth + edge * 2))
-    layout(constraints.maxWidth, row.height) { row.place(-edge, 0) }
 }
 
 /** The desktop's desaturate_dark in native/src/pages/search.rs: YouTube's colours are far too loud for a page of them. */
@@ -329,7 +305,7 @@ private fun MoodPage(open: OpenMood, back: () -> Unit, retry: () -> Unit, openIt
                 NatkiPill(onClick = retry, label = strings.retry, tone = PillTone.MAIN)
             }
         } else {
-            CoverGrid(top = 0.dp) { side ->
+            SearchGrid(top = 0.dp) { side ->
                 wide("title") { PageTitle(open.mood.title, Modifier.padding(bottom = 18.dp)) }
                 covers(items, side, openItem)
             }
@@ -388,7 +364,7 @@ private fun FoundRow(item: HomeItem, open: OpenItem, play: (Track) -> Unit) {
 private fun Results(found: FoundItems, moreFailed: Boolean, more: () -> Unit, open: OpenItem) {
     val songs = remember(found.items) { found.items.filterIsInstance<HomeItem.Song>().map { it.track } }
     if (songs.isEmpty()) {
-        return CoverGrid { side ->
+        return SearchGrid { side ->
             covers(found.items, side, open)
             if (found.more != null) wide("more") { MoreFound(found.more, moreFailed, more) }
         }

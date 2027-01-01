@@ -62,6 +62,8 @@ data class PlaybackUiState(
     val formatLabel: String = "",
     val error: String? = null,
     val streamError: StreamErrorInfo? = null,
+    /** Goes up once a play is in the history, which is a while after the song was chosen. */
+    val playsSaved: Int = 0,
 )
 
 /** Everything but the place in the song, which moves four times a second and would redraw every screen with it. */
@@ -736,6 +738,7 @@ class PlaybackController(
                 }
                 if (sameListen) return@onSuccess
                 val startedAtMs = core.recordPlay(track)
+                _state.update { it.copy(playsSaved = it.playsSaved + 1) }
                 listenTracker.start(track, startedAtMs, controller.isPlaying)
             }.onFailure { err ->
                 val raw = err.message ?: ""

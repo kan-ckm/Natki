@@ -113,14 +113,15 @@ fun PlaylistPickerSheet(playlists: List<UserPlaylist>, onPick: (UserPlaylist) ->
                 Glyph(R.drawable.ic_plus, null, colors.textPrimary, 18.dp)
             }
         }
-        playlists.forEach { playlist ->
+        // An album stays as it was made
+        playlists.filter { it.saved == null }.forEach { playlist ->
             CoverRow(
                 title = playlist.name,
                 detail = strings.songsCount(playlist.songCount),
                 pinned = playlist.isPinned,
                 onClick = { close { onPick(playlist) } },
             ) {
-                ArtworkBox(url = playlist.songs.firstOrNull()?.thumbnail.orEmpty(), size = 48.dp, cornerRadius = 10.dp)
+                PlaylistCover(playlist, 48.dp, 10.dp)
             }
         }
     }

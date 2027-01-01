@@ -39,10 +39,14 @@ object OfflineScheduler {
         WorkManager.getInstance(context).enqueueUniqueWork(QUEUE_WORK, policy, request)
     }
 
+    fun stopQueue(context: Context) {
+        WorkManager.getInstance(context).cancelUniqueWork(QUEUE_WORK)
+    }
+
     fun applySettings(context: Context, smart: SmartConfig, wifiOnly: Boolean) {
         val app = NatkiApplication.from(context)
         // Work already waiting keeps its old network constraint, so queue it again under the new one
-        if (app.offline.songs.value.any { it.status == OfflineStatus.QUEUED }) {
+        if (!app.offline.isPaused.value && app.offline.songs.value.any { it.status == OfflineStatus.QUEUED }) {
             drainQueue(context, ExistingWorkPolicy.REPLACE)
         }
         val workManager = WorkManager.getInstance(context)
@@ -82,6 +86,8 @@ private suspend fun NatkiApplication.fetchSong(song: OfflineSong): FetchOutcome 
     } catch (e: CancellationException) {
         if (song.origin == DownloadOrigin.SMART) withContext(NonCancellable) { offline.removeAll(setOf(id)) }
         throw e
+    } catch (e: CalledOffException) {
+        FetchOutcome.FAILED
     } catch (e: NotEnoughStorageException) {
         NatkiLog.warn(LogCategory.CORE, "Downloads stopped, storage is almost full")
         offline.markFailed(id)

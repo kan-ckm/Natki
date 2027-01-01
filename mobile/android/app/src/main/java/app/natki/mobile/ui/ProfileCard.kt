@@ -108,7 +108,7 @@ fun ProfileCard(state: NatkiUiState, actions: ProfileActions) {
                     ) {
                         CardChip(R.drawable.ic_heart_filled, words.liked(state.likedSongs.size))
                         CardChip(R.drawable.ic_download, words.offline(state.offlineSongs.size))
-                        CardChip(R.drawable.ic_library, words.playlists(state.playlists.size))
+                        CardChip(R.drawable.ic_library, words.playlists(state.playlists.count { it.saved == null }))
                     }
                 }
             }

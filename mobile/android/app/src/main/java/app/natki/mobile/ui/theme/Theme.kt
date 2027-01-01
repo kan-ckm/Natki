@@ -40,23 +40,26 @@ import app.natki.mobile.ui.components.PressWash
 object NatkiMotion {
     val IosEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
     const val MICRO_MS = 160
-    const val TOGGLE_MS = 260
+    const val TOGGLE_MS = 200
     const val COVER_FADE_MS = 450
+
+    /** A picture that had to be loaded. Any longer and a list of covers seems slow however fast it came. */
+    const val PICTURE_MS = 180
 
     /**
      * Whatever opens and closes moves like the desktop's island, only slower: here it crosses the whole screen,
      * and takes about as long as the big player does there.
      */
-    fun <T> open(threshold: T? = null) = spring(0.88f, 150f, threshold)
-    fun <T> close(threshold: T? = null) = spring(0.95f, 230f, threshold)
+    fun <T> open(threshold: T? = null) = spring(0.88f, 210f, threshold)
+    fun <T> close(threshold: T? = null) = spring(0.95f, 330f, threshold)
 
     /** Room made for a line or two. */
-    fun <T> makeRoom(threshold: T? = null) = spring(0.9f, 220f, threshold)
-    fun <T> giveBackRoom(threshold: T? = null) = spring(1f, 340f, threshold)
+    fun <T> makeRoom(threshold: T? = null) = spring(0.9f, 300f, threshold)
+    fun <T> giveBackRoom(threshold: T? = null) = spring(1f, 440f, threshold)
 
     /** One text gives way before the next one comes, two on top of each other can't be read. */
-    fun textIn(): EnterTransition = fadeIn(tween(TOGGLE_MS, delayMillis = 70))
-    fun textOut(): ExitTransition = fadeOut(tween(100))
+    fun textIn(): EnterTransition = fadeIn(tween(160, delayMillis = 50))
+    fun textOut(): ExitTransition = fadeOut(tween(70))
 
     /** From 0 to 1 while [at] goes from [start] to [end], without a kink at either end. */
     fun ease(at: Float, start: Float, end: Float): Float {

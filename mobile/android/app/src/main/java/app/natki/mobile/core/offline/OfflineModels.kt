@@ -58,9 +58,14 @@ data class ListeningSnapshot(
 interface OfflineManager {
     val songs: StateFlow<List<OfflineSong>>
     val progress: StateFlow<Map<String, Float>>
+    val isPaused: StateFlow<Boolean>
 
     suspend fun download(tracks: List<Track>): Int
-    suspend fun remove(songId: String)
+    /** Also calls off the ones that are still on their way. */
+    suspend fun remove(songIds: Set<String>)
+    /** Songs in the queue wait until [resume], or until something new is asked for. */
+    fun pause()
+    fun resume()
     suspend fun keepPermanently(songId: String)
     suspend fun clearSmart(): Int
     fun protectQueue(songIds: Set<String>)

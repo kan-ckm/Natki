@@ -18,6 +18,8 @@ data class AppPreferences(
     val downloadWifiOnly: Boolean = true,
     val smartDownloads: SmartConfig = SmartConfig(),
     val profile: Profile = Profile(),
+    val libraryAsGrid: Boolean = true,
+    val playlistSort: PlaylistSort = PlaylistSort.RECENT,
 )
 
 interface NatkiPrefsStore {
@@ -55,6 +57,10 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
                 maxMb = prefs.getInt(KEY_SMART_MAX_MB, SmartConfig().maxMb),
             ),
             profile = loadProfile(),
+            libraryAsGrid = prefs.getBoolean(KEY_LIBRARY_GRID, true),
+            playlistSort = prefs.getString(KEY_PLAYLIST_SORT, null)
+                ?.let { saved -> PlaylistSort.entries.firstOrNull { it.name == saved } }
+                ?: PlaylistSort.RECENT,
         )
     }
 
@@ -91,6 +97,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putInt(KEY_SMART_MAX_MB, prefs.smartDownloads.maxMb)
             .putString(KEY_PROFILE_NAME, prefs.profile.name)
             .putString(KEY_PROFILE_PHOTO, prefs.profile.photo)
+            .putBoolean(KEY_LIBRARY_GRID, prefs.libraryAsGrid)
+            .putString(KEY_PLAYLIST_SORT, prefs.playlistSort.name)
             .apply()
     }
 
@@ -107,6 +115,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_SMART_ENABLED = "smart_downloads_enabled"
         const val KEY_SMART_SOURCE = "smart_downloads_source"
         const val KEY_SMART_MAX_MB = "smart_downloads_max_mb"
+        const val KEY_PLAYLIST_SORT = "playlist_sort"
+        const val KEY_LIBRARY_GRID = "library_as_grid"
         const val KEY_PROFILE_NAME = "profile_name"
         const val KEY_PROFILE_PHOTO = "profile_photo"
         const val KEY_PROFILE_NUMBER = "profile_card_number"

@@ -1,9 +1,5 @@
 package app.natki.mobile.ui
 
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -31,27 +26,24 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
+import app.natki.mobile.core.PlaylistSort
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.core.arranged
 import app.natki.mobile.ui.components.PlanetLoading
 import app.natki.mobile.ui.components.PlanetNote
-import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
+import java.util.Calendar
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
-import java.util.Calendar
 
 class HomeActions(
     val playQueue: (List<Track>, Int) -> Unit,
@@ -202,14 +194,15 @@ private fun Shelf(index: Int, title: String, last: Boolean = true, cards: LazyLi
 @Composable
 private fun QuickTiles(state: NatkiUiState, actions: HomeActions) {
     val strings = NatkiTheme.strings
+    val playlists = remember(state.playlists) { state.playlists.arranged(PlaylistSort.RECENT).take(3) }
     val tiles = buildList<@Composable (Modifier) -> Unit> {
         add { modifier ->
             QuickTile(strings.filterLiked, strings.songsCount(state.likedSongs.size), modifier, actions.openLiked) { LikedCover(44.dp, 9.dp) }
         }
-        state.playlists.sortedByDescending { it.isPinned }.take(3).forEach { playlist ->
+        playlists.forEach { playlist ->
             add { modifier ->
-                QuickTile(playlist.name, strings.songsCount(playlist.songCount), modifier, { actions.openUserPlaylist(playlist) }) {
-                    ArtworkBox(playlist.songs.firstOrNull()?.thumbnail.orEmpty(), 44.dp, 9.dp)
+                QuickTile(playlist.name, playlist.detail(), modifier, { actions.openUserPlaylist(playlist) }) {
+                    PlaylistCover(playlist, 44.dp, 9.dp)
                 }
             }
         }
@@ -217,31 +210,6 @@ private fun QuickTiles(state: NatkiUiState, actions: HomeActions) {
     Column(modifier = Modifier.padding(horizontal = PAGE_EDGE), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         tiles.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { pair.forEach { tile -> tile(Modifier.weight(1f)) } }
-        }
-    }
-}
-
-@Composable
-private fun QuickTile(title: String, detail: String, modifier: Modifier, onClick: () -> Unit, cover: @Composable () -> Unit) {
-    val colors = NatkiTheme.colors
-    val shape = RoundedCornerShape(14.dp)
-    val press = rememberPress(0.97f)
-    Row(
-        modifier = modifier
-            .then(press.modifier)
-            .height(60.dp)
-            .clip(shape)
-            .background(colors.surface)
-            .border(1.dp, colors.borderSubtle, shape)
-            .clickable(press.source, LocalIndication.current, onClick = onClick)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        cover()
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(detail, style = NatkiTypography.mono(10.5f, colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

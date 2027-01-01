@@ -15,10 +15,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,9 +27,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,23 +110,25 @@ fun <T> NatkiDropletSegmentedBar(
         val leadingSpec = if (reduceMotion) snap<Dp>() else spring(dampingRatio = 0.80f, stiffness = 460f)
         val trailingSpec = if (reduceMotion) snap<Dp>() else spring(dampingRatio = 0.85f, stiffness = 220f)
 
-        val animatedLeft by animateDpAsState(
+        val animatedLeft = animateDpAsState(
             targetValue = targetLeft,
             animationSpec = if (movingForward) trailingSpec else leadingSpec,
             label = "dropletLeft",
         )
-        val animatedRight by animateDpAsState(
+        val animatedRight = animateDpAsState(
             targetValue = targetRight,
             animationSpec = if (movingForward) leadingSpec else trailingSpec,
             label = "dropletRight",
         )
-        val pillWidth = (animatedRight - animatedLeft).coerceAtLeast(0.dp)
-
         Box(
             modifier = Modifier
-                .offset(x = animatedLeft)
-                .width(pillWidth)
-                .fillMaxHeight()
+                // Read while laying out, or the whole bar would be composed again on every frame
+                .layout { measurable, constraints ->
+                    val left = animatedLeft.value.roundToPx()
+                    val width = (animatedRight.value.roundToPx() - left).coerceAtLeast(0)
+                    val pill = measurable.measure(Constraints.fixed(width, constraints.maxHeight))
+                    layout(width, pill.height) { pill.place(left, 0) }
+                }
                 .clip(innerShape)
                 .background(colors.pillActive)
                 .then(

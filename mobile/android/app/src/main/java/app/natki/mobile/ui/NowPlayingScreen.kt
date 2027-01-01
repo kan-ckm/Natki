@@ -364,7 +364,7 @@ private fun DownloadButton(track: Track, onOpenMenu: () -> Unit) {
     when (offline.songs[track.id]?.status) {
         OfflineStatus.READY -> Disc(R.drawable.ic_check, strings.statusDownloaded, isOn = true, onClick = onOpenMenu)
         OfflineStatus.QUEUED, OfflineStatus.DOWNLOADING ->
-            Disc(R.drawable.ic_close, strings.cancelDownload, progress = offline.progress[track.id] ?: 0f) { offline.actions.onRemove(track.id) }
+            Disc(R.drawable.ic_close, strings.cancelDownload, progress = offline.progress.value[track.id] ?: 0f) { offline.actions.onRemove(setOf(track.id)) }
         else -> Disc(R.drawable.ic_download, strings.download) { offline.actions.onDownload(listOf(track)) }
     }
 }

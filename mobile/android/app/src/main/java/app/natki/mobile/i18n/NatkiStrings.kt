@@ -114,9 +114,8 @@ data class NatkiStrings(
     val newPlaylist: String,
     val playlistNamePlaceholder: String,
     val emptyLikedHint: String,
-    val emptyHistoryHint: String,
+    val emptyHistoryTitle: String,
     val emptyPlaylistsTitle: String,
-    val emptyPlaylistsHint: String,
     val deletePlaylistAction: String,
 
     // Now Playing, Lyrics, Queue, Sleep Timer
@@ -331,9 +330,8 @@ val EnglishStrings = NatkiStrings(
     newPlaylist = "New playlist",
     playlistNamePlaceholder = "Playlist name",
     emptyLikedHint = "Songs you like appear here right away.",
-    emptyHistoryHint = "Play any track to build listening history.",
+    emptyHistoryTitle = "Nothing played yet",
     emptyPlaylistsTitle = "No playlists yet",
-    emptyPlaylistsHint = "Create a playlist to group tracks on this phone.",
     deletePlaylistAction = "Delete playlist",
 
     lyrics = "Lyrics",
@@ -566,9 +564,8 @@ val VietnameseStrings = NatkiStrings(
     newPlaylist = "Playlist mới",
     playlistNamePlaceholder = "Tên playlist",
     emptyLikedHint = "Các bài bạn thích sẽ hiện ở đây ngay.",
-    emptyHistoryHint = "Phát một bài bất kỳ để lưu lịch sử nghe.",
+    emptyHistoryTitle = "Chưa nghe bài nào",
     emptyPlaylistsTitle = "Chưa có playlist nào",
-    emptyPlaylistsHint = "Tạo playlist để gom nhạc ngay trên máy.",
     deletePlaylistAction = "Xóa playlist",
 
     lyrics = "Lời bài hát",

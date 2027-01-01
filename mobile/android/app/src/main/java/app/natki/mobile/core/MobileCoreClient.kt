@@ -10,6 +10,7 @@ import androidx.palette.graphics.Palette
 import app.natki.mobile.core.db.LibraryStore
 import app.natki.mobile.core.lyrics.LyricsLoader
 import app.natki.mobile.core.offline.ListeningSnapshot
+import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import app.natki.mobile.offline.OfflineRepository
@@ -304,6 +305,8 @@ class MobileCoreClient(
         appContext.imageLoader.execute(ImageRequest.Builder(appContext).data(url).build())
     }
 
+    override suspend fun history(limit: Int): List<PlayRecord> = withContext(Dispatchers.IO) { store.history(limit) }
+
     override suspend fun recentSongs(limit: Int): List<Track> = withContext(Dispatchers.IO) {
         store.recentSongs(limit)
     }
@@ -319,6 +322,8 @@ class MobileCoreClient(
     override suspend fun renamePlaylist(playlistId: String, newName: String) = withContext(Dispatchers.IO) {
         store.renamePlaylist(playlistId, newName)
     }
+
+    override suspend fun playlistPlayed(playlistId: String) = withContext(Dispatchers.IO) { store.playlistPlayed(playlistId) }
 
     override suspend fun togglePinPlaylist(playlistId: String): Boolean = withContext(Dispatchers.IO) {
         store.togglePinPlaylist(playlistId)
@@ -346,6 +351,10 @@ class MobileCoreClient(
     override suspend fun deletePlaylist(playlistId: String) = withContext(Dispatchers.IO) {
         store.deletePlaylist(playlistId)
     }
+
+    override suspend fun saveCollection(detail: CollectionDetail) = withContext(Dispatchers.IO) { store.saveCollection(detail) }
+
+    override suspend fun arrangePlaylists(ids: List<String>) = withContext(Dispatchers.IO) { store.arrangePlaylists(ids) }
 
     override suspend fun recentSearches(limit: Int): List<String> = withContext(Dispatchers.IO) {
         store.recentSearches(limit)

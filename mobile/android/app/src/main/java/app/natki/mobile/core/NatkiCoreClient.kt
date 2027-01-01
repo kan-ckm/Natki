@@ -157,13 +157,24 @@ data class LyricsData(
     val offsetMs: Long = 0L,
 )
 
+/** An album or a playlist of someone else, kept in the library with the songs it had when it was last open. */
+data class SavedCollection(val kind: CollectionKind, val artist: String, val cover: String)
+
 data class UserPlaylist(
     val id: String,
     val name: String,
     val songCount: Int,
     val songs: List<Track>,
     val isPinned: Boolean = false,
-)
+    val createdAtMs: Long = 0L,
+    val playedAtMs: Long = 0L,
+    /** Null for a playlist of one's own. */
+    val saved: SavedCollection? = null,
+    /** Its place in the order made by hand, below zero until it was given one. */
+    val position: Int = -1,
+) {
+    val isAlbum get() = saved?.kind == CollectionKind.YT_ALBUM
+}
 
 interface NatkiCoreClient {
     suspend fun appVersion(): String
@@ -206,16 +217,22 @@ interface NatkiCoreClient {
     suspend fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean)
     /** Every play that lasted, newest first. */
     suspend fun listens(): List<PlayRecord>
+    /** The latest plays with their time, newest first. */
+    suspend fun history(limit: Int): List<PlayRecord>
     suspend fun recentSongs(limit: Int = 30): List<Track>
     suspend fun playlists(): List<UserPlaylist>
     suspend fun createPlaylist(name: String): UserPlaylist
     suspend fun renamePlaylist(playlistId: String, newName: String)
     suspend fun togglePinPlaylist(playlistId: String): Boolean
+    suspend fun playlistPlayed(playlistId: String)
     suspend fun addSongToPlaylist(playlistId: String, track: Track): Boolean
     suspend fun addSongsToPlaylist(playlistId: String, tracks: List<Track>): Int
     suspend fun removeSongFromPlaylist(playlistId: String, songId: String)
     suspend fun moveSongInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int)
     suspend fun deletePlaylist(playlistId: String)
+    /** Saves it, or brings what was saved up to date. */
+    suspend fun saveCollection(detail: CollectionDetail)
+    suspend fun arrangePlaylists(ids: List<String>)
     suspend fun recentSearches(limit: Int = 12): List<String>
     suspend fun recordSearch(query: String)
     suspend fun removeSearch(query: String)

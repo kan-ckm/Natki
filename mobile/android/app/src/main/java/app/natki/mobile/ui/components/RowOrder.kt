@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -52,21 +53,21 @@ import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import kotlinx.coroutines.flow.map
 
-/** The same song can be in a queue twice, so its place among its copies is part of the key. */
-data class KeyedTrack(val key: String, val track: Track)
+data class Keyed<T>(val key: String, val item: T)
 
-fun keyed(tracks: List<Track>): List<KeyedTrack> {
+/** The same song can be in a queue twice, so its place among its copies is part of the key. */
+fun keyed(tracks: List<Track>): List<Keyed<Track>> {
     val seen = HashMap<String, Int>()
     return tracks.map { track ->
         val copy = seen.merge(track.id, 1, Int::plus)
-        KeyedTrack("${track.id}#$copy", track)
+        Keyed("${track.id}#$copy", track)
     }
 }
 
-/** Songs being dragged into another order. The list moves under the finger, [onMoved] hears of it once, at the end. */
+/** Rows being dragged into another order. The list moves under the finger, [onMoved] hears of it once, at the end. */
 @Stable
-class RowOrder internal constructor(tracks: List<Track>, private val list: LazyListState, private val onMoved: (Int, Int) -> Unit) {
-    val rows = mutableStateListOf<KeyedTrack>().apply { addAll(keyed(tracks)) }
+class RowOrder<T> internal constructor(start: List<Keyed<T>>, private val list: LazyListState, private val onMoved: (Int, Int) -> Unit) {
+    val rows = mutableStateListOf<Keyed<T>>().apply { addAll(start) }
     internal var held by mutableStateOf<String?>(null)
         private set
     internal var offset by mutableFloatStateOf(0f)
@@ -148,9 +149,13 @@ class RowOrder internal constructor(tracks: List<Track>, private val list: LazyL
 }
 
 @Composable
-fun rememberRowOrder(tracks: List<Track>, list: LazyListState, onMoved: (Int, Int) -> Unit): RowOrder {
+fun rememberRowOrder(tracks: List<Track>, list: LazyListState, onMoved: (Int, Int) -> Unit): RowOrder<Track> =
+    rememberRowOrder(tracks, ::keyed, list, onMoved)
+
+@Composable
+fun <T> rememberRowOrder(items: List<T>, keyed: (List<T>) -> List<Keyed<T>>, list: LazyListState, onMoved: (Int, Int) -> Unit): RowOrder<T> {
     val moved by rememberUpdatedState(onMoved)
-    val order = remember(tracks, list) { RowOrder(tracks, list) { from, to -> moved(from, to) } }
+    val order = remember(items, list) { RowOrder(keyed(items), list) { from, to -> moved(from, to) } }
     val edge = with(LocalDensity.current) { 56.dp.toPx() }
     LaunchedEffect(order, order.held) { if (order.held != null) order.followEdges(edge) }
     return order
@@ -161,72 +166,86 @@ fun rememberRowOrder(tracks: List<Track>, list: LazyListState, onMoved: (Int, In
 fun LazyItemScope.stepsAside(): Modifier =
     if (NatkiTheme.reduceMotion) Modifier else Modifier.animateItem(placementSpec = NatkiMotion.close(IntOffset.VisibilityThreshold))
 
-fun LazyListScope.editRows(order: RowOrder, onRemove: (Int, Track) -> Unit) {
+@Composable
+fun LazyGridItemScope.stepsAside(): Modifier =
+    if (NatkiTheme.reduceMotion) Modifier else Modifier.animateItem(placementSpec = NatkiMotion.close(IntOffset.VisibilityThreshold))
+
+fun LazyListScope.editRows(order: RowOrder<Track>, onRemove: (Int, Track) -> Unit) {
     items(order.rows, key = { it.key }) { row -> EditRow(row, order, onRemove) }
 }
 
+/** How a row looks and moves while the rows are put in order; a screen reader gets the same as two actions. */
 @Composable
-private fun LazyItemScope.EditRow(row: KeyedTrack, order: RowOrder, onRemove: (Int, Track) -> Unit) {
+fun LazyItemScope.draggedRow(order: RowOrder<*>, key: String): Modifier {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
+    val held = order.held == key
+    val placed = if (held) Modifier.zIndex(1f).graphicsLayer { translationY = order.offset } else stepsAside()
+    return placed
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .background(if (held) colors.surfaceHover else colors.canvas.copy(alpha = 0f))
+        .semantics {
+            customActions = listOf(
+                CustomAccessibilityAction(strings.moveUp) { order.step(order.indexOf(key), -1); true },
+                CustomAccessibilityAction(strings.moveDown) { order.step(order.indexOf(key), 1); true },
+            )
+        }
+}
+
+@Composable
+fun DragHandle(order: RowOrder<*>, key: String) {
     val haptics = LocalHapticFeedback.current
-    val held = order.held == row.key
-    val placed = when {
-        held -> Modifier.zIndex(1f).graphicsLayer { translationY = order.offset }
-        else -> stepsAside()
-    }
-    Row(
-        modifier = placed
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (held) colors.surfaceHover else colors.canvas.copy(alpha = 0f))
-            .semantics {
-                customActions = listOf(
-                    CustomAccessibilityAction(strings.moveUp) { order.step(order.indexOf(row.key), -1); true },
-                    CustomAccessibilityAction(strings.moveDown) { order.step(order.indexOf(row.key), 1); true },
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .pointerInput(order, key) {
+                detectDragGestures(
+                    onDragStart = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        order.pickUp(key)
+                    },
+                    onDrag = { change, amount ->
+                        change.consume()
+                        order.drag(amount.y)
+                    },
+                    onDragEnd = order::drop,
+                    onDragCancel = order::drop,
                 )
-            }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(R.drawable.ic_list, NatkiTheme.strings.screens.dragToReorder, NatkiTheme.colors.textSecondary, 18.dp)
+    }
+}
+
+@Composable
+private fun LazyItemScope.EditRow(row: Keyed<Track>, order: RowOrder<Track>, onRemove: (Int, Track) -> Unit) {
+    val colors = NatkiTheme.colors
+    val strings = NatkiTheme.strings
+    Row(
+        modifier = draggedRow(order, row.key)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlyphButton(R.drawable.ic_close, strings.delete, { onRemove(order.indexOf(row.key), row.track) }, tint = colors.errorText, size = 15.dp)
-        ArtworkBox(url = row.track.thumbnail, size = 46.dp, cornerRadius = 8.dp)
+        GlyphButton(R.drawable.ic_close, strings.delete, { onRemove(order.indexOf(row.key), row.item) }, tint = colors.errorText, size = 15.dp)
+        ArtworkBox(url = row.item.thumbnail, size = 46.dp, cornerRadius = 8.dp)
         Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
             Text(
-                text = row.track.title,
+                text = row.item.title,
                 color = colors.textPrimary,
                 fontSize = 14.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = row.track.artist.ifBlank { strings.unknownArtist },
+                text = row.item.artist.ifBlank { strings.unknownArtist },
                 color = colors.textSecondary,
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .pointerInput(order, row.key) {
-                    detectDragGestures(
-                        onDragStart = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            order.pickUp(row.key)
-                        },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            order.drag(amount.y)
-                        },
-                        onDragEnd = order::drop,
-                        onDragCancel = order::drop,
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Glyph(R.drawable.ic_list, strings.screens.dragToReorder, colors.textSecondary, 18.dp)
-        }
+        DragHandle(order, row.key)
     }
 }

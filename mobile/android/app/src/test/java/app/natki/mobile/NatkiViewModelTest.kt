@@ -5,6 +5,8 @@ import app.natki.mobile.core.AvatarStore
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.CoverPalette
+import app.natki.mobile.core.FoundItems
+import app.natki.mobile.core.HistoryDay
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.IpFamilyMode
@@ -12,33 +14,38 @@ import app.natki.mobile.core.LinkedList
 import app.natki.mobile.core.LinkedTrack
 import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.MatchStep
-import app.natki.mobile.core.MoreSongs
-import app.natki.mobile.core.NatkiCoreClient
-import app.natki.mobile.core.NatkiPrefsStore
-import app.natki.mobile.core.Profile
-import app.natki.mobile.core.ResolvedStream
-import app.natki.mobile.core.FoundItems
 import app.natki.mobile.core.Mood
 import app.natki.mobile.core.MoodCovers
 import app.natki.mobile.core.MoodGroup
+import app.natki.mobile.core.MoreSongs
+import app.natki.mobile.core.NatkiCoreClient
+import app.natki.mobile.core.NatkiPrefsStore
+import app.natki.mobile.core.PlaylistSort
+import app.natki.mobile.core.Profile
+import app.natki.mobile.core.ResolvedStream
+import app.natki.mobile.core.SavedCollection
 import app.natki.mobile.core.SearchHints
 import app.natki.mobile.core.SearchScope
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.core.arranged
+import app.natki.mobile.core.historyByDay
 import app.natki.mobile.core.offline.DownloadOrigin
 import app.natki.mobile.core.offline.OfflineManager
 import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.offline.SmartConfig
+import app.natki.mobile.core.orderWith
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.importer.ImportPhase
 import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.ui.NatkiViewModel
 import app.natki.mobile.ui.SearchPage
+import app.natki.mobile.ui.collageCovers
 import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
 import java.io.File
@@ -60,6 +67,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -192,6 +200,89 @@ class NatkiViewModelTest {
     }
 
     @Test
+    fun aPlaylistsCoverIsFourDifferentPicturesOrOne() {
+        fun songs(vararg covers: String) = covers.mapIndexed { at, cover -> Track("$at", "t", "a", thumbnail = cover) }
+        assertEquals(listOf("a", "b", "c", "d"), collageCovers(songs("a", "b", "", "b", "c", "d", "e")))
+        // An album's songs all bring the same cover
+        assertEquals(listOf("a"), collageCovers(songs("a", "a", "a", "a")))
+        assertEquals(listOf("a"), collageCovers(songs("", "a", "b", "c")))
+        assertEquals(emptyList<String>(), collageCovers(emptyList()))
+    }
+
+    @Test
+    fun playlistsComeInTheChosenOrderWithPinnedOnesFirst() {
+        fun playlist(name: String, created: Long, played: Long, pinned: Boolean = false) =
+            UserPlaylist(name, name, 0, emptyList(), pinned, createdAtMs = created, playedAtMs = played)
+        val all = listOf(playlist("Zen", 4, 50), playlist("Đi làm", 2, 0), playlist("ấm áp", 60, 0), playlist("Chill", 3, 40), playlist("Ghim", 0, 0, pinned = true))
+        fun names(sort: PlaylistSort) = all.arranged(sort).map { it.name }
+        assertEquals(listOf("Ghim", "ấm áp", "Zen", "Chill", "Đi làm"), names(PlaylistSort.RECENT))
+        assertEquals(listOf("Ghim", "ấm áp", "Chill", "Đi làm", "Zen"), names(PlaylistSort.NAME))
+        assertEquals(listOf("Ghim", "ấm áp", "Zen", "Chill", "Đi làm"), names(PlaylistSort.NEWEST))
+    }
+
+    @Test
+    fun anOrderMadeByHandIgnoresPinsAndLeavesHiddenOnesInPlace() {
+        fun playlist(id: String, position: Int, pinned: Boolean = false, created: Long = 0) =
+            UserPlaylist(id, id, 0, emptyList(), pinned, createdAtMs = created, position = position)
+        val all = listOf(playlist("a", 1, pinned = true), playlist("b", 0), playlist("new", -1, created = 5), playlist("newer", -1, created = 9))
+        assertEquals(listOf("newer", "new", "b", "a"), all.arranged(PlaylistSort.OWN).map { it.id })
+        assertEquals(listOf("3", "x", "1", "y", "2"), orderWith(listOf("1", "x", "2", "y", "3"), listOf("3", "1", "2")))
+    }
+
+    @Test
+    fun aSavedAlbumOpensWithItsSongsWhenTheNetworkIsGone() = runTest {
+        val core = FakeNatkiCoreClient()
+        val vm = NatkiViewModel(core)
+        advanceUntilIdle()
+        val song = Track("s", "Song", "Artist")
+        val album = CollectionDetail("album", "Album", "Artist", "cover", CollectionKind.YT_ALBUM, listOf(song))
+        vm.toggleSaved(album)
+        advanceUntilIdle()
+        val saved = vm.state.value.playlists.single()
+        assertTrue(saved.isAlbum)
+
+        core.collectionFails = true
+        vm.openUserPlaylist(saved)
+        advanceUntilIdle()
+        assertEquals(listOf(song), vm.state.value.openCollection?.songs)
+        assertEquals(CollectionKind.YT_ALBUM, vm.state.value.openCollection?.kind)
+        assertNull(vm.state.value.collectionError)
+
+        vm.arrangePlaylists(listOf("album"))
+        advanceUntilIdle()
+        assertEquals(PlaylistSort.OWN, vm.state.value.playlistSort)
+        vm.toggleSaved(album)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.playlists.isEmpty())
+    }
+
+    @Test
+    fun playingAPlaylistMovesItToTheFront() = runTest {
+        val fake = FakeNatkiCoreClient()
+        val vm = NatkiViewModel(fake)
+        vm.createPlaylist("first")
+        vm.createPlaylist("second")
+        advanceUntilIdle()
+        val second = vm.state.value.playlists.first { it.name == "second" }
+        vm.playlistPlayed(second.id)
+        advanceUntilIdle()
+        assertEquals("second", vm.state.value.playlists.arranged(PlaylistSort.RECENT).first().name)
+    }
+
+    @Test
+    fun historyIsSplitAtMidnightWhereTheListenerIs() {
+        val zone = java.time.ZoneId.of("Asia/Ho_Chi_Minh")
+        fun at(day: Int, hour: Int) = java.time.LocalDateTime.of(2027, 1, day, hour, 0).atZone(zone).toInstant().toEpochMilli()
+        fun play(id: String, day: Int, hour: Int) = PlayRecord(Track(id, id, "a"), at(day, hour))
+        val plays = listOf(play("a", 20, 1), play("b", 20, 0), play("a", 20, 0), play("a", 19, 23), play("c", 18, 9), play("d", 14, 9), play("c", 13, 9))
+        assertEquals(
+            listOf(HistoryDay.TODAY to listOf("a", "b"), HistoryDay.YESTERDAY to listOf("a"), HistoryDay.THIS_WEEK to listOf("c", "d"), HistoryDay.EARLIER to listOf("c")),
+            historyByDay(plays, at(20, 2), zone).map { (day, songs) -> day to songs.map { it.id } },
+        )
+        assertEquals(HistoryDay.TODAY, historyByDay(listOf(play("a", 21, 1)), at(20, 2), zone).single().first)
+    }
+
+    @Test
     fun homeThatFailsSaysSoInPlainWordsAndKeepsWhatItHad() = runTest {
         val fake = FakeNatkiCoreClient()
         fake.home = Result.failure(IOException("HTTP 403 for /youtubei/v1/browse"))
@@ -236,7 +327,14 @@ class NatkiViewModelTest {
         assertEquals(SmartConfig(enabled = true, maxMb = 512), offline.prefsWhenApplied?.smartDownloads)
         assertEquals(false, offline.prefsWhenApplied?.downloadWifiOnly)
 
-        vm.removeDownload("t1")
+        vm.setDownloadsPaused(true)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.downloadsPaused)
+        vm.setDownloadsPaused(false)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.downloadsPaused)
+
+        vm.removeDownloads(setOf("t1"))
         advanceUntilIdle()
         assertTrue(vm.state.value.offlineSongs.isEmpty())
     }
@@ -503,6 +601,7 @@ class NatkiViewModelTest {
         private val searchPool: List<Track> = emptyList(),
     ) : NatkiCoreClient {
         var collection: CollectionDetail? = null
+        var collectionFails = false
         val morePages = mutableMapOf<String, MoreSongs>()
         var link: LinkedList? = null
         var steps: Flow<MatchStep> = emptyFlow()
@@ -561,7 +660,7 @@ class NatkiViewModelTest {
         }
 
         override suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail> =
-            Result.success(collection ?: CollectionDetail(id, "Test", "", "", kind, emptyList()))
+            if (collectionFails) Result.failure(IOException("offline")) else Result.success(collection ?: CollectionDetail(id, "Test", "", "", kind, emptyList()))
 
         override fun isOtherServiceLink(text: String) = text.startsWith("https://open.spotify.com/")
 
@@ -615,6 +714,7 @@ class NatkiViewModelTest {
         }
         override suspend fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean) = Unit
         override suspend fun listens(): List<PlayRecord> = emptyList()
+        override suspend fun history(limit: Int): List<PlayRecord> = recent.take(limit).map { PlayRecord(it, 0L) }
         override suspend fun recentSongs(limit: Int): List<Track> = recent.take(limit)
         override suspend fun playlists(): List<UserPlaylist> = storedPlaylists.values.toList()
 
@@ -634,6 +734,10 @@ class NatkiViewModelTest {
             val next = !existing.isPinned
             storedPlaylists[playlistId] = existing.copy(isPinned = next)
             return next
+        }
+
+        override suspend fun playlistPlayed(playlistId: String) {
+            storedPlaylists[playlistId]?.let { storedPlaylists[playlistId] = it.copy(playedAtMs = 9_000L) }
         }
 
         override suspend fun addSongToPlaylist(playlistId: String, track: Track): Boolean =
@@ -680,6 +784,19 @@ class NatkiViewModelTest {
             storedPlaylists[playlistId] = existing.copy(songs = list)
         }
 
+        override suspend fun saveCollection(detail: CollectionDetail) {
+            val before = storedPlaylists[detail.id] ?: UserPlaylist(detail.id, detail.title, 0, emptyList())
+            storedPlaylists[detail.id] = before.copy(
+                name = detail.title,
+                songCount = detail.songs.size,
+                songs = detail.songs,
+                saved = SavedCollection(detail.kind, detail.subtitle, detail.thumbnail),
+            )
+        }
+
+        override suspend fun arrangePlaylists(ids: List<String>) =
+            ids.forEachIndexed { at, id -> storedPlaylists[id]?.let { storedPlaylists[id] = it.copy(position = at) } }
+
         override suspend fun deletePlaylist(playlistId: String) {
             storedPlaylists.remove(playlistId)
         }
@@ -700,6 +817,7 @@ class NatkiViewModelTest {
     private class FakeOfflineManager(private val savedPrefs: () -> AppPreferences) : OfflineManager {
         override val songs = MutableStateFlow<List<OfflineSong>>(emptyList())
         override val progress = MutableStateFlow<Map<String, Float>>(emptyMap())
+        override val isPaused = MutableStateFlow(false)
         var prefsWhenApplied: AppPreferences? = null
 
         override suspend fun download(tracks: List<Track>): Int {
@@ -708,7 +826,13 @@ class NatkiViewModelTest {
             return new.size
         }
 
-        override suspend fun remove(songId: String) = songs.update { list -> list.filterNot { it.track.id == songId } }
+        override suspend fun remove(songIds: Set<String>) = songs.update { list -> list.filterNot { it.track.id in songIds } }
+        override fun pause() {
+            isPaused.value = true
+        }
+        override fun resume() {
+            isPaused.value = false
+        }
         override suspend fun keepPermanently(songId: String) = Unit
         override suspend fun clearSmart(): Int = 0
         override fun protectQueue(songIds: Set<String>) = Unit
