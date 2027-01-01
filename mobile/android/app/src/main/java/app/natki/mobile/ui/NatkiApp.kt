@@ -54,6 +54,7 @@ import app.natki.mobile.core.lyrics.LyricsLoader
 import app.natki.mobile.core.link.AutoSync
 import app.natki.mobile.core.link.ComputerLink
 import app.natki.mobile.core.link.LibrarySync
+import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.playback.PlaybackController
 import app.natki.mobile.playback.PlaybackUiState
@@ -125,6 +126,7 @@ fun NatkiApp(
                 NatkiAppContent(ui, playback, viewModel, playbackController, link, sync, autoSync)
             }
             OverlayHost(overlays)
+            NotificationAsk(isWanted = ui.importLink.state.isRunning || ui.offlineSongs.any { it.status == OfflineStatus.QUEUED || it.status == OfflineStatus.DOWNLOADING })
             OpeningScene()
         }
     }
