@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -15,12 +17,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -28,6 +32,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.TraversableNode
+import androidx.compose.ui.node.requireLayoutCoordinates
+import androidx.compose.ui.node.traverseDescendants
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -41,16 +51,47 @@ import kotlinx.coroutines.launch
 /** What a finger last went down on. Whatever opens because of it grows out of there and folds back to it. */
 object Touched {
     private var bounds = Rect.Zero
+    private var cover: Rect? = null
     private var at = 0L
 
-    fun note(what: LayoutCoordinates) {
+    /** [cover] is the picture on it, if there is one. */
+    fun note(what: LayoutCoordinates, cover: LayoutCoordinates?) {
         if (!what.isAttached) return
-        bounds = Rect(what.positionInWindow(), what.size.toSize())
+        bounds = what.inWindow()
+        this.cover = cover?.takeIf { it.isAttached }?.inWindow()
         at = SystemClock.uptimeMillis()
     }
 
     /** Null when it is too long ago to be the reason, an update that turns up by itself came from nowhere. */
     fun recent(): Rect? = bounds.takeIf { !it.isEmpty && SystemClock.uptimeMillis() - at < 1_500 }
+
+    fun recentCover(): Rect? = cover.takeIf { recent() != null }
+}
+
+private fun LayoutCoordinates.inWindow() = Rect(positionInWindow(), size.toSize())
+
+private object CoverKey
+
+private class CoverNode : Modifier.Node(), TraversableNode {
+    override val traverseKey: Any = CoverKey
+}
+
+private data object CoverElement : ModifierNodeElement<CoverNode>() {
+    override fun create() = CoverNode()
+    override fun update(node: CoverNode) = Unit
+}
+
+/** Marks a picture that can fly to the page it opens. Goes first, before its size. */
+fun Modifier.isCover(): Modifier = this then CoverElement
+
+/** The picture on whatever was pressed. */
+internal fun DelegatableNode.coverInside(): LayoutCoordinates? {
+    var found: LayoutCoordinates? = null
+    traverseDescendants(CoverKey) { node: TraversableNode ->
+        found = node.requireLayoutCoordinates()
+        TraversableNode.Companion.TraverseDescendantsAction.CancelTraversal
+    }
+    return found
 }
 
 /** One thing on its way between the place it was opened from (0) and its own place (1). */
@@ -61,6 +102,9 @@ class UnfoldState(isOpen: Boolean, private val least: Float, private val scope: 
     private var job: Job? = null
     private var flung = 0f
     private var from: Rect? = null
+    private var coverFrom: Rect? = null
+    internal var inside: LayoutCoordinates? = null
+    internal var landing: LayoutCoordinates? = null
     private var place by mutableStateOf(Rect.Zero)
     internal var calm = false
 
@@ -75,9 +119,10 @@ class UnfoldState(isOpen: Boolean, private val least: Float, private val scope: 
     /** How dark it is behind it. */
     val shade: Float get() = 0.6f * progress.coerceIn(0f, 1f) * (1f - pull / place.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
 
-    suspend fun open(touched: Rect?) {
+    suspend fun open(touched: Rect?, cover: Rect? = null) {
         if (progress >= 1f) return
         from = touched
+        coverFrom = cover
         if (calm) return motion.snapTo(1f)
         // Putting it together takes a while, the movement starts after that and doesn't skip its beginning
         withFrameNanos {}
@@ -125,6 +170,22 @@ class UnfoldState(isOpen: Boolean, private val least: Float, private val scope: 
     }
 
     internal val home: Rect get() = place
+
+    /** Where the cover is on its way between what was touched and its place on the page; null while it is just part of the page. */
+    internal fun flyingCover(): Rect? {
+        val at = progress
+        val start = coverFrom ?: return null
+        if (at >= 1f || pull > 0f) return null
+        val end = landingPlace() ?: return null
+        return lerp(start, end, at)
+    }
+
+    internal fun landingPlace(): Rect? {
+        val page = inside?.takeIf { it.isAttached } ?: return null
+        val cover = landing?.takeIf { it.isAttached } ?: return null
+        // Measured within the page, which itself is still drawn small somewhere else
+        return page.localBoundingBoxOf(cover, clipBounds = false).translate(place.topLeft)
+    }
 
     companion object {
         /**
@@ -188,14 +249,27 @@ fun Modifier.unfold(state: UnfoldState, corner: Dp, ground: Color): Modifier = o
         alpha = NatkiMotion.ease(at, 0.1f, 0.6f)
     }
 
-/** A page over the one it was opened from, which stays as it was underneath. [page] is still shown while it folds away. */
+private val LocalUnfold = staticCompositionLocalOf<UnfoldState?> { null }
+
+/** The place on a page that the touched cover flies to. Until it is there the page leaves it empty. */
 @Composable
-fun <T : Any> UnfoldingPage(page: T?, state: UnfoldState, content: @Composable (T) -> Unit) {
+fun Modifier.coverLandsHere(): Modifier {
+    val page = LocalUnfold.current ?: return this
+    DisposableEffect(page) { onDispose { page.landing = null } }
+    return onGloballyPositioned { page.landing = it }.graphicsLayer { alpha = if (page.flyingCover() == null) 1f else 0f }
+}
+
+/**
+ * A page over the one it was opened from, which stays as it was underneath. [page] is still shown while it folds away.
+ * [cover] draws the one that flies between the two, as large as the page has it.
+ */
+@Composable
+fun <T : Any> UnfoldingPage(page: T?, state: UnfoldState, cover: (@Composable (T) -> Unit)? = null, content: @Composable (T) -> Unit) {
     var last by remember { mutableStateOf(page) }
     if (page != null) last = page
     LaunchedEffect(page == null) {
         if (page != null) {
-            state.open(Touched.recent())
+            state.open(Touched.recent(), Touched.recentCover().takeIf { cover != null })
         } else if (last != null) {
             state.fold()
             last = null
@@ -205,6 +279,22 @@ fun <T : Any> UnfoldingPage(page: T?, state: UnfoldState, content: @Composable (
     Box(modifier = Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = state.shade) }) {
         // A tap between the rows must not reach the page underneath
         val catching = if (page != null) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier
-        Box(modifier = Modifier.fillMaxSize().unfold(state, 0.dp, NatkiTheme.colors.canvas).then(catching)) { content(shown) }
+        Box(modifier = Modifier.fillMaxSize().unfold(state, 0.dp, NatkiTheme.colors.canvas).onGloballyPositioned { state.inside = it }.then(catching)) {
+            CompositionLocalProvider(LocalUnfold provides state) { content(shown) }
+        }
+        if (cover != null && !state.isFull) {
+            Box(
+                Modifier.clearAndSetSemantics {}.graphicsLayer {
+                    val now = state.flyingCover()
+                    alpha = if (now == null) 0f else 1f
+                    if (now == null) return@graphicsLayer
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    translationX = now.left - state.home.left
+                    translationY = now.top - state.home.top
+                    scaleX = now.width / size.width
+                    scaleY = now.height / size.height
+                },
+            ) { cover(shown) }
+        }
     }
 }

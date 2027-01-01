@@ -372,7 +372,7 @@ private fun NatkiAppContent(
                             }
                         }
                     }
-                    UnfoldingPage(openCol, openPage) { openCol ->
+                    UnfoldingPage(openCol, openPage, cover = { CollectionCover(it, headerCoverSize()) }) { openCol ->
                         Box(modifier = Modifier.fillMaxSize().background(colors.canvas).padding(top = topInset)) {
                             CollectionDetailScreen(
                                 detail = openCol,
@@ -391,7 +391,12 @@ private fun NatkiAppContent(
                                         if (ui.playlists.any { it.id == openCol.id }) viewModel.playlistPlayed(openCol.id)
                                     },
                                     playlist = playlistActions,
-                                    removeSong = { viewModel.removeTrackFromPlaylist(openCol.id, it.id) },
+                                    removeSongs = { songs -> viewModel.removeTracksFromPlaylist(openCol.id, songs.map { it.id }) },
+                                    download = viewModel::downloadTracks,
+                                    openSearch = {
+                                        viewModel.closeCollection()
+                                        viewModel.selectTab(AppTab.SEARCH)
+                                    },
                                     moveSong = { from, to -> viewModel.moveTrackInPlaylist(openCol.id, from, to) },
                                 ),
                             )

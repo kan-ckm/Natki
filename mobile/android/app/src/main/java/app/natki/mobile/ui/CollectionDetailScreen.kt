@@ -1,17 +1,19 @@
 package app.natki.mobile.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,8 +24,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,14 +37,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
-import app.natki.mobile.core.MoreSongs
+import app.natki.mobile.core.LibrarySearch
 import app.natki.mobile.core.TextFold
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
@@ -50,14 +61,17 @@ import app.natki.mobile.ui.components.PlanetLoading
 import app.natki.mobile.ui.components.PlanetNote
 import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
-import app.natki.mobile.ui.components.editRows
-import app.natki.mobile.ui.components.rememberRowOrder
+import app.natki.mobile.ui.components.coverLandsHere
+import app.natki.mobile.ui.components.keyed
 import app.natki.mobile.ui.components.stepsAside
+import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class TrackSort {
     DEFAULT,
@@ -72,7 +86,9 @@ class CollectionActions(
     val retryMore: () -> Unit,
     val play: (songs: List<Track>, start: Int, shuffle: Boolean) -> Unit,
     val playlist: PlaylistActions,
-    val removeSong: (Track) -> Unit,
+    val removeSongs: (List<Track>) -> Unit,
+    val download: (List<Track>) -> Unit,
+    val openSearch: () -> Unit,
     val moveSong: (Int, Int) -> Unit,
 )
 
@@ -90,59 +106,48 @@ fun CollectionDetailScreen(
     val strings = NatkiTheme.strings
     val isUserPlaylist = detail.kind == CollectionKind.USER_PLAYLIST
 
-    var filterQuery by remember(detail.id) { mutableStateOf("") }
     var sortMode by remember(detail.id) { mutableStateOf(TrackSort.DEFAULT) }
     var sortDesc by remember(detail.id) { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    // Null while nothing is being looked for
+    var query by remember(detail.id) { mutableStateOf<String?>(null) }
+    var editing by remember(detail.id) { mutableStateOf(false) }
 
-    val displayedSongs = remember(detail.songs, filterQuery, sortMode, sortDesc) {
-        val needle = TextFold.normalizeVi(filterQuery)
-        val filtered = if (needle.isEmpty()) {
-            detail.songs
-        } else {
-            detail.songs.filter { t ->
-                TextFold.normalizeVi(t.title).contains(needle) ||
-                    TextFold.normalizeVi(t.artist).contains(needle) ||
-                    TextFold.normalizeVi(t.album).contains(needle)
-            }
-        }
+    val songs = remember(detail.songs, sortMode, sortDesc) {
         val sorted = when (sortMode) {
-            TrackSort.DEFAULT -> filtered
-            TrackSort.TITLE -> filtered.sortedBy { TextFold.normalizeVi(it.title) }
-            TrackSort.ARTIST -> filtered.sortedBy { TextFold.normalizeVi(it.artist) }
-            TrackSort.DURATION -> filtered.sortedBy { it.durationSecs ?: 0L }
+            TrackSort.DEFAULT -> detail.songs
+            TrackSort.TITLE -> detail.songs.sortedBy { TextFold.normalizeVi(it.title) }
+            TrackSort.ARTIST -> detail.songs.sortedBy { TextFold.normalizeVi(it.artist) }
+            TrackSort.DURATION -> detail.songs.sortedBy { it.durationSecs ?: 0L }
         }
         if (sortDesc && sortMode != TrackSort.DEFAULT) sorted.reversed() else sorted
     }
-
-    // Every song in its own order, moving one within a filtered or sorted list would land it somewhere else
-    var editing by remember(detail.id) { mutableStateOf(false) }
+    val numbers = remember(detail.songs, detail.kind) {
+        if (detail.kind == CollectionKind.YT_ALBUM) detail.songs.withIndex().associate { (at, song) -> song.id to at + 1 } else emptyMap()
+    }
     val list = rememberLazyListState()
-    val order = rememberRowOrder(detail.songs, list, actions.moveSong)
-    // Opened after the player was put together it would be asked before it, even when the player lies on top
-    BackHandler(enabled = !isCovered) { if (editing) editing = false else actions.back() }
     val cover = detail.thumbnail.ifBlank { detail.songs.firstOrNull()?.thumbnail.orEmpty() }
+    // Opened after the player was put together it would be asked before it, even when the player lies on top
+    BackHandler(enabled = !isCovered) { if (query != null) query = null else actions.back() }
+
+    if (editing) {
+        // Every song in its own order, moving one within a sorted list would land it somewhere else
+        EditSongs(detail.songs, isCovered, actions) { editing = false }
+        return
+    }
+    query?.let { typed ->
+        FindSongs(typed, { query = it }, { query = null }, songs, actions)
+        return
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (detail.kind != CollectionKind.LIKED_SONGS) CoverWash(cover, list)
         Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlyphButton(R.drawable.ic_arrow_left, strings.back, { if (editing) editing = false else actions.back() })
-                Spacer(Modifier.weight(1f))
-                if (isUserPlaylist && detail.songs.isNotEmpty()) {
-                    NatkiPill(
-                        onClick = { editing = !editing },
-                        label = if (editing) strings.screens.done else strings.screens.edit,
-                        tone = if (editing) PillTone.MAIN else PillTone.QUIET,
-                    )
-                }
-                if (isUserPlaylist && !editing) GlyphButton(R.drawable.ic_more, strings.moreOptions, { showMenu = true })
+            TopBar(detail.title, list, actions.back) {
+                if (detail.songs.size > 1) GlyphButton(R.drawable.ic_search, strings.filterTracksPlaceholder, { query = "" }, size = 17.dp)
+                if (isUserPlaylist) GlyphButton(R.drawable.ic_more, strings.moreOptions, { showMenu = true })
             }
-
             LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize(),
@@ -150,95 +155,39 @@ fun CollectionDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 item(key = "header") {
-                    // Counted once every song is here, a number that grows says nothing
-                    CollectionHeader(detail, cover, songCount = detail.songs.size.takeIf { !isLoading && !isLoadingMore })
+                    CollectionHeader(
+                        detail = detail,
+                        // Counted once every song is here, a number that grows says nothing
+                        isWhole = !isLoading && !isLoadingMore && detail.more == null,
+                    ) { if (isLoading || songs.isNotEmpty()) HeaderButtons(detail, songs, isSaved, actions) }
                 }
-                if (!editing) {
-                    item(key = "actions") {
-                        Row(
-                            modifier = stepsAside().padding(horizontal = 8.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            val canPlay = displayedSongs.isNotEmpty()
-                            NatkiPill(
-                                onClick = { actions.play(displayedSongs, 0, false) },
-                                label = strings.playAll,
-                                icon = R.drawable.ic_play,
-                                tone = PillTone.MAIN,
-                                enabled = canPlay,
-                            )
-                            NatkiPill(
-                                onClick = { actions.play(displayedSongs, 0, true) },
-                                label = strings.shuffle,
-                                icon = R.drawable.ic_shuffle,
-                                enabled = canPlay,
-                            )
-                            DownloadAllButton(detail.songs)
-                            if (detail.kind == CollectionKind.YT_ALBUM || detail.kind == CollectionKind.YT_PLAYLIST) {
-                                NatkiPill(
-                                    onClick = { actions.playlist.toggleSaved(detail) },
-                                    label = strings.screens.save.takeIf { !isSaved },
-                                    icon = if (isSaved) R.drawable.ic_library_filled else R.drawable.ic_library,
-                                    iconLabel = if (isSaved) strings.screens.removeFromLibrary else null,
-                                    // Saved before they are all here it would stay short
-                                    enabled = isSaved || detail.songs.isNotEmpty() && detail.more == null,
-                                )
-                            }
-                        }
-                    }
-                }
-                if (detail.songs.size > 1 && !editing) {
-                    item(key = "find") {
-                        Row(
-                            modifier = stepsAside().padding(horizontal = 8.dp).padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            NatkiField(
-                                value = filterQuery,
-                                onValueChange = { filterQuery = it },
-                                placeholder = strings.filterTracksPlaceholder,
-                                modifier = Modifier.weight(1f),
-                                icon = R.drawable.ic_search,
-                                trailing = if (displayedSongs.size < detail.songs.size) {
-                                    {
-                                        Text(
-                                            text = strings.shownOfTotal(displayedSongs.size, detail.songs.size),
-                                            style = NatkiTypography.mono(11f, colors.textTertiary),
-                                            modifier = Modifier.padding(end = 16.dp),
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
-                            )
-                            NatkiPill(
-                                onClick = { showSort = true },
-                                label = sortLabel(sortMode).takeIf { sortMode != TrackSort.DEFAULT },
-                                icon = R.drawable.ic_list,
-                                iconLabel = strings.screens.sortBy,
-                            )
-                        }
-                    }
-                }
-
                 if (isLoading) {
                     item { PlanetLoading() }
                 } else if (error != null) {
                     item {
                         PlanetNote(title = error) { NatkiPill(onClick = actions.retry, label = strings.retry, tone = PillTone.MAIN) }
                     }
-                } else if (displayedSongs.isEmpty()) {
-                    item { PlanetNote(title = if (detail.songs.isEmpty() && detail.kind == CollectionKind.LIKED_SONGS) strings.emptyLikedHint else strings.collectionEmpty) }
-                } else if (editing) {
-                    editRows(order) { _, track -> actions.removeSong(track) }
+                } else if (songs.isEmpty()) {
+                    item {
+                        PlanetNote(title = if (detail.kind == CollectionKind.LIKED_SONGS) strings.emptyLikedHint else strings.collectionEmpty) {
+                            NatkiPill(actions.openSearch, label = strings.navSearch, icon = R.drawable.ic_search, tone = PillTone.MAIN)
+                        }
+                    }
                 } else {
-                    itemsIndexed(displayedSongs, key = { idx, t -> "${t.id}-$idx" }) { index, track ->
+                    if (songs.size > 1) {
+                        item(key = "tools") {
+                            Box(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE)) {
+                                ListTools(null, sortLabel(sortMode), { showSort = true }, edit = if (isUserPlaylist) ({ editing = true }) else null)
+                            }
+                        }
+                    }
+                    itemsIndexed(songs, key = { idx, t -> "${t.id}-$idx" }, contentType = { _, _ -> "song" }) { index, track ->
                         TrackRow(
                             track = track,
-                            onPlay = { actions.play(displayedSongs, index, false) },
+                            onPlay = { actions.play(songs, index, false) },
                             modifier = stepsAside(),
-                            onRemove = if (isUserPlaylist) ({ actions.removeSong(track) }) else null,
+                            number = numbers[track.id],
+                            onRemove = if (isUserPlaylist) ({ actions.removeSongs(listOf(track)) }) else null,
                         )
                     }
                     if (detail.more != null) {
@@ -288,34 +237,174 @@ private fun sortLabel(mode: TrackSort): String {
     }
 }
 
+/** Its name comes up here once the large one has gone off the top. */
 @Composable
-private fun CollectionHeader(detail: CollectionDetail, cover: String, songCount: Int?) {
-    val colors = NatkiTheme.colors
-    val strings = NatkiTheme.strings
+private fun TopBar(title: String, list: LazyListState, back: () -> Unit, buttons: @Composable () -> Unit) {
+    val isPast by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    val shown by animateFloatAsState(if (isPast) 1f else 0f, tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS), label = "title")
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        when (detail.kind) {
-            CollectionKind.LIKED_SONGS -> LikedCover(size = 116.dp, cornerRadius = 16.dp)
-            CollectionKind.USER_PLAYLIST -> PlaylistCover(detail.songs, 116.dp, 16.dp)
-            else -> ArtworkBox(url = cover, size = 116.dp, cornerRadius = 16.dp)
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            val kind = if (detail.kind == CollectionKind.YT_ALBUM) strings.screens.albumKind else strings.screens.playlistKind
-            Text(kind, style = NatkiTypography.mono(10.5f, colors.textSecondary))
-            Text(
-                text = detail.title,
-                style = NatkiTypography.display(23f, colors.textPrimary),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (detail.subtitle.isNotBlank()) {
-                Text(detail.subtitle, color = colors.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        GlyphButton(R.drawable.ic_arrow_left, NatkiTheme.strings.back, back)
+        Text(
+            text = title,
+            style = NatkiTypography.display(17f, NatkiTheme.colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            // The same words are right below while it can't be seen
+            modifier = Modifier.weight(1f).padding(horizontal = 4.dp).graphicsLayer { alpha = shown }.clearAndSetSemantics {},
+        )
+        buttons()
+    }
+}
+
+/** Large, but a screen on its side is hardly higher than that. */
+@Composable
+fun headerCoverSize(): Dp {
+    val screen = LocalConfiguration.current
+    return if (screen.screenHeightDp < 480) 116.dp else (screen.screenWidthDp.dp * 0.54f).coerceAtMost(240.dp)
+}
+
+@Composable
+fun CollectionCover(detail: CollectionDetail, size: Dp) {
+    val corner = size * 0.085f
+    when (detail.kind) {
+        CollectionKind.LIKED_SONGS -> LikedCover(size, corner)
+        CollectionKind.USER_PLAYLIST -> PlaylistCover(detail.songs, size, corner)
+        else -> ArtworkBox(detail.thumbnail.ifBlank { detail.songs.firstOrNull()?.thumbnail.orEmpty() }, size, corner)
+    }
+}
+
+@Composable
+private fun CollectionHeader(detail: CollectionDetail, isWhole: Boolean, buttons: @Composable () -> Unit) {
+    val colors = NatkiTheme.colors
+    val strings = NatkiTheme.strings
+    val side = headerCoverSize()
+    val isLow = LocalConfiguration.current.screenHeightDp < 480
+    val minutes = detail.songs.sumOf { it.durationSecs ?: 0L } / 60
+    val facts = listOfNotNull(
+        detail.subtitle.takeIf { it.isNotBlank() },
+        strings.songsCount(detail.songs.size).takeIf { isWhole },
+        strings.screens.totalTime(minutes).takeIf { isWhole && minutes > 0 },
+    ).joinToString(" · ")
+    val words = @Composable { align: TextAlign ->
+        Text(
+            text = detail.title,
+            style = NatkiTypography.display(24f, colors.textPrimary),
+            textAlign = align,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.semantics { heading() },
+        )
+        // Always takes its line, or the buttons below would move from under the finger
+        Text(facts, color = colors.textSecondary, fontSize = 13.sp, textAlign = align, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    if (isLow) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.coverLandsHere()) { CollectionCover(detail, side) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                words(TextAlign.Start)
+                buttons()
             }
-            // Always takes its line, or the buttons below would move from under the finger
-            Text(songCount?.let(strings.songsCount).orEmpty(), style = NatkiTypography.mono(12f, colors.textTertiary))
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 4.dp, bottom = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(Modifier.padding(bottom = 10.dp).coverLandsHere()) { CollectionCover(detail, side) }
+            words(TextAlign.Center)
+            Box(Modifier.padding(top = 8.dp)) { buttons() }
+        }
+    }
+}
+
+@Composable
+private fun HeaderButtons(detail: CollectionDetail, songs: List<Track>, isSaved: Boolean, actions: CollectionActions) {
+    val strings = NatkiTheme.strings
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val canPlay = songs.isNotEmpty()
+        NatkiPill({ actions.play(songs, 0, false) }, label = strings.playAll, icon = R.drawable.ic_play, tone = PillTone.MAIN, enabled = canPlay)
+        NatkiPill({ actions.play(songs, 0, true) }, label = strings.shuffle, icon = R.drawable.ic_shuffle, enabled = canPlay)
+        DownloadAllButton(detail.songs)
+        if (detail.kind == CollectionKind.YT_ALBUM || detail.kind == CollectionKind.YT_PLAYLIST) {
+            NatkiPill(
+                onClick = { actions.playlist.toggleSaved(detail) },
+                label = strings.screens.save.takeIf { !isSaved },
+                icon = if (isSaved) R.drawable.ic_library_filled else R.drawable.ic_library,
+                iconLabel = if (isSaved) strings.screens.removeFromLibrary else null,
+                // Saved before they are all here it would stay short
+                enabled = isSaved || detail.songs.isNotEmpty() && detail.more == null,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditSongs(songs: List<Track>, isCovered: Boolean, actions: CollectionActions, done: () -> Unit) {
+    val strings = NatkiTheme.strings
+    var removing by remember { mutableStateOf<List<Track>?>(null) }
+    EditPage(
+        items = songs,
+        keyed = ::keyed,
+        isCovered = isCovered,
+        done = done,
+        move = actions.moveSong,
+        tools = { chosen ->
+            NatkiPill(
+                onClick = {
+                    actions.download(chosen)
+                    done()
+                },
+                icon = R.drawable.ic_download,
+                iconLabel = strings.downloads.download,
+                enabled = chosen.isNotEmpty(),
+            )
+            NatkiPill({ removing = chosen }, label = strings.delete, tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
+        },
+    ) { track, modifier, pick, trailing ->
+        CoverRow(track.title, track.artist.ifBlank { strings.unknownArtist }, modifier, onClick = pick, trailing = trailing) { ArtworkBox(track.thumbnail, 46.dp, 8.dp) }
+    }
+    removing?.let { chosen ->
+        NatkiDialog(
+            title = strings.screens.removeSongsTitle(chosen.size),
+            onDismiss = { removing = null },
+            confirm = strings.delete,
+            onConfirm = {
+                removing = null
+                actions.removeSongs(chosen)
+                done()
+            },
+            danger = true,
+            dismiss = strings.screens.keepIt,
+        ) {}
+    }
+}
+
+@Composable
+private fun FindSongs(query: String, type: (String) -> Unit, leave: () -> Unit, songs: List<Track>, actions: CollectionActions) {
+    val strings = NatkiTheme.strings
+    val keyboard = LocalFocusManager.current
+    val search by produceState<LibrarySearch?>(null, songs) { value = withContext(Dispatchers.Default) { LibrarySearch(emptyList(), songs) } }
+    val found by produceState(songs, search, query) {
+        value = if (query.isBlank()) songs else search?.let { withContext(Dispatchers.Default) { it.find(query).songs } } ?: return@produceState
+    }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        FindBar(query, type, strings.filterTracksPlaceholder, leave)
+        if (found.isEmpty()) PlanetNote(title = strings.searchNothingFound)
+        SongList(rememberLazyListState()) {
+            itemsIndexed(found, key = { at, song -> "${song.id}-$at" }, contentType = { _, _ -> "song" }) { index, song ->
+                TrackRow(song, onPlay = {
+                    keyboard.clearFocus()
+                    actions.play(found, index, false)
+                })
+            }
         }
     }
 }
@@ -340,7 +429,7 @@ private fun CoverWash(url: String, list: LazyListState) {
             .fillMaxWidth()
             .height(statusBar + WASH_HEIGHT)
             .graphicsLayer {
-                val gone = if (list.firstVisibleItemIndex > 0) 1f else list.firstVisibleItemScrollOffset / 140.dp.toPx()
+                val gone = if (list.firstVisibleItemIndex > 0) 1f else list.firstVisibleItemScrollOffset / 260.dp.toPx()
                 alpha = 0.5f * (1f - gone.coerceIn(0f, 1f))
             }
             .drawWithContent {
@@ -351,4 +440,4 @@ private fun CoverWash(url: String, list: LazyListState) {
 }
 
 private const val WASH_PIXELS = 5
-private val WASH_HEIGHT = 260.dp
+private val WASH_HEIGHT = 380.dp

@@ -100,7 +100,6 @@ data class NatkiStrings(
     val playlistPinned: String,
     val playlistUnpinned: String,
     val removedFromPlaylist: String,
-    val shownOfTotal: (Int, Int) -> String,
 
     // Library
     val libraryTitle: String,
@@ -318,7 +317,6 @@ val EnglishStrings = NatkiStrings(
     playlistPinned = "Pinned to Home",
     playlistUnpinned = "Removed from Home",
     removedFromPlaylist = "Removed from playlist",
-    shownOfTotal = { shown, total -> "$shown / $total" },
 
     libraryTitle = "Library",
     filterLiked = "Liked songs",
@@ -552,7 +550,6 @@ val VietnameseStrings = NatkiStrings(
     playlistPinned = "Đã ghim lên Trang chủ",
     playlistUnpinned = "Đã bỏ ghim khỏi Trang chủ",
     removedFromPlaylist = "Đã xóa khỏi playlist",
-    shownOfTotal = { shown, total -> "$shown / $total" },
 
     libraryTitle = "Thư viện",
     filterLiked = "Bài đã thích",

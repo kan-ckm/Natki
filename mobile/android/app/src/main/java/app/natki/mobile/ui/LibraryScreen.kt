@@ -2,16 +2,13 @@ package app.natki.mobile.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,14 +21,10 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -41,14 +34,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
@@ -66,7 +54,6 @@ import app.natki.mobile.core.historyByDay
 import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.orderWith
-import app.natki.mobile.ui.components.DragHandle
 import app.natki.mobile.ui.components.Keyed
 import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
@@ -75,8 +62,6 @@ import app.natki.mobile.ui.components.PlanetNote
 import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.components.UnfoldingPage
-import app.natki.mobile.ui.components.draggedRow
-import app.natki.mobile.ui.components.rememberRowOrder
 import app.natki.mobile.ui.components.rememberUnfoldState
 import app.natki.mobile.ui.components.stepsAside
 import app.natki.mobile.ui.theme.NatkiTheme
@@ -167,9 +152,9 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
                     heading = {
                         Column(Modifier.padding(top = 12.dp)) {
                             if (hasBoth) FilterBar(filter) { chosenFilter = it }
-                            PlaylistHeading(
+                            ListTools(
                                 title = if (hasBoth) null else if (shown.any { it.isAlbum }) strings.searchScopeAlbums else strings.filterPlaylists,
-                                sort = state.playlistSort,
+                                sort = sortLabel(state.playlistSort),
                                 arrange = { showSort = true },
                                 edit = { editing = true },
                             )
@@ -285,9 +270,7 @@ private fun FindInLibrary(
     openMenu: (UserPlaylist) -> Unit,
 ) {
     val strings = NatkiTheme.strings
-    val focus = remember { FocusRequester() }
     val keyboard = LocalFocusManager.current
-    LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
     val search by produceState<LibrarySearch?>(null, state.playlists, state.likedSongs, state.offlineSongs, state.history) {
         value = withContext(Dispatchers.Default) {
             LibrarySearch(state.playlists, state.likedSongs + state.offlineSongs.map { it.track } + state.history.map { it.track })
@@ -296,19 +279,7 @@ private fun FindInLibrary(
     val found by produceState<LibraryMatches?>(null, search, query) { value = search?.let { withContext(Dispatchers.Default) { it.find(query) } } }
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        Row(Modifier.padding(start = 8.dp, end = TEXT_EDGE, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphButton(R.drawable.ic_arrow_left, strings.back, leave)
-            NatkiField(
-                value = query,
-                onValueChange = type,
-                placeholder = strings.screens.findInLibrary,
-                modifier = Modifier.weight(1f).focusRequester(focus),
-                icon = R.drawable.ic_search,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { keyboard.clearFocus() }),
-                trailing = if (query.isEmpty()) null else ({ GlyphButton(R.drawable.ic_close, strings.clear, { type("") }, tint = NatkiTheme.colors.textSecondary, size = 14.dp) }),
-            )
-        }
+        FindBar(query, type, strings.screens.findInLibrary, leave)
         val matches = found ?: return@Column
         if (query.isNotBlank() && matches.isEmpty) {
             PlanetNote(title = strings.screens.notInLibrary) {
@@ -484,35 +455,6 @@ private fun sortLabel(sort: PlaylistSort): String {
     }
 }
 
-/** The sorting and the layout are behind one button, they are chosen once and then left alone. */
-@Composable
-private fun PlaylistHeading(title: String?, sort: PlaylistSort, arrange: () -> Unit, edit: () -> Unit) {
-    val colors = NatkiTheme.colors
-    val strings = NatkiTheme.strings
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        if (title != null) {
-            Text(title, style = NatkiTypography.display(17f, colors.textPrimary), modifier = Modifier.weight(1f).semantics { heading() })
-        }
-        Row(
-            modifier = Modifier
-                .height(48.dp)
-                .clip(CircleShape)
-                .clickable(onClickLabel = strings.screens.sortBy, role = Role.Button, onClick = arrange)
-                .padding(start = if (title == null) 0.dp else 12.dp, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(sortLabel(sort), color = colors.textSecondary, fontSize = 14.sp)
-            Glyph(R.drawable.ic_chevron, null, colors.textTertiary, 14.dp, Modifier.rotate(90f))
-        }
-        if (title == null) Spacer(Modifier.weight(1f))
-        Box(
-            Modifier.height(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = edit).padding(start = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) { Text(strings.screens.edit, color = colors.textSecondary, fontSize = 14.sp) }
-    }
-}
-
 @Composable
 private fun FilterBar(filter: LibraryFilter, choose: (LibraryFilter) -> Unit) {
     val strings = NatkiTheme.strings
@@ -535,29 +477,19 @@ private fun FilterBar(filter: LibraryFilter, choose: (LibraryFilter) -> Unit) {
 private fun EditPlaylists(all: List<UserPlaylist>, shown: List<UserPlaylist>, isCovered: Boolean, actions: LibraryActions, done: () -> Unit) {
     val strings = NatkiTheme.strings
     val words = strings.screens
-    var picked by remember { mutableStateOf(emptySet<String>()) }
-    var removing by remember { mutableStateOf(false) }
-    val chosen = shown.filter { it.id in picked }
-    val list = rememberLazyListState()
-    val order = rememberRowOrder(shown, { rows -> rows.map { Keyed(it.id, it) } }, list) { from, to ->
-        val moved = shown.map { it.id }.toMutableList().apply { add(to, removeAt(from)) }
-        // The ones a filter hides keep their places
-        actions.playlist.arrange(orderWith(all.map { it.id }, moved))
-    }
-    BackHandler(enabled = !isCovered, onBack = done)
-    LaunchedEffect(shown.isEmpty()) { if (shown.isEmpty()) done() }
-
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = TEXT_EDGE, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            PageTitle(if (chosen.isEmpty()) words.edit else words.chosen(chosen.size), Modifier.weight(1f))
-            NatkiPill(done, label = words.done, tone = PillTone.MAIN)
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = TEXT_EDGE).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val isAll = chosen.size == shown.size
-            val any = chosen.isNotEmpty()
-            val allPinned = any && chosen.all { it.isPinned }
-            NatkiPill({ picked = if (isAll) emptySet() else shown.mapTo(HashSet()) { it.id } }, label = if (isAll) strings.downloads.selectNone else strings.downloads.selectAll)
-            Spacer(Modifier.weight(1f))
+    var removing by remember { mutableStateOf<List<UserPlaylist>?>(null) }
+    EditPage(
+        items = shown,
+        keyed = { rows -> rows.map { Keyed(it.id, it) } },
+        isCovered = isCovered,
+        done = done,
+        move = { from, to ->
+            val moved = shown.map { it.id }.toMutableList().apply { add(to, removeAt(from)) }
+            // The ones a filter hides keep their places
+            actions.playlist.arrange(orderWith(all.map { it.id }, moved))
+        },
+        tools = { chosen ->
+            val allPinned = chosen.isNotEmpty() && chosen.all { it.isPinned }
             NatkiPill(
                 onClick = {
                     actions.playlist.pinAll(chosen, !allPinned)
@@ -565,7 +497,7 @@ private fun EditPlaylists(all: List<UserPlaylist>, shown: List<UserPlaylist>, is
                 },
                 icon = R.drawable.ic_pin,
                 iconLabel = if (allPinned) strings.unpinFromHome else words.pinChosen,
-                enabled = any,
+                enabled = chosen.isNotEmpty(),
             )
             NatkiPill(
                 onClick = {
@@ -576,33 +508,18 @@ private fun EditPlaylists(all: List<UserPlaylist>, shown: List<UserPlaylist>, is
                 iconLabel = strings.downloads.download,
                 enabled = chosen.any { it.songs.isNotEmpty() },
             )
-            NatkiPill({ removing = true }, label = strings.delete, tone = PillTone.DANGER, enabled = any)
-        }
-        SongList(list) {
-            items(order.rows, key = { it.key }) { row ->
-                val playlist = row.item
-                val isPicked = row.key in picked
-                CoverRow(
-                    title = playlist.name,
-                    detail = playlist.detail(),
-                    modifier = draggedRow(order, row.key).picks(isPicked),
-                    pinned = playlist.isPinned,
-                    onClick = { picked = if (isPicked) picked - row.key else picked + row.key },
-                    trailing = {
-                        PickMark(isPicked)
-                        DragHandle(order, row.key)
-                    },
-                ) { PlaylistCover(playlist, 54.dp, 10.dp) }
-            }
-        }
+            NatkiPill({ removing = chosen }, label = strings.delete, tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
+        },
+    ) { playlist, modifier, pick, trailing ->
+        CoverRow(playlist.name, playlist.detail(), modifier, playlist.isPinned, onClick = pick, trailing = trailing) { PlaylistCover(playlist, 54.dp, 10.dp) }
     }
-    if (removing) {
+    removing?.let { chosen ->
         NatkiDialog(
             title = words.removeChosenTitle(chosen.size),
-            onDismiss = { removing = false },
+            onDismiss = { removing = null },
             confirm = strings.delete,
             onConfirm = {
-                removing = false
+                removing = null
                 actions.playlist.deleteAll(chosen.mapTo(HashSet()) { it.id })
                 done()
             },

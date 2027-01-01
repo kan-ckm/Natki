@@ -59,7 +59,7 @@ object PressWash : IndicationNodeFactory {
                 source.interactions.collectLatest {
                     when (it) {
                         is PressInteraction.Press -> {
-                            Touched.note(requireLayoutCoordinates())
+                            Touched.note(requireLayoutCoordinates(), coverInside())
                             light.animateTo(0.08f, tween(60))
                         }
                         is FocusInteraction.Focus -> light.animateTo(0.12f, tween(NatkiMotion.MICRO_MS))
@@ -110,7 +110,7 @@ private class SinkNode(private var source: InteractionSource, private var deepes
         watching?.cancel()
         watching = coroutineScope.launch {
             source.interactions.filterIsInstance<PressInteraction>().collectLatest {
-                if (it is PressInteraction.Press) Touched.note(requireLayoutCoordinates())
+                if (it is PressInteraction.Press) Touched.note(requireLayoutCoordinates(), coverInside())
                 scale.animateTo(if (it is PressInteraction.Press) deepest else 1f, spring(dampingRatio = 0.55f, stiffness = 700f))
             }
         }

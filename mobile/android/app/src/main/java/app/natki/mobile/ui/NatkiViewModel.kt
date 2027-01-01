@@ -633,9 +633,11 @@ class NatkiViewModel(
         }
     }
 
-    fun removeTrackFromPlaylist(playlistId: String, songId: String) {
+    fun removeTrackFromPlaylist(playlistId: String, songId: String) = removeTracksFromPlaylist(playlistId, listOf(songId))
+
+    fun removeTracksFromPlaylist(playlistId: String, songIds: List<String>) {
         viewModelScope.launch {
-            core.removeSongFromPlaylist(playlistId, songId)
+            songIds.forEach { core.removeSongFromPlaylist(playlistId, it) }
             refreshLibrary()
             postToast(currentStrings().removedFromPlaylist)
         }

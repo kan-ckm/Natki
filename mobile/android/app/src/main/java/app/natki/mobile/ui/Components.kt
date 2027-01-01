@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -59,11 +63,15 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -74,6 +82,7 @@ import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.ui.components.Backdrop
 import app.natki.mobile.ui.components.blurredBackdrop
+import app.natki.mobile.ui.components.isCover
 import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
@@ -263,6 +272,7 @@ fun ArtworkBox(
     val colors = NatkiTheme.colors
     Box(
         modifier = modifier
+            .isCover()
             .size(size)
             .clip(RoundedCornerShape(cornerRadius))
             .background(colors.surface),
@@ -307,7 +317,7 @@ fun UserPlaylist.detail(): String = saved?.artist?.takeIf { it.isNotBlank() } ?:
 fun PlaylistCover(songs: List<Track>, size: Dp, cornerRadius: Dp) {
     val covers = remember(songs) { collageCovers(songs) }
     if (covers.size == 1 || covers.isEmpty()) return ArtworkBox(covers.firstOrNull().orEmpty(), size, cornerRadius)
-    Column(Modifier.size(size).clip(RoundedCornerShape(cornerRadius)).background(NatkiTheme.colors.surface)) {
+    Column(Modifier.isCover().size(size).clip(RoundedCornerShape(cornerRadius)).background(NatkiTheme.colors.surface)) {
         covers.chunked(2).forEach { pair ->
             Row(Modifier.weight(1f)) { pair.forEach { CoverPicture(it, Modifier.weight(1f).fillMaxHeight()) } }
         }
@@ -327,6 +337,7 @@ fun LikedCover(size: Dp, cornerRadius: Dp) {
     val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = Modifier
+            .isCover()
             .size(size)
             .clip(shape)
             .background(Brush.verticalGradient(listOf(colors.surfaceHover, colors.surface)))
@@ -447,10 +458,10 @@ data class SongRowsUi(
 
 val LocalSongRows = compositionLocalOf { SongRowsUi() }
 
-/** Tap plays, the dots or a long press open everything else. */
+/** With a [number] it is a song on its album: the cover and the artist are on top of the page already. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, onRemove: (() -> Unit)? = null) {
+fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, number: Int? = null, onRemove: (() -> Unit)? = null) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
     val haptics = LocalHapticFeedback.current
@@ -479,7 +490,13 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, on
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(contentAlignment = Alignment.Center) {
-            ArtworkBox(url = track.thumbnail, size = 46.dp, cornerRadius = 8.dp)
+            if (number == null) {
+                ArtworkBox(url = track.thumbnail, size = 46.dp, cornerRadius = 8.dp)
+            } else {
+                Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                    if (!isCurrent) Text("$number", style = NatkiTypography.mono(13f, colors.textTertiary))
+                }
+            }
             if (isCurrent) {
                 Box(
                     modifier = Modifier
@@ -502,17 +519,20 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, on
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                OfflineBadge(track.id)
-                Text(
-                    text = track.artist.ifBlank { strings.unknownArtist },
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (number == null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    OfflineBadge(track.id)
+                    Text(
+                        text = track.artist.ifBlank { strings.unknownArtist },
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
+        if (number != null) OfflineBadge(track.id)
         track.durationSecs?.takeIf { it > 0L }?.let {
             Text(
                 text = formatDurationMs(it * 1000L),
@@ -654,5 +674,57 @@ fun QuickTile(
             Text(detail, style = NatkiTypography.mono(10.5f, colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         trailing?.invoke()
+    }
+}
+
+/** What stands above a list of one's own: its name or nothing, then how it is sorted and the way to change it. */
+@Composable
+fun ListTools(title: String?, sort: String, arrange: () -> Unit, edit: (() -> Unit)?) {
+    val colors = NatkiTheme.colors
+    val strings = NatkiTheme.strings
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (title != null) {
+            Text(title, style = NatkiTypography.display(17f, colors.textPrimary), modifier = Modifier.weight(1f).semantics { heading() })
+        }
+        Row(
+            modifier = Modifier
+                .height(48.dp)
+                .clip(CircleShape)
+                .clickable(onClickLabel = strings.screens.sortBy, role = Role.Button, onClick = arrange)
+                .padding(start = if (title == null) 0.dp else 12.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(sort, color = colors.textSecondary, fontSize = 14.sp)
+            Glyph(R.drawable.ic_chevron, null, colors.textTertiary, 14.dp, Modifier.rotate(90f))
+        }
+        if (edit == null) return@Row
+        if (title == null) Spacer(Modifier.weight(1f))
+        Box(
+            Modifier.height(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = edit).padding(start = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text(strings.screens.edit, color = colors.textSecondary, fontSize = 14.sp) }
+    }
+}
+
+/** Takes the place of a page's title while something on it is being looked for. */
+@Composable
+fun FindBar(query: String, type: (String) -> Unit, placeholder: String, leave: () -> Unit) {
+    val strings = NatkiTheme.strings
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalFocusManager.current
+    LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
+    Row(Modifier.padding(start = 8.dp, end = TEXT_EDGE, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        GlyphButton(R.drawable.ic_arrow_left, strings.back, leave)
+        NatkiField(
+            value = query,
+            onValueChange = type,
+            placeholder = placeholder,
+            modifier = Modifier.weight(1f).focusRequester(focus),
+            icon = R.drawable.ic_search,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { keyboard.clearFocus() }),
+            trailing = if (query.isEmpty()) null else ({ GlyphButton(R.drawable.ic_close, strings.clear, { type("") }, tint = NatkiTheme.colors.textSecondary, size = 14.dp) }),
+        )
     }
 }
