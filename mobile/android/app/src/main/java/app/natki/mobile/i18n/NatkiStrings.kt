@@ -288,7 +288,7 @@ val EnglishStrings = NatkiStrings(
     homeLoadErrorTitle = "Unable to load recommendations",
     homeLoadErrorFallback = "Check your connection and try again.",
     homeEmptyTitle = "Nothing to show yet",
-    homeEmptyHint = "Retry loading online picks or switch to Zen mode for your library.",
+    homeEmptyHint = "Try again, or hide suggestions in Settings and keep Home to your own music.",
     pinnedLabel = "Pinned",
 
     searchScopeSongs = "Songs",
@@ -522,7 +522,7 @@ val VietnameseStrings = NatkiStrings(
     homeLoadErrorTitle = "Không thể tải gợi ý",
     homeLoadErrorFallback = "Kiểm tra kết nối mạng và thử lại.",
     homeEmptyTitle = "Chưa có mục gợi ý",
-    homeEmptyHint = "Thử tải lại gợi ý hoặc chuyển sang Zen để nghe thư viện cá nhân.",
+    homeEmptyHint = "Thử lại, hoặc ẩn gợi ý trong Cài đặt để Trang chủ chỉ có nhạc của bạn.",
     pinnedLabel = "Đã ghim",
 
     searchScopeSongs = "Bài hát",

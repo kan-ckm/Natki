@@ -11,8 +11,11 @@ import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.ui.BannerKind
 import app.natki.mobile.ui.bannerCards
 import app.natki.mobile.ui.components.IslandPath
+import app.natki.mobile.ui.components.PlanetFilm
 import app.natki.mobile.ui.components.UnfoldState
+import app.natki.mobile.ui.pageAfterSwipe
 import app.natki.mobile.ui.reelDistance
+import app.natki.mobile.ui.swipeDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,6 +25,30 @@ class IslandAndBannerTest {
     private val words = stringsFor(AppLanguage.EN).screens
     private fun song(id: String) = Track(id = id, title = id, artist = "Artist", thumbnail = "https://covers/$id")
     private fun shelf(id: String, vararg items: HomeItem) = HomeSection(id, "Shelf $id", items.toList())
+
+    @Test
+    fun everyQuickSwipeOfTheBannerCounts() {
+        assertEquals(1, pageAfterSwipe(0.3f, 1, heading = null, lastPage = 5))
+        // Caught while still on its way from 1 to 2, before and after the middle
+        assertEquals(3, pageAfterSwipe(1.3f, 1, heading = 2, lastPage = 5))
+        assertEquals(3, pageAfterSwipe(1.9f, 1, heading = 2, lastPage = 5))
+        assertEquals(1, pageAfterSwipe(1.6f, -1, heading = 2, lastPage = 5))
+        assertEquals(1, pageAfterSwipe(2.4f, -1, heading = 2, lastPage = 5))
+        // Only touched, it goes on to where it was going
+        assertEquals(2, pageAfterSwipe(1.3f, 0, heading = 2, lastPage = 5))
+        assertEquals(5, pageAfterSwipe(5f, 1, heading = null, lastPage = 5))
+        assertEquals(0, pageAfterSwipe(0f, -1, heading = null, lastPage = 5))
+        // Over too soon to have a speed, or only nudged
+        assertEquals(1, swipeDirection(6f, 0.02f, moving = false))
+        assertEquals(-1, swipeDirection(0f, -0.25f, moving = false))
+        assertEquals(0, swipeDirection(0f, 0.08f, moving = false))
+        assertEquals(1, swipeDirection(0f, 0.08f, moving = true))
+    }
+
+    @Test
+    fun thePlanetsFilmRunsFromItsFirstPictureToItsLast() {
+        assertEquals(listOf(0, 0, 32, 63, 63), listOf(-0.1f, 0f, 0.5f, 1f, 1.2f).map(PlanetFilm::frame))
+    }
 
     @Test
     fun theIslandGrowsOutOfTheBarAndLandsSquareOnTheScreen() {

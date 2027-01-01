@@ -605,7 +605,7 @@ pub fn section(content: &Json) -> Option<FeedSection> {
             return None;
         }
         return Some(FeedSection {
-            title,
+            title: without_emoji(title),
             label: header.get("strapline").text(),
             thumbnail: header.get("thumbnail").thumbnail_url(),
             more_browse_id: header
@@ -638,7 +638,7 @@ pub fn section(content: &Json) -> Option<FeedSection> {
         }
         let more = shelf.get("bottomEndpoint").get("browseEndpoint");
         return Some(FeedSection {
-            title: shelf.get("title").text().unwrap_or_default(),
+            title: without_emoji(shelf.get("title").text().unwrap_or_default()),
             label: None,
             thumbnail: None,
             more_browse_id: more.get("browseId").string(),
@@ -647,4 +647,28 @@ pub fn section(content: &Json) -> Option<FeedSection> {
         });
     }
     None
+}
+
+// youtube decorates some shelf names ("2027 energy ✨"), and the app's own words never are. a name of nothing else stays
+fn without_emoji(title: String) -> String {
+    let drawn = |c: char| matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0xFE0F | 0x200D | 0x20E3 | 0xE0020..=0xE007F);
+    if !title.contains(drawn) {
+        return title;
+    }
+    let plain = title.replace(drawn, " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    if plain.is_empty() { title } else { plain }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shelf_names_lose_their_emoji_and_nothing_else() {
+        let clean = |s: &str| without_emoji(s.to_string());
+        assert_eq!(clean("2027 energy ✨"), "2027 energy");
+        assert_eq!(clean("🎧 Nhạc ❤️ cho bạn 👩‍🎤"), "Nhạc cho bạn");
+        assert_eq!(clean("R&B, K-Pop — 90's: 最新 & Größe"), "R&B, K-Pop — 90's: 最新 & Größe");
+        assert_eq!(clean("🔥🔥"), "🔥🔥");
+    }
 }

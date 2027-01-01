@@ -264,13 +264,12 @@ class NatkiViewModel(
                 .onSuccess { sections ->
                     _state.update { it.copy(isLoadingHome = false, homeSections = sections) }
                 }
-                .onFailure { err ->
-                    _state.update {
-                        it.copy(
-                            isLoadingHome = false,
-                            homeError = err.message ?: currentStrings().homeLoadErrorFallback,
-                        )
-                    }
+                .onFailure {
+                    val words = currentStrings()
+                    // What YouTube said is in the log, here it would only be a code
+                    _state.update { it.copy(isLoadingHome = false, homeError = words.homeLoadErrorFallback) }
+                    // With the old suggestions still there the page has no place of its own to say so
+                    if (_state.value.homeSections.isNotEmpty()) postToast(words.homeLoadErrorTitle, tone = ToastTone.WARN)
                 }
         }
     }
@@ -360,12 +359,12 @@ class NatkiViewModel(
                         )
                     }
                 }
-                .onFailure { err ->
+                .onFailure {
                     _state.update {
                         it.copy(
                             isSearching = false,
                             recentSearches = searches,
-                            searchError = err.message ?: currentStrings().searchErrorFallback,
+                            searchError = currentStrings().searchErrorFallback,
                         )
                     }
                 }
@@ -422,11 +421,11 @@ class NatkiViewModel(
                     }
                     loadRemainingSongs()
                 }
-                .onFailure { err ->
+                .onFailure {
                     _state.update {
                         it.copy(
                             isLoadingCollection = false,
-                            collectionError = err.message ?: currentStrings().collectionLoadError,
+                            collectionError = currentStrings().collectionLoadError,
                         )
                     }
                 }

@@ -97,6 +97,28 @@ class NatkiViewModelTest {
     }
 
     @Test
+    fun homeThatFailsSaysSoInPlainWordsAndKeepsWhatItHad() = runTest {
+        val fake = FakeNatkiCoreClient()
+        fake.home = Result.failure(IOException("HTTP 403 for /youtubei/v1/browse"))
+        val vm = NatkiViewModel(fake)
+        advanceUntilIdle()
+        assertEquals("Check your connection and try again.", vm.state.value.homeError)
+        assertEquals(null, vm.state.value.toast)
+
+        val shelf = HomeSection("s", "Today", listOf(HomeItem.Song(Track(id = "a", title = "A", artist = "B"))))
+        fake.home = Result.success(listOf(shelf))
+        vm.refreshAll()
+        advanceUntilIdle()
+        assertEquals(null, vm.state.value.homeError)
+
+        fake.home = Result.failure(IOException("HTTP 403 for /youtubei/v1/browse"))
+        vm.refreshAll()
+        advanceUntilIdle()
+        assertEquals(listOf(shelf), vm.state.value.homeSections)
+        assertEquals("Unable to load recommendations", vm.state.value.toast?.message)
+    }
+
+    @Test
     fun downloadsSyncIntoStateAndSettingsAreSavedBeforeScheduling() = runTest {
         val track = Track(id = "t1", title = "Rain", artist = "Artist")
         val prefs = InMemoryPrefsStore()
@@ -411,7 +433,8 @@ class NatkiViewModelTest {
         override suspend fun classifyStreamError(rawError: String): StreamErrorInfo =
             StreamErrorInfo(StreamErrorKindUi.OTHER, rawError)
         override suspend fun extractCoverPalette(url: String): CoverPalette? = null
-        override suspend fun homeFeed(): Result<List<HomeSection>> = Result.success(emptyList())
+        var home: Result<List<HomeSection>> = Result.success(emptyList())
+        override suspend fun homeFeed(): Result<List<HomeSection>> = home
 
         override suspend fun search(query: String, scope: SearchScope): Result<List<HomeItem>> =
             Result.success(

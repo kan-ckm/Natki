@@ -1,12 +1,17 @@
 package app.natki.mobile.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateTo
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.TargetedFlingBehavior
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,7 +45,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -67,7 +75,11 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sign
+import kotlin.math.sqrt
 
 enum class BannerKind { RESUME, RANDOM, PICK }
 
@@ -133,7 +145,8 @@ fun HomeBanner(cards: List<BannerCard>, pool: List<Track>, listening: Listening,
     val pager = rememberPagerState { cards.size }
     val dice = remember { Dice() }
     LaunchedEffect(pool) { dice.fill(pool) }
-    TurnPages(pager, cards, paused = listening.isCovered || dice.isRolling)
+    val flicks = remember(pager) { EveryFlickCounts(pager) }
+    TurnPages(pager, cards, paused = listening.isCovered || dice.isRolling, onGrabbed = flicks::grabbed)
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(height)) {
         val wide = maxWidth > 600.dp
         cards.forEachIndexed { index, card ->
@@ -158,7 +171,12 @@ fun HomeBanner(cards: List<BannerCard>, pool: List<Track>, listening: Listening,
                 ),
             ),
         )
-        HorizontalPager(state = pager, key = { cards.getOrNull(it)?.id ?: it }, modifier = Modifier.fillMaxSize()) { page ->
+        HorizontalPager(
+            state = pager,
+            key = { cards.getOrNull(it)?.id ?: it },
+            flingBehavior = flicks,
+            modifier = Modifier.fillMaxSize(),
+        ) { page ->
             val card = cards.getOrNull(page) ?: return@HorizontalPager
             Box(modifier = Modifier.fillMaxSize().padding(horizontal = TEXT_EDGE)) {
                 if (card.kind == BannerKind.RANDOM) Reel(dice, Modifier.align(Alignment.BottomEnd).padding(bottom = 62.dp))
@@ -169,16 +187,78 @@ fun HomeBanner(cards: List<BannerCard>, pool: List<Track>, listening: Listening,
     }
 }
 
+/**
+ * The page a swipe let go at [position] goes to. [heading] is where the last one was still going when this one caught it.
+ * A swipe always goes one page on from there, or the second of two quick ones would only finish the turn of the first.
+ */
+fun pageAfterSwipe(position: Float, direction: Int, heading: Int?, lastPage: Int): Int = when {
+    direction > 0 -> maxOf(floor(position).toInt(), heading ?: 0) + 1
+    direction < 0 -> minOf(ceil(position).toInt(), heading ?: lastPage) - 1
+    else -> heading ?: position.roundToInt()
+}.coerceIn(0, lastPage)
+
+/**
+ * Which way a finger sent the page, 0 when it only held it. Speeds and distances are in pages. A very quick flick is
+ * often over in so few touches that Android calls its speed nothing, how far it came still tells. Less will do while the
+ * page is [moving] already, nobody only nudges it then.
+ */
+fun swipeDirection(speed: Float, moved: Float, moving: Boolean): Int = when {
+    abs(speed) > 0.35f -> speed.sign.toInt()
+    abs(moved) > (if (moving) 0.05f else 0.1f) -> moved.sign.toInt()
+    else -> 0
+}
+
+private const val TURN_STIFFNESS = 380f
+
+private class EveryFlickCounts(private val pager: PagerState) : TargetedFlingBehavior {
+    private val position get() = pager.currentPage + pager.currentPageOffsetFraction
+    private var heading: Int? = null
+    private var grabbedAt = 0f
+
+    fun grabbed() {
+        grabbedAt = position
+    }
+
+    override suspend fun ScrollScope.performFling(initialVelocity: Float, onRemainingDistanceUpdated: (Float) -> Unit): Float {
+        val width = pager.layoutInfo.run { pageSize + pageSpacing }.toFloat()
+        if (width <= 0f || pager.pageCount == 0) return initialVelocity
+        val from = position
+        val direction = swipeDirection(initialVelocity / width, from - grabbedAt, moving = heading != null)
+        val target = pageAfterSwipe(from, direction, heading, pager.pageCount - 1)
+        heading = target
+        val distance = (target - from) * width
+        // Any faster and it would shoot past the page and come back
+        val most = abs(distance) * sqrt(TURN_STIFFNESS)
+        var gone = 0f
+        AnimationState(0f, initialVelocity.coerceIn(-most, most)).animateTo(distance, spring(stiffness = TURN_STIFFNESS, visibilityThreshold = 0.5f)) {
+            scrollBy(value - gone)
+            gone = value
+            onRemainingDistanceUpdated(distance - gone)
+        }
+        // Only when nothing caught it on the way
+        heading = null
+        return 0f
+    }
+}
+
 /** Turns to the next page now and then, until someone takes it into their own hands. */
 @Composable
-private fun TurnPages(pager: PagerState, cards: List<BannerCard>, paused: Boolean) {
+private fun TurnPages(pager: PagerState, cards: List<BannerCard>, paused: Boolean, onGrabbed: () -> Unit) {
     val calm = NatkiTheme.reduceMotion
-    val dragged by pager.interactionSource.collectIsDraggedAsState()
     var taken by remember { mutableStateOf(false) }
-    if (dragged) taken = true
+    // Heard directly: a quick flick is over before the next frame, and a state read by the page would never show it
+    LaunchedEffect(pager) {
+        pager.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) {
+                taken = true
+                onGrabbed()
+            }
+        }
+    }
     LaunchedEffect(pager.settledPage, cards.size, paused, taken, calm) {
-        // Covered in the middle of a turn it would be found again standing between two pages
-        if (!dragged && pager.currentPageOffsetFraction != 0f) pager.scrollToPage(pager.currentPage)
+        // Covered in the middle of its own turn it would be found again standing between two pages. What a finger set
+        // going comes to rest by itself, and straightening it here would stop it dead
+        if (!taken && pager.currentPageOffsetFraction != 0f) pager.scrollToPage(pager.currentPage)
         if (calm || paused || taken || cards.size < 2) return@LaunchedEffect
         delay(if (cards.getOrNull(pager.settledPage)?.kind == BannerKind.RANDOM) 11_000L else 7_000L)
         pager.animateScrollToPage((pager.settledPage + 1) % cards.size, animationSpec = tween(620, easing = NatkiMotion.IosEasing))
@@ -187,25 +267,34 @@ private fun TurnPages(pager: PagerState, cards: List<BannerCard>, paused: Boolea
 
 @Composable
 private fun BannerArt(cover: String, soft: Boolean, wide: Boolean, shown: () -> Float) {
-    val canvas = NatkiTheme.colors.canvas
     // Each picture fades by itself, a whole layer of them would be drawn aside first
     val fade = Modifier.graphicsLayer {
         alpha = shown().coerceIn(0f, 1f)
         compositingStrategy = CompositingStrategy.ModulateAlpha
     }
     if (soft) return SoftCover(cover, Modifier.fillMaxSize().then(fade), strength = 0.5f)
-    Box(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(420.dp) else Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = largeCover(cover),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                // From the top, or a portrait loses its head
-                alignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize().then(fade),
-            )
-            if (wide) Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to canvas, 0.5f to canvas.copy(alpha = 0f))))
+    // Cut out at its left edge, and not painted over with black there: that would hide the picture next to it
+    val beside = Modifier
+        .graphicsLayer {
+            alpha = shown().coerceIn(0f, 1f)
+            compositingStrategy = CompositingStrategy.Offscreen
         }
+        .drawWithCache {
+            val edge = Brush.horizontalGradient(0f to Color.Transparent, 0.5f to Color.Black)
+            onDrawWithContent {
+                drawContent()
+                drawRect(edge, blendMode = BlendMode.DstIn)
+            }
+        }
+    Box(modifier = Modifier.fillMaxSize()) {
+        AsyncImage(
+            model = largeCover(cover),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            // From the top, or a portrait loses its head
+            alignment = Alignment.TopCenter,
+            modifier = if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(420.dp).then(beside) else Modifier.fillMaxSize().then(fade),
+        )
     }
 }
 
