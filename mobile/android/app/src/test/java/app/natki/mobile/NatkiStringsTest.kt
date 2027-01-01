@@ -54,6 +54,12 @@ class NatkiStringsTest {
                 s.importLink.nothingFound, s.importLink.stopped(1), s.importLink.cutShort, s.importLink.doubtful(1),
                 s.importLink.doubtful(2), s.importLink.missing(1), s.importLink.missing(2), s.importLink.openPlaylist, s.importLink.view,
                 s.importLink.heldBack, s.importLink.allowBackground,
+                *s.people.run {
+                    arrayOf(
+                        goToArtist, goToAlbum, startRadio, radio, noRadio, songInfo, share, artist, artists, album, chooseArtist, noArtist, noAlbum, about, showAll, showMore,
+                        showLess, released, genre, writtenBy, producedBy, label, length, facts, aboutSong, sound, format, playsFrom, thisPhone, searching, noBrowser,
+                    )
+                },
                 s.devices.title, s.devices.none, s.devices.pair, s.devices.pairAgain, s.devices.howTo, s.devices.typeAddress, s.devices.addressExample,
                 s.devices.code, s.devices.connected, s.devices.looking, s.devices.notThere, s.devices.blocked, s.devices.scan, s.devices.typeCode, s.devices.showCode, s.devices.cameraOn, s.devices.cameraSettings, s.devices.forgotten, s.devices.sync, s.devices.syncNow, s.devices.syncWhat, s.devices.syncing, s.devices.allSame,
                 s.devices.undo, s.devices.undoFirst, s.devices.undoTitle, s.devices.undoNote, s.devices.onlyHere, s.devices.everywhere, s.devices.syncedAt("12:45"), s.devices.brought(1, 2), s.devices.brought(0, 1),

@@ -66,7 +66,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import app.natki.mobile.R
-import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.FoundItems
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.Mood
@@ -86,14 +85,12 @@ import app.natki.mobile.ui.theme.NatkiTheme
 @Composable
 fun SearchScreen(
     search: SearchModel,
-    onPlayQueue: (List<Track>, Int) -> Unit,
-    onOpenCollection: (String, CollectionKind, String, String) -> Unit,
+    open: OpenItem,
 ) {
     val state by search.state.collectAsState()
     val strings = NatkiTheme.strings
     val focus = LocalFocusManager.current
     val calm = NatkiTheme.reduceMotion
-    val open = remember(onPlayQueue, onOpenCollection) { OpenItem(onPlayQueue, onOpenCollection) }
     val submit: (String) -> Unit = {
         focus.clearFocus()
         search.submit(it)
@@ -142,6 +139,7 @@ fun SearchScreen(
                                 SearchScope.SONGS -> strings.searchScopeSongs
                                 SearchScope.PLAYLISTS -> strings.searchScopePlaylists
                                 SearchScope.ALBUMS -> strings.searchScopeAlbums
+                                SearchScope.ARTISTS -> strings.people.artists
                             }
                         },
                     )
@@ -175,11 +173,6 @@ fun SearchScreen(
     }
 }
 
-/** What a tap on something found does. */
-private class OpenItem(val play: (List<Track>, Int) -> Unit, val collection: (String, CollectionKind, String, String) -> Unit) {
-    fun collection(item: HomeItem.Collection) = collection(item.id, item.kind, item.title, item.thumbnail)
-}
-
 /** The keyboard lies over half of the list, whoever scrolls wants to see it. */
 @Composable
 private fun PutKeyboardAway(list: ScrollableState) {
@@ -196,15 +189,7 @@ private fun SearchGrid(top: Dp = 14.dp, content: LazyGridScope.(side: Dp) -> Uni
 
 private fun LazyGridScope.covers(items: List<HomeItem>, side: Dp, open: OpenItem) =
     items(items, key = { it.key }, contentType = { "cover" }) { item ->
-        val openMenu = LocalSongRows.current.openMenu
-        Box(modifier = Modifier.padding(bottom = 18.dp)) {
-            when (item) {
-                is HomeItem.Song -> CoverCard(item.track.title, item.track.artist, item.track.thumbnail, side, { openMenu(SongMenu(item.track)) }) {
-                    open.play(listOf(item.track), 0)
-                }
-                is HomeItem.Collection -> CoverCard(item.title, item.subtitle, item.thumbnail, side) { open.collection(item) }
-            }
-        }
+        Box(modifier = Modifier.padding(bottom = 18.dp)) { ItemCard(item, open, side) }
     }
 
 // ---- nothing typed yet
@@ -381,6 +366,7 @@ private fun FoundRow(item: HomeItem, open: OpenItem, play: (Track) -> Unit) {
         is HomeItem.Collection -> CoverRow(title = item.title, detail = item.subtitle, onClick = { open.collection(item) }) {
             ArtworkBox(url = item.thumbnail, size = 54.dp, cornerRadius = 10.dp)
         }
+        is HomeItem.Artist -> CoverRow(title = item.name, detail = item.detail, onClick = { open.artist(item) }) { ArtistPhoto(item.photo, 54.dp) }
     }
 }
 

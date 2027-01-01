@@ -319,7 +319,8 @@ fun InnerPage(title: String, back: () -> Unit, content: @Composable () -> Unit) 
 @Composable
 fun ShelfTitle(index: Int, title: String, modifier: Modifier = Modifier) {
     val colors = NatkiTheme.colors
-    Column(modifier = modifier) {
+    // Room for what stands on a Vietnamese capital
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(String.format(java.util.Locale.US, "%02d", index), style = NatkiTypography.mono(10.5f, colors.accent.copy(alpha = 0.76f)))
         Text(
             text = title,
@@ -336,6 +337,7 @@ fun ArtworkBox(
     size: Dp,
     cornerRadius: Dp = 10.dp,
     modifier: Modifier = Modifier,
+    without: Int = R.drawable.ic_music,
 ) {
     val colors = NatkiTheme.colors
     Box(
@@ -349,7 +351,7 @@ fun ArtworkBox(
         if (url.isNotBlank()) {
             CoverPicture(url, Modifier.matchParentSize())
         } else {
-            Glyph(R.drawable.ic_music, null, colors.textTertiary, size * 0.38f)
+            Glyph(without, null, colors.textTertiary, size * 0.38f)
         }
     }
 }

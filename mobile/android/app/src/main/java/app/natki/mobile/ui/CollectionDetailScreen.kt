@@ -104,6 +104,10 @@ class CollectionActions(
     val download: (List<Track>) -> Unit,
     val openSearch: () -> Unit,
     val moveSong: (Int, Int) -> Unit,
+    val playNext: (List<Track>) -> Unit,
+    val addToQueue: (List<Track>) -> Unit,
+    val openArtist: (id: String, name: String) -> Unit,
+    val share: (CollectionDetail) -> Unit,
 )
 
 @Composable
@@ -154,9 +158,9 @@ fun CollectionDetailScreen(
             CollectionStep.BROWSE -> Box(modifier = Modifier.fillMaxSize()) {
                 if (detail.kind != CollectionKind.LIKED_SONGS) CoverWash(cover, list)
                 Column(modifier = Modifier.fillMaxSize()) {
-                    TopBar(detail.title, list, actions.back) {
+                    PageTop(detail.title, list, actions.back) {
                         if (detail.songs.size > 1) GlassDisc(R.drawable.ic_search, strings.filterTracksPlaceholder, { query = "" })
-                        if (isUserPlaylist) GlassDisc(R.drawable.ic_more, strings.moreOptions, { showMenu = true })
+                        if (detail.kind != CollectionKind.LIKED_SONGS && detail.id.isNotEmpty()) GlassDisc(R.drawable.ic_more, strings.moreOptions, { showMenu = true })
                     }
                     LazyColumn(
                         state = list,
@@ -231,8 +235,30 @@ fun CollectionDetailScreen(
         }
     }
     if (showMenu) {
-        val playlist = UserPlaylist(detail.id, detail.title, detail.songs.size, detail.songs, detail.isPinned)
-        PlaylistMenu(playlist, actions.playlist, onPage = true) { showMenu = false }
+        if (isUserPlaylist) {
+            val playlist = UserPlaylist(detail.id, detail.title, detail.songs.size, detail.songs, detail.isPinned)
+            PlaylistMenu(playlist, actions.playlist, onPage = true) { showMenu = false }
+        } else {
+            FoundMenu(detail, actions) { showMenu = false }
+        }
+    }
+}
+
+/** What can be done with an album or a playlist from YouTube. Playing, saving and downloading have their buttons on the page. */
+@Composable
+private fun FoundMenu(detail: CollectionDetail, actions: CollectionActions, onDismiss: () -> Unit) {
+    val strings = NatkiTheme.strings
+    NatkiMenu(onDismiss, title = detail.title) { close ->
+        if (detail.songs.isNotEmpty()) {
+            SheetRow(R.drawable.ic_playlist_play, strings.playNext, { close { actions.playNext(detail.songs) } })
+            SheetRow(R.drawable.ic_queue_music, strings.addToQueue, { close { actions.addToQueue(detail.songs) } })
+        }
+        detail.artists.forEach { artist ->
+            val id = artist.id ?: return@forEach
+            val label = if (detail.artists.size == 1) strings.people.goToArtist else artist.name
+            SheetRow(R.drawable.ic_artist, label, { close { actions.openArtist(id, artist.name) } })
+        }
+        SheetRow(R.drawable.ic_share, strings.people.share, { close { actions.share(detail) } })
     }
 }
 
@@ -249,7 +275,7 @@ private fun sortLabel(mode: TrackSort): String {
 
 /** Its name comes up here once the large one has gone off the top. */
 @Composable
-private fun TopBar(title: String, list: LazyListState, back: () -> Unit, buttons: @Composable () -> Unit) {
+fun PageTop(title: String, list: LazyListState, back: () -> Unit, buttons: @Composable () -> Unit) {
     val isPast by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     val shown by animateFloatAsState(if (isPast) 1f else 0f, tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS), label = "title")
     Row(
@@ -295,7 +321,7 @@ private fun CollectionHeader(detail: CollectionDetail, isWhole: Boolean, buttons
     val minutes = detail.songs.sumOf { it.durationSecs ?: 0L } / 60
     val facts = listOfNotNull(
         detail.subtitle.takeIf { it.isNotBlank() },
-        strings.songsCount(detail.songs.size).takeIf { isWhole },
+        strings.songsCount(detail.songs.size).takeIf { isWhole && detail.songs.isNotEmpty() },
         strings.screens.totalTime(minutes).takeIf { isWhole && minutes > 0 },
     ).joinToString(" · ")
     val words = @Composable { align: TextAlign ->

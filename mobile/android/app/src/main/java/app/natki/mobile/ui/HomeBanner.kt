@@ -372,7 +372,7 @@ private fun CardWords(card: BannerCard, dice: Dice, pool: List<Track>, listening
                     enabled = !dice.isRolling,
                 )
                 album != null -> NatkiPill(
-                    onClick = { actions.openCollection(album.id, album.kind, album.title, album.thumbnail) },
+                    onClick = { actions.open.collection(album) },
                     label = words.view,
                     tone = PillTone.MAIN,
                 )

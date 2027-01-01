@@ -35,18 +35,22 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import uniffi.natki_ffi.ArtistPage
 import uniffi.natki_ffi.Collection
 import uniffi.natki_ffi.CollectionPage
 import uniffi.natki_ffi.CoreException
+import uniffi.natki_ffi.Credit as BridgeCredit
 import uniffi.natki_ffi.ErrorKind
 import uniffi.natki_ffi.Found
 import uniffi.natki_ffi.HomeShelf
 import uniffi.natki_ffi.HttpAnswer
 import uniffi.natki_ffi.HttpRequest
 import uniffi.natki_ffi.HttpSender
+import uniffi.natki_ffi.InfoListener
 import uniffi.natki_ffi.IpChoice
 import uniffi.natki_ffi.Item
 import uniffi.natki_ffi.LinkCaller
@@ -58,6 +62,7 @@ import uniffi.natki_ffi.LinkedTrack as BridgeTrack
 import uniffi.natki_ffi.LyricsSheet
 import uniffi.natki_ffi.MatchListener
 import uniffi.natki_ffi.MatchStep as FoundStep
+import uniffi.natki_ffi.Mix as BridgeMix
 import uniffi.natki_ffi.NatkiCore
 import uniffi.natki_ffi.SearchKind
 import uniffi.natki_ffi.SendException
@@ -73,6 +78,7 @@ import uniffi.natki_ffi.SharedOutcome
 import uniffi.natki_ffi.SharedPlay
 import uniffi.natki_ffi.SharedRemovals
 import uniffi.natki_ffi.Song
+import uniffi.natki_ffi.SongInfo as BridgeInfo
 import uniffi.natki_ffi.readLinkInvite
 import uniffi.natki_ffi.readSharedMemory
 
@@ -136,6 +142,7 @@ class SharedCore(dataDir: File) {
             SearchScope.SONGS -> SearchKind.SONGS
             SearchScope.ALBUMS -> SearchKind.ALBUMS
             SearchScope.PLAYLISTS -> SearchKind.PLAYLISTS
+            SearchScope.ARTISTS -> SearchKind.ARTISTS
         }
         core.search(query, kind).toFoundItems()
     }
@@ -217,6 +224,23 @@ class SharedCore(dataDir: File) {
 
     suspend fun radio(videoId: String): List<Track> = readable { core.radio(videoId).map { it.toTrack() } }
 
+    suspend fun artist(id: String): ArtistDetail = readable { core.artist(id).toDetail() }
+
+    suspend fun mix(mix: Mix): List<Track> = readable { core.mix(BridgeMix(mix.playlistId, mix.videoId, mix.params)).map { it.toTrack() } }
+
+    suspend fun songCredits(songId: String): SongCredits = readable {
+        core.songCredits(songId).let { credits -> SongCredits(credits.artists.map { it.toCredit() }, credits.album?.toCredit()) }
+    }
+
+    fun songInfo(track: Track): Flow<SongInfo> = channelFlow {
+        val listener = object : InfoListener {
+            override fun known(info: BridgeInfo) {
+                trySend(info.toInfo())
+            }
+        }
+        readable { core.songInfo(track.toSong(), listener) }
+    }.conflate()
+
     fun looksAiMade(title: String, by: String): Boolean = core.looksAiMade(title, by)
 
     suspend fun forgetStream(videoId: String) = core.forgetStream(videoId)
@@ -293,6 +317,7 @@ private fun Collection.toHomeItem() = HomeItem.Collection(
 private fun Item.toHomeItem(): HomeItem = when (this) {
     is Item.Track -> HomeItem.Song(song.toTrack())
     is Item.Group -> collection.toHomeItem()
+    is Item.Person -> HomeItem.Artist(artist.id, artist.name, artist.detail, artist.photo)
 }
 
 private fun Found.toFoundItems() = FoundItems(items.map { it.toHomeItem() }, more)
@@ -308,7 +333,36 @@ private fun CollectionPage.toDetail(id: String, kind: CollectionKind) =
         kind = kind,
         songs = songs.map { it.toTrack() },
         more = more,
+        artists = artists.map { it.toCredit() },
     )
+
+private fun BridgeCredit.toCredit() = Credit(name, id)
+
+private fun BridgeMix.toMix() = Mix(playlistId, videoId, params)
+
+private fun ArtistPage.toDetail() = ArtistDetail(
+    name = name,
+    photo = photo,
+    audience = audience,
+    about = about,
+    shuffle = shuffle?.toMix(),
+    radio = radio?.toMix(),
+    shelves = shelves.map { shelf ->
+        ArtistShelf(shelf.title, shelf.items.map { it.toHomeItem() }.distinctBy { it.key }, shelf.moreId?.let { WholeShelf(it, shelf.moreParams) })
+    },
+)
+
+private fun BridgeInfo.toInfo() = SongInfo(
+    artists = artists.map { CreditedArtist(it.name, it.id, it.photo) },
+    album = album?.toCredit(),
+    genre = genre,
+    released = released,
+    writtenBy = writtenBy,
+    producedBy = producedBy,
+    label = label,
+    lengthSecs = lengthSecs,
+    about = about.map { AboutText(it.text, it.source, it.url) },
+)
 
 private fun LyricsSheet.toData() = LyricsData(
     providerName = source,

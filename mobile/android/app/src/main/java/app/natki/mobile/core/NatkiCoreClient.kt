@@ -13,6 +13,7 @@ enum class SearchScope {
     SONGS,
     PLAYLISTS,
     ALBUMS,
+    ARTISTS,
 }
 
 enum class CollectionKind {
@@ -59,9 +60,11 @@ data class Track(
 
 sealed class HomeItem {
     abstract val key: String
+    abstract val picture: String
 
     data class Song(val track: Track) : HomeItem() {
         override val key: String get() = "song-${track.id}"
+        override val picture: String get() = track.thumbnail
     }
 
     data class Collection(
@@ -72,6 +75,12 @@ sealed class HomeItem {
         val kind: CollectionKind,
     ) : HomeItem() {
         override val key: String get() = "col-${kind.name}-$id"
+        override val picture: String get() = thumbnail
+    }
+
+    data class Artist(val id: String, val name: String, val detail: String, val photo: String) : HomeItem() {
+        override val key: String get() = "artist-$id"
+        override val picture: String get() = photo
     }
 }
 
@@ -104,6 +113,8 @@ data class CollectionDetail(
     val cover: String = "",
     /** Asks for the songs after these; null once every song is here. */
     val more: String? = null,
+    /** Who made an album. */
+    val artists: List<Credit> = emptyList(),
 )
 
 data class MoreSongs(val songs: List<Track>, val more: String?)
@@ -242,6 +253,11 @@ interface NatkiCoreClient {
     suspend fun forgetVideo(videoId: String)
     /** Songs that go on from this one. */
     suspend fun radio(videoId: String): Result<List<Track>>
+    suspend fun artist(id: String): Result<ArtistDetail>
+    suspend fun mix(mix: Mix): Result<List<Track>>
+    suspend fun songCredits(songId: String): Result<SongCredits>
+    /** Says more with every source that answers, and ends once all of them have. */
+    fun songInfo(track: Track): Flow<SongInfo>
     fun looksAiMade(title: String, by: String): Boolean
     suspend fun getLyrics(track: Track, preferredProvider: String? = null): Result<LyricsData?>
     /** Names the user can pick a source by, the user's own lyrics last. */

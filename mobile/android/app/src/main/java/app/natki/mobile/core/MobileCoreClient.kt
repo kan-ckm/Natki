@@ -244,6 +244,14 @@ class MobileCoreClient(
 
     override suspend fun radio(videoId: String): Result<List<Track>> = asked("radio of $videoId", { it.size }) { shared.radio(videoId) }
 
+    override suspend fun artist(id: String): Result<ArtistDetail> = asked("artist $id", { it.shelves.size }) { shared.artist(id) }
+
+    override suspend fun mix(mix: Mix): Result<List<Track>> = asked("mix ${mix.playlistId}", { it.size }) { shared.mix(mix) }
+
+    override suspend fun songCredits(songId: String): Result<SongCredits> = asked("credits of $songId", { it.artists.size }) { shared.songCredits(songId) }
+
+    override fun songInfo(track: Track): Flow<SongInfo> = shared.songInfo(track)
+
     override fun looksAiMade(title: String, by: String): Boolean = shared.looksAiMade(title, by)
 
     override suspend fun forgetStream(videoId: String) = shared.forgetStream(videoId)
@@ -287,11 +295,11 @@ class MobileCoreClient(
         store.toggleLike(track)
     }
 
-    override fun likes(songId: String): Flow<Boolean> = store.edits.map { store.isLiked(songId) }.distinctUntilChanged().flowOn(Dispatchers.IO)
-
     override suspend fun isLiked(songId: String): Boolean = withContext(Dispatchers.IO) {
         store.isLiked(songId)
     }
+
+    override fun likes(songId: String): Flow<Boolean> = store.edits.map { store.isLiked(songId) }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     override suspend fun likedSongs(): List<Track> = withContext(Dispatchers.IO) {
         store.likedSongs()

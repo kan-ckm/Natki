@@ -30,7 +30,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.PlaylistSort
@@ -53,7 +52,7 @@ class HomeActions(
     val togglePlay: () -> Unit,
     val openLiked: () -> Unit,
     val openUserPlaylist: (UserPlaylist) -> Unit,
-    val openCollection: (String, CollectionKind, String, String) -> Unit,
+    val open: OpenItem,
     val refresh: () -> Unit,
 )
 
@@ -155,22 +154,18 @@ fun HomeScreen(state: NatkiUiState, listening: Listening, topInset: Dp, actions:
 @Composable
 private fun bannerHeight(topInset: Dp): Dp = (LocalConfiguration.current.screenHeightDp.dp * 0.42f).coerceIn(230.dp, 330.dp) + topInset
 
-private val SHELF_GAP = 26.dp
-
 /** Every song is a row of the page itself, a shelf put together in one go would hold up the scrolling. */
 private fun LazyListScope.shelf(number: Int, section: HomeSection, actions: HomeActions) {
-    val collections = section.items.filterIsInstance<HomeItem.Collection>()
+    val cards = section.items.filter { it !is HomeItem.Song }
     val songs = section.items.filterIsInstance<HomeItem.Song>().map { it.track }
     val rows = songs.take(6)
-    item(key = section.id, contentType = if (collections.isEmpty()) "title" else "shelf") {
+    item(key = section.id, contentType = if (cards.isEmpty()) "title" else "shelf") {
         Box(stepsAside()) {
-            if (collections.isEmpty()) {
+            if (cards.isEmpty()) {
                 ShelfTitle(number, section.title, Modifier.padding(horizontal = TEXT_EDGE).padding(bottom = 8.dp))
             } else {
                 Shelf(number, section.title, last = rows.isEmpty()) {
-                    items(collections, key = { it.key }) { item ->
-                        CoverCard(item.title, item.subtitle, item.thumbnail) { actions.openCollection(item.id, item.kind, item.title, item.thumbnail) }
-                    }
+                    items(cards, key = { it.key }) { ItemCard(it, actions.open) }
                 }
             }
         }
@@ -180,19 +175,6 @@ private fun LazyListScope.shelf(number: Int, section: HomeSection, actions: Home
             track = track,
             onPlay = { actions.playQueue(songs, at) },
             modifier = stepsAside().padding(horizontal = PAGE_EDGE).padding(bottom = if (at == rows.lastIndex) SHELF_GAP else 2.dp),
-        )
-    }
-}
-
-@Composable
-private fun Shelf(index: Int, title: String, last: Boolean = true, cards: LazyListScope.() -> Unit) {
-    Column(modifier = Modifier.padding(bottom = if (last) SHELF_GAP else 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ShelfTitle(index, title, Modifier.padding(horizontal = TEXT_EDGE))
-        // Runs to the edge of the screen, a card cut off there says there are more
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = TEXT_EDGE),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            content = cards,
         )
     }
 }

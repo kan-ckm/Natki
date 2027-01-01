@@ -56,6 +56,7 @@ data class SuggestionFilter(val hideExplicit: Boolean = false, val hideAi: Boole
                         when (item) {
                             is HomeItem.Song -> (hideExplicit && item.track.explicit) || (hideAi && looksAiMade(item.track.title, item.track.artist))
                             is HomeItem.Collection -> hideAi && looksAiMade(item.title, item.subtitle)
+                            is HomeItem.Artist -> hideAi && looksAiMade(item.name, "")
                         }
                     },
                 )

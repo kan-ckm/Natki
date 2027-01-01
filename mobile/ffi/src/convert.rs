@@ -1,5 +1,6 @@
 // the core's types as the app sees them, flat and with only what it shows
 
+use crate::people::{Artist, Credit};
 use natki_core::lyrics::models::{Lyrics, LyricsSync};
 use natki_core::youtube::innertube::{InnerTube, IpFamily};
 use natki_core::youtube::models::{
@@ -47,6 +48,7 @@ pub enum SearchKind {
     Songs,
     Albums,
     Playlists,
+    Artists,
 }
 
 impl SearchKind {
@@ -55,6 +57,7 @@ impl SearchKind {
             Self::Songs => "songs",
             Self::Albums => "albums",
             Self::Playlists => "playlists",
+            Self::Artists => "artists",
         }
     }
 }
@@ -149,7 +152,9 @@ pub struct Collection {
 }
 
 fn joined(parts: impl IntoIterator<Item = Option<String>>) -> String {
-    let parts: Vec<String> = parts.into_iter().flatten().filter(|p| !p.trim().is_empty()).collect();
+    let mut parts: Vec<String> = parts.into_iter().flatten().filter(|p| !p.trim().is_empty()).collect();
+    // on an artist's page a single has its year where the artist would be
+    parts.dedup();
     parts.join(" · ")
 }
 
@@ -184,20 +189,22 @@ pub enum Item {
     Track { song: Song },
     // not called Collection, inside the generated class that would hide the type
     Group { collection: Collection },
+    Person { artist: Artist },
 }
 
-// the app has no artist pages yet, so artists are left out
-pub(crate) fn item(item: YTItem) -> Option<Item> {
-    match item {
-        YTItem::Song(song) => Some(Item::Track { song: song.into() }),
-        YTItem::Album(album) => Some(Item::Group { collection: album.into() }),
-        YTItem::Playlist(playlist) => Some(Item::Group { collection: playlist.into() }),
-        YTItem::Artist(_) => None,
+impl From<YTItem> for Item {
+    fn from(item: YTItem) -> Self {
+        match item {
+            YTItem::Song(song) => Self::Track { song: song.into() },
+            YTItem::Album(album) => Self::Group { collection: album.into() },
+            YTItem::Playlist(playlist) => Self::Group { collection: playlist.into() },
+            YTItem::Artist(artist) => Self::Person { artist: artist.into() },
+        }
     }
 }
 
-fn items(found: Vec<YTItem>) -> Vec<Item> {
-    found.into_iter().filter_map(item).collect()
+pub(crate) fn items(found: Vec<YTItem>) -> Vec<Item> {
+    found.into_iter().map(Item::from).collect()
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -267,6 +274,7 @@ pub(crate) fn mood_items(found: Vec<YTItem>) -> Vec<Item> {
             seen.insert(match item {
                 Item::Track { song } => song.id.clone(),
                 Item::Group { collection } => collection.id.clone(),
+                Item::Person { artist } => artist.id.clone(),
             })
         })
         .collect()
@@ -297,6 +305,8 @@ pub struct CollectionPage {
     pub title: String,
     pub subtitle: String,
     pub thumbnail: String,
+    // who made an album, empty for a playlist
+    pub artists: Vec<Credit>,
     pub songs: Vec<Song>,
     // asks for the songs after these, a long playlist comes a hundred at a time
     pub more: Option<String>,
@@ -308,6 +318,7 @@ impl CollectionPage {
             title: about.title,
             subtitle: about.subtitle,
             thumbnail: about.thumbnail,
+            artists: Vec::new(),
             songs: songs.into_iter().map(Song::from).collect(),
             more: None,
         }
@@ -330,7 +341,8 @@ impl From<PlaylistPage> for CollectionPage {
 
 impl From<AlbumPage> for CollectionPage {
     fn from(page: AlbumPage) -> Self {
-        Self::new(page.album.into(), page.songs)
+        let artists = page.album.artists.iter().cloned().map(Credit::from).collect();
+        Self { artists, ..Self::new(page.album.into(), page.songs) }
     }
 }
 

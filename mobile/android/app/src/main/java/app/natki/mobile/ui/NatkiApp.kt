@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.PlayerLook
+import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.lyrics.LyricsLoader
 import app.natki.mobile.core.link.AutoSync
@@ -69,11 +71,9 @@ import app.natki.mobile.ui.components.Overlays
 import app.natki.mobile.ui.components.Swap
 import app.natki.mobile.ui.components.ToastTimer
 import app.natki.mobile.ui.components.ToastTone
-import app.natki.mobile.ui.components.UnfoldingPage
 import app.natki.mobile.ui.components.backdropSource
 import app.natki.mobile.ui.components.rememberBackdrop
 import app.natki.mobile.ui.components.rememberIslandState
-import app.natki.mobile.ui.components.rememberUnfoldState
 import app.natki.mobile.ui.guide.GuideActions
 import app.natki.mobile.ui.guide.GuideScreen
 import app.natki.mobile.ui.guide.rememberGuideCover
@@ -177,6 +177,8 @@ private fun NatkiAppContent(
     var showFocusMode by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
     var songMenu by remember { mutableStateOf<SongMenu?>(null) }
+    var songInfo by remember { mutableStateOf<Track?>(null) }
+    var artistChoice by remember { mutableStateOf<Track?>(null) }
     var lyricsOptions by remember { mutableStateOf<Track?>(null) }
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
     var newPlaylistTrack by remember { mutableStateOf<Track?>(null) }
@@ -194,8 +196,9 @@ private fun NatkiAppContent(
         viewModel.protectQueueFromEviction(playback.queue.mapTo(HashSet()) { it.id })
     }
 
-    LaunchedEffect(ui.openCollection?.songs) {
-        ui.openCollection?.let { playbackController.addLateSongs(it.id, it.songs) }
+    val openPages by viewModel.pages.state.collectAsState()
+    LaunchedEffect(openPages) {
+        openPages.forEach { if (it is OpenCollection) playbackController.addLateSongs(it.detail.id, it.detail.songs) }
     }
 
     LaunchedEffect(ui.highQualityAudio) {
@@ -272,6 +275,19 @@ private fun NatkiAppContent(
         playbackController.clearError()
     }
 
+    val share: (String) -> Unit = remember(context) { context::shareText }
+    val noRadio = { viewModel.postToast(strings.people.noRadio, tone = ToastTone.ERROR) }
+    // The player lies over the page that is being opened
+    val goToArtist: (Track) -> Unit = remember(viewModel, island) {
+        { song ->
+            if (", " in song.artist) {
+                artistChoice = song
+            } else {
+                island.close()
+                viewModel.pages.openArtistOf(song)
+            }
+        }
+    }
     val songActions = remember(viewModel, playbackController, strings) {
         SongActions(
             toggleLike = viewModel::toggleLike,
@@ -287,6 +303,16 @@ private fun NatkiAppContent(
             openSleepTimer = { showSleepTimer = true },
             openFocus = { showFocusMode = true },
             openLyricsOptions = { lyricsOptions = it },
+            ways = SongWays(
+                startRadio = { playbackController.startRadio(it, noRadio) },
+                openArtist = goToArtist,
+                openAlbum = {
+                    island.close()
+                    viewModel.pages.openAlbumOf(it)
+                },
+                openInfo = { songInfo = it },
+                share = { share(ShareLinks.of(it)) },
+            ),
         )
     }
     val songRows = remember(playback.currentTrack?.id, ui.likedIds) {
@@ -311,7 +337,7 @@ private fun NatkiAppContent(
             isShared = { sync.state.value.isShared },
             delete = { id, everywhere ->
                 viewModel.deletePlaylist(id, everywhere)
-                if (viewModel.state.value.openCollection?.id == id) viewModel.closeCollection()
+                if (viewModel.pages.collection?.detail?.id == id) viewModel.pages.close()
             },
             toggleSaved = viewModel::toggleSaved,
             pinAll = viewModel::setPinned,
@@ -319,13 +345,14 @@ private fun NatkiAppContent(
             arrange = viewModel::arrangePlaylists,
         )
     }
+    val openItem = remember(viewModel, playQueue) { OpenItem(playQueue, viewModel.pages::openCollection, viewModel.pages::openArtist) }
     val libraryActions = remember(viewModel, playQueue, playFrom, playlistActions) {
         LibraryActions(
             playQueue = playQueue,
             playDownloads = { songs, start, shuffle -> playFrom(songs, start, shuffle, null) },
-            openLiked = viewModel::openLikedCollection,
-            openPlaylist = viewModel::openUserPlaylist,
-            openCollection = viewModel::openCollection,
+            openLiked = viewModel.pages::openLiked,
+            openPlaylist = viewModel.pages::openPlaylist,
+            open = openItem,
             createPlaylist = { viewModel.createPlaylist(it) },
             importLink = { viewModel.showImportLink() },
             openSearch = { viewModel.selectTab(AppTab.SEARCH) },
@@ -341,9 +368,29 @@ private fun NatkiAppContent(
             syncButton = { SyncButton(link, sync) },
         )
     }
+    val artistActions = remember(viewModel, playbackController, openItem, strings) {
+        ArtistActions(
+            back = viewModel.pages::close,
+            retry = viewModel.pages::retry,
+            open = openItem,
+            shuffle = { artist ->
+                val mix = artist.detail?.shuffle
+                val songs = artist.detail?.shelves?.firstOrNull { it.songs.isNotEmpty() }?.songs.orEmpty()
+                // YouTube has shuffled its own list already
+                if (mix != null) viewModel.pages.startMix(artist, mix, { playFrom(it, 0, false, null) }, noRadio) else if (songs.isNotEmpty()) playFrom(songs, songs.indices.random(), true, null)
+            },
+            startMix = { artist, mix -> viewModel.pages.startMix(artist, mix, { playFrom(it, 0, false, null) }, noRadio) },
+            openShelf = viewModel.pages::openShelf,
+            share = { artist -> artist.id?.let { share(ShareLinks.ofArtist(it, artist.name)) } },
+        )
+    }
     val syncing by sync.state.collectAsState()
     // Wherever it was opened from
-    LaunchedEffect(ui.openCollection?.id) { ui.openCollection?.let { sync.opened(it.id) } }
+    // Opened from the results while the search field still has its keyboard, either would come up behind that
+    val focus = LocalFocusManager.current
+    LaunchedEffect(openPages.lastOrNull()?.key, songMenu) { focus.clearFocus() }
+    val openId = (openPages.lastOrNull() as? OpenCollection)?.detail?.id
+    LaunchedEffect(openId) { if (openId != null) sync.opened(openId) }
     HoldQuestion(sync)
     SyncNews(sync, isShown = ui.selectedTab == AppTab.LIBRARY, tell = { viewModel.postToast(it) })
     val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly, syncing.unopened, ui.deletedPlaylists)
@@ -370,44 +417,44 @@ private fun NatkiAppContent(
                 // Held sideways, the system's buttons and the camera take a strip off the sides
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
         ) {
-            val openCol = ui.openCollection
+            val hasPage = openPages.isNotEmpty()
             val topInset = padding.calculateTopPadding()
-            val openPage = rememberUnfoldState(isOpen = openCol != null)
+            val pile = remember { PagePile() }
             Box(modifier = Modifier.fillMaxSize().backdropSource(backdrop, colors.canvas)) {
                 CompositionLocalProvider(LocalSongRows provides songRows) {
                     // Stays where it was scrolled to while a playlist lies over it
                     Box(
-                        modifier = (if (openCol != null) Modifier.clearAndSetSemantics {} else Modifier)
+                        modifier = (if (hasPage) Modifier.clearAndSetSemantics {} else Modifier)
                             .fillMaxSize()
-                            .drawWithContent { if (!openPage.isFull) drawContent() },
+                            .drawWithContent { if (!pile.covers()) drawContent() },
                     ) {
-                        TabPages(ui.selectedTab, isCovered = { openPage.isFull }) { tab ->
+                        TabPages(ui.selectedTab, isCovered = { pile.covers() }) { tab ->
                             // Home's banner runs up behind the clock, the other pages start under it
                             Box(modifier = Modifier.fillMaxSize().padding(top = if (tab == AppTab.HOME) 0.dp else topInset)) {
                                 when (tab) {
                                     AppTab.HOME -> HomeScreen(
                                         state = ui,
-                                        listening = remember(playback.currentTrack, playback.isPlaying, island.isShown, openCol == null) {
-                                            Listening(playback.currentTrack, playback.isPlaying, isCovered = island.isShown || openCol != null)
+                                        listening = remember(playback.currentTrack, playback.isPlaying, island.isShown, hasPage) {
+                                            Listening(playback.currentTrack, playback.isPlaying, isCovered = island.isShown || hasPage)
                                         },
                                         topInset = topInset,
                                         actions = remember(viewModel, playbackController) {
                                             HomeActions(
                                                 playQueue = { songs, at -> playbackController.playFromQueue(songs, at) },
                                                 togglePlay = playbackController::togglePlayPause,
-                                                openLiked = viewModel::openLikedCollection,
-                                                openUserPlaylist = viewModel::openUserPlaylist,
-                                                openCollection = viewModel::openCollection,
+                                                openLiked = viewModel.pages::openLiked,
+                                                openUserPlaylist = viewModel.pages::openPlaylist,
+                                                open = openItem,
                                                 refresh = viewModel::refreshAll,
                                             )
                                         },
                                     )
-                                    AppTab.SEARCH -> SearchScreen(viewModel.search, playQueue, viewModel::openCollection)
-                                    AppTab.LIBRARY -> LibraryScreen(library, libraryActions, isCovered = island.isOpen || openCol != null)
+                                    AppTab.SEARCH -> SearchScreen(viewModel.search, openItem)
+                                    AppTab.LIBRARY -> LibraryScreen(library, libraryActions, isCovered = island.isOpen || hasPage)
                                     AppTab.SETTINGS -> SettingsScreen(
                                         state = ui,
                                         playing = playback.currentTrack,
-                                        isCovered = island.isOpen || openCol != null,
+                                        isCovered = island.isOpen || hasPage,
                                         actions = SettingsActions(
                                             setHighQuality = viewModel::setHighQualityAudio,
                                             profile = remember(viewModel, playbackController) {
@@ -441,8 +488,8 @@ private fun NatkiAppContent(
                                                 viewModel.setAutoSync(isOn)
                                                 if (isOn) autoSync.libraryChanged() else autoSync.stop()
                                             },
-                                            openLiked = viewModel::openLikedCollection,
-                                            openPlaylist = viewModel::openUserPlaylist,
+                                            openLiked = viewModel.pages::openLiked,
+                                            openPlaylist = viewModel.pages::openPlaylist,
                                             openGuide = viewModel::goInGuide,
                                             importLink = viewModel::showImportLink,
                                         ),
@@ -451,34 +498,50 @@ private fun NatkiAppContent(
                             }
                         }
                     }
-                    UnfoldingPage(openCol, openPage, on = ui.selectedTab, cover = { CollectionCover(it, headerCoverSize()) }) { openCol ->
-                        Box(modifier = Modifier.fillMaxSize().background(colors.canvas).padding(top = topInset)) {
-                            CollectionDetailScreen(
-                                detail = openCol,
-                                isLoading = ui.isLoadingCollection,
-                                isLoadingMore = ui.isLoadingMoreSongs,
-                                error = ui.collectionError,
-                                isCovered = island.isOpen,
-                                isSaved = ui.playlists.any { it.id == openCol.id && it.saved != null },
-                                actions = CollectionActions(
-                                    back = viewModel::closeCollection,
-                                    retry = { viewModel.openCollection(openCol.id, openCol.kind, openCol.title, openCol.thumbnail) },
-                                    retryMore = viewModel::retryRemainingSongs,
-                                    play = { songs, start, shuffle ->
-                                        // A filtered or sorted list is the user's own pick, later songs don't belong in it
-                                        playFrom(songs, start, shuffle, openCol.id.takeIf { songs == openCol.songs })
-                                        if (ui.playlists.any { it.id == openCol.id }) viewModel.playlistPlayed(openCol.id)
-                                    },
-                                    playlist = playlistActions,
-                                    removeSongs = { songs -> viewModel.removeTracksFromPlaylist(openCol.id, songs.map { it.id }) },
-                                    download = viewModel::downloadTracks,
-                                    openSearch = {
-                                        viewModel.closeCollection()
-                                        viewModel.selectTab(AppTab.SEARCH)
-                                    },
-                                    moveSong = { from, to -> viewModel.moveTrackInPlaylist(openCol.id, from, to) },
-                                ),
-                            )
+                    PagesHost(openPages, pile, on = ui.selectedTab) { page, isTop ->
+                        val isCovered = island.isOpen || !isTop
+                        when (page) {
+                            is OpenArtist -> ArtistScreen(page, isCovered, topInset, artistActions)
+                            is OpenShelf -> ShelfScreen(page, isCovered, topInset, artistActions)
+                            is OpenCollection -> Box(modifier = Modifier.fillMaxSize().background(colors.canvas).padding(top = topInset)) {
+                                val detail = page.detail
+                                CollectionDetailScreen(
+                                    detail = detail,
+                                    isLoading = page.isLoading,
+                                    isLoadingMore = page.isLoadingMore,
+                                    error = page.error,
+                                    isCovered = isCovered,
+                                    isSaved = ui.playlists.any { it.id == detail.id && it.saved != null },
+                                    actions = CollectionActions(
+                                        back = viewModel.pages::close,
+                                        retry = { viewModel.pages.retry(page) },
+                                        retryMore = viewModel.pages::retryRest,
+                                        play = { songs, start, shuffle ->
+                                            // A filtered or sorted list is the user's own pick, later songs don't belong in it
+                                            playFrom(songs, start, shuffle, detail.id.takeIf { songs == detail.songs })
+                                            if (ui.playlists.any { it.id == detail.id }) viewModel.playlistPlayed(detail.id)
+                                        },
+                                        playlist = playlistActions,
+                                        removeSongs = { songs -> viewModel.removeTracksFromPlaylist(detail.id, songs.map { it.id }) },
+                                        download = viewModel::downloadTracks,
+                                        openSearch = {
+                                            viewModel.pages.closeAll()
+                                            viewModel.selectTab(AppTab.SEARCH)
+                                        },
+                                        moveSong = { from, to -> viewModel.moveTrackInPlaylist(detail.id, from, to) },
+                                        playNext = {
+                                            playbackController.playNext(it)
+                                            viewModel.postToast(strings.willPlayNext)
+                                        },
+                                        addToQueue = {
+                                            playbackController.addToQueue(it)
+                                            viewModel.postToast(strings.addedToQueue)
+                                        },
+                                        openArtist = viewModel.pages::openArtist,
+                                        share = { share(ShareLinks.of(it)) },
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -519,7 +582,7 @@ private fun NatkiAppContent(
                         DockActions(
                             selectTab = { tab ->
                                 // Also when it is the tab already open, which goes back to its first page
-                                if (viewModel.state.value.openCollection != null) viewModel.closeCollection()
+                                viewModel.pages.closeAll()
                                 viewModel.selectTab(tab)
                             },
                             togglePlayPause = playbackController::togglePlayPause,
@@ -595,6 +658,7 @@ private fun NatkiAppContent(
                         toggleLike = viewModel::toggleLike,
                         learn = viewModel::learn,
                         openMenu = { song, openQueue -> songMenu = SongMenu(song, fromPlayer = true, openQueue = openQueue) },
+                        openArtist = goToArtist,
                     )
                 },
                 lyricsActions = lyricsActions,
@@ -665,6 +729,46 @@ private fun NatkiAppContent(
 
     songMenu?.let { menu ->
         SongMenuSheet(menu, isLiked = menu.track.id in ui.likedIds, playback, songActions, onDismiss = { songMenu = null })
+    }
+
+    artistChoice?.let { track ->
+        ArtistChoice(
+            track = track,
+            credits = viewModel.pages::creditsOf,
+            onPick = { name ->
+                island.close()
+                viewModel.pages.openArtistOf(track, name)
+            },
+            onDismiss = { artistChoice = null },
+        )
+    }
+
+    songInfo?.let { track ->
+        val onPhone = ui.offlineSongs.firstOrNull { it.track.id == track.id && it.status == OfflineStatus.READY }
+        val isPlaying = playback.currentTrack?.id == track.id && playback.formatLabel.isNotBlank()
+        SongInfoSheet(
+            track = track,
+            sound = when {
+                onPhone != null -> SongSound(onPhone.formatLabel, onPhone.bytes)
+                isPlaying -> SongSound(playback.formatLabel, null)
+                else -> null
+            },
+            actions = remember(viewModel) {
+                SongInfoActions(
+                    find = viewModel::songInfo,
+                    openArtist = { artist ->
+                        island.close()
+                        artist.id?.let { viewModel.pages.openArtist(it, artist.name, artist.photo) }
+                    },
+                    openAlbum = { album, cover ->
+                        island.close()
+                        album.id?.let { viewModel.pages.openCollection(it, CollectionKind.YT_ALBUM, album.name, cover) }
+                    },
+                    openLink = { if (!context.openLink(it)) viewModel.postToast(strings.people.noBrowser, tone = ToastTone.ERROR) },
+                )
+            },
+            onDismiss = { songInfo = null },
+        )
     }
 
     playlistPickerTrack?.let { track ->

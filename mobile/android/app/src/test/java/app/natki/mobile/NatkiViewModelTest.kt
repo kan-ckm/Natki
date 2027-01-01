@@ -1,10 +1,12 @@
 package app.natki.mobile
 
 import app.natki.mobile.core.AppPreferences
+import app.natki.mobile.core.ArtistDetail
 import app.natki.mobile.core.AvatarStore
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.CoverPalette
+import app.natki.mobile.core.Credit
 import app.natki.mobile.core.FoundItems
 import app.natki.mobile.core.HistoryDay
 import app.natki.mobile.core.HomeItem
@@ -13,10 +15,11 @@ import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.LinkedList
 import app.natki.mobile.core.LinkedTrack
 import app.natki.mobile.core.LyricSize
-import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.LyricSources
+import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.LyricsPrefs
 import app.natki.mobile.core.MatchStep
+import app.natki.mobile.core.Mix
 import app.natki.mobile.core.Mood
 import app.natki.mobile.core.MoodCovers
 import app.natki.mobile.core.MoodGroup
@@ -29,6 +32,8 @@ import app.natki.mobile.core.ResolvedStream
 import app.natki.mobile.core.SavedCollection
 import app.natki.mobile.core.SearchHints
 import app.natki.mobile.core.SearchScope
+import app.natki.mobile.core.SongCredits
+import app.natki.mobile.core.SongInfo
 import app.natki.mobile.core.SongVideo
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
@@ -50,6 +55,7 @@ import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.importer.ImportPhase
 import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.ui.NatkiViewModel
+import app.natki.mobile.ui.OpenArtist
 import app.natki.mobile.ui.PlayerHint
 import app.natki.mobile.ui.SearchPage
 import app.natki.mobile.ui.collageCovers
@@ -132,7 +138,7 @@ class NatkiViewModelTest {
         advanceUntilIdle()
         vm.createPlaylist("Rain")
         advanceUntilIdle()
-        vm.openUserPlaylist(vm.state.value.playlists.single())
+        vm.pages.openPlaylist(vm.state.value.playlists.single())
         advanceUntilIdle()
 
         val song = Track(id = "a", title = "A", artist = "B")
@@ -140,11 +146,51 @@ class NatkiViewModelTest {
         synced.emit(LibraryChanges(name = "Mai", photo = "one"))
         advanceUntilIdle()
         assertTrue("a" in vm.state.value.likedIds)
-        assertEquals("Rain", vm.state.value.openCollection?.title)
+        assertEquals("Rain", vm.pages.collection?.detail?.title)
         assertEquals("Mai" to "/kept/one", vm.state.value.profile.run { name to photo })
         synced.emit(LibraryChanges(name = "Lan", photo = "two"))
         advanceUntilIdle()
         assertEquals("Mai" to "/kept/one", vm.state.value.profile.run { name to photo })
+    }
+
+    @Test
+    fun aSongLeadsToItsArtistAndAlbumAndBackAgain() = runTest {
+        val fake = FakeNatkiCoreClient()
+        val vm = NatkiViewModel(fake, background = testDispatcher)
+        advanceUntilIdle()
+        val song = Track("s", "Song", "Mai, Lan", album = "Rain")
+        vm.pages.openArtistOf(song, "Lan")
+        advanceUntilIdle()
+        val failed = vm.pages.state.value.single() as OpenArtist
+        assertEquals("Lan", failed.name)
+        assertTrue(failed.error != null)
+
+        // Back online the same page fills in
+        fake.credits = SongCredits(listOf(Credit("Mai", "UC1"), Credit("Lan", "UC2")), Credit("Rain", "MP1"))
+        vm.pages.retry(failed)
+        advanceUntilIdle()
+        val artist = vm.pages.state.value.single() as OpenArtist
+        assertEquals("UC2" to null, artist.id to artist.error)
+
+        vm.pages.openAlbumOf(song)
+        advanceUntilIdle()
+        assertEquals("MP1", vm.pages.collection?.detail?.id)
+        vm.pages.close()
+        assertEquals(listOf(artist), vm.pages.state.value)
+        // The one already on top doesn't open a second time
+        vm.pages.openArtist("UC2", "Lan")
+        assertEquals(1, vm.pages.state.value.size)
+    }
+
+    @Test
+    fun aSongWithoutAnAlbumSaysSo() = runTest {
+        val fake = FakeNatkiCoreClient()
+        fake.credits = SongCredits(listOf(Credit("Mai", "UC1")), null)
+        val vm = NatkiViewModel(fake, background = testDispatcher)
+        advanceUntilIdle()
+        vm.pages.openAlbumOf(Track("s", "Song", "Mai", album = "Rain"))
+        advanceUntilIdle()
+        assertEquals(stringsFor(vm.state.value.language).people.noAlbum, vm.pages.collection?.error)
     }
 
     private fun named(vararg titles: String) = titles.map { Track(id = it, title = it, artist = "Artist") }
@@ -280,11 +326,11 @@ class NatkiViewModelTest {
         assertTrue(saved.isAlbum)
 
         core.collectionFails = true
-        vm.openUserPlaylist(saved)
+        vm.pages.openPlaylist(saved)
         advanceUntilIdle()
-        assertEquals(listOf(song), vm.state.value.openCollection?.songs)
-        assertEquals(CollectionKind.YT_ALBUM, vm.state.value.openCollection?.kind)
-        assertNull(vm.state.value.collectionError)
+        assertEquals(listOf(song), vm.pages.collection?.detail?.songs)
+        assertEquals(CollectionKind.YT_ALBUM, vm.pages.collection?.detail?.kind)
+        assertNull(vm.pages.collection?.error)
 
         vm.arrangePlaylists(listOf("album"))
         advanceUntilIdle()
@@ -441,17 +487,17 @@ class NatkiViewModelTest {
         val vm = NatkiViewModel(fake, background = testDispatcher)
         advanceUntilIdle()
 
-        vm.openCollection("PL1", CollectionKind.YT_PLAYLIST)
+        vm.pages.openCollection("PL1", CollectionKind.YT_PLAYLIST)
         advanceUntilIdle()
-        assertEquals(songs(1..4), vm.state.value.openCollection?.songs)
-        assertEquals("p3", vm.state.value.openCollection?.more)
-        assertFalse(vm.state.value.isLoadingMoreSongs)
+        assertEquals(songs(1..4), vm.pages.collection?.detail?.songs)
+        assertEquals("p3", vm.pages.collection?.detail?.more)
+        assertFalse(vm.pages.collection!!.isLoadingMore)
 
         fake.morePages["p3"] = MoreSongs(songs(5..5), null)
-        vm.retryRemainingSongs()
+        vm.pages.retryRest()
         advanceUntilIdle()
-        assertEquals(songs(1..5), vm.state.value.openCollection?.songs)
-        assertEquals(null, vm.state.value.openCollection?.more)
+        assertEquals(songs(1..5), vm.pages.collection?.detail?.songs)
+        assertEquals(null, vm.pages.collection?.detail?.more)
     }
 
     @Test
@@ -524,25 +570,25 @@ class NatkiViewModelTest {
         vm.createPlaylist("Focus")
         advanceUntilIdle()
         val pl = vm.state.value.playlists.first()
-        vm.openUserPlaylist(pl)
+        vm.pages.openPlaylist(pl)
 
         vm.addTrackToPlaylist(pl.id, t1)
         vm.addTrackToPlaylist(pl.id, t2)
         advanceUntilIdle()
-        assertEquals(2, vm.state.value.openCollection?.songs?.size)
+        assertEquals(2, vm.pages.collection?.detail?.songs?.size)
 
         vm.moveTrackInPlaylist(pl.id, 1, 0)
         vm.renamePlaylist(pl.id, "Deep Focus")
         vm.togglePinPlaylist(pl.id)
         advanceUntilIdle()
 
-        assertEquals("Deep Focus", vm.state.value.openCollection?.title)
-        assertTrue(vm.state.value.openCollection?.isPinned == true)
-        assertEquals("t2", vm.state.value.openCollection?.songs?.first()?.id)
+        assertEquals("Deep Focus", vm.pages.collection?.detail?.title)
+        assertTrue(vm.pages.collection?.detail?.isPinned == true)
+        assertEquals("t2", vm.pages.collection?.detail?.songs?.first()?.id)
 
         vm.removeTrackFromPlaylist(pl.id, "t2")
         advanceUntilIdle()
-        assertEquals(1, vm.state.value.openCollection?.songs?.size)
+        assertEquals(1, vm.pages.collection?.detail?.songs?.size)
 
         vm.deletePlaylist(pl.id, everywhere = false)
         advanceUntilIdle()
@@ -770,6 +816,11 @@ class NatkiViewModelTest {
         override suspend fun movingCover(track: Track, sharp: Boolean): Result<SongVideo?> = Result.success(null)
         override suspend fun forgetVideo(videoId: String) = Unit
         override suspend fun radio(videoId: String): Result<List<Track>> = Result.success(emptyList())
+        var credits: SongCredits? = null
+        override suspend fun songCredits(songId: String): Result<SongCredits> = credits?.let { Result.success(it) } ?: Result.failure(IOException("offline"))
+        override suspend fun artist(id: String): Result<ArtistDetail> = Result.success(ArtistDetail("Artist $id", "", "", "", null, null, emptyList()))
+        override suspend fun mix(mix: Mix): Result<List<Track>> = Result.success(emptyList())
+        override fun songInfo(track: Track): Flow<SongInfo> = emptyFlow()
         override fun looksAiMade(title: String, by: String): Boolean = title.contains("AI cover")
         override suspend fun currentIpFamily(): String = lastIpFamily.name
         override suspend fun resetYouTubeSession() = Unit

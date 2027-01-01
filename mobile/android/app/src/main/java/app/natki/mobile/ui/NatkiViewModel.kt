@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import app.natki.mobile.core.AppPreferences
 import app.natki.mobile.core.AvatarStore
 import app.natki.mobile.core.CollectionDetail
-import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.CoverPalette
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.IpFamilyMode
@@ -18,6 +17,7 @@ import app.natki.mobile.core.PlaybackPrefs
 import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.PlaylistSort
 import app.natki.mobile.core.Profile
+import app.natki.mobile.core.SongInfo
 import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
@@ -89,10 +89,6 @@ data class NatkiUiState(
     val history: List<PlayRecord> = emptyList(),
     val libraryAsGrid: Boolean = true,
     val playlistSort: PlaylistSort = PlaylistSort.RECENT,
-    val openCollection: CollectionDetail? = null,
-    val isLoadingCollection: Boolean = false,
-    val collectionError: String? = null,
-    val isLoadingMoreSongs: Boolean = false,
     val lyricsTrackId: String? = null,
     val lyricsPreferredProvider: String? = null,
     val isLoadingLyrics: Boolean = false,
@@ -129,9 +125,6 @@ data class NatkiUiState(
     val playerHint: PlayerHint?
         get() = if (!knowsLyricsTap) PlayerHint.LYRICS else PlayerHint.QUEUE.takeIf { !knowsQueueSwipe }
 }
-
-/** Far beyond any real playlist, so an answer that keeps pointing at itself can't load forever. */
-private const val MAX_COLLECTION_PAGES = 100
 
 /** As long as the desktop lets it be. */
 private const val MAX_NAME = 32
@@ -187,7 +180,8 @@ class NatkiViewModel(
 
     val search = SearchModel(core, viewModelScope, importer?.let { ::importFound })
 
-    private var collectionJob: Job? = null
+    val pages = PagesModel(core, viewModelScope, ::currentStrings, ::savedCollection, ::refreshLibrary)
+
     private var lyricsJob: Job? = null
     private var lyricsTrack: Track? = null
     private var sourcesJob: Job? = null
@@ -222,10 +216,7 @@ class NatkiViewModel(
 
     /** Whatever came from the computer shows at once, wherever someone is. */
     private suspend fun onSynced(changes: LibraryChanges) {
-        _state.update { now ->
-            val open = now.openCollection
-            now.copy(openCollection = changes.renamed[open?.id]?.let { open?.copy(id = it) } ?: open)
-        }
+        pages.renamed(changes.renamed)
         refreshLibrary()
         val song = lyricsTrack
         if (song != null && (song.id in changes.offsets || changes.lyrics.any { it.songId == song.id })) reloadLyrics(song)
@@ -405,18 +396,6 @@ class NatkiViewModel(
             val playlists = core.playlists()
             val deleted = core.deletedPlaylists()
             _state.update { prev ->
-                // Keep any open local collection synced immediately (Cross-View State Sync)
-                val refreshedCollection = when (val col = prev.openCollection) {
-                    null -> null
-                    else -> when (col.kind) {
-                        CollectionKind.LIKED_SONGS -> col.copy(
-                            title = stringsFor(prev.language).filterLiked,
-                            songs = liked,
-                        )
-                        CollectionKind.USER_PLAYLIST -> playlists.firstOrNull { it.id == col.id }?.toDetail()
-                        CollectionKind.YT_PLAYLIST, CollectionKind.YT_ALBUM -> col
-                    }
-                }
                 prev.copy(
                     likedSongs = liked.orSame(prev.likedSongs),
                     likedIds = liked.map { s -> s.id }.toSet(),
@@ -424,9 +403,9 @@ class NatkiViewModel(
                     history = history.orSame(prev.history),
                     playlists = playlists.orSame(prev.playlists),
                     deletedPlaylists = deleted.orSame(prev.deletedPlaylists),
-                    openCollection = refreshedCollection,
                 )
             }
+            pages.libraryChanged(liked, playlists)
             if (!_state.value.isGuideDecided) decideGuide(hasMusic = liked.isNotEmpty() || playlists.isNotEmpty() || history.isNotEmpty())
         }
     }
@@ -461,67 +440,7 @@ class NatkiViewModel(
         persistPrefs()
     }
 
-    fun openCollection(id: String, kind: CollectionKind, seedTitle: String = "", seedThumb: String = "") {
-        collectionJob?.cancel()
-        val kept = savedCollection(id)
-        collectionJob = viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    isLoadingCollection = kept == null,
-                    isLoadingMoreSongs = false,
-                    collectionError = null,
-                    openCollection = CollectionDetail(
-                        id = id,
-                        title = seedTitle.ifBlank {
-                            if (kind == CollectionKind.LIKED_SONGS) currentStrings().filterLiked else ""
-                        },
-                        subtitle = kept?.saved?.artist.orEmpty(),
-                        thumbnail = seedThumb,
-                        kind = kind,
-                        songs = kept?.songs.orEmpty(),
-                    ),
-                )
-            }
-            core.fetchCollection(id, kind)
-                .onSuccess { detail ->
-                    val displayDetail = if (kind == CollectionKind.LIKED_SONGS) {
-                        detail.copy(title = currentStrings().filterLiked)
-                    } else {
-                        detail
-                    }
-                    _state.update {
-                        it.copy(
-                            isLoadingCollection = false,
-                            openCollection = displayDetail,
-                            collectionError = null,
-                        )
-                    }
-                    loadRemainingSongs()
-                    bringUpToDate(id)
-                }
-                .onFailure {
-                    // Saved songs are still there without a network
-                    if (kept != null) return@onFailure
-                    _state.update {
-                        it.copy(
-                            isLoadingCollection = false,
-                            collectionError = currentStrings().collectionLoadError,
-                        )
-                    }
-                }
-        }
-    }
-
     private fun savedCollection(id: String): UserPlaylist? = _state.value.playlists.firstOrNull { it.id == id && it.saved != null }
-
-    /** A saved playlist of someone else goes on changing, what is kept of it follows whenever it is opened. */
-    private suspend fun bringUpToDate(id: String) {
-        val kept = savedCollection(id) ?: return
-        val now = _state.value.openCollection?.takeIf { it.id == id && it.more == null && it.songs.isNotEmpty() } ?: return
-        if (now.songs.distinctBy { it.id } == kept.songs && now.title == kept.name) return
-        core.saveCollection(now)
-        refreshLibrary()
-    }
 
     fun toggleSaved(detail: CollectionDetail) {
         viewModelScope.launch {
@@ -537,67 +456,8 @@ class NatkiViewModel(
         }
     }
 
-    /** YouTube hands out a long playlist a hundred songs at a time; the first ones show while the rest arrive. */
-    private suspend fun loadRemainingSongs() {
-        repeat(MAX_COLLECTION_PAGES) {
-            val token = _state.value.openCollection?.more ?: return
-            _state.update { it.copy(isLoadingMoreSongs = true) }
-            val page = core.moreSongs(token).getOrNull()
-            _state.update { prev ->
-                val open = prev.openCollection
-                if (page == null || open?.more != token) {
-                    prev.copy(isLoadingMoreSongs = false)
-                } else {
-                    // YouTube's second page can start over from the first song
-                    val have = open.songs.mapTo(HashSet()) { it.id }
-                    prev.copy(
-                        isLoadingMoreSongs = page.more != null,
-                        openCollection = open.copy(
-                            songs = open.songs + page.songs.filter { have.add(it.id) },
-                            more = page.more,
-                        ),
-                    )
-                }
-            }
-            if (page == null) return
-        }
-        _state.update { it.copy(isLoadingMoreSongs = false) }
-    }
-
-    fun retryRemainingSongs() {
-        if (_state.value.isLoadingMoreSongs) return
-        collectionJob?.cancel()
-        collectionJob = viewModelScope.launch { loadRemainingSongs() }
-    }
-
-    fun openLikedCollection() {
-        openCollection("liked", CollectionKind.LIKED_SONGS, seedTitle = currentStrings().filterLiked)
-    }
-
-    fun openUserPlaylist(playlist: UserPlaylist) {
-        playlist.saved?.let { return openCollection(playlist.id, it.kind, playlist.name, it.cover) }
-        collectionJob?.cancel()
-        _state.update {
-            it.copy(
-                isLoadingMoreSongs = false,
-                isLoadingCollection = false,
-                collectionError = null,
-                openCollection = playlist.toDetail(),
-            )
-        }
-    }
-
-    fun closeCollection() {
-        collectionJob?.cancel()
-        _state.update {
-            it.copy(
-                openCollection = null,
-                isLoadingCollection = false,
-                isLoadingMoreSongs = false,
-                collectionError = null,
-            )
-        }
-    }
+    /** Says more with every source that answers. */
+    fun songInfo(track: Track): Flow<SongInfo> = core.songInfo(track)
 
     fun toggleLike(track: Track) {
         viewModelScope.launch {
@@ -643,7 +503,7 @@ class NatkiViewModel(
         val key = importer?.state?.value?.key ?: return
         closeImportLink()
         viewModelScope.launch {
-            openUserPlaylist(core.importedPlaylist(key, importer.state.value.title))
+            pages.openPlaylist(core.importedPlaylist(key, importer.state.value.title))
         }
     }
 

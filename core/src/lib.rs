@@ -32,7 +32,6 @@ pub mod replaygain;
 pub mod moving_covers;
 pub mod romanize;
 pub mod secrets;
-#[cfg(feature = "desktop")]
 pub mod song_about;
 #[cfg(feature = "desktop")]
 pub mod sources;

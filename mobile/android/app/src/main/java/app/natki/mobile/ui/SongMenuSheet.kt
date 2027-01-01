@@ -42,6 +42,17 @@ class SongActions(
     val openSleepTimer: () -> Unit,
     val openFocus: () -> Unit,
     val openLyricsOptions: (Track) -> Unit,
+    /** Null where a song leads nowhere, as in the lessons. */
+    val ways: SongWays? = null,
+)
+
+/** Where else a song leads. */
+class SongWays(
+    val startRadio: (Track) -> Unit,
+    val openArtist: (Track) -> Unit,
+    val openAlbum: (Track) -> Unit,
+    val openInfo: (Track) -> Unit,
+    val share: (Track) -> Unit,
 )
 
 /** Everything a song can do besides playing, the same from every list and from the player. */
@@ -50,7 +61,16 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
     val track = menu.track
     val strings = NatkiTheme.strings
     NatkiSheet(onDismiss) { close ->
-        CoverRow(title = track.title, detail = track.artist.ifBlank { strings.unknownArtist }) {
+        // The player has its own heart
+        val heart = @Composable {
+            GlyphButton(
+                icon = if (isLiked) R.drawable.ic_heart_filled else R.drawable.ic_heart,
+                label = if (isLiked) strings.unlike else strings.like,
+                onClick = { actions.toggleLike(track) },
+                tint = if (isLiked) NatkiTheme.colors.accent else NatkiTheme.colors.textPrimary,
+            )
+        }
+        CoverRow(title = track.title, detail = track.artist.ifBlank { strings.unknownArtist }, trailing = heart.takeIf { !menu.fromPlayer }) {
             ArtworkBox(url = track.thumbnail, size = 52.dp, cornerRadius = 10.dp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -61,7 +81,7 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
                 SheetCard(R.drawable.ic_playlist_play, strings.playNext) { close { actions.playNext(track) } }
             }
         }
-        // The player has its own heart, and its song is already in the queue
+        // The song in the player is already in the queue
         if (menu.fromPlayer) {
             SheetGroup {
                 menu.openQueue?.let { open -> SheetRow(R.drawable.ic_queue_music, strings.queue, { close(open) }) }
@@ -80,13 +100,19 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
             }
         } else {
             SheetGroup {
-                SheetRow(
-                    icon = if (isLiked) R.drawable.ic_heart_filled else R.drawable.ic_heart,
-                    label = if (isLiked) strings.unlike else strings.like,
-                    onClick = { close { actions.toggleLike(track) } },
-                )
                 SheetRow(R.drawable.ic_playlist_add, strings.addToPlaylist, { close { actions.addToPlaylist(track) } })
                 SheetRow(R.drawable.ic_queue_music, strings.addToQueue, { close { actions.addToQueue(track) } })
+            }
+        }
+        actions.ways?.let { ways ->
+            val words = strings.people
+            SheetGroup {
+                SheetRow(R.drawable.ic_radio, words.startRadio, { close { ways.startRadio(track) } })
+                SheetRow(R.drawable.ic_artist, words.goToArtist, { close { ways.openArtist(track) } })
+                // Without a name there is no album either, as with most videos
+                if (track.album.isNotBlank()) SheetRow(R.drawable.ic_album, words.goToAlbum, { close { ways.openAlbum(track) } })
+                SheetRow(R.drawable.ic_info, words.songInfo, { close { ways.openInfo(track) } })
+                SheetRow(R.drawable.ic_share, words.share, { close { ways.share(track) } })
             }
         }
         DownloadRows(track, close)

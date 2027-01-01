@@ -84,7 +84,7 @@ class LibraryActions(
     val playDownloads: (songs: List<Track>, start: Int, shuffle: Boolean) -> Unit,
     val openLiked: () -> Unit,
     val openPlaylist: (UserPlaylist) -> Unit,
-    val openCollection: (id: String, kind: CollectionKind, title: String, cover: String) -> Unit,
+    val open: OpenItem,
     val createPlaylist: (String) -> Unit,
     val importLink: () -> Unit,
     val openSearch: () -> Unit,
@@ -470,7 +470,6 @@ private inline fun <reified T : HomeItem> LibraryUi.suggested(): List<T> =
 @Composable
 private fun Suggestions(items: List<HomeItem>, actions: LibraryActions) {
     if (items.isEmpty()) return
-    val openMenu = LocalSongRows.current.openMenu
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             text = NatkiTheme.strings.screens.startWith,
@@ -479,14 +478,7 @@ private fun Suggestions(items: List<HomeItem>, actions: LibraryActions) {
         )
         LazyRow(Modifier.toTheEdges(PAGE_EDGE), contentPadding = PaddingValues(horizontal = TEXT_EDGE), horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
             items(items, key = { it.key }) { item ->
-                when (item) {
-                    is HomeItem.Song -> CoverCard(item.track.title, item.track.artist, item.track.thumbnail, onLongClick = { openMenu(SongMenu(item.track)) }) {
-                        actions.playQueue(listOf(item.track), 0)
-                    }
-                    is HomeItem.Collection -> CoverCard(item.title, item.subtitle, item.thumbnail) {
-                        actions.openCollection(item.id, item.kind, item.title, item.thumbnail)
-                    }
-                }
+                ItemCard(item, actions.open)
             }
         }
     }

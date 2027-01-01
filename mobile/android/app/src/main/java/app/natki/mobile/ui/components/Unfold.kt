@@ -312,10 +312,17 @@ fun Modifier.coverLandsHere(): Modifier {
 /**
  * A page over the one it was opened from, which stays as it was underneath. [page] is still shown while it folds away.
  * [cover] draws the one that flies between the two, as large as the page has it. [on] is where in the app it is opened,
- * for a page that can be left by going somewhere else.
+ * for a page that can be left by going somewhere else. [onGone] hears when nothing of it is left.
  */
 @Composable
-fun <T : Any> UnfoldingPage(page: T?, state: UnfoldState, on: Any? = null, cover: (@Composable (T) -> Unit)? = null, content: @Composable (T) -> Unit) {
+fun <T : Any> UnfoldingPage(
+    page: T?,
+    state: UnfoldState,
+    on: Any? = null,
+    cover: (@Composable (T) -> Unit)? = null,
+    onGone: () -> Unit = {},
+    content: @Composable (T) -> Unit,
+) {
     var last by remember { mutableStateOf(page) }
     var openedOn by remember { mutableStateOf(on) }
     if (page != null) {
@@ -328,6 +335,7 @@ fun <T : Any> UnfoldingPage(page: T?, state: UnfoldState, on: Any? = null, cover
         } else if (last != null) {
             state.fold(isElsewhere = openedOn != on)
             last = null
+            onGone()
         }
     }
     val shown = last ?: return

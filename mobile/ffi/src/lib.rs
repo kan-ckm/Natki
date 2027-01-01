@@ -5,11 +5,13 @@ mod convert;
 mod http;
 mod links;
 mod partner;
+mod people;
 mod shelf;
 
 use convert::{CollectionPage, Found, HomeShelf, IpChoice, Item, LyricsSheet, MoodGroup, MoreSongs, SearchHints, SearchKind, Song, Stream, StreamError, Video};
 use http::HttpSender;
 use links::{LinkedList, LinkedTrack, MatchListener};
+use people::{ArtistPage, InfoListener, Mix, SongCredits};
 use natki_core::ai_filter::is_ai_generated_text;
 use natki_core::integrations::apple_music::AppleMusicStore;
 use natki_core::integrations::matcher::SharedMatchCache;
@@ -206,16 +208,34 @@ impl NatkiCore {
     pub async fn radio(&self, video_id: String) -> Result<Vec<Song>, CoreError> {
         let innertube = self.innertube.clone();
         cancellable(async move {
-            let endpoint = WatchEndpoint {
-                playlist_id: Some(format!("RDAMVM{video_id}")),
-                video_id: Some(video_id.clone()),
-                params: Some("wAEB".into()),
-                index: None,
-            };
-            let found = innertube.next(endpoint, None).await?.items;
+            let found = innertube.next(WatchEndpoint::radio(&video_id), None).await?.items;
             Ok(found.into_iter().filter(|song| song.id != video_id).map(Song::from).collect())
         })
         .await?
+    }
+
+    // everything of an artist that youtube shows on one page
+    pub async fn artist(&self, id: String) -> Result<ArtistPage, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(innertube.artist(&id).await?.into()) }).await?
+    }
+
+    // the songs behind an artist's shuffle and radio buttons
+    pub async fn mix(&self, mix: Mix) -> Result<Vec<Song>, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(innertube.next(mix.into(), None).await?.items.into_iter().map(Song::from).collect()) }).await?
+    }
+
+    // the pages a song belongs to, which the library doesn't keep
+    pub async fn song_credits(&self, video_id: String) -> Result<SongCredits, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(people::find_song(&innertube, &video_id).await?.into()) }).await?
+    }
+
+    // tells more with every source that answers, and is over once all of them have
+    pub async fn song_info(&self, song: Song, listener: Arc<dyn InfoListener>) -> Result<(), CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { people::tell_about(&innertube, song.into(), listener).await }).await
     }
 
     // by its title or whoever made it
@@ -492,6 +512,45 @@ mod tests {
                 println!("{} | {} | {} songs", list.key, list.title, list.tracks.len());
                 assert!(!list.tracks.is_empty() && !list.one_song);
                 assert!(core.find_linked_songs(list.tracks.into_iter().take(4).collect(), Arc::new(Print)).await.unwrap());
+            }
+        });
+    }
+
+    // from a song to who made it, on to everything else of theirs, and what is known about it
+    #[test]
+    #[ignore = "talks to YouTube, Genius, Wikipedia and Musixmatch"]
+    fn live_a_song_leads_to_its_artist_and_album() {
+        struct Print;
+        impl InfoListener for Print {
+            fn known(&self, info: people::SongInfo) {
+                println!("  {info:?}");
+            }
+        }
+        let core = core("people");
+        RUNTIME.block_on(async {
+            let found = core.search("bruno mars uptown funk".into(), SearchKind::Songs).await.unwrap();
+            let song = found.items.into_iter().find_map(|i| if let Item::Track { song } = i { Some(song) } else { None }).unwrap();
+            let credits = core.song_credits(song.id.clone()).await.unwrap();
+            println!("{}: {credits:?}", song.title);
+            let album = core.album(credits.album.unwrap().id.unwrap()).await.unwrap();
+            println!("album {} by {:?}, {} songs", album.title, album.artists, album.songs.len());
+            assert!(!album.artists.is_empty());
+            core.song_info(song, Arc::new(Print)).await.unwrap();
+
+            let found = core.search("son tung mtp".into(), SearchKind::Artists).await.unwrap();
+            let Some(Item::Person { artist }) = found.items.into_iter().next() else { panic!("no artist") };
+            println!("{artist:?}");
+            let page = core.artist(artist.id).await.unwrap();
+            println!("{} | {} | {} | about {} letters", page.name, page.audience, page.photo, page.about.len());
+            for shelf in &page.shelves {
+                println!("  {}: {} items, more {:?} {:?}", shelf.title, shelf.items.len(), shelf.more_id, shelf.more_params);
+            }
+            for shelf in page.shelves.iter().filter(|s| s.more_id.as_ref().is_some_and(|id| !id.starts_with("VL"))) {
+                let more = core.mood(shelf.more_id.clone().unwrap(), shelf.more_params.clone()).await.unwrap();
+                println!("  all of {}: {}", shelf.title, more.len());
+            }
+            for mix in [page.shuffle, page.radio].into_iter().flatten() {
+                println!("  {mix:?}: {} songs", core.mix(mix.clone()).await.unwrap().len());
             }
         });
     }

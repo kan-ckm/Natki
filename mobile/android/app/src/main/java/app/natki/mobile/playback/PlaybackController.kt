@@ -320,12 +320,16 @@ class PlaybackController(
         val snapshot = _state.value
         if (!prefs.autoplay || snapshot.repeatMode != RepeatUiMode.OFF || moreJob?.isActive == true) return
         if (!QueueLogic.runsLow(snapshot.queue.size, snapshot.currentIndex)) return
-        val seed = snapshot.queue.last()
+        addSongsLike(snapshot.queue.last(), isWanted = { prefs.autoplay && it.repeatMode == RepeatUiMode.OFF })
+    }
+
+    /** [isWanted] is asked again once there is an answer, and [onNothing] hears when there was none. */
+    private fun addSongsLike(seed: Track, isWanted: (PlaybackUiState) -> Boolean, onNothing: () -> Unit = {}) {
         moreJob = scope.launch {
             val found = core.radio(seed.id).getOrDefault(emptyList()).filterNot { hideAi && core.looksAiMade(it.title, it.artist) }
             val now = _state.value
             // Another queue was started in the meantime, or the answer would land in the middle of this one
-            val stillWanted = prefs.autoplay && now.repeatMode == RepeatUiMode.OFF && now.queue.lastOrNull()?.id == seed.id
+            val stillWanted = isWanted(now) && now.queue.lastOrNull()?.id == seed.id
             val fresh = if (stillWanted) QueueLogic.newSongs(now.queue, found) else emptyList()
             if (fresh.isNotEmpty()) {
                 if (now.shuffleEnabled) unshuffledQueue = unshuffledQueue + fresh
@@ -335,7 +339,22 @@ class PlaybackController(
                 waitsForMore = false
                 if (fresh.isNotEmpty()) skipNext() else _state.update { it.copy(isPlaying = false, isBuffering = false) }
             }
+            if (found.isEmpty()) onNothing()
         }
+    }
+
+    /** [track] and then songs that go on from it. When it is the one being heard, only what comes after it changes. */
+    fun startRadio(track: Track, onNothing: () -> Unit) {
+        moreJob?.cancel()
+        if (_state.value.currentTrack?.id == track.id) {
+            queueSource = null
+            unshuffledQueue = if (_state.value.shuffleEnabled) listOf(track) else emptyList()
+            _state.update { it.copy(queue = listOf(track), currentIndex = 0) }
+            if (!_state.value.isPlaying) togglePlayPause()
+        } else {
+            playFromQueue(listOf(track), 0)
+        }
+        addSongsLike(track, isWanted = { true }, onNothing)
     }
 
     /** On to the next song when this one won't play. A few in a row mean that something else is wrong. */
@@ -523,6 +542,11 @@ class PlaybackController(
             unshuffledQueue = unshuffledQueue + track
         }
     }
+
+    /** In the order they have on their album or playlist. */
+    fun playNext(tracks: List<Track>) = if (_state.value.currentTrack == null) playFromQueue(tracks, 0) else tracks.asReversed().forEach(::playNext)
+
+    fun addToQueue(tracks: List<Track>) = if (_state.value.currentTrack == null) playFromQueue(tracks, 0) else tracks.forEach(::addToQueue)
 
     fun addToQueue(track: Track) {
         val snapshot = _state.value

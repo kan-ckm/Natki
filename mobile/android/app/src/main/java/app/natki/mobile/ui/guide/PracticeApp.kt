@@ -265,6 +265,7 @@ private fun Player(
             toggleLike = app::toggleLike,
             learn = learn,
             openMenu = { song, openQueue -> openMenu(SongMenu(song, fromPlayer = true, openQueue = openQueue)) },
+            openArtist = {},
         )
     }
     Island(island, DOCK_CORNER, BAR_COVER_CORNER, cover = { side -> FlyingCover(playing, side, island, look) }) {

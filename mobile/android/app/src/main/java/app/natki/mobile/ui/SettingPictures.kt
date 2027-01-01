@@ -218,7 +218,7 @@ fun HomePicture(state: NatkiUiState) {
         (state.recentSongs + state.likedSongs).map { it.thumbnail }.filter { it.isNotBlank() }.distinct().take(COVERS)
     }
     val suggested = remember(state.homeSections) {
-        state.homeSections.asSequence().flatMap { it.items }.map { if (it is HomeItem.Song) it.track.thumbnail else (it as HomeItem.Collection).thumbnail }
+        state.homeSections.asSequence().flatMap { it.items }.map { it.picture }
             .filter { it.isNotBlank() }.distinct().take(COVERS).toList()
     }
     Column {

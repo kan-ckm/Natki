@@ -146,6 +146,7 @@ class PlayerActions(
     val learn: (PlayerHint) -> Unit,
     /** For a song, and with what opens the queue unless that is open. */
     val openMenu: (Track, (() -> Unit)?) -> Unit,
+    val openArtist: (Track) -> Unit,
 )
 
 /** Below this there is no room for a big cover, as on a phone held sideways. */
@@ -206,7 +207,7 @@ fun NowPlayingScreen(
                                 enter = if (reduceMotion) EnterTransition.None else expandHorizontally(NatkiMotion.close()),
                                 exit = if (reduceMotion) ExitTransition.None else shrinkHorizontally(NatkiMotion.close()),
                             ) { SmallCover(island, track, pages, flight(this, isSmall = true), Modifier.padding(end = 12.dp), toCover) }
-                            SongNames(track, titleSize = 19f, titleLines = 1)
+                            SongNames(track, titleSize = 19f, titleLines = 1, actions.openArtist)
                             LikeButton(isLiked) { actions.toggleLike(track) }
                             DownloadButton(track) { openMenu() }
                         }
@@ -243,7 +244,7 @@ fun NowPlayingScreen(
                                     modifier = Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE - DISC_AIR, top = 8.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    SongNames(track, titleSize = 23f, titleLines = 2)
+                                    SongNames(track, titleSize = 23f, titleLines = 2, actions.openArtist)
                                     LikeButton(isLiked) { actions.toggleLike(track) }
                                     DownloadButton(track) { openMenu() }
                                 }
@@ -254,7 +255,7 @@ fun NowPlayingScreen(
                                 ) {
                                     CloseButton(actions.close)
                                     SmallCover(island, track, pages, flight(this@PanelSwitch, isSmall = true), Modifier.padding(start = 6.dp, end = 12.dp), toCover)
-                                    SongNames(track, titleSize = 15f, titleLines = 1)
+                                    SongNames(track, titleSize = 15f, titleLines = 1, actions.openArtist)
                                     LikeButton(isLiked) { actions.toggleLike(track) }
                                     MenuButton { openMenu() }
                                 }
@@ -420,9 +421,10 @@ private fun MenuButton(onOpen: () -> Unit) {
 }
 
 @Composable
-private fun RowScope.SongNames(track: Track, titleSize: Float, titleLines: Int) {
+private fun RowScope.SongNames(track: Track, titleSize: Float, titleLines: Int, openArtist: (Track) -> Unit) {
     val colors = NatkiTheme.colors
-    Column(modifier = Modifier.weight(1f)) {
+    val press = Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = NatkiTheme.strings.people.goToArtist) { openArtist(track) }
+    Column(modifier = Modifier.weight(1f).then(press)) {
         Text(
             text = track.title,
             style = NatkiTypography.display(titleSize, colors.textPrimary),

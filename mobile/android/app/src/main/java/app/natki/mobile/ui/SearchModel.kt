@@ -200,7 +200,7 @@ class SearchModel(
             val items = moodItems[mood] ?: core.moodItems(mood).getOrNull() ?: return@withPermit null
             // Opening it is then a matter of no time
             moodItems[mood] = items
-            val found = items.take(8).map { if (it is HomeItem.Collection) it.thumbnail else (it as HomeItem.Song).track.thumbnail }.filter { it.isNotBlank() }
+            val found = items.take(8).map { it.picture }.filter { it.isNotBlank() }
             // The same playlist often leads several moods
             val url = found.firstOrNull { it !in covers.values } ?: found.firstOrNull() ?: return@withPermit null
             covers[mood] = url
