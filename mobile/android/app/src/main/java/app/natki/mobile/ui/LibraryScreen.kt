@@ -74,7 +74,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** What opens over the collection. */
-private enum class LibraryPage { HISTORY, DOWNLOADS }
+private enum class LibraryPage { HISTORY, DOWNLOADS, DELETED }
 
 private enum class LibraryFilter { ALL, PLAYLISTS, ALBUMS }
 
@@ -93,6 +93,7 @@ class LibraryActions(
     val showAsGrid: (Boolean) -> Unit,
     val sort: (PlaylistSort) -> Unit,
     val playlist: PlaylistActions,
+    val restore: (UserPlaylist) -> Unit,
     val syncButton: @Composable () -> Unit,
 )
 
@@ -109,6 +110,7 @@ data class LibraryUi(
     val downloadWifiOnly: Boolean,
     /** Came from the computer and weren't opened yet. */
     val unopened: Set<String> = emptySet(),
+    val deleted: List<UserPlaylist> = emptyList(),
 )
 
 /** What the page itself is doing, one further in than the other. */
@@ -159,6 +161,7 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
                         openMenu = { menuOf = it },
                         create = { naming = true },
                         shelves = { Shelves(state, actions.openLiked) { page = it } },
+                        openDeleted = { page = LibraryPage.DELETED },
                         heading = {
                             Column(Modifier.padding(top = 12.dp)) {
                                 if (hasBoth) FilterBar(filter) { chosenFilter = it }
@@ -176,13 +179,22 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
         }
 
         UnfoldingPage(page, rememberUnfoldState(isOpen = page != null)) { open ->
-            InnerPage(if (open == LibraryPage.HISTORY) strings.filterHistory else strings.downloads.tab, back = { page = null }) {
+            val title = when (open) {
+                LibraryPage.HISTORY -> strings.filterHistory
+                LibraryPage.DOWNLOADS -> strings.downloads.tab
+                LibraryPage.DELETED -> strings.screens.deletedLately
+            }
+            InnerPage(title, back = { page = null }) {
                 when (open) {
                     LibraryPage.HISTORY -> HistoryPage(state, actions)
                     LibraryPage.DOWNLOADS -> if (state.offlineSongs.isEmpty()) {
                         NoDownloads(state.likedSongs, actions)
                     } else {
                         DownloadsPage(state.offlineSongs, state.downloadWifiOnly, isCovered, actions.playDownloads)
+                    }
+                    LibraryPage.DELETED -> DeletedPage(state.deleted) {
+                        actions.restore(it)
+                        if (state.deleted.size == 1) page = null
                     }
                 }
             }
@@ -229,6 +241,28 @@ private fun Shelves(state: LibraryUi, openLiked: () -> Unit, open: (LibraryPage)
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(9.dp)).background(NatkiTheme.colors.surfaceHover), contentAlignment = Alignment.Center) {
                 Glyph(R.drawable.ic_clock, null, NatkiTheme.colors.textPrimary, 17.dp)
             }
+        }
+    }
+}
+
+/** At the very end, for whoever goes looking for it. */
+@Composable
+private fun DeletedRow(deleted: List<UserPlaylist>, open: () -> Unit) {
+    val colors = NatkiTheme.colors
+    CoverRow(NatkiTheme.strings.screens.deletedLately, deleted.first().name, Modifier.padding(top = 8.dp), onClick = open) {
+        Box(Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(colors.surfaceHover), contentAlignment = Alignment.Center) {
+            Glyph(R.drawable.ic_trash, null, colors.textSecondary, 18.dp)
+        }
+    }
+}
+
+@Composable
+private fun DeletedPage(deleted: List<UserPlaylist>, restore: (UserPlaylist) -> Unit) {
+    val words = NatkiTheme.strings.screens
+    SongList(rememberLazyListState()) {
+        item(key = "note") { Text(words.deletedNote, color = NatkiTheme.colors.textSecondary, fontSize = 14.sp, modifier = Modifier.padding(start = TEXT_EDGE - PAGE_EDGE, bottom = 8.dp)) }
+        items(deleted, key = { it.id }) { playlist ->
+            CoverRow(playlist.name, playlist.detail(), stepsAside(), trailing = { NatkiPill({ restore(playlist) }, label = words.bringBack) }) { PlaylistCover(playlist, 54.dp, 10.dp) }
         }
     }
 }
@@ -381,6 +415,7 @@ private fun Playlists(
     openMenu: (UserPlaylist) -> Unit,
     create: () -> Unit,
     shelves: @Composable () -> Unit,
+    openDeleted: () -> Unit,
     heading: @Composable () -> Unit,
 ) {
     val strings = NatkiTheme.strings
@@ -402,6 +437,7 @@ private fun Playlists(
                         }
                     }
                 }
+                if (state.deleted.isNotEmpty()) wide("deleted") { DeletedRow(state.deleted, openDeleted) }
             }
         } else {
             SongList(list) {
@@ -421,6 +457,7 @@ private fun Playlists(
                         Suggestions(state.suggested<HomeItem.Collection>(), actions)
                     }
                 }
+                if (state.deleted.isNotEmpty()) item(key = "deleted") { DeletedRow(state.deleted, openDeleted) }
             }
         }
     }

@@ -307,6 +307,7 @@ private fun NatkiAppContent(
             showAsGrid = viewModel::setLibraryAsGrid,
             sort = viewModel::setPlaylistSort,
             playlist = playlistActions,
+            restore = { viewModel.restorePlaylist(it.id) },
             syncButton = { SyncButton(link, sync) },
         )
     }
@@ -315,7 +316,7 @@ private fun NatkiAppContent(
     LaunchedEffect(ui.openCollection?.id) { ui.openCollection?.let { sync.opened(it.id) } }
     HoldQuestion(sync)
     SyncNews(sync, isShown = ui.selectedTab == AppTab.LIBRARY, tell = { viewModel.postToast(it) })
-    val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly, syncing.unopened)
+    val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly, syncing.unopened, ui.deletedPlaylists)
 
     val playerOpen = island.isOpen && playback.currentTrack != null
     // Without a song there is nothing for the player to show, and the next song shouldn't throw it open

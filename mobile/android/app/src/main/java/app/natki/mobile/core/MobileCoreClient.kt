@@ -367,6 +367,10 @@ class MobileCoreClient(
         store.deletePlaylist(playlistId, everywhere)
     }
 
+    override suspend fun deletedPlaylists(): List<UserPlaylist> = withContext(Dispatchers.IO) { store.deletedPlaylists() }
+
+    override suspend fun restorePlaylist(playlistId: String) = withContext(Dispatchers.IO) { store.restorePlaylist(playlistId) }
+
     override suspend fun saveCollection(detail: CollectionDetail) = withContext(Dispatchers.IO) { store.saveCollection(detail) }
 
     override suspend fun arrangePlaylists(ids: List<String>) = withContext(Dispatchers.IO) { store.arrangePlaylists(ids) }

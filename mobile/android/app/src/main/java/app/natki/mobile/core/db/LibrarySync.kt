@@ -69,7 +69,7 @@ internal fun SQLiteDatabase.readForSync(partnerId: String): LibrarySnapshot {
     each("SELECT song_id, $SONG_COLUMNS, playlist_id FROM playlist_songs ORDER BY playlist_id, position") { songs.getOrPut(it.getString(7)) { mutableListOf() }.add(it.readSong()) }
     val lists = buildList {
         // Albums and playlists kept from YouTube are the same there without a sync
-        each("SELECT id, name, created_at FROM playlists WHERE saved_kind IS NULL ORDER BY created_at") {
+        each("SELECT id, name, created_at FROM playlists WHERE saved_kind IS NULL AND deleted_at = 0 ORDER BY created_at") {
             add(SharedPlaylist(it.getString(0), it.getString(1), it.getLong(2), songs[it.getString(0)].orEmpty()))
         }
     }
@@ -105,15 +105,21 @@ internal fun SQLiteDatabase.applySync(seen: LibrarySnapshot, changes: LibraryCha
     each("SELECT COALESCE(MAX(id), 0) FROM library_changes") { isNew = it.getLong(0) > seen.lastDone }
     if (isNew) return false
     changes.renamed.forEach { (old, new) ->
+        // One of that name may still be among the deleted ones
+        dropDeleted("id = ?", new)
         update("playlists", ContentValues().apply { put("id", new) }, "id = ?", arrayOf(old))
         update("playlist_songs", ContentValues().apply { put("playlist_id", new) }, "playlist_id = ?", arrayOf(old))
     }
     changes.likes.forEach { like ->
         if (like.atMs == null) delete("liked_songs", "id = ?", arrayOf(like.track.id)) else putLike(like.track, like.atMs)
     }
-    changes.goneLists.forEach(::dropPlaylist)
+    // Undone, the computer has them still
+    changes.goneLists.forEach(if (changes.memory == null) ::dropPlaylist else ::putAway)
     changes.lists.forEach { list ->
-        val row = ContentValues().apply { put("name", list.name) }
+        val row = ContentValues().apply {
+            put("name", list.name)
+            put("deleted_at", 0)
+        }
         // One that is there already keeps its pin and its place
         if (update("playlists", row, "id = ?", arrayOf(list.id)) == 0) {
             row.put("id", list.id)

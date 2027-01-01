@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import androidx.compose.foundation.layout.size
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.SavedCollection
@@ -21,8 +20,6 @@ import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.playback.isSkip
 import java.io.File
 import java.util.UUID
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 
 data class CustomLyricsRecord(
     val songId: String,
@@ -51,6 +48,9 @@ interface LibraryStore {
     fun playlistPlayed(playlistId: String)
     /** [everywhere] the computer's goes too with the next sync, otherwise only this one. */
     fun deletePlaylist(playlistId: String, everywhere: Boolean = false)
+    /** Those that can still be had back, the last one that went first. */
+    fun deletedPlaylists(): List<UserPlaylist>
+    fun restorePlaylist(playlistId: String)
     fun saveCollection(detail: CollectionDetail)
     fun arrangePlaylists(ids: List<String>)
     fun addSongToPlaylist(playlistId: String, track: Track): Boolean
@@ -151,6 +151,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         upgradeToV8(db)
         upgradeToV9(db)
         upgradeToV10(db)
+        upgradeToV11(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -163,6 +164,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         if (oldVersion < 8) upgradeToV8(db)
         if (oldVersion < 9) upgradeToV9(db)
         if (oldVersion < 10) upgradeToV10(db)
+        if (oldVersion < 11) upgradeToV11(db)
     }
 
     /** beta-0.9: real listening time, skips, and the offline index. */
@@ -291,9 +293,14 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         db.execSQL("ALTER TABLE playlists ADD COLUMN cover_tag TEXT NOT NULL DEFAULT ''")
     }
 
+    /** When a playlist was deleted: it stays a while in case someone wants it back. 0 for all the others. */
+    private fun upgradeToV11(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE playlists ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0")
+    }
+
     companion object {
         private const val DB_NAME = "natki_mobile.db"
-        private const val DB_VERSION = 10
+        private const val DB_VERSION = 11
 
         @Volatile
         private var instance: NatkiDatabaseHelper? = null
@@ -446,11 +453,15 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
         return out
     }
 
-    override fun playlists(): List<UserPlaylist> {
+    override fun playlists(): List<UserPlaylist> = readPlaylists("deleted_at = 0", "pinned DESC, created_at DESC")
+
+    override fun deletedPlaylists(): List<UserPlaylist> = readPlaylists("deleted_at > ${deletedTooLongAgo()}", "deleted_at DESC")
+
+    private fun readPlaylists(where: String, order: String): List<UserPlaylist> {
         val out = mutableListOf<UserPlaylist>()
         val db = helper.readableDatabase
         db.rawQuery(
-            "SELECT id, name, pinned, created_at, played_at, saved_kind, saved_artist, saved_cover, position, cover FROM playlists ORDER BY pinned DESC, created_at DESC",
+            "SELECT id, name, pinned, created_at, played_at, saved_kind, saved_artist, saved_cover, position, cover FROM playlists WHERE $where ORDER BY $order",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -486,7 +497,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
     }
 
     override fun importedPlaylist(key: String, name: String): UserPlaylist {
-        helper.readableDatabase.rawQuery("SELECT id FROM playlists WHERE import_key = ?", arrayOf(key)).use { c ->
+        helper.readableDatabase.rawQuery("SELECT id FROM playlists WHERE import_key = ? AND deleted_at = 0", arrayOf(key)).use { c ->
             if (c.moveToFirst()) {
                 val id = c.getString(0)
                 playlists().firstOrNull { it.id == id }?.let { return it }
@@ -552,8 +563,13 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
     }
 
     override fun deletePlaylist(playlistId: String, everywhere: Boolean) = helper.writableDatabase.transaction { db ->
-        db.dropPlaylist(playlistId)
+        db.putAway(playlistId)
         db.noteDone(if (everywhere) Deed.LIST_GONE_EVERYWHERE else Deed.LIST_GONE_HERE, playlistId)
+    }
+
+    override fun restorePlaylist(playlistId: String) = helper.writableDatabase.transaction { db ->
+        db.bringBack(playlistId)
+        db.noteDone(Deed.LIST_CHANGED, playlistId)
     }
 
     override fun saveCollection(detail: CollectionDetail) = helper.writableDatabase.transaction { db ->
@@ -581,7 +597,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
 
     override fun addSongsToPlaylist(playlistId: String, tracks: List<Track>): Int {
         if (tracks.isEmpty()) return 0
-        val db = helper.writableDatabase
+        val db = helper.readableDatabase
         val existing = loadPlaylistSongs(db, playlistId)
         val seenIds = existing.map { it.id }.toMutableSet()
         val seenKeys = existing.map(::dedupeKey).toMutableSet()
@@ -594,8 +610,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
         }
 
         var added = 0
-        db.beginTransaction()
-        try {
+        helper.writableDatabase.transaction { db ->
             for (track in tracks) {
                 val key = dedupeKey(track)
                 if (track.id in seenIds || key in seenKeys) continue
@@ -617,9 +632,6 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
                     added += 1
                 }
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         return added
     }
@@ -639,13 +651,11 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
     }
 
     override fun moveSongInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int) {
-        val db = helper.writableDatabase
-        val songs = loadPlaylistSongs(db, playlistId).toMutableList()
+        val songs = loadPlaylistSongs(helper.readableDatabase, playlistId).toMutableList()
         if (fromIndex !in songs.indices || toIndex !in songs.indices || fromIndex == toIndex) return
         val moved = songs.removeAt(fromIndex)
         songs.add(toIndex, moved)
-        db.beginTransaction()
-        try {
+        helper.writableDatabase.transaction { db ->
             songs.forEachIndexed { idx, track ->
                 db.update(
                     "playlist_songs",
@@ -655,9 +665,6 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
                 )
             }
             db.noteDone(Deed.LIST_CHANGED, playlistId)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

@@ -81,6 +81,7 @@ data class NatkiUiState(
     val likedIds: Set<String> = emptySet(),
     val recentSongs: List<Track> = emptyList(),
     val playlists: List<UserPlaylist> = emptyList(),
+    val deletedPlaylists: List<UserPlaylist> = emptyList(),
     val history: List<PlayRecord> = emptyList(),
     val libraryAsGrid: Boolean = true,
     val playlistSort: PlaylistSort = PlaylistSort.RECENT,
@@ -381,6 +382,7 @@ class NatkiViewModel(
             val recent = core.recentSongs(30)
             val history = core.history(HISTORY_PLAYS)
             val playlists = core.playlists()
+            val deleted = core.deletedPlaylists()
             _state.update { prev ->
                 // Keep any open local collection synced immediately (Cross-View State Sync)
                 val refreshedCollection = when (val col = prev.openCollection) {
@@ -400,6 +402,7 @@ class NatkiViewModel(
                     recentSongs = recent.orSame(prev.recentSongs),
                     history = history.orSame(prev.history),
                     playlists = playlists.orSame(prev.playlists),
+                    deletedPlaylists = deleted.orSame(prev.deletedPlaylists),
                     openCollection = refreshedCollection,
                 )
             }
@@ -718,7 +721,15 @@ class NatkiViewModel(
         viewModelScope.launch {
             core.deletePlaylist(playlistId, everywhere)
             refreshLibrary()
-            postToast(currentStrings().playlistDeleted)
+            val strings = currentStrings()
+            postToast(strings.playlistDeleted, actionLabel = strings.devices.undo, onAction = { restorePlaylist(playlistId) })
+        }
+    }
+
+    fun restorePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            core.restorePlaylist(playlistId)
+            refreshLibrary()
         }
     }
 

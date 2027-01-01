@@ -273,6 +273,9 @@ interface NatkiCoreClient {
     suspend fun moveSongInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int)
     /** [everywhere] the one on the computer goes too. */
     suspend fun deletePlaylist(playlistId: String, everywhere: Boolean = false)
+    /** Those that can still be had back, the last one that went first. */
+    suspend fun deletedPlaylists(): List<UserPlaylist>
+    suspend fun restorePlaylist(playlistId: String)
     /** Saves it, or brings what was saved up to date. */
     suspend fun saveCollection(detail: CollectionDetail)
     suspend fun arrangePlaylists(ids: List<String>)

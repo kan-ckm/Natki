@@ -544,6 +544,12 @@ class NatkiViewModelTest {
         vm.deletePlaylist(pl.id, everywhere = false)
         advanceUntilIdle()
         assertTrue(vm.state.value.playlists.isEmpty())
+        assertEquals(listOf("Deep Focus"), vm.state.value.deletedPlaylists.map { it.name })
+
+        vm.state.value.toast?.onAction?.invoke()
+        advanceUntilIdle()
+        assertEquals(listOf("Deep Focus"), vm.state.value.playlists.map { it.name })
+        assertTrue(vm.state.value.deletedPlaylists.isEmpty())
     }
 
     @Test
@@ -905,8 +911,13 @@ class NatkiViewModelTest {
         override suspend fun arrangePlaylists(ids: List<String>) =
             ids.forEachIndexed { at, id -> storedPlaylists[id]?.let { storedPlaylists[id] = it.copy(position = at) } }
 
+        private val deleted = LinkedHashMap<String, UserPlaylist>()
         override suspend fun deletePlaylist(playlistId: String, everywhere: Boolean) {
-            storedPlaylists.remove(playlistId)
+            storedPlaylists.remove(playlistId)?.let { deleted[playlistId] = it }
+        }
+        override suspend fun deletedPlaylists(): List<UserPlaylist> = deleted.values.toList()
+        override suspend fun restorePlaylist(playlistId: String) {
+            deleted.remove(playlistId)?.let { storedPlaylists[playlistId] = it }
         }
 
         override suspend fun recentSearches(limit: Int): List<String> = searches.take(limit)

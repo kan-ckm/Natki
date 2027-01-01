@@ -9,7 +9,7 @@ import java.util.UUID
 internal class PlaylistCovers(private val helper: NatkiDatabaseHelper, private val folder: File) {
     /** Which picture each playlist of one's own has. One whose file is gone has none, so it is sent again. */
     fun tags(): Map<String, String> = buildMap {
-        helper.readableDatabase.each("SELECT id, cover, cover_tag FROM playlists WHERE saved_kind IS NULL") {
+        helper.readableDatabase.each("SELECT id, cover, cover_tag FROM playlists WHERE saved_kind IS NULL AND deleted_at = 0") {
             put(it.getString(0), if (File(it.getString(1)).isFile) it.getString(2) else "")
         }
     }

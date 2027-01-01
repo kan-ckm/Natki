@@ -62,7 +62,7 @@ class NatkiStringsTest {
                 s.moreSongsError,
                 s.screens.edit, s.screens.done, s.screens.dragToReorder, s.screens.seekBar, s.screens.removeFromPlaylist,
                 s.screens.newPlaylistWithSong, s.screens.sortBy, s.screens.deletePlaylistTitle,
-                s.screens.deletePlaylistNote("Mix"), s.screens.keepIt, s.screens.totalTime(5), s.screens.totalTime(75), s.screens.removeSongsTitle(1), s.screens.removeSongsTitle(2), s.screens.clearAll, s.screens.clearQueueTitle(1), s.screens.clearQueueTitle(2),
+                s.screens.deletePlaylistNote("Mix"), s.screens.keepIt, s.screens.deletedLately, s.screens.deletedNote, s.screens.bringBack, s.screens.totalTime(5), s.screens.totalTime(75), s.screens.removeSongsTitle(1), s.screens.removeSongsTitle(2), s.screens.clearAll, s.screens.clearQueueTitle(1), s.screens.clearQueueTitle(2),
                 s.screens.sortOwn, s.screens.filterAll, s.screens.save, s.screens.removeFromLibrary, s.screens.savedToLibrary,
                 s.screens.goneFromLibrary(1), s.screens.goneFromLibrary(2), s.screens.chosen(2), s.screens.pinChosen,
                 s.screens.removeChosenTitle(1), s.screens.removeChosenTitle(2), s.screens.removeChosenNote,
