@@ -4,6 +4,7 @@ use super::first::LyricsText;
 use super::marks::Mark;
 use super::seal;
 use crate::youtube::models::SongItem;
+use base64::Engine;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,6 +12,7 @@ use std::io::{Read, Write};
 
 pub const PATH: &str = "/sync";
 pub const UNDO_PATH: &str = "/sync/undo";
+pub const COVERS_PATH: &str = "/sync/covers";
 const LABEL: &[u8] = b"natki-sync-v1";
 // far more than any library, and a stop for something that only unpacks into more
 const MAX_PLAIN: u64 = 64 << 20;
@@ -71,20 +73,52 @@ pub struct SyncReply {
     pub card: Card,
 }
 
-pub fn lock_ask(key: &str, ask: &SyncAsk) -> Option<Vec<u8>> {
+// which picture the phone has for each playlist, asked on its own so that no picture can hold up the library
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CoversAsk {
+    // the playlist, and the tag its picture came with or nothing
+    pub have: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CoversReply {
+    // only those that are others now
+    pub covers: Vec<Cover>,
+    // these filled one answer, and the next call brings the rest
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Cover {
+    pub list: String,
+    pub tag: String,
+    // in base64, or nothing when the playlist goes back to its songs' covers
+    pub picture: String,
+}
+
+impl Cover {
+    pub fn bytes(&self) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD.decode(&self.picture).unwrap_or_default()
+    }
+}
+
+pub fn lock_ask(key: &str, ask: &impl Serialize) -> Option<Vec<u8>> {
     pack(key, b"ask", ask)
 }
 
-pub fn open_ask(key: &str, body: &[u8]) -> Option<SyncAsk> {
+pub fn open_ask<T: DeserializeOwned>(key: &str, body: &[u8]) -> Option<T> {
     unpack(key, b"ask", body)
 }
 
 // an answer only opens for the question it was given to, so an old one can't be played back
-pub fn lock_reply(key: &str, ask: &[u8], reply: &SyncReply) -> Option<Vec<u8>> {
+pub fn lock_reply(key: &str, ask: &[u8], reply: &impl Serialize) -> Option<Vec<u8>> {
     pack(key, ask.get(..seal::NONCE)?, reply)
 }
 
-pub fn open_reply(key: &str, ask: &[u8], body: &[u8]) -> Option<SyncReply> {
+pub fn open_reply<T: DeserializeOwned>(key: &str, ask: &[u8], body: &[u8]) -> Option<T> {
     unpack(key, ask.get(..seal::NONCE)?, body)
 }
 
@@ -107,16 +141,16 @@ mod tests {
     #[test]
     fn only_the_right_key_and_question_open_an_answer() {
         let ask = lock_ask("key", &SyncAsk { since: 7, ..SyncAsk::default() }).unwrap();
-        assert_eq!(open_ask("key", &ask).unwrap().since, 7);
-        assert!(open_ask("other", &ask).is_none());
+        assert_eq!(open_ask::<SyncAsk>("key", &ask).unwrap().since, 7);
+        assert!(open_ask::<SyncAsk>("other", &ask).is_none());
         let reply = lock_reply("key", &ask, &SyncReply { head: 9, ..SyncReply::default() }).unwrap();
-        assert_eq!(open_reply("key", &ask, &reply).unwrap().head, 9);
+        assert_eq!(open_reply::<SyncReply>("key", &ask, &reply).unwrap().head, 9);
         let later = lock_ask("key", &SyncAsk::default()).unwrap();
-        assert!(open_reply("key", &later, &reply).is_none());
-        assert!(open_ask("key", &reply).is_none());
+        assert!(open_reply::<SyncReply>("key", &later, &reply).is_none());
+        assert!(open_ask::<SyncAsk>("key", &reply).is_none());
         let mut touched = ask.clone();
         *touched.last_mut().unwrap() ^= 1;
-        assert!(open_ask("key", &touched).is_none());
-        assert!(open_ask("key", &[]).is_none());
+        assert!(open_ask::<SyncAsk>("key", &touched).is_none());
+        assert!(open_ask::<SyncAsk>("key", &[]).is_none());
     }
 }

@@ -4,6 +4,7 @@ mod doctor;
 mod follows;
 mod playlists;
 mod shared;
+mod shared_covers;
 pub use shared::PhoneSynced;
 mod sign_ins;
 mod stats;

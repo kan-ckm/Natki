@@ -526,3 +526,37 @@ async fn any_mix_of_changes_ends_in_one_library() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_playlist_takes_its_picture_along() {
+    let desk = desk().await;
+    let partner = desk.pair().await;
+    std::fs::create_dir_all(desk.library.covers_dir()).unwrap();
+    let pictures: Vec<String> = ["one", "two", "three"].iter().map(|name| desk.library.covers_dir().join(format!("{name}.jpg")).to_string_lossy().into_owned()).collect();
+    for (at, path) in pictures.iter().enumerate() {
+        // two of them fill an answer
+        std::fs::write(path, vec![at as u8; 1 << 20]).unwrap();
+        desk.library.create_playlist(format!("p{at}"), "Rain".into(), None, Some(path.clone())).await;
+    }
+    desk.library.create_playlist("drawn".into(), "Sun".into(), None, Some("gt".into())).await;
+    let mut have: std::collections::BTreeMap<String, String> = ["p0", "p1", "p2", "drawn", "only on the phone"].iter().map(|id| (id.to_string(), String::new())).collect();
+
+    let ask = |have: &std::collections::BTreeMap<String, String>| super::sync::CoversAsk { have: have.clone() };
+    let mut got = Vec::new();
+    loop {
+        let reply = caller::covers(&desk.hub.client, &partner, PHONE_ID, &ask(&have)).await.unwrap();
+        have.extend(reply.covers.iter().map(|c| (c.list.clone(), c.tag.clone())));
+        got.extend(reply.covers);
+        if !reply.more {
+            break;
+        }
+    }
+    assert_eq!(got.iter().map(|c| c.list.as_str()).collect::<Vec<_>>(), ["p0", "p1", "p2"]);
+    assert_eq!(got[2].bytes(), vec![2; 1 << 20]);
+    assert!(caller::covers(&desk.hub.client, &partner, PHONE_ID, &ask(&have)).await.unwrap().covers.is_empty());
+
+    // back to its songs' covers
+    desk.library.set_playlist_cover("p1", None).await;
+    let reply = caller::covers(&desk.hub.client, &partner, PHONE_ID, &ask(&have)).await.unwrap();
+    assert_eq!(reply.covers, [super::sync::Cover { list: "p1".into(), ..Default::default() }]);
+}

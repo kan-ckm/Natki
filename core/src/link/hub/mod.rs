@@ -219,6 +219,13 @@ pub struct SyncStatus {
     pub message: Option<String>,
 }
 
+impl SyncStatus {
+    // the time on this computer's clock, hours and minutes
+    pub fn clock(&self) -> String {
+        chrono::DateTime::from_timestamp_millis(self.at).unwrap_or_default().with_timezone(&chrono::Local).format("%H:%M").to_string()
+    }
+}
+
 // what the window's player is doing as it last said, and the position runs on from read_at while it plays
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

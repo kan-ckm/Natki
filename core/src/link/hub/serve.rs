@@ -61,6 +61,7 @@ impl LinkHub {
             },
             sync::PATH if req.method == "POST" => self.on_sync(&req, &device).await,
             sync::UNDO_PATH if req.method == "POST" => self.on_undo(&device).await,
+            sync::COVERS_PATH if req.method == "POST" => self.on_covers(&req, &device).await,
             "/changes" if req.method == "POST" => {
                 if device.mirror_library {
                     self.apply_incoming(&req.json(), device.kind != KIND).await;
@@ -126,10 +127,10 @@ impl LinkHub {
         if !device.mirror_library {
             return Response::status(403, "library sharing is off");
         }
-        let Some(mut ask) = sync::open_ask(&device.key, &req.body) else { return Response::status(400, "") };
+        let Some(mut ask) = sync::open_ask::<sync::SyncAsk>(&device.key, &req.body) else { return Response::status(400, "") };
         let heard = if ask.epoch.is_empty() { 0 } else { ask.plays_since };
         let card = std::mem::take(&mut ask.card);
-        let Some(PhoneSynced { mut reply, library, lyrics }) = self.library.sync_with_phone(&self.me, &device.id, ask).await else {
+        let Some(PhoneSynced { mut reply, library, lists, lyrics }) = self.library.sync_with_phone(&self.me, &device.id, ask).await else {
             return Response::status(503, "the library can't be read");
         };
         reply.card = self.swap_cards(card).await;
@@ -149,7 +150,22 @@ impl LinkHub {
         if lyrics {
             self.emit("lyrics://changed", Value::Null);
         }
+        if lists {
+            self.emit("link://toast", json!({ "message": format!("Synced with {}.", device.name) }));
+        }
         Response::bytes(sealed, "application/octet-stream")
+    }
+
+    async fn on_covers(&self, req: &Request, device: &PairedDevice) -> Response {
+        if !device.mirror_library {
+            return Response::status(403, "library sharing is off");
+        }
+        let Some(ask) = sync::open_ask::<sync::CoversAsk>(&device.key, &req.body) else { return Response::status(400, "") };
+        let reply = self.library.covers_for_phone(&ask.have).await;
+        match sync::lock_reply(&device.key, &req.body, &reply) {
+            Some(sealed) => Response::bytes(sealed, "application/octet-stream"),
+            None => Response::status(500, ""),
+        }
     }
 
     // someone didn't mean to put the two libraries together

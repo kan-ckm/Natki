@@ -19,6 +19,8 @@ pub struct PhoneSynced {
     pub reply: SyncReply,
     // whether the library or the lyrics here are others now
     pub library: bool,
+    // likes or playlists among it, which someone looking at the screen would notice
+    pub lists: bool,
     pub lyrics: bool,
 }
 
@@ -211,7 +213,8 @@ impl Library {
         let turned = store.marks.take(ask.marks, phone, now);
         let StoreData { marks, songs, .. } = &mut *store;
         marks.forget_unknown(&turned, |id| songs.contains_key(id));
-        let mut changed = turned != Turned::default();
+        let moved = turned != Turned::default();
+        let mut changed = moved;
         let lists = turned.lists.iter().map(|id| (id.clone(), store.marks.list(id))).collect();
         let covers = store.take_over(turned, lists);
         let heard: HashSet<(String, i64)> = ask.plays.iter().map(|p| (p.song.clone(), p.at)).collect();
@@ -243,7 +246,7 @@ impl Library {
         for cover in covers {
             self.remove_managed_cover(Some(&cover));
         }
-        Some(PhoneSynced { reply, library: changed, lyrics: has_lyrics })
+        Some(PhoneSynced { reply, library: changed, lists: moved, lyrics: has_lyrics })
     }
 
     fn first_syncs(&self) -> HashMap<String, FirstSync> {

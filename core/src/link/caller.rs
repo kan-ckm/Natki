@@ -1,8 +1,10 @@
 // the side that calls: pairing with the device that shows a code, and a phone keeping in step with its computer
 
 use super::auth;
-use super::sync::{self, SyncAsk, SyncReply};
+use super::sync::{self, CoversAsk, CoversReply, SyncAsk, SyncReply};
 use super::{base_url, PAIR_PORT, PROTOCOL};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -120,8 +122,17 @@ pub async fn hello(client: &Client, partner: &Partner, my_id: &str) -> Result<St
 }
 
 pub async fn sync(client: &Client, partner: &Partner, my_id: &str, ask: &SyncAsk) -> Result<SyncReply, Trouble> {
+    sealed(client, partner, my_id, sync::PATH, ask).await
+}
+
+// pictures for the playlists the two share
+pub async fn covers(client: &Client, partner: &Partner, my_id: &str, ask: &CoversAsk) -> Result<CoversReply, Trouble> {
+    sealed(client, partner, my_id, sync::COVERS_PATH, ask).await
+}
+
+async fn sealed<T: DeserializeOwned>(client: &Client, partner: &Partner, my_id: &str, path: &str, ask: &impl Serialize) -> Result<T, Trouble> {
     let body = sync::lock_ask(&partner.key, ask).ok_or(Trouble::Refused)?;
-    let answer = call(client, partner, my_id, sync::PATH, Some(body.clone()), SYNC).await?;
+    let answer = call(client, partner, my_id, path, Some(body.clone()), SYNC).await?;
     let sealed = answer.bytes().await.map_err(|_| Trouble::Away)?;
     // someone else at the partner's address can't write an answer that opens
     sync::open_reply(&partner.key, &body, &sealed).ok_or(Trouble::Away)
