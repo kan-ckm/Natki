@@ -1,4 +1,4 @@
-// the first run: a hello, a look, the music, a name and three keys to try, under one planet whose ring is a seek bar
+// the first run: a hello, a look, the music, a name and three keys to try, all one trip past the planet whose ring is a seek bar
 // steps.rs holds what each step says, sky.rs the planet and its stars, stage.rs the small working picture of the app, phone.rs pairing
 
 mod phone;
@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use sky::{Pose, Sky};
 
-// the launch logo moves into its place first, then the words come in beside it
-const HOLD_SECS: f32 = 0.15;
-const WORDS_AFTER: f32 = 0.50;
+// the notes go once round the planet where the launch logo stands, and as they come home it rises and the words come in under it
+const HOLD_SECS: f32 = 1.20;
+const WORDS_AFTER: f32 = 1.45;
 // how long a step takes to leave before the next one enters
 const LEAVE_SECS: f32 = 0.15;
 const EXIT_SECS: f32 = 0.70;
@@ -179,6 +179,8 @@ pub(crate) struct OnboardingUi {
     nav: Option<Nav>,
     sky: Sky,
     demo: Demo,
+    // every key was tried and the notes went round for it
+    cheered: bool,
     bar: Option<(Spring, Spring)>,
     follow_up: Option<FollowUp>,
     // the glyph on the service's tile, kept while it fades out for the next one
@@ -228,6 +230,7 @@ impl Default for OnboardingUi {
             nav: None,
             sky: Sky::default(),
             demo: Demo::default(),
+            cheered: false,
             bar: None,
             follow_up: None,
             source_glyph: "youtubeMusic",
@@ -272,6 +275,7 @@ impl OnboardingUi {
         self.nav = None;
         self.sky = Sky::default();
         self.demo = Demo::default();
+        self.cheered = false;
         self.bar = None;
         self.follow_up = None;
         self.folders_before = settings.shared_folders.len();
@@ -297,6 +301,10 @@ impl OnboardingUi {
     pub(crate) fn go(&mut self, step: Step, now: f32) {
         if self.leaving.is_none() && !self.completing && step != self.step {
             self.forward = step.index() > self.step.index();
+            // a service's icon rides where the note is, so there it goes straight to its place
+            if step != Step::Music {
+                self.sky.spin(self.forward);
+            }
             self.leaving = Some((step, now));
         }
     }
@@ -466,7 +474,9 @@ struct Spot {
     dir: f32,
     time: f32,
     anim: bool,
-    // the room the words left the planet, where it has none beside them
+    // the hello stands in the middle under the planet, every other step beside its picture
+    middle: bool,
+    // the room the hello left the planet
     above: Option<Rect>,
 }
 
@@ -475,7 +485,17 @@ impl Spot {
         let wide = w >= WIDE_W;
         let left = if wide { (w * 0.065).max((w - 1440.0) * 0.5) } else { (w * 0.07).clamp(36.0, 72.0) };
         let col_w = if wide { (w * 0.36).clamp(380.0, 500.0) } else { (w - left * 2.0).min(540.0) };
-        Self { w, h, wide, left, col_w, age: 0.0, here: 1.0, dir: 1.0, time: 0.0, anim: true, above: None }
+        Self { w, h, wide, left, col_w, age: 0.0, here: 1.0, dir: 1.0, time: 0.0, anim: true, middle: false, above: None }
+    }
+
+    fn in_the_middle(self) -> Self {
+        let col_w = (self.w - 72.0).min(660.0);
+        Self { left: (self.w - col_w) * 0.5, col_w, middle: true, ..self }
+    }
+
+    // the planet over the hello
+    fn hello_planet(&self) -> f32 {
+        planet::whole_cells((self.h * 0.62).min(self.w * 0.80))
     }
 
     // the space beside the words, for the picture and the card
@@ -485,13 +505,15 @@ impl Spot {
         Rect::new(x, 64.0, (right - x).max(0.0), (self.h - 64.0 - FOOT_H).max(0.0))
     }
 
-    // the i-th thing in a step, rising a beat after the one before it and leaving with the whole step
+    // the i-th thing in a step, a beat after the one before it. the hello rises from the planet, the others come in the way
+    // the stars go by and leave with them
     fn enter<'a>(&self, el: El<'a>, i: usize) -> El<'a> {
         if !self.anim {
             return el;
         }
         let e = Curve::Ios.at(((self.age - 0.055 * i as f32) / 0.55).clamp(0.0, 1.0));
-        div().opacity(e * self.here).offset(self.dir * -22.0 * (1.0 - self.here), 18.0 * (1.0 - e)).child(el)
+        let (x, y) = if self.middle { (0.0, 22.0) } else { (28.0 * self.dir, 0.0) };
+        div().opacity(e * self.here).offset(self.dir * -28.0 * (1.0 - self.here) + x * (1.0 - e), y * (1.0 - e)).child(el)
     }
 }
 
@@ -501,25 +523,27 @@ fn around(cx: f32, cy: f32, side: f32) -> Rect {
     Rect::new(cx - side * 0.5, cy - side * 0.5, side, side)
 }
 
+// a planet on top of something, all of its ring in sight and as large as the room over it allows
+fn standing(cx: f32, top: f32) -> Rect {
+    let side = planet::whole_cells(((top - 14.0) / 0.59).min(480.0));
+    Rect::new(cx - side * 0.5, top - side * 0.765, side, side)
+}
+
 // where the planet is on each step
 fn planet_box(step: Step, spot: &Spot) -> Rect {
-    if !spot.wide {
-        // over the words, its ring starting where they do
-        let side = planet::whole_cells(spot.h * steps::ABOVE);
-        let y = spot.above.map_or(spot.h * 0.2, |r| r.y + r.h * 0.5);
-        return Rect::new(spot.left - side * 0.07, y - side * 0.5, side, side);
+    if step == Step::Hello || !spot.wide {
+        let y = spot.above.map_or(spot.h * 0.32, |r| r.y + r.h * 0.5);
+        return around(spot.w * 0.5, y, spot.hello_planet());
     }
     let side = spot.side();
     let (cx, cy) = (side.x + side.w * 0.5, side.y + side.h * 0.5);
     match step {
-        Step::Hello => around(cx, spot.h * 0.5, (side.w * 1.16).min(spot.h * 1.1)),
-        // rising behind the picture's top corner
         Step::Look | Step::Keys => {
             let wide = stage::fit(side);
-            around(cx + wide * 0.33, cy - wide * stage::H / stage::W * 0.5 - wide * 0.075, wide * 0.50)
+            standing(cx + wide * 0.20, cy - wide * stage::H / stage::W * 0.5)
         }
-        Step::Music => around(cx, cy, side.w.min(side.h * 1.25)),
-        Step::Profile => around(cx + 90.0, cy - 176.0, 384.0),
+        Step::Profile => standing(cx + 40.0, cy - steps::CARD_H * 0.5),
+        _ => around(cx, cy, side.w.min(side.h * 1.25)),
     }
 }
 
@@ -576,7 +600,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     if !still && since < 2.0 {
         ui.keep_moving();
     }
-    let spot = Spot { age, here, dir: if shell.onboarding.forward { 1.0 } else { -1.0 }, time, anim: !still, above: ui.rect(id("ob-planet-room")), ..Spot::new(w, h) };
+    let room = Spot::new(w, h);
+    let room = if step == Step::Hello { room.in_the_middle() } else { room };
+    let spot = Spot { age, here, dir: if shell.onboarding.forward { 1.0 } else { -1.0 }, time, anim: !still, above: ui.rect(id("ob-planet-room")), ..room };
 
     // the planet flies into its corner as the app comes up from under the backdrop
     let veil = 1.0 - Curve::Ease.at(((exit - 0.22) / 0.78).clamp(0.0, 1.0));
@@ -587,7 +613,17 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let toward = shell.onboarding.leaving.map_or(step, |(next, _)| next);
     let completing = shell.onboarding.completing;
-    let pose = Pose { at: planet_box(toward, &spot), part: steps::played(shell, toward, &spot), alpha: if spot.wide || toward == Step::Hello { 1.0 } else { 0.0 } };
+    let pose = Pose {
+        at: planet_box(toward, &spot),
+        part: steps::played(shell, toward, &spot),
+        alpha: if spot.wide || toward == Step::Hello { 1.0 } else { 0.0 },
+        song: matches!(toward, Step::Look | Step::Keys),
+        along: toward.index() as f32,
+    };
+    if !shell.onboarding.cheered && shell.onboarding.demo.tried == [true; 4] {
+        shell.onboarding.cheered = true;
+        shell.onboarding.sky.spin(true);
+    }
     if !completing {
         shell.onboarding.sky.step(ui, (w, h), &pose, !still, !intro || since >= HOLD_SECS);
     }

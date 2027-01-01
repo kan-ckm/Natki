@@ -397,9 +397,9 @@ fn draw_stage<'a>(stage: TourStage, time: f32, anim: bool) -> El<'a> {
             stage_row.child(file).child(sign_ins)
         }
         TourStage::Planet => {
-            // one lap of the moon, then a rest before the next
-            let look = if anim { Look::lap((t % 5.0) / 1.8, 0.62, t) } else { Look::STILL };
-            stage_row.center().child(paint(move |p, r| crate::planet::draw(p.scene, r, look, 1.0)).size(200.0, 200.0).no_shrink())
+            // one lap of the notes, then a rest before the next
+            let look = if anim { Look::lap((t % 5.0) / 1.8, crate::planet::REST, t) } else { Look::STILL };
+            stage_row.center().child(paint(move |p, r| crate::planet::draw(p.scene, r, look, 1.0)).size(192.0, 192.0).no_shrink())
         }
         TourStage::Covers => {
             let mut looks = stage_row;

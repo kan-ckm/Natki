@@ -1,4 +1,4 @@
-// the launch splash: the moon takes a lap of the natki planet, lighting its ring, over a greeting, then flies into the top-left rail
+// the launch splash: the notes go once round the natki planet, colouring its ring, over a greeting, then it flies into the top-left rail
 
 use super::settings_prefs::{animations_enabled, profile_name};
 use super::Shell;
@@ -19,10 +19,11 @@ const MORPH_DELAY_SECS: f32 = 0.18;
 const MORPH_DUR_SECS: f32 = 0.64;
 const EXIT_TOTAL_SECS: f32 = MORPH_DELAY_SECS + MORPH_DUR_SECS;
 
-const LOGO_START_SIZE: f32 = 224.0;
+// whole pixels to a cell
+const LOGO_START_SIZE: f32 = 288.0;
 // how far above the middle of the window it hangs, with the greeting under it
-const LOGO_UP: f32 = 46.0;
-// how long the moon's lap takes, just under the shortest hold so it's seen to finish. the first run opens with it too
+const LOGO_UP: f32 = 72.0;
+// how long the lap takes, just under the shortest hold so it's seen to finish. the first run opens with it too
 pub(super) const LAP_SECS: f32 = 1.5;
 
 // where the logo stands before it goes anywhere. the first run picks the planet up from here

@@ -1,7 +1,7 @@
-// what each step of the first run says and asks, words on the left and something alive beside them
+// what each step of the first run says and asks: the hello under the planet, the rest on the left with something alive beside them
 
 use super::{main_button, phone_coming_soon, quiet_button, stage, FollowUp, PhoneModal, Spot, Step};
-use crate::gfx::{Color, Fill, Rect, Scene, TextSystem};
+use crate::gfx::{Align, Color, Fill, Rect, Scene, TextSystem};
 use crate::shell::profiles::{id_card, IdCardProps};
 use crate::shell::settings::{choice_pills, set_language};
 use crate::shell::settings_prefs::{follows_cover, player_bar_position, profile_card_number, profile_joined_label, set_pref, theme_mode};
@@ -13,10 +13,10 @@ use crate::widgets::{bounce, coming_soon_pill, hover, text_field, TextFieldOpts}
 use serde_json::json;
 use std::sync::mpsc;
 
-// the planet's size over the words, as a share of the window's height
-pub(super) const ABOVE: f32 = 0.34;
 const SOON_ALPHA: f32 = 0.55;
 const CARD_W: f32 = 468.0;
+// how tall the listener card comes out at that width
+pub(super) const CARD_H: f32 = 253.0;
 // how long a key stays down in the picture of it
 const KEY_SECS: f32 = 0.24;
 
@@ -27,7 +27,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
     if step == Step::Profile && spot.wide {
         let card = card(shell, ui, spot, spot.side().w.min(CARD_W));
-        ui.render(scene, text_system, row().w_full().h_full().center().child(spot.enter(card, 3)), spot.side());
+        ui.render(scene, text_system, row().w_full().h_full().center().child(spot.enter(card, 5)), spot.side());
     }
 
     let words = match step {
@@ -86,15 +86,19 @@ fn hello<'a>(shell: &mut Shell, ui: &mut Ui, spot: &Spot) -> El<'a> {
         set_language(shell, langs[i].0);
         shell.backend.update_settings(shell.settings.clone());
     }
-    let actions = row().gap(8.0).margin(32.0, 0.0, 0.0, 0.0).child(main_button(ui, id("ob-next"), "Get started")).child(quiet_button(ui, id("ob-skip"), "Skip setup"));
-    let big = display(if spot.wide { 60.0 } else { 44.0 }, text_color()).line_height(1.12);
-    let room = spot.h * ABOVE * 0.60;
+    let actions = row().w_full().center().gap(8.0).margin(26.0, 0.0, 0.0, 0.0).child(main_button(ui, id("ob-next"), "Get started")).child(quiet_button(ui, id("ob-skip"), "Skip setup"));
+    let big = display(if spot.wide { 48.0 } else { 38.0 }, text_color()).line_height(1.16).align(Align::Center);
+    let small = font(16.5, text_secondary()).line_height(1.45).align(Align::Center);
+    // two even lines in every language, not one with a word left over
+    let lead_w = spot.col_w.min(440.0);
+    let lead = text("YouTube Music, your own files and your own servers, together in one quiet player.", small);
+    // the planet fills about two thirds of its own box
     col()
-        .child_if(!spot.wide, || div().id(id("ob-planet-room")).w_full().h(room))
-        .child(spot.enter(text("Welcome to Natki", big), 0))
-        .child(spot.enter(text("YouTube Music, your own files and your own servers, together in one quiet player.", font(18.0, text_secondary()).line_height(1.45)).margin(16.0, 0.0, 0.0, 0.0), 1))
+        .child(div().id(id("ob-planet-room")).w_full().no_shrink().h(spot.hello_planet() * 0.68))
+        .child(spot.enter(text("Welcome to Natki", big).w_full(), 0).margin(12.0, 0.0, 0.0, 0.0))
+        .child(spot.enter(row().w_full().center().child(lead.w(lead_w)), 1).margin(10.0, 0.0, 0.0, 0.0))
         .child(spot.enter(actions, 2))
-        .child(spot.enter(row().margin(56.0, 0.0, 0.0, 0.0).child(pills), 4))
+        .child(spot.enter(row().w_full().center().margin(30.0, 0.0, 0.0, 0.0).child(pills), 4))
 }
 
 struct LookCard {
@@ -321,7 +325,7 @@ fn phone_row<'a>(shell: &mut Shell, ui: &mut Ui, spot: &Spot) -> El<'a> {
         .child(coming_soon_pill())
 }
 
-// the service under the pointer, or the picked one, is the planet's moon, each at its own place on the ring
+// the service under the pointer, or the picked one, rides the ring where the note was, each at its own place
 fn source_tile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, spot: &Spot) {
     let pointed = [("ob-src-youtube", "youtubeMusic"), ("ob-src-folder", "folder"), ("ob-src-backup", "library")].into_iter().find(|(name, _)| ui.hovered(id(name))).map(|(_, glyph)| glyph);
     let service = (0..SERVICES.len()).find(|i| ui.hovered(id_at("ob-src", *i))).map(|i| SERVICES[i].0.glyph());
@@ -332,7 +336,7 @@ fn source_tile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
     if !same && shown < 0.01 {
         shell.onboarding.source_glyph = want;
     }
-    let at = shell.onboarding.sky.moon();
+    let at = shell.onboarding.sky.note();
     let tile = row()
         .size(at.w, at.h)
         .radius(at.w * 0.28)
@@ -506,7 +510,8 @@ fn keys<'a>(shell: &mut Shell, ui: &mut Ui, spot: &Spot) -> El<'a> {
 pub(super) fn played(shell: &Shell, step: Step, spot: &Spot) -> f32 {
     let ob = &shell.onboarding;
     match step {
-        Step::Hello if spot.anim => planet::REST + 0.12 * (spot.time * 0.4).sin(),
+        // still until the words are in, so the opening lap ends where it set off
+        Step::Hello if spot.anim => planet::REST + 0.10 * (spot.age * 0.4).sin(),
         Step::Hello => planet::REST,
         Step::Look | Step::Keys => stage::song_part(if spot.anim { ob.demo.played } else { STILL_AT }),
         Step::Music => {
@@ -579,6 +584,7 @@ fn preview(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
         player: ui.flag(id("ob-demo-player"), demo.player, if spot.anim { 0.42 } else { 0.0 }),
     };
     let side = spot.side();
-    let window = spot.enter(stage::window(view, stage::fit(side)), 1);
+    // late enough for the planet to be clear of it
+    let window = spot.enter(stage::window(view, stage::fit(side)), 4);
     ui.render(scene, text_system, row().w_full().h_full().center().child(window), side);
 }
