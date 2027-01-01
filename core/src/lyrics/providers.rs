@@ -1,6 +1,7 @@
 use crate::lyrics::models::{LyricsQuery, Script};
 use crate::lyrics::ttml::TTMLParser;
 use crate::youtube::json::Json;
+use crate::youtube::search::without_guests;
 use base64::Engine;
 use regex::Regex;
 use reqwest::Client;
@@ -168,8 +169,6 @@ static CLEAN_TITLE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"\s*【.*?】",
         r"\s*\|.*$",
         r"(?i)\s*-\s*(?:official|video|audio|lyrics|lyric|visualizer|vietsub|engsub|slowed|reverb|karaoke|music\s*video|\bmv\b).*$",
-        r"(?i)\s*\(feat\..*?\)",
-        r"(?i)\s*\(ft\..*?\)",
         r"(?i)\s*feat\..*$",
         r"(?i)\s*ft\..*$",
     ];
@@ -190,7 +189,7 @@ static YRC_WORD_RE: LazyLock<Regex> =
 
 impl LyricsMatch {
     pub fn clean_title(title: &str) -> String {
-        let mut cleaned = title.trim().to_string();
+        let mut cleaned = without_guests(title);
         for re in CLEAN_TITLE_PATTERNS.iter() {
             cleaned = re.replace_all(&cleaned, "").to_string();
         }

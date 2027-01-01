@@ -2,6 +2,7 @@
 
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::models::SongItem;
+use crate::youtube::search::without_guests;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -104,6 +105,7 @@ pub struct SongAbout {
     pub album: Option<String>,
     pub length_secs: Option<i64>,
     pub genre: Option<String>,
+    // 2014-03-17, 2020-11 or 2019, readable_date and the phone turn it into words
     pub released: Option<String>,
     pub written_by: Option<String>,
     pub produced_by: Option<String>,
@@ -216,7 +218,7 @@ pub async fn load(innertube: &InnerTube, song: &SongItem, on_update: impl Fn(Son
     let spotify_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let apple_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let lead_artist = song.artists.first().map(|a| a.name.clone()).unwrap_or_default();
-    let title = song.title.clone();
+    let title = without_guests(&song.title);
     let duration = song.duration.filter(|&d| d > 0);
 
     // send the instant baseline first so cached artist avatars and links appear immediately
@@ -290,7 +292,7 @@ pub async fn load(innertube: &InnerTube, song: &SongItem, on_update: impl Fn(Son
                     a.genre = Some(join_genres(&g.genres));
                 }
                 if a.released.is_none() {
-                    a.released = g.release_date.as_deref().and_then(readable_date);
+                    a.released = g.release_date.clone().filter(|d| readable_date(d).is_some());
                 }
                 if a.written_by.is_none() && !g.writers.is_empty() {
                     a.written_by = Some(g.writers.join(", "));
@@ -323,7 +325,7 @@ pub async fn load(innertube: &InnerTube, song: &SongItem, on_update: impl Fn(Son
                     a.genre = Some(join_genres(&w.genres));
                 }
                 if a.released.is_none() {
-                    a.released = w.release_date.as_deref().and_then(readable_date);
+                    a.released = w.release_date.clone().filter(|d| readable_date(d).is_some());
                 }
                 if a.written_by.is_none() && !w.writers.is_empty() {
                     a.written_by = Some(w.writers.join(", "));
@@ -367,7 +369,7 @@ pub async fn load(innertube: &InnerTube, song: &SongItem, on_update: impl Fn(Son
                 if !m.genres.is_empty() {
                     a.genre = Some(join_genres(&m.genres));
                 }
-                if let Some(date) = m.release_date.as_deref().and_then(readable_date) {
+                if let Some(date) = m.release_date.clone().filter(|d| readable_date(d).is_some()) {
                     a.released = Some(date);
                 }
             }
@@ -426,7 +428,7 @@ pub async fn load(innertube: &InnerTube, song: &SongItem, on_update: impl Fn(Son
 // store links to the song's exact page when known or that store's search otherwise
 fn build_links(song: &SongItem, spotify_id: Option<&str>, apple_music_id: Option<&str>) -> Vec<StoreLink> {
     let lead = song.artists.first().map(|a| a.name.as_str()).unwrap_or("");
-    let q = encode_uri(&format!("{} {}", song.title, lead).trim());
+    let q = encode_uri(format!("{} {lead}", without_guests(&song.title)).trim());
     let mut out = vec![StoreLink {
         kind: StoreKind::Spotify,
         url: match spotify_id {

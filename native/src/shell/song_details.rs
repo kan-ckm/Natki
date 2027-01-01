@@ -18,7 +18,7 @@ pub(crate) enum AnalysisState {
     Error(String),
 }
 use crate::widgets::{bounce, hover};
-use natki_core::song_about::{AboutSource, SongAbout, StoreKind};
+use natki_core::song_about::{readable_date, AboutSource, SongAbout, StoreKind};
 use natki_core::youtube::models::SongItem;
 use serde_json::json;
 
@@ -366,8 +366,8 @@ fn build_about<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &SongItem, about:
     } else if waiting {
         facts = facts.child(loading_bullet("Genre"));
     }
-    if let Some(r) = &about.released {
-        facts = facts.child(info_bullet("Date released", r));
+    if let Some(r) = about.released.as_deref().and_then(readable_date) {
+        facts = facts.child(info_bullet("Date released", &r));
     } else if waiting {
         facts = facts.child(loading_bullet("Date released"));
     }

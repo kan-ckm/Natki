@@ -2,6 +2,7 @@
 
 use crate::integrations::apple_music;
 use crate::youtube::models::SongItem;
+use crate::youtube::search::without_guests;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -719,7 +720,7 @@ fn cache_put<T: Clone>(cell: &OnceLock<Mutex<HashMap<String, (Option<T>, Instant
 
 // strips brackets, featured credits and video tags from youtube titles like the phone does
 fn clean_song_title(raw: &str) -> String {
-    let mut s = raw.trim().to_string();
+    let mut s = without_guests(raw);
     while let (Some(a), Some(b)) = (s.find('['), s.find(']')) {
         if b > a {
             s.replace_range(a..=b, " ");
@@ -733,11 +734,7 @@ fn clean_song_title(raw: &str) -> String {
         let Some(rel_b) = s[a + 1..].find(')') else { break };
         let b = a + 1 + rel_b;
         let inner = s[a + 1..b].trim().to_lowercase();
-        let drop_it = inner.starts_with("feat")
-            || inner.starts_with("ft.")
-            || inner.starts_with("ft ")
-            || inner.starts_with("with ")
-            || ["official", "music video", "video", "mv", "lyric", "audio", "visualizer", "live", "remaster", "version", "edit", "mix", "remix"]
+        let drop_it = ["official", "music video", "video", "mv", "lyric", "audio", "visualizer", "live", "remaster", "version", "edit", "mix", "remix"]
                 .iter()
                 .any(|w| inner.contains(w));
         if drop_it {
@@ -854,6 +851,7 @@ mod tests {
     fn cleans_titles_and_artists_like_the_phone() {
         assert_eq!(clean_song_title("Blinding Lights (Official Music Video) [4K]"), "Blinding Lights");
         assert_eq!(clean_song_title("Die For You (feat. Ariana Grande)"), "Die For You");
+        assert_eq!(clean_song_title("Uptown Funk (cùng với Bruno Mars)"), "Uptown Funk");
         assert_eq!(clean_artist_name("The Weeknd & Ariana Grande"), "The Weeknd");
         assert_eq!(clean_artist_name("The Weeknd · 2020"), "The Weeknd");
     }

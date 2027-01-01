@@ -1,7 +1,9 @@
 // search accuracy helpers for ranking top results, scoring popularity, folding accents and parsing pasted youtube links
 
 use crate::youtube::models::{SongItem, YTItem};
+use regex::Regex;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 // what a pasted youtube or youtube music url points to
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,6 +149,14 @@ pub fn search_words(raw: &str) -> Vec<String> {
 // joins folded tokens with single spaces for exact comparison
 pub fn fold_phrase(raw: &str) -> String {
     search_words(raw).join(" ")
+}
+
+static GUESTS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\s*[(（\[]\s*(?:feat\b|ft\b|featuring\b|with\s|cùng với\s|mit\s|合作演出)[^)）\]]*[)）\]]").unwrap());
+
+// the title without "(feat. someone)", which youtube writes in the listener's language and no other service knows that way
+pub fn without_guests(title: &str) -> String {
+    GUESTS_RE.replace_all(title, "").trim().to_string()
 }
 
 // strips bracketed suffixes like official video or remastered so core titles compare cleanly
@@ -642,6 +652,15 @@ fn valid_video_id(s: &str) -> bool {
 mod tests {
     use super::*;
     use crate::youtube::models::{ArtistItem, ArtistRef};
+
+    #[test]
+    fn guests_leave_the_title_in_every_language_of_the_app() {
+        for title in ["Uptown Funk (feat. Bruno Mars)", "Uptown Funk (cùng với Bruno Mars)", "Uptown Funk (mit Bruno Mars)", "Uptown Funk (合作演出：Bruno Mars)"] {
+            assert_eq!(without_guests(title), "Uptown Funk");
+        }
+        assert_eq!(without_guests("Mambo No. 5 (a Little Bit of...)"), "Mambo No. 5 (a Little Bit of...)");
+        assert_eq!(without_guests("Finesse (Remix) (ft. Cardi B)"), "Finesse (Remix)");
+    }
 
     fn song(id: &str, title: &str, artist: &str, mvt: &str) -> YTItem {
         YTItem::Song(SongItem {
