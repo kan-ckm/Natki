@@ -75,6 +75,7 @@ impl Library {
         {
             let s = &mut *store;
             let songs = &s.songs;
+            let now = Self::now_ms();
             for p in &mut s.playlists {
                 let mut seen_ids: HashSet<String> = HashSet::new();
                 let mut seen_keys: HashSet<String> = HashSet::new();
@@ -85,7 +86,12 @@ impl Library {
                         continue;
                     };
                     let key = song_dedupe_key(&entry.item);
-                    if !seen_ids.insert(sid.clone()) || key.as_ref().is_some_and(|k| !seen_keys.insert(k.clone())) {
+                    let twice = !seen_ids.insert(sid.clone());
+                    if twice || key.as_ref().is_some_and(|k| !seen_keys.insert(k.clone())) {
+                        // or a paired phone would put the same recording back
+                        if !twice {
+                            s.marks.taken_out(&p.id, &sid, now);
+                        }
                         changed = true;
                         continue;
                     }

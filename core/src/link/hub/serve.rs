@@ -19,6 +19,10 @@ impl LinkHub {
             }
         };
         self.seen(&device.id).await;
+        // a phone is around for as long as it calls
+        if device.kind == PHONE {
+            self.mark_live(&device.id, &req.remote_host(), device.port, None).await;
+        }
         let path = req.path.clone();
         match path.as_str() {
             "/hello" => self.on_hello(&req, &device).await,
@@ -55,6 +59,7 @@ impl LinkHub {
                 Some((bytes, mime)) => Response::bytes(bytes, mime).with_header("Cache-Control", "max-age=86400"),
                 None => Response::status(404, ""),
             },
+            sync::PATH if req.method == "POST" => self.on_sync(&req, &device).await,
             "/changes" if req.method == "POST" => {
                 if device.mirror_library {
                     self.apply_incoming(&req.json(), device.kind != KIND).await;
@@ -113,6 +118,32 @@ impl LinkHub {
             }
             _ => self.clone().controlled(&req, &device).await,
         }
+    }
+
+    // a phone keeping in step, both ways in this one call
+    pub(super) async fn on_sync(&self, req: &Request, device: &PairedDevice) -> Response {
+        if !device.mirror_library {
+            return Response::status(403, "library sharing is off");
+        }
+        let Some(ask) = sync::open_ask(&device.key, &req.body) else { return Response::status(400, "") };
+        let heard = if ask.epoch.is_empty() { 0 } else { ask.plays_since };
+        let Some((reply, changed)) = self.library.sync_with_phone(&self.me, &device.id, ask).await else {
+            return Response::status(503, "the library can't be read");
+        };
+        let Some(sealed) = sync::lock_reply(&device.key, &req.body, &reply) else { return Response::status(500, "") };
+        // only what the phone says it has counts as heard, since this answer may not get there
+        self.with_device(&device.id, |d| {
+            d.pushed_seq = heard;
+            d.last_sync_at = now_ms();
+        })
+        .await;
+        self.prune_journal().await;
+        self.set_status(&device.id, "synced", None).await;
+        if changed {
+            self.bump();
+            self.emit("library://changed", Value::Null);
+        }
+        Response::bytes(sealed, "application/octet-stream")
     }
 
     pub(super) async fn serve_avatar(&self) -> Response {

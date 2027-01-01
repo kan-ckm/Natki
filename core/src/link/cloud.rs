@@ -1,7 +1,6 @@
 // the backup cloud a paired phone handed over, so this computer and the phone keep in step through it while they're apart
 
 use base64::Engine;
-use ring::{aead, hmac};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Read;
@@ -13,7 +12,6 @@ const DROPBOX_CONTENT: &str = "https://content.dropboxapi.com/2";
 // a dropbox login is renewed a little before it runs out
 const RENEW_EARLY_MS: i64 = 5 * 60_000;
 const SEAL_LABEL: &[u8] = b"natki-seal-v1";
-const SEAL_NONCE: usize = 12;
 
 // the phone's backup cloud, as it sent it, and which phone that was
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -63,16 +61,7 @@ pub struct CloudFile {
 // opens what the phone sealed with the key the two share, none when it was sealed for someone else or tampered with
 pub fn open_sealed(key: &str, sealed: &str) -> Option<Value> {
     let raw = base64::engine::general_purpose::STANDARD.decode(sealed).ok()?;
-    if raw.len() <= SEAL_NONCE {
-        return None;
-    }
-    let lock = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()), SEAL_LABEL);
-    let key = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, lock.as_ref()).ok()?);
-    let (nonce, body) = raw.split_at(SEAL_NONCE);
-    let nonce = aead::Nonce::try_assume_unique_for_key(nonce).ok()?;
-    let mut body = body.to_vec();
-    let plain = key.open_in_place(nonce, aead::Aad::empty(), &mut body).ok()?;
-    serde_json::from_slice(plain).ok()
+    serde_json::from_slice(&super::seal::open(key, SEAL_LABEL, &[], &raw)?).ok()
 }
 
 // what to do with the cloud, listing, fetching, putting and dropping files in Natki's folder there

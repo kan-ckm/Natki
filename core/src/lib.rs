@@ -9,7 +9,6 @@ pub mod backup;
 pub mod integrations;
 #[cfg(feature = "desktop")]
 pub mod library;
-#[cfg(feature = "desktop")]
 pub mod link;
 #[cfg(feature = "desktop")]
 pub mod local;

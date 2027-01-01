@@ -67,6 +67,9 @@ impl LinkHub {
 
     pub(super) async fn sync_inner(&self, id: &str) -> Result<String, String> {
         let device = self.store.read().await.devices.iter().find(|d| d.id == id).cloned().ok_or("Not paired")?;
+        if device.kind == PHONE {
+            return Err(format!("{} syncs by itself when it's on this Wi-Fi", device.name));
+        }
         let mut live = match self.live_device(id).await {
             Some(l) => l,
             None => {
@@ -105,38 +108,12 @@ impl LinkHub {
             }
             self.with_device(id, |d| d.pushed_seq = head).await;
 
-            // a first sync brings a year of plays over for the stats, later ones only what's new
-            let window = if first { 365 } else { 120 };
-            let events_since = device.events_mark.max(now_ms() - window * 86_400_000);
-            let remote = if device.kind == KIND {
-                let r = self.signed(&self.client, format!("{}/library.json", base), (&live.id, &live.key), None).timeout(Duration::from_secs(180)).send().await.map_err(|e| e.to_string())?;
-                if r.status().as_u16() == 403 {
-                    None
-                } else {
-                    let v: Value = r.json().await.map_err(|e| e.to_string())?;
-                    Some(snapshot::read_json(&v, id))
-                }
+            let r = self.signed(&self.client, format!("{}/library.json", base), (&live.id, &live.key), None).timeout(Duration::from_secs(180)).send().await.map_err(|e| e.to_string())?;
+            let remote = if r.status().as_u16() == 403 {
+                None
             } else {
-                let r = self.signed(&self.client, format!("{}/library", base), (&live.id, &live.key), None).timeout(Duration::from_secs(180)).send().await.map_err(|e| e.to_string())?;
-                if r.status().as_u16() == 403 {
-                    None
-                } else if !r.status().is_success() {
-                    return Err(format!("{} didn't send its library ({})", device.name, r.status().as_u16()));
-                } else {
-                    let gz = r.bytes().await.map_err(|e| e.to_string())?;
-                    let temp = self.library.data_dir().join(format!("link-{}.db", now_ms()));
-                    let device_id = id.to_string();
-                    let read = tokio::task::spawn_blocking(move || {
-                        let raw = snapshot::gunzip(&gz).map_err(|e| e.to_string())?;
-                        std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
-                        let out = snapshot::read(&temp, &device_id, events_since).map_err(|e| e.to_string());
-                        let _ = std::fs::remove_file(&temp);
-                        out
-                    })
-                    .await
-                    .map_err(|e| e.to_string())??;
-                    Some(read)
-                }
+                let v: Value = r.json().await.map_err(|e| e.to_string())?;
+                Some(snapshot::read_json(&v, id))
             };
             if let Some(mut remote) = remote {
                 // fetch any phone-local custom playlist cover images over LAN so they stay cached offline too

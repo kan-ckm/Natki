@@ -7,14 +7,7 @@ use chrono::{DateTime, Local, Offset, TimeZone};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::Path;
-
-pub fn gunzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    flate2::read::GzDecoder::new(bytes).read_to_end(&mut out)?;
-    Ok(out)
-}
 
 fn web_url(url: Option<String>) -> String {
     url.filter(|u| u.starts_with("http://") || u.starts_with("https://")).unwrap_or_default()

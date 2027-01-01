@@ -111,6 +111,7 @@ impl Library {
         if let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) {
             p.name = name;
             p.description = description;
+            store.mark_list(id);
             self.save(&store).await;
         }
     }
@@ -125,6 +126,7 @@ impl Library {
         }
         let song = p.song_ids.remove(from);
         p.song_ids.insert(to, song);
+        store.mark_list(id);
         self.save(&store).await;
     }
 
@@ -184,12 +186,18 @@ impl Library {
         }
     }
 
-    pub async fn delete_playlist(&self, id: &str) {
+    // a playlist a paired phone has too can go from both, or stay there
+    pub async fn delete_playlist(&self, id: &str, everywhere: bool) {
         let old = {
             let mut store = self.data.write().await;
             let prev = store.playlists.iter().find(|p| p.id == id).and_then(|p| p.cover.clone());
             store.playlists.retain(|p| p.id != id);
             prune_playlist_from_folders(&mut store, id);
+            if everywhere {
+                store.marks.deleted_everywhere(id, Self::now_ms());
+            } else {
+                store.marks.deleted_here(id);
+            }
             self.save(&store).await;
             prev
         };
@@ -423,6 +431,7 @@ impl Library {
                 }
             }
         }
+        store.mark_list(playlist_id);
         self.save(&store).await;
         added
     }
@@ -464,6 +473,7 @@ impl Library {
             if let Some(p) = store.playlists.iter_mut().find(|p| p.id == playlist_id) {
                 p.song_ids.extend(to_push);
             }
+            store.mark_list(playlist_id);
             self.save(&store).await;
         }
         report
@@ -473,6 +483,7 @@ impl Library {
         let mut store = self.data.write().await;
         if let Some(p) = store.playlists.iter_mut().find(|p| p.id == playlist_id) {
             p.song_ids.retain(|id| id != song_id);
+            store.marks.taken_out(playlist_id, song_id, Self::now_ms());
         }
         self.save(&store).await;
     }

@@ -704,7 +704,7 @@ async fn playlist_folders_crud_reorder_ungroup_and_prune() {
     assert_eq!(reopened.snapshot().await.playlists.len(), 3);
 
     // deleting playlist prunes it from folder
-    reopened.delete_playlist("p1").await;
+    reopened.delete_playlist("p1", true).await;
     assert_eq!(reopened.snapshot().await.playlist_folders[0].playlist_ids, vec!["p3"]);
 
     // deleting folder ungroups without deleting playlists

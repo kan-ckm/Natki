@@ -31,10 +31,12 @@ impl Library {
         }
         // only a like the device has already had a chance to hear about can have been taken back there
         if last_sync_at > 0 {
+            let store = &mut *store;
             for entry in store.songs.values_mut() {
                 if let Some(at) = entry.liked_at {
                     if at < last_sync_at && remote.known.contains(&entry.id) && !liked_there.contains(entry.id.as_str()) {
                         entry.liked_at = None;
+                        store.marks.unliked(&entry.id, now);
                         changed += 1;
                     }
                 }
@@ -90,28 +92,7 @@ impl Library {
             }
         }
 
-        let mut have: HashSet<(String, i64)> = store.events.iter().map(|e| (e.song_id.clone(), e.played_at)).collect();
-        let mut added = Vec::new();
-        for (id, at, play_time) in remote.events {
-            if store.songs.contains_key(&id) && have.insert((id.clone(), at)) {
-                added.push(PlayEvent { song_id: id, played_at: at, play_time });
-            }
-        }
-        for ev in &added {
-            if let Some(entry) = store.songs.get_mut(&ev.song_id) {
-                entry.play_count += 1;
-                if entry.last_played_at.map(|t| t < ev.played_at).unwrap_or(true) {
-                    entry.last_played_at = Some(ev.played_at);
-                }
-            }
-        }
-        changed += added.len();
-        store.events.extend(added);
-        store.events.sort_by_key(|e| e.played_at);
-        if store.events.len() > MAX_EVENTS {
-            let drop = store.events.len() - MAX_EVENTS;
-            store.events.drain(..drop);
-        }
+        changed += store.add_plays(remote.events);
         self.save(&store).await;
         changed
     }
@@ -133,22 +114,10 @@ impl Library {
         for id in &changes.unliked {
             if let Some(entry) = store.songs.get_mut(id) {
                 entry.liked_at = None;
+                store.marks.unliked(id, now);
             }
         }
-        let mut have: HashSet<(String, i64)> = store.events.iter().map(|e| (e.song_id.clone(), e.played_at)).collect();
-        for (id, at, play_time) in changes.plays {
-            if !store.songs.contains_key(&id) || !have.insert((id.clone(), at)) {
-                continue;
-            }
-            if let Some(entry) = store.songs.get_mut(&id) {
-                entry.play_count += 1;
-                if entry.last_played_at.map(|t| t < at).unwrap_or(true) {
-                    entry.last_played_at = Some(at);
-                }
-            }
-            store.events.push(PlayEvent { song_id: id, played_at: at, play_time });
-        }
-        store.events.sort_by_key(|e| e.played_at);
+        store.add_plays(changes.plays);
         self.save(&store).await;
     }
 

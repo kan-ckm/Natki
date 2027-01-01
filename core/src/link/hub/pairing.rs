@@ -1,6 +1,8 @@
 // two devices getting to know each other with a code
 
 use super::*;
+use crate::link::caller::Partner;
+use crate::link::door::{self, Code, Me, Try};
 
 impl LinkHub {
     // while the pairing sheet is open, this computer waits on the wi-fi for someone who types the code it shows
@@ -25,7 +27,7 @@ impl LinkHub {
                 &addrs,
                 &[(mdns::ATTR_ID, &self.me), (mdns::ATTR_NAME, &name), (mdns::ATTR_KIND, KIND)],
             );
-            *slot = Some(Pairing { code: new_code(), wrong: 0, port, _server: server });
+            *slot = Some(Pairing { code: Code::new(), port, _server: server });
             // on Android mobile hotspot, mDNS often stays quiet on the AP interface; probe the hotspot gateway automatically
             let hub = self.clone();
             tokio::spawn(async move {
@@ -49,12 +51,23 @@ impl LinkHub {
                 }
             });
         }
-        let pairing = slot.as_ref().unwrap();
         let _ = link_port;
-        let view = PairingView { code: pairing.code.clone(), name: self.name().await, address: local_address(), port: pairing.port };
+        let view = self.pairing_view(slot.as_ref().unwrap(), self.name().await);
         drop(slot);
         self.changed();
         Ok(view)
+    }
+
+    pub(super) fn pairing_view(&self, pairing: &Pairing, name: String) -> PairingView {
+        let (code, port) = (pairing.code.text().to_string(), pairing.port);
+        let addresses: Vec<String> = lan_ipv4_addrs().iter().map(|ip| format!("{ip}:{port}")).collect();
+        // without a network there is nowhere to send a phone
+        let invite = (!addresses.is_empty()).then(|| door::Invite { id: self.me.clone(), code: code.clone(), addresses }.text());
+        PairingView { code, name, address: local_address(), port, invite }
+    }
+
+    async fn about_me(&self) -> Me {
+        Me { id: self.me.clone(), name: self.name().await, kind: KIND }
     }
 
     pub async fn close_pairing(&self) {
@@ -68,39 +81,30 @@ impl LinkHub {
 
     pub(super) async fn door(self: Arc<Self>, req: Request) -> Response {
         match (req.method.as_str(), req.path.as_str()) {
-            (_, "/pair/hello") => Response::json(&json!({
-                "id": self.me, "name": self.name().await, "kind": KIND, "protocol": PROTOCOL,
-            })),
+            (_, "/pair/hello") => self.about_me().await.hello(),
             ("POST", "/pair") => self.on_pair(&req).await,
             _ => Response::status(404, ""),
         }
     }
 
     pub(super) async fn on_pair(self: &Arc<Self>, req: &Request) -> Response {
-        let body = req.json();
-        let given = body.get("code").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string();
         let code = {
             let mut slot = self.pairing.lock().await;
             let Some(pairing) = slot.as_mut() else { return Response::status(409, "not pairing") };
-            if !http::equal_secret(&given, &pairing.code) {
-                // guessing is cut short, a few wrong codes and the screen shows a new one
-                pairing.wrong += 1;
-                if pairing.wrong >= MAX_WRONG_TRIES {
-                    pairing.code = new_code();
-                    pairing.wrong = 0;
+            match pairing.code.check(req) {
+                Try::Right(code) => code,
+                Try::Wrong { renewed } => {
                     drop(slot);
-                    self.changed();
+                    if renewed {
+                        self.changed();
+                    }
+                    return Response::status(403, "wrong code");
                 }
-                return Response::status(403, "wrong code");
             }
-            pairing.code.clone()
         };
-        let Some(id) = body.get("phoneId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string) else {
-            return Response::status(400, "");
-        };
-        // a device on the old protocol sends the key itself instead of a public half, so it has to update first
-        let Some(other_public) = body.get("pub").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-            return Response::status(426, "update natki on the other device");
+        let (Partner { id, name, kind, host, port, key }, public) = match door::accept(req, &code, &self.me) {
+            Ok(both) => both,
+            Err(refusal) => return refusal,
         };
         {
             let store = self.store.read().await;
@@ -108,16 +112,8 @@ impl LinkHub {
                 return Response::status(409, "full");
             }
         }
-        // the key is worked out from its public half, ours and the code, and ours goes back in the reply
-        let Some((private, public)) = auth::new_key_pair() else { return Response::status(500, "") };
-        let Some(key) = auth::shared_key(private, other_public, &code, &[&id, &self.me]) else {
-            return Response::status(400, "");
-        };
         let now = now_ms();
-        let host = req.remote_host();
-        let port = body.get("port").and_then(|v| v.as_u64()).map(|p| p as u16).filter(|p| *p > 0).unwrap_or(LINK_PORT);
-        let kind = body.get("kind").and_then(|v| v.as_str()).filter(|k| !k.is_empty()).unwrap_or("phone").to_string();
-        let name = body.get("phoneName").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("Phone").to_string();
+        let body = req.json();
         let user_hint = body
             .get("userName")
             .or_else(|| body.get("user"))
@@ -141,7 +137,7 @@ impl LinkHub {
             id: id.clone(),
             name: name.clone(),
             key,
-            kind,
+            kind: kind.clone(),
             paired_at: now,
             last_seen_at: now,
             last_sync_at: 0,
@@ -162,18 +158,14 @@ impl LinkHub {
         self.mark_live(&id, &host, port, Some(&pair_hello)).await;
         // a used code is never good twice
         if let Some(p) = self.pairing.lock().await.as_mut() {
-            p.code = new_code();
-            p.wrong = 0;
+            p.code = Code::new();
         }
         self.emit("link://paired", json!({ "id": id, "name": name }));
-        self.spawn_initial_sync(id, true);
-        Response::json(&json!({
-            "tvId": self.me,
-            "tvName": self.name().await,
-            "kind": KIND,
-            "port": self.port().await,
-            "pub": public,
-        }))
+        // a phone starts its first sync itself
+        if kind != PHONE {
+            self.spawn_initial_sync(id, true);
+        }
+        self.about_me().await.welcome(self.port().await, &public)
     }
 
     pub(super) fn spawn_initial_sync(self: &Arc<Self>, id: String, wait_for_server: bool) {
@@ -249,61 +241,36 @@ impl LinkHub {
                 return Err("This computer already has 10 devices".into());
             }
         }
-        // only this computer's public half goes over, and the key both sides use is worked out from the two halves and the code
-        let (private, public) = auth::new_key_pair().ok_or("Couldn't get ready to pair. Try again.")?;
-        let name = self.name().await;
         let settings = self.library.get_settings().await;
-        let user = effective_profile_name(&settings);
         let avatar_stamp = avatar_file_info(&settings).map(|(_, stamp)| stamp);
-        let response = self
-            .client
-            .post(format!("{}/pair", base_url(&peer.host, peer.port)))
-            .json(&json!({
-                "code": code.trim(),
-                "phoneId": self.me,
-                "phoneName": name,
-                "kind": KIND,
-                "userName": user,
-                "hasAvatar": avatar_stamp.is_some(),
-                "avatar": avatar_stamp.unwrap_or_default(),
-                "port": link_port,
-                "pub": public,
-                "protocol": PROTOCOL,
-            }))
-            .send()
-            .await
-            .map_err(|_| format!("Couldn't reach {}", peer.name))?;
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
-        match status {
-            200 => {}
-            403 => return Err("That code didn't match. Check the other screen and try again.".into()),
-            426 => return Err(format!("{} runs an older Natki. Update it, then try the code again.", peer.name)),
-            409 if text == "full" => return Err(format!("{} already has all the devices it takes", peer.name)),
-            _ => return Err(format!("Couldn't pair with {}", peer.name)),
-        }
-        let reply: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let me = json!({
+            "phoneName": self.name().await,
+            "kind": KIND,
+            "userName": effective_profile_name(&settings),
+            "hasAvatar": avatar_stamp.is_some(),
+            "avatar": avatar_stamp.unwrap_or_default(),
+            "port": link_port,
+        });
+        let door = caller::Door { id: peer.id, name: peer.name, kind: peer.kind, host: peer.host, port: peer.port };
+        let partner = caller::pair(&self.client, &door, &code, &self.me, me).await.map_err(|trouble| match trouble {
+            Trouble::Away => format!("Couldn't reach {}", door.name),
+            Trouble::WrongCode => "That code didn't match. Check the other screen and try again.".into(),
+            Trouble::TooOld => format!("{} runs an older Natki. Update it, then try the code again.", door.name),
+            Trouble::Full => format!("{} already has all the devices it takes", door.name),
+            _ => format!("Couldn't pair with {}", door.name),
+        })?;
         let now = now_ms();
-        let id = reply.get("tvId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&peer.id).to_string();
-        let kind = reply.get("kind").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&peer.kind).to_string();
-        let port = reply.get("port").and_then(|v| v.as_u64()).map(|p| p as u16).filter(|p| *p > 0).unwrap_or(LINK_PORT);
-        // a device on the old protocol sends no public half back, so it has to update before it can pair
-        let other_public = reply
-            .get("pub")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("{} runs an older Natki. Update it, then try the code again.", peer.name))?;
-        let key = auth::shared_key(private, other_public, &code, &[&self.me, &id]).ok_or_else(|| format!("Couldn't pair with {}", peer.name))?;
+        let id = partner.id.clone();
         let device = PairedDevice {
             id: id.clone(),
-            name: reply.get("tvName").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&peer.name).to_string(),
-            key,
-            kind,
+            name: partner.name,
+            key: partner.key,
+            kind: partner.kind,
             paired_at: now,
             last_seen_at: now,
             last_sync_at: 0,
-            host: Some(peer.host.clone()),
-            port,
+            host: Some(partner.host.clone()),
+            port: partner.port,
             remote_control: true,
             auto_control: false,
             stream_local: true,
@@ -311,9 +278,13 @@ impl LinkHub {
             pushed_seq: 0,
             events_mark: 0,
         };
+        let calls_us = device.kind == PHONE;
         self.save_paired(device).await;
-        self.mark_live(&id, &peer.host, port, None).await;
-        self.spawn_initial_sync(id.clone(), false);
+        // a phone closes its door behind it, and says hello itself
+        if !calls_us {
+            self.mark_live(&id, &partner.host, partner.port, None).await;
+            self.spawn_initial_sync(id.clone(), false);
+        }
         self.state().await.devices.into_iter().find(|d| d.id == id).ok_or_else(|| "Paired, but lost track of it".to_string())
     }
 }

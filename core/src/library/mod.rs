@@ -3,6 +3,7 @@ mod devices;
 mod doctor;
 mod follows;
 mod playlists;
+mod shared;
 mod sign_ins;
 mod stats;
 #[cfg(test)]
@@ -12,6 +13,7 @@ use doctor::*;
 use playlists::*;
 use stats::*;
 
+use crate::link::marks::Marks;
 use crate::lyrics::models::LyricsProvider;
 use crate::storage::{self, LoadState, WriteOptions};
 use crate::youtube::models::SongItem;
@@ -622,6 +624,9 @@ struct StoreData {
     // custom drag-and-drop ordering of liked songs; empty falls back to newest liked_at first
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     liked_order: Vec<String>,
+    // what was last said about everything a paired phone shares, empty without one
+    #[serde(default, skip_serializing_if = "Marks::is_off")]
+    marks: Marks,
     // keeps top-level fields from other builds intact when saving the shared file
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
@@ -1048,6 +1053,7 @@ impl Library {
         let is_liked = if entry.liked_at.is_some() {
             entry.liked_at = None;
             store.liked_order.retain(|id| id != &song.id);
+            store.marks.unliked(&song.id, now);
             false
         } else {
             entry.liked_at = Some(now);
@@ -1302,6 +1308,7 @@ impl Library {
                         if Self::journaled(&entry.item) {
                             Self::journal(&mut store, "unlike", id, now, 0);
                         }
+                        store.marks.unliked(id, now);
                     }
                 }
             }
@@ -1314,6 +1321,9 @@ impl Library {
                 .collect();
             let before_pl = store.playlists.len();
             store.playlists.retain(|p| !created_set.contains(p.id.as_str()));
+            for id in created_playlist_ids {
+                store.marks.deleted_everywhere(id, now);
+            }
             reverted += before_pl.saturating_sub(store.playlists.len());
 
             for (pid, sids) in added_to_playlists {
@@ -1322,6 +1332,9 @@ impl Library {
                     let before = p.song_ids.len();
                     p.song_ids.retain(|sid| !remove_set.contains(sid.as_str()));
                     reverted += before.saturating_sub(p.song_ids.len());
+                    for sid in sids {
+                        store.marks.taken_out(pid, sid, now);
+                    }
                 }
             }
             if !store.liked_order.is_empty() {
@@ -1624,6 +1637,7 @@ impl Library {
         } else {
             store.lyrics_offsets.insert(song_id.to_string(), clamped);
         }
+        store.marks.see_offset(song_id, clamped, Self::now_ms());
         self.save(&store).await;
     }
 

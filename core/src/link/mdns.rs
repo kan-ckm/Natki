@@ -122,6 +122,10 @@ impl Mdns {
 
     // puts this computer on the wi-fi under a service type until withdraw is called; passing explicit LAN IPs avoids advertising VPN/Tailscale interfaces
     pub fn advertise(&self, service: &str, instance: &str, host_label: &str, port: u16, addrs: &[Ipv4Addr], attrs: &[(&str, &str)]) {
+        // a test's computer isn't one to offer to real phones nearby
+        if cfg!(test) {
+            return;
+        }
         let Some(daemon) = &self.daemon else { return };
         self.withdraw(service);
         let props: HashMap<String, String> = attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
