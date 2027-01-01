@@ -27,5 +27,5 @@ Releases use tags like `mobile-beta-0.9`, apart from the desktop app's `v2.10.0`
 
 ## Credits & License
 
-The Android architecture takes ideas from [Mochy Music](https://github.com/realidkroo/Mochy-Music) (GPL-3.0).
+The Android architecture takes ideas from [Mochy Music](https://github.com/The-Mochy-Projects/Mochy-Music) (GPL-3.0).
 Licensed under the GNU General Public License v3.0, see [LICENSE](../LICENSE).
