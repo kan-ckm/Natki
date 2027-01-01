@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -70,6 +71,25 @@ fun NatkiSheet(
             }
         }
     }
+}
+
+/** A few short choices, right at the button that asks for them. Anything longer, or with pictures, is a [NatkiSheet]. */
+@Composable
+fun NatkiMenu(onDismiss: () -> Unit, title: String, content: @Composable ColumnScope.(close: (() -> Unit) -> Unit) -> Unit) {
+    Overlay(OverlayPlace.BESIDE, title, onDismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+            content { work ->
+                work()
+                onDismiss()
+            }
+        }
+    }
+}
+
+/** Between two groups of choices in a menu. */
+@Composable
+fun MenuDivider() {
+    Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(1.dp).background(NatkiTheme.colors.borderSubtle))
 }
 
 /** Rows that belong together share one card. */

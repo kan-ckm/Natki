@@ -21,9 +21,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -96,7 +94,7 @@ internal fun DelegatableNode.coverInside(): LayoutCoordinates? {
 
 /** One thing on its way between the place it was opened from (0) and its own place (1). */
 @Stable
-class UnfoldState(isOpen: Boolean, private val least: Float, private val scope: CoroutineScope) {
+class UnfoldState(isOpen: Boolean, private val scope: CoroutineScope) {
     private val motion = Animatable(if (isOpen) 1f else 0f, visibilityThreshold = 0.0005f)
     private val pulled = Animatable(0f)
     private var job: Job? = null
@@ -162,7 +160,7 @@ class UnfoldState(isOpen: Boolean, private val least: Float, private val scope: 
     /** Where it is drawn right now. With nothing to come out of it grows a little on the spot. */
     internal fun frame(): Rect = IslandPath.frame(start(), place, progress)
 
-    private fun start(): Rect = from?.let { startsAt(it, place, least) } ?: place.shrunk(0.08f)
+    private fun start(): Rect = from ?: place.shrunk(0.08f)
 
     internal fun corner(own: Float, most: Float): Float {
         val start = if (from == null) own else minOf(start().minDimension / 2f, most)
@@ -188,17 +186,6 @@ class UnfoldState(isOpen: Boolean, private val least: Float, private val scope: 
     }
 
     companion object {
-        /**
-         * Around what was touched, but at [least] this part of its own size: text the size of a grain only flickers.
-         * A button at the edge of the screen doesn't push it over that edge.
-         */
-        fun startsAt(touched: Rect, place: Rect, least: Float): Rect {
-            val width = maxOf(touched.width, place.width * least)
-            val height = maxOf(touched.height, place.height * least)
-            val left = (touched.center.x - width / 2f).coerceAtMost(maxOf(place.right, touched.right) - width).coerceAtLeast(minOf(place.left, touched.left))
-            return Rect(Offset(left, touched.center.y - height / 2f), Size(width, height))
-        }
-
         /** A flick decides by itself, otherwise a quarter of the way down is enough. */
         fun letsGo(pull: Float, height: Float, velocity: Float, flick: Float): Boolean =
             if (kotlin.math.abs(velocity) > flick) velocity > 0f else pull > height * 0.25f
@@ -208,10 +195,10 @@ class UnfoldState(isOpen: Boolean, private val least: Float, private val scope: 
 private fun Rect.shrunk(by: Float) = Rect(left + width * by / 2, top + height * by / 2, right - width * by / 2, bottom - height * by / 2)
 
 @Composable
-fun rememberUnfoldState(isOpen: Boolean = false, least: Float = 0f): UnfoldState {
+fun rememberUnfoldState(isOpen: Boolean = false): UnfoldState {
     val scope = rememberCoroutineScope()
     val calm = NatkiTheme.reduceMotion
-    val state = remember { UnfoldState(isOpen, least, scope) }
+    val state = remember { UnfoldState(isOpen, scope) }
     SideEffect { state.calm = calm }
     return state
 }

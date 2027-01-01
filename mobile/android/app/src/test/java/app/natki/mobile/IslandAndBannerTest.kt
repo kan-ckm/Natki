@@ -11,6 +11,7 @@ import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.ui.BannerKind
 import app.natki.mobile.ui.bannerCards
 import app.natki.mobile.ui.components.IslandPath
+import app.natki.mobile.ui.components.MenuSpot
 import app.natki.mobile.ui.components.PlanetFilm
 import app.natki.mobile.ui.components.UnfoldState
 import app.natki.mobile.ui.pageAfterSwipe
@@ -75,15 +76,15 @@ class IslandAndBannerTest {
     }
 
     @Test
-    fun aSheetNeverStartsSmallerThanItCanBeRead() {
-        val button = Rect(300f, 200f, 348f, 248f)
-        val sheet = Rect(8f, 400f, 352f, 800f)
-        val start = UnfoldState.startsAt(button, sheet, 0.5f)
-        assertEquals("Stays inside the edge the button is next to", sheet.right, start.right, 0.01f)
-        assertEquals(button.center.y, start.center.y, 0.01f)
-        assertEquals(172f, start.width, 0.01f)
-        assertEquals(200f, start.height, 0.01f)
-        assertEquals("A page starts as the tile itself", button, UnfoldState.startsAt(button, sheet, 0f))
+    fun aMenuStaysAtItsButtonAndOnTheScreen() {
+        val room = Rect(0f, 0f, 360f, 800f)
+        val menu = Size(220f, 300f)
+        fun spot(button: Rect) = MenuSpot.of(button, menu, room, 2f)
+        assertEquals("Under a button on the left", MenuSpot(10f, 242f, isAbove = false, isRight = false), spot(Rect(10f, 200f, 90f, 240f)))
+        assertEquals("Along the right edge of a button on the right", MenuSpot(130f, 92f, isAbove = false, isRight = true), spot(Rect(310f, 50f, 350f, 90f)))
+        assertEquals("Above a button near the lower edge", MenuSpot(10f, 398f, isAbove = true, isRight = false), spot(Rect(10f, 700f, 90f, 740f)))
+        val low = MenuSpot.of(Rect(10f, 100f, 90f, 140f), menu, Rect(0f, 0f, 360f, 320f), 2f)
+        assertEquals("On a low screen it covers its button before it leaves the screen", 20f, low.top, 0.01f)
     }
 
     @Test

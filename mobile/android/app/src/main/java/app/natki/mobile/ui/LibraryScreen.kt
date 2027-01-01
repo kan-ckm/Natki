@@ -55,11 +55,11 @@ import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.orderWith
 import app.natki.mobile.ui.components.Keyed
+import app.natki.mobile.ui.components.MenuDivider
 import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
-import app.natki.mobile.ui.components.NatkiSheet
+import app.natki.mobile.ui.components.NatkiMenu
 import app.natki.mobile.ui.components.PlanetNote
-import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.components.UnfoldingPage
 import app.natki.mobile.ui.components.rememberUnfoldState
@@ -183,24 +183,18 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
     }
 
     if (showAdd) {
-        NatkiSheet({ showAdd = false }, title = strings.screens.addMusic) { close ->
-            SheetGroup {
-                SheetRow(R.drawable.ic_plus, strings.newPlaylist, { close { naming = true } })
-                SheetRow(R.drawable.ic_link, strings.importLink.action, { close(actions.importLink) })
-            }
+        NatkiMenu({ showAdd = false }, title = strings.screens.addMusic) { close ->
+            SheetRow(R.drawable.ic_plus, strings.newPlaylist, { close { naming = true } })
+            SheetRow(R.drawable.ic_link, strings.importLink.action, { close(actions.importLink) })
         }
     }
     if (showSort) {
-        NatkiSheet({ showSort = false }, title = strings.screens.sortBy) { close ->
-            SheetGroup {
-                val orders = PlaylistSort.entries.filter { it != PlaylistSort.OWN || state.playlists.any { playlist -> playlist.position >= 0 } }
-                orders.forEach { sort -> SheetRow(null, sortLabel(sort), { close { actions.sort(sort) } }, isOn = sort == state.playlistSort) }
-            }
-            Text(strings.screens.layout, style = NatkiTypography.display(17f, NatkiTheme.colors.textPrimary), modifier = Modifier.padding(start = 8.dp).semantics { heading() })
-            SheetGroup {
-                SheetRow(R.drawable.ic_grid, strings.screens.grid, { close { actions.showAsGrid(true) } }, isOn = state.libraryAsGrid)
-                SheetRow(R.drawable.ic_queue, strings.screens.list, { close { actions.showAsGrid(false) } }, isOn = !state.libraryAsGrid)
-            }
+        NatkiMenu({ showSort = false }, title = strings.screens.sortBy) { close ->
+            val orders = PlaylistSort.entries.filter { it != PlaylistSort.OWN || state.playlists.any { playlist -> playlist.position >= 0 } }
+            orders.forEach { sort -> SheetRow(null, sortLabel(sort), { close { actions.sort(sort) } }, isOn = sort == state.playlistSort) }
+            MenuDivider()
+            SheetRow(R.drawable.ic_grid, strings.screens.grid, { close { actions.showAsGrid(true) } }, isOn = state.libraryAsGrid)
+            SheetRow(R.drawable.ic_queue, strings.screens.list, { close { actions.showAsGrid(false) } }, isOn = !state.libraryAsGrid)
         }
     }
     menuOf?.let { PlaylistMenu(it, actions.playlist) { menuOf = null } }

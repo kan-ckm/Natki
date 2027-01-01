@@ -56,10 +56,9 @@ import app.natki.mobile.core.TextFold
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.ui.components.NatkiDialog
-import app.natki.mobile.ui.components.NatkiSheet
+import app.natki.mobile.ui.components.NatkiMenu
 import app.natki.mobile.ui.components.PlanetLoading
 import app.natki.mobile.ui.components.PlanetNote
-import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.components.coverLandsHere
 import app.natki.mobile.ui.components.keyed
@@ -199,24 +198,22 @@ fun CollectionDetailScreen(
     }
 
     if (showSort) {
-        NatkiSheet({ showSort = false }, title = strings.screens.sortBy) { close ->
-            SheetGroup {
-                TrackSort.entries.forEach { mode ->
-                    val isOn = mode == sortMode
-                    SheetRow(
-                        icon = null,
-                        label = sortLabel(mode),
-                        // Asking for the same order again turns it around
-                        onClick = {
-                            close {
-                                sortDesc = isOn && !sortDesc
-                                sortMode = mode
-                            }
-                        },
-                        badge = (if (sortDesc) "↓" else "↑").takeIf { isOn && mode != TrackSort.DEFAULT },
-                        isOn = isOn,
-                    )
-                }
+        NatkiMenu({ showSort = false }, title = strings.screens.sortBy) { close ->
+            TrackSort.entries.forEach { mode ->
+                val isOn = mode == sortMode
+                SheetRow(
+                    icon = null,
+                    label = sortLabel(mode),
+                    // Asking for the same order again turns it around
+                    onClick = {
+                        close {
+                            sortDesc = isOn && !sortDesc
+                            sortMode = mode
+                        }
+                    },
+                    badge = (if (sortDesc) "↓" else "↑").takeIf { isOn && mode != TrackSort.DEFAULT },
+                    isOn = isOn,
+                )
             }
         }
     }

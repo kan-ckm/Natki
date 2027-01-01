@@ -38,9 +38,8 @@ import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.offline.PlayRecord
-import app.natki.mobile.ui.components.NatkiSheet
+import app.natki.mobile.ui.components.NatkiMenu
 import app.natki.mobile.ui.components.PlanetMark
-import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.components.SoftCover
 import app.natki.mobile.ui.components.rememberPress
@@ -123,11 +122,9 @@ fun ProfileCard(state: NatkiUiState, actions: ProfileActions) {
         NameDialog(words.editName, profile.name, NatkiTheme.strings.screens.done, actions.setName, words.namePlaceholder, mayBeEmpty = true) { naming = false }
     }
     if (photoMenu) {
-        NatkiSheet({ photoMenu = false }, title = words.photo) { close ->
-            SheetGroup {
-                SheetRow(R.drawable.ic_album, words.choosePhoto, { close(pick) })
-                SheetRow(R.drawable.ic_close, words.removePhoto, { close { actions.setPhoto(null) } }, danger = true)
-            }
+        NatkiMenu({ photoMenu = false }, title = words.photo) { close ->
+            SheetRow(R.drawable.ic_album, words.choosePhoto, { close(pick) })
+            SheetRow(R.drawable.ic_close, words.removePhoto, { close { actions.setPhoto(null) } }, danger = true)
         }
     }
 }

@@ -14,7 +14,9 @@ import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.ui.components.MenuDivider
 import app.natki.mobile.ui.components.NatkiDialog
+import app.natki.mobile.ui.components.NatkiMenu
 import app.natki.mobile.ui.components.NatkiSheet
 import app.natki.mobile.ui.components.SheetCard
 import app.natki.mobile.ui.components.SheetGroup
@@ -36,35 +38,31 @@ class PlaylistActions(
 
 private enum class MenuStep { MENU, RENAME, DELETE, REMOVE_DOWNLOADS }
 
-/** What can be done with a playlist of one's own, the same from the library and from its page. [onPage] has the play buttons itself. */
+/** What can be done with a playlist of one's own, the same from the library and from its page. [onPage] has the play and download buttons itself. */
 @Composable
 fun PlaylistMenu(playlist: UserPlaylist, actions: PlaylistActions, onPage: Boolean = false, onDismiss: () -> Unit) {
     val strings = NatkiTheme.strings
     var step by remember { mutableStateOf(MenuStep.MENU) }
     when (step) {
-        MenuStep.MENU -> NatkiSheet({ if (step == MenuStep.MENU) onDismiss() }) { close ->
-            CoverRow(playlist.name, playlist.detail(), pinned = playlist.isPinned) { PlaylistCover(playlist, 52.dp, 10.dp) }
-            if (!onPage) {
+        MenuStep.MENU -> if (onPage) {
+            NatkiMenu({ if (step == MenuStep.MENU) onDismiss() }, title = playlist.name) { close ->
+                OwnRows(playlist, actions, close) { step = it }
+                MenuDivider()
+                LastRow(playlist, actions, close) { step = it }
+            }
+        } else {
+            NatkiSheet({ if (step == MenuStep.MENU) onDismiss() }) { close ->
+                CoverRow(playlist.name, playlist.detail(), pinned = playlist.isPinned) { PlaylistCover(playlist, 52.dp, 10.dp) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val hasSongs = playlist.songs.isNotEmpty()
                     SheetCard(R.drawable.ic_play, strings.play, hasSongs) { close { actions.play(playlist, false) } }
                     SheetCard(R.drawable.ic_shuffle, strings.shuffle, hasSongs) { close { actions.play(playlist, true) } }
                 }
-            }
-            SheetGroup {
-                val pin = if (playlist.isPinned) strings.unpinFromHome else strings.pinToHome
-                SheetRow(R.drawable.ic_pin, pin, { close { actions.togglePin(playlist.id) } })
-                if (playlist.saved == null) SheetRow(R.drawable.ic_edit, strings.renamePlaylist, { close { step = MenuStep.RENAME } })
-                // Its page has a button for it
-                if (!onPage) DownloadAllRow(playlist.songs, close) { step = MenuStep.REMOVE_DOWNLOADS }
-            }
-            SheetGroup {
-                if (playlist.saved == null) {
-                    SheetRow(R.drawable.ic_close, strings.deletePlaylistAction, { close { step = MenuStep.DELETE } }, danger = true)
-                } else {
-                    // Nothing is lost that one tap on its page wouldn't bring back
-                    SheetRow(R.drawable.ic_close, strings.screens.removeFromLibrary, { close { actions.deleteAll(setOf(playlist.id)) } })
+                SheetGroup {
+                    OwnRows(playlist, actions, close) { step = it }
+                    DownloadAllRow(playlist.songs, close) { step = MenuStep.REMOVE_DOWNLOADS }
                 }
+                SheetGroup { LastRow(playlist, actions, close) { step = it } }
             }
         }
         MenuStep.REMOVE_DOWNLOADS -> LocalOfflineUi.current?.let { offline ->
@@ -84,5 +82,23 @@ fun PlaylistMenu(playlist: UserPlaylist, actions: PlaylistActions, onPage: Boole
         ) {
             Text(strings.screens.deletePlaylistNote(playlist.name), color = NatkiTheme.colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
         }
+    }
+}
+
+@Composable
+private fun OwnRows(playlist: UserPlaylist, actions: PlaylistActions, close: (() -> Unit) -> Unit, goTo: (MenuStep) -> Unit) {
+    val strings = NatkiTheme.strings
+    SheetRow(R.drawable.ic_pin, if (playlist.isPinned) strings.unpinFromHome else strings.pinToHome, { close { actions.togglePin(playlist.id) } })
+    if (playlist.saved == null) SheetRow(R.drawable.ic_edit, strings.renamePlaylist, { close { goTo(MenuStep.RENAME) } })
+}
+
+@Composable
+private fun LastRow(playlist: UserPlaylist, actions: PlaylistActions, close: (() -> Unit) -> Unit, goTo: (MenuStep) -> Unit) {
+    val strings = NatkiTheme.strings
+    if (playlist.saved == null) {
+        SheetRow(R.drawable.ic_close, strings.deletePlaylistAction, { close { goTo(MenuStep.DELETE) } }, danger = true)
+    } else {
+        // Nothing is lost that one tap on its page wouldn't bring back
+        SheetRow(R.drawable.ic_close, strings.screens.removeFromLibrary, { close { actions.deleteAll(setOf(playlist.id)) } })
     }
 }
