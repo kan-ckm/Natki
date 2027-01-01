@@ -95,6 +95,8 @@ data class NatkiUiState(
     val reduceMotion: Boolean = false,
     val playbackPrefs: PlaybackPrefs = PlaybackPrefs(),
     val lyricsPrefs: LyricsPrefs = LyricsPrefs(),
+    val knowsLyricsTap: Boolean = true,
+    val knowsQueueSwipe: Boolean = true,
     val suggestions: SuggestionFilter = SuggestionFilter(),
     val glass: Boolean = true,
     val bannerTurns: Boolean = true,
@@ -108,7 +110,11 @@ data class NatkiUiState(
     val update: UpdateUiState = UpdateUiState(),
     val profile: Profile = Profile(),
     val toast: ToastEvent? = null,
-)
+) {
+    /** One at a time: the swipe is only shown to someone who has found the lyrics. */
+    val playerHint: PlayerHint?
+        get() = if (!knowsLyricsTap) PlayerHint.LYRICS else PlayerHint.QUEUE.takeIf { !knowsQueueSwipe }
+}
 
 /** Far beyond any real playlist, so an answer that keeps pointing at itself can't load forever. */
 private const val MAX_COLLECTION_PAGES = 100
@@ -150,6 +156,8 @@ class NatkiViewModel(
             playlistSort = initialPrefs.playlistSort,
             playbackPrefs = initialPrefs.playback,
             lyricsPrefs = initialPrefs.lyrics,
+            knowsLyricsTap = initialPrefs.knowsLyricsTap,
+            knowsQueueSwipe = initialPrefs.knowsQueueSwipe,
             suggestions = initialPrefs.suggestions,
             glass = initialPrefs.glass,
             bannerTurns = initialPrefs.bannerTurns,
@@ -213,6 +221,8 @@ class NatkiViewModel(
                 playlistSort = s.playlistSort,
                 playback = s.playbackPrefs,
                 lyrics = s.lyricsPrefs,
+                knowsLyricsTap = s.knowsLyricsTap,
+                knowsQueueSwipe = s.knowsQueueSwipe,
                 suggestions = s.suggestions,
                 glass = s.glass,
                 bannerTurns = s.bannerTurns,
@@ -834,6 +844,18 @@ class NatkiViewModel(
             // Lyrics from a source picked by hand stay
             if (_state.value.lyricsPreferredProvider == null) lyricsTrack?.let { loadLyricsFor(it, forceReload = true, preferredProvider = null) }
         }
+    }
+
+    /** Done once, so nobody has to be told any more. */
+    fun learn(hint: PlayerHint) {
+        val before = _state.value
+        val after = when (hint) {
+            PlayerHint.LYRICS -> before.copy(knowsLyricsTap = true)
+            PlayerHint.QUEUE -> before.copy(knowsQueueSwipe = true)
+        }
+        if (after == before) return
+        _state.update { it.copy(knowsLyricsTap = after.knowsLyricsTap, knowsQueueSwipe = after.knowsQueueSwipe) }
+        persistPrefs()
     }
 
     fun setGlass(enabled: Boolean) {

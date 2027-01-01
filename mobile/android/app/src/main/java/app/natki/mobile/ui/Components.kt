@@ -493,6 +493,8 @@ fun CoverRow(
 data class SongMenu(
     val track: Track,
     val fromPlayer: Boolean = false,
+    /** Null where there is no queue to go to, or it is open already. */
+    val openQueue: (() -> Unit)? = null,
     /** Takes the song out of the playlist it was opened in. */
     val onRemove: (() -> Unit)? = null,
 )

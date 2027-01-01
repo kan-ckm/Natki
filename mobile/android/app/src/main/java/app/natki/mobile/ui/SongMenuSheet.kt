@@ -64,6 +64,7 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
         // The player has its own heart, and its song is already in the queue
         if (menu.fromPlayer) {
             SheetGroup {
+                menu.openQueue?.let { open -> SheetRow(R.drawable.ic_queue_music, strings.queue, { close(open) }) }
                 SheetRow(R.drawable.ic_lyrics, strings.screens.lyricsOptions, { close { actions.openLyricsOptions(track) } })
                 val sleepOn = playback.sleepTimerOption != SleepTimerOption.OFF
                 val sleepLeft = playback.sleepRemainingMs?.takeIf { it > 0L }?.let(::formatDurationMs) ?: strings.sleepEndOfTrack

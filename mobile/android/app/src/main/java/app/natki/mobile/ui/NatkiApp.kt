@@ -529,10 +529,12 @@ private fun NatkiAppContent(
                         openSleepTimer = { showSleepTimer = true },
                         openFocus = { showFocusMode = true },
                         toggleLike = viewModel::toggleLike,
-                        openMenu = { songMenu = SongMenu(it, fromPlayer = true) },
+                        learn = viewModel::learn,
+                        openMenu = { song, openQueue -> songMenu = SongMenu(song, fromPlayer = true, openQueue = openQueue) },
                     )
                 },
                 lyricsActions = lyricsActions,
+                hint = ui.playerHint,
             )
             // At the top, below it would lie over the play button
             AnimatedVisibility(

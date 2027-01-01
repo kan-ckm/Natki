@@ -25,6 +25,10 @@ data class AppPreferences(
     val suggestions: SuggestionFilter = SuggestionFilter(),
     val glass: Boolean = true,
     val bannerTurns: Boolean = true,
+    /** The cover has been tapped for its lyrics before, nobody has to be told any more. */
+    val knowsLyricsTap: Boolean = false,
+    /** The same for the swipe up to the queue. */
+    val knowsQueueSwipe: Boolean = false,
 )
 
 interface NatkiPrefsStore {
@@ -90,6 +94,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             },
             glass = prefs.getBoolean(KEY_GLASS, true),
             bannerTurns = prefs.getBoolean(KEY_BANNER_TURNS, true),
+            knowsLyricsTap = prefs.getBoolean(KEY_KNOWS_LYRICS_TAP, false),
+            knowsQueueSwipe = prefs.getBoolean(KEY_KNOWS_QUEUE_SWIPE, false),
         )
     }
 
@@ -141,6 +147,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putBoolean(KEY_HIDE_AI, prefs.suggestions.hideAi)
             .putBoolean(KEY_GLASS, prefs.glass)
             .putBoolean(KEY_BANNER_TURNS, prefs.bannerTurns)
+            .putBoolean(KEY_KNOWS_LYRICS_TAP, prefs.knowsLyricsTap)
+            .putBoolean(KEY_KNOWS_QUEUE_SWIPE, prefs.knowsQueueSwipe)
             .apply()
     }
 
@@ -168,6 +176,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_LYRIC_ORDER = "lyric_source_order"
         const val KEY_LYRIC_OFF = "lyric_sources_off"
         const val KEY_LYRIC_IN_ORDER = "lyric_sources_in_order"
+        const val KEY_KNOWS_LYRICS_TAP = "knows_lyrics_tap"
+        const val KEY_KNOWS_QUEUE_SWIPE = "knows_queue_swipe"
         const val KEY_HIDE_EXPLICIT = "hide_explicit"
         const val KEY_HIDE_AI = "hide_ai"
         const val KEY_GLASS = "glass"

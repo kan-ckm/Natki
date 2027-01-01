@@ -48,6 +48,7 @@ import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.importer.ImportPhase
 import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.ui.NatkiViewModel
+import app.natki.mobile.ui.PlayerHint
 import app.natki.mobile.ui.SearchPage
 import app.natki.mobile.ui.collageCovers
 import app.natki.mobile.update.AppUpdater
@@ -541,6 +542,18 @@ class NatkiViewModelTest {
         val saved = vm.state.value.playlists.first { it.name == "Saved Queue" }
         assertEquals(2, saved.songCount)
         assertEquals("Saved 2 songs to \"Saved Queue\"", vm.state.value.toast?.message)
+    }
+
+    @Test
+    fun hintsComeOneAfterTheOtherAndNeverAgain() = runTest {
+        val prefs = InMemoryPrefsStore()
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, background = testDispatcher)
+        assertEquals(PlayerHint.LYRICS, vm.state.value.playerHint)
+        vm.learn(PlayerHint.LYRICS)
+        assertEquals(PlayerHint.QUEUE, vm.state.value.playerHint)
+        vm.learn(PlayerHint.QUEUE)
+        val later = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, background = testDispatcher)
+        assertEquals(listOf(null, null), listOf(vm, later).map { it.state.value.playerHint })
     }
 
     @Test
