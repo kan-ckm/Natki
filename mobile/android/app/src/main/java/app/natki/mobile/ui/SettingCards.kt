@@ -37,6 +37,8 @@ import app.natki.mobile.R
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.LyricSize
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.link.LinkState
+import app.natki.mobile.core.link.Presence
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.ui.components.PlanetMark
 import app.natki.mobile.ui.components.glassButton
@@ -86,7 +88,7 @@ fun SettingCard(
 
 /** Small, but of what is really chosen. */
 @Composable
-fun CardPicture(page: SettingsPage, state: NatkiUiState, playing: Track?) {
+fun CardPicture(page: SettingsPage, state: NatkiUiState, link: LinkState, playing: Track?) {
     when (page) {
         SettingsPage.PLAYBACK -> PlaybackBars(state.playbackPrefs, Modifier.size(92.dp, 34.dp), bars = 4)
         SettingsPage.LYRICS -> LyricBars(state.lyricsPrefs.size)
@@ -99,6 +101,7 @@ fun CardPicture(page: SettingsPage, state: NatkiUiState, playing: Track?) {
             val covers = remember(state.offlineSongs) { coversOf(state.offlineSongs.filter { it.status == OfflineStatus.READY }.map { it.track }, 5) }
             Covers(covers)
         }
+        SettingsPage.DEVICES -> LinkPicture(if (link.computer == null) Presence.UNKNOWN else Presence.NEAR, Modifier.size(width = 92.dp, height = 25.dp))
         SettingsPage.CONNECTION -> Route(isChosen = state.ipFamily != IpFamilyMode.AUTO)
         SettingsPage.ABOUT -> PlanetMark(46.dp)
         SettingsPage.PROFILE -> Unit

@@ -4,6 +4,7 @@
 mod convert;
 mod http;
 mod links;
+mod partner;
 
 use convert::{CollectionPage, Found, HomeShelf, IpChoice, Item, LyricsSheet, MoodGroup, MoreSongs, SearchHints, SearchKind, Song, Stream, StreamError, Video};
 use http::HttpSender;

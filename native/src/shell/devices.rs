@@ -1,4 +1,4 @@
-// the devices page in settings, a hero card, paired devices with a control pill, pairing by code, barcode or nearby peers, and each device's permissions
+// the devices page in settings, a hero card, paired devices with a control pill, pairing by qr code, digits or nearby peers, and each device's permissions
 
 use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, toggle_row};
 use super::settings_prefs::animations_enabled;
@@ -8,12 +8,17 @@ use crate::theme::{accent, accent_ink, bold, font, text_color, text_secondary};
 use crate::ui::{col, div, icon, id, id_at, paint, row, text, El, Painter, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use natki_core::link::DeviceView;
+use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::json;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 const FIELD_BG: Color = Color::rgba(1.0, 1.0, 1.0, 0.08);
 const GREEN: Color = Color::hex(0x4ade80);
 const RED: Color = Color::hex(0xff8a80);
+// the same in every theme, cameras want a qr code dark on light
+const QR_PAPER: Color = Color::WHITE;
+const QR_INK: Color = Color::BLACK;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum DevicesSub {
@@ -32,6 +37,8 @@ pub(crate) struct DevicesUi {
     pub manual_code: String,
     pub pair_note: Option<(String, bool)>,
     pub confirm_unlink: Option<String>,
+    // the last invitation drawn, working out its squares is too much for every frame
+    qr: Option<(String, Rc<QrCode>)>,
 }
 
 impl Default for DevicesUi {
@@ -46,6 +53,7 @@ impl Default for DevicesUi {
             manual_code: String::new(),
             pair_note: None,
             confirm_unlink: None,
+            qr: None,
         }
     }
 }
@@ -53,6 +61,13 @@ impl Default for DevicesUi {
 impl DevicesUi {
     pub(crate) fn is_pairing(&self) -> bool {
         matches!(self.sub, DevicesSub::Add)
+    }
+
+    fn invite_qr(&mut self, invite: &str) -> Option<Rc<QrCode>> {
+        if self.qr.as_ref().is_none_or(|(drawn, _)| drawn != invite) {
+            self.qr = QrCode::encode_text(invite, QrCodeEcc::Medium).ok().map(|squares| (invite.to_string(), Rc::new(squares)));
+        }
+        self.qr.as_ref().map(|(_, squares)| squares.clone())
     }
 
     pub(crate) fn reset_sub(&mut self) {
@@ -148,7 +163,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                     "Live on Wi-Fi".to_string()
                 }
             } else {
-                "Offline".to_string()
+                away_label(dev).to_string()
             };
             let dot = div()
                 .size(7.0, 7.0)
@@ -178,7 +193,11 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                 .gap(12.0)
                 .radius(20.0)
                 .bg(Color::WHITE.with_alpha(0.04 * dh))
-                .child(light_badge(if dev.kind == "desktop" { "expand" } else { "swap" }))
+                .child(light_badge(match dev.kind.as_str() {
+                    "desktop" => "expand",
+                    _ if dev.only_calls() => "phone",
+                    _ => "swap",
+                }))
                 .child(
                     col()
                         .id(det_id)
@@ -188,7 +207,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                         .child(text(dev.name.clone(), bold(14.0, text_color()).lines(1)))
                         .child(row().gap(6.0).align_center().child(dot).child(text(crate::i18n::tr(status_txt.into()), font(12.0, text_secondary()).lines(1)))),
                 )
-                .child(ctrl_btn)
+                .child_opt((!dev.only_calls()).then_some(ctrl_btn))
                 .child(
                     row()
                         .id(det_id)
@@ -258,7 +277,8 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         *dirty = true;
     }
 
-    let note_el = shell.settings_ui.devices.pair_note.as_ref().map(|(msg, err)| {
+    // "paired with" says nothing true any more once that device unpaired
+    let note_el = shell.settings_ui.devices.pair_note.as_ref().filter(|(_, err)| *err || !devices.is_empty()).map(|(msg, err)| {
         text(crate::i18n::tr(msg.clone().into()), font(12.5, if *err { RED } else { GREEN })).margin(8.0, 0.0, 0.0, 8.0)
     });
 
@@ -279,29 +299,37 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let nearby = state.as_ref().map(|s| s.nearby.clone()).unwrap_or_default();
     let anim = animations_enabled(&shell.settings);
 
-    // the pairing code with its barcode
+    // the same invitation twice: a picture for a phone's camera, and digits to type
     let code_block = if let Some(p) = &pairing {
         let spaced = if p.code.len() == 6 {
             format!("{} {}", &p.code[..3], &p.code[3..])
         } else {
             p.code.clone()
         };
-        let code_for_bars = p.code.clone();
-        let bars = paint(move |painter: &mut Painter<'_>, r: Rect| draw_barcode(painter, r, &code_for_bars)).w(240.0).h(26.0);
         let addr_caption = match &p.address {
             Some(ip) => format!("{}  ·  {}:{}", p.name, ip, p.port),
             None => format!("{}  ·  port {}", p.name, p.port),
         };
-        col()
+        let qr = p.invite.as_deref().and_then(|invite| shell.settings_ui.devices.invite_qr(invite)).map(|squares| {
+            div().no_shrink().p(12.0).radius(18.0).bg(QR_PAPER).child(paint(move |painter: &mut Painter<'_>, r: Rect| draw_qr(painter, r, &squares)).w(148.0).h(148.0))
+        });
+        row()
             .w_full()
-            .pad(18.0, 20.0, 18.0, 20.0)
-            .gap(8.0)
+            .p(18.0)
+            .gap(22.0)
             .radius(26.0)
+            .align_center()
             .bg(FIELD_BG)
-            .child(text("Enter this code on your other device", font(12.5, text_secondary())))
-            .child(text(spaced, bold(38.0, text_color()).tracking(0.18)))
-            .child(bars)
-            .child(text(addr_caption, font(11.0, Color::WHITE.with_alpha(0.55))))
+            .child_opt(qr)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .child(text("Scan with Natki on your phone, or enter the code", font(12.5, text_secondary()).lines(2)))
+                    .child(text(spaced, bold(38.0, text_color()).tracking(0.18)))
+                    .child(text(addr_caption, font(11.0, Color::WHITE.with_alpha(0.55)))),
+            )
     } else {
         col()
             .w_full()
@@ -368,7 +396,7 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .gap(10.0)
                 .radius(22.0)
                 .bg(Color::hex(0x1f1f1f))
-                .child(light_badge("swap"))
+                .child(light_badge(if peer.kind == "phone" { "phone" } else { "swap" }))
                 .child(
                     col()
                         .grow(1.0)
@@ -472,6 +500,15 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child_opt(note_el)
 }
 
+// a phone that isn't calling right now isn't missing, it calls when natki is open on it
+fn away_label(dev: &DeviceView) -> &'static str {
+    if dev.only_calls() {
+        "Paired"
+    } else {
+        "Offline"
+    }
+}
+
 fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
     let state = shell.link_state.clone();
     let Some(dev): Option<DeviceView> = state.as_ref().and_then(|s| s.devices.iter().find(|d| d.id == dev_id).cloned()) else {
@@ -528,7 +565,7 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
     let status_line = match (&dev.live, &dev.host) {
         (true, Some(h)) => format!("Live · {h}"),
         (true, None) => "Live on Wi-Fi".into(),
-        (false, _) => "Offline".into(),
+        (false, _) => away_label(&dev).into(),
     };
     let sync_line = dev.sync.as_ref().and_then(|s| s.message.clone().or_else(|| Some(format!("Sync: {}", s.phase))));
 
@@ -545,6 +582,20 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
         row().w_full().p(10.0).child(action_pill(ui, id("devd-unlink-ask"), "Unlink device", true, false))
     };
 
+    let (actions, permissions) = if dev.only_calls() {
+        (None, card_group().child(r_ml))
+    } else {
+        let actions = row()
+            .w_full()
+            .gap(10.0)
+            .margin(0.0, 0.0, 14.0, 0.0)
+            .child(action_pill(ui, id("devd-ctrl"), if steering { "Stop controlling" } else { "Control playback" }, false, !steering))
+            .child(action_pill(ui, id("devd-sync"), "Sync library", false, false))
+            .child(action_pill(ui, id("devd-sync-profile"), "Sync profile", false, false));
+        let permissions = card_group().child(r_rc).child(row_divider()).child(r_ac).child(row_divider()).child(r_ml).child(row_divider()).child(r_sl);
+        (Some(actions), permissions)
+    };
+
     col()
         .w_full()
         .child(back_button(ui, id("dev-back"), "Device integration"))
@@ -554,22 +605,14 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
                 .align_center()
                 .gap(6.0)
                 .margin(4.0, 0.0, 18.0, 0.0)
-                .child(row().size(56.0, 56.0).radius(28.0).center().bg(FIELD_BG).child(icon("swap", 24.0, text_color())))
+                .child(row().size(56.0, 56.0).radius(28.0).center().bg(FIELD_BG).child(icon(if dev.only_calls() { "phone" } else { "swap" }, 24.0, text_color())))
                 .child(text(dev.name.clone(), bold(20.0, text_color())))
                 .child(text(crate::i18n::tr(status_line.into()), font(13.0, if dev.live { GREEN } else { text_secondary() }))),
         )
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .margin(0.0, 0.0, 14.0, 0.0)
-                .child(action_pill(ui, id("devd-ctrl"), if steering { "Stop controlling" } else { "Control playback" }, false, !steering))
-                .child(action_pill(ui, id("devd-sync"), "Sync library", false, false))
-                .child(action_pill(ui, id("devd-sync-profile"), "Sync profile", false, false)),
-        )
+        .child_opt(actions)
         .child_opt(sync_line.map(|s| text(s, font(12.0, text_secondary())).margin(0.0, 0.0, 10.0, 6.0)))
         .child(section_title("Permissions"))
-        .child(card_group().child(r_rc).child(row_divider()).child(r_ac).child(row_divider()).child(r_ml).child(row_divider()).child(r_sl))
+        .child(permissions)
         .child(section_title("Danger zone"))
         .child(card_group().child(unlink_block))
 }
@@ -592,22 +635,23 @@ fn draw_hero_graphic(p: &mut Painter<'_>, r: Rect) {
     p.scene.fill(Rect::new(px + 9.0, cy + 15.0, 8.0, 2.0), 1.0, Color::WHITE.with_alpha(0.6));
 }
 
-// a barcode strip worked out from the 6 digit pairing code, so the same code always draws the same bars
-fn draw_barcode(p: &mut Painter<'_>, r: Rect, code: &str) {
-    let mut seed: u32 = 0x811c9dc5;
-    for b in code.bytes() {
-        seed ^= b as u32;
-        seed = seed.wrapping_mul(0x01000193);
-    }
-    let mut x = r.x;
-    let end = r.x + r.w;
-    while x < end - 2.0 {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        let w = (1.5 + (seed % 3) as f32 * 1.4).min(end - x);
-        let gap = 2.0 + ((seed >> 4) % 3) as f32 * 1.3;
-        p.scene.fill(Rect::new(x, r.y, w, r.h), 1.0, Color::WHITE.with_alpha(0.85));
-        x += w + gap;
+// dark squares on the white around it, each row in as few pieces as it has
+fn draw_qr(p: &mut Painter<'_>, r: Rect, squares: &QrCode) {
+    let side = squares.size();
+    let step = r.w / side as f32;
+    for y in 0..side {
+        let mut x = 0;
+        while x < side {
+            let from = x;
+            while x < side && squares.get_module(x, y) {
+                x += 1;
+            }
+            if x > from {
+                // a little over the edge, or light shows between two rows
+                let piece = Rect::new(r.x + from as f32 * step, r.y + y as f32 * step, (x - from) as f32 * step + 0.3, step + 0.3);
+                p.scene.fill(piece, 0.0, QR_INK);
+            }
+            x += 1;
+        }
     }
 }

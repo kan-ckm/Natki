@@ -41,6 +41,8 @@ import app.natki.mobile.core.SettingSearch
 import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.VideoUse
+import app.natki.mobile.core.link.ComputerLink
+import app.natki.mobile.core.link.LinkState
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.diag.NatkiLog
@@ -81,6 +83,7 @@ class SettingsActions(
     val openUpdate: () -> Unit,
     val openLogs: () -> Unit,
     val profile: ProfileActions,
+    val link: ComputerLink,
 )
 
 enum class SettingsPage(@DrawableRes val icon: Int) {
@@ -90,6 +93,7 @@ enum class SettingsPage(@DrawableRes val icon: Int) {
     LOOK(R.drawable.ic_palette),
     HOME(R.drawable.ic_home),
     DOWNLOADS(R.drawable.ic_download),
+    DEVICES(R.drawable.ic_phone),
     CONNECTION(R.drawable.ic_link),
     ABOUT(R.drawable.ic_info),
 }
@@ -100,7 +104,7 @@ private class SettingsSection(val title: (SettingStrings) -> String, vararg val 
 private val SECTIONS = listOf(
     SettingsSection({ it.listening }, SettingsPage.PLAYBACK, SettingsPage.LYRICS),
     SettingsSection({ it.look }, SettingsPage.LOOK, SettingsPage.HOME),
-    SettingsSection({ it.library }, SettingsPage.DOWNLOADS),
+    SettingsSection({ it.library }, SettingsPage.DOWNLOADS, SettingsPage.DEVICES),
     SettingsSection({ it.system }, SettingsPage.CONNECTION, SettingsPage.ABOUT),
 )
 
@@ -111,12 +115,13 @@ private fun title(page: SettingsPage, strings: NatkiStrings): String = when (pag
     SettingsPage.LOOK -> strings.settingsAppearanceSection
     SettingsPage.HOME -> strings.navHome
     SettingsPage.DOWNLOADS -> strings.downloads.settingsDownloadsSection
+    SettingsPage.DEVICES -> strings.devices.title
     SettingsPage.CONNECTION -> strings.settingsNetworkSection
     SettingsPage.ABOUT -> strings.screens.aboutSection
 }
 
 /** How it is set now, so the page needn't be opened to know. */
-private fun summary(page: SettingsPage, state: NatkiUiState, strings: NatkiStrings): String {
+private fun summary(page: SettingsPage, state: NatkiUiState, link: LinkState, strings: NatkiStrings): String {
     val words = strings.screens.settings
     return when (page) {
         SettingsPage.PROFILE -> state.profile.name
@@ -128,6 +133,7 @@ private fun summary(page: SettingsPage, state: NatkiUiState, strings: NatkiStrin
             val ready = state.offlineSongs.filter { it.status == OfflineStatus.READY }
             strings.downloads.downloadsSummary(ready.size, formatStorage(ready.sumOf { it.bytes }))
         }
+        SettingsPage.DEVICES -> link.computer?.name ?: presenceLabel(link, strings)
         SettingsPage.CONNECTION -> ipLabel(state.ipFamily, strings)
         SettingsPage.ABOUT -> state.update.availableUpdate?.let { strings.updateAvailable(it.tagName) } ?: state.version
     }
@@ -148,6 +154,7 @@ private fun settingNames(strings: NatkiStrings): List<Pair<SettingsPage, String>
         on(SettingsPage.LOOK, strings.reduceMotionLabel, strings.languageLabel)
         on(SettingsPage.HOME, strings.screens.ownMusicOnly, words.bannerTurns, words.hideExplicit, words.hideAi)
         on(SettingsPage.DOWNLOADS, strings.downloads.downloadWifiOnlyLabel, strings.downloads.smartDownloadsLabel)
+        on(SettingsPage.DEVICES, strings.devices.pair)
         on(SettingsPage.CONNECTION, strings.ipFamilyLabel, strings.resetSessionTitle)
         on(SettingsPage.ABOUT, strings.settingsUpdatesSection, strings.includeBetaLabel, strings.settingsDiagnosticsSection)
     }
@@ -203,7 +210,7 @@ fun SettingsScreen(state: NatkiUiState, playing: Track?, isCovered: Boolean, act
                 )
             }
             Swap(query.isNotBlank(), Modifier.weight(1f), keeps = { !it }) { searching ->
-                if (searching) FoundSettings(query) { open(it.page, it.title) } else SettingCards(state, playing) { open(it, null) }
+                if (searching) FoundSettings(query) { open(it.page, it.title) } else SettingCards(state, actions.link, playing) { open(it, null) }
             }
         }
         UnfoldingPage(page, rememberUnfoldState(isOpen = page != null)) { shown ->
@@ -215,8 +222,9 @@ fun SettingsScreen(state: NatkiUiState, playing: Track?, isCovered: Boolean, act
 }
 
 @Composable
-private fun SettingCards(state: NatkiUiState, playing: Track?, open: (SettingsPage) -> Unit) {
+private fun SettingCards(state: NatkiUiState, link: ComputerLink, playing: Track?, open: (SettingsPage) -> Unit) {
     val strings = NatkiTheme.strings
+    val linked by link.state.collectAsState()
     val crash by NatkiLog.lastCrash.collectAsState()
     LazyColumn(modifier = Modifier.fillMaxSize().fadeEdges(10.dp), contentPadding = PaddingValues(start = PAGE_EDGE, end = PAGE_EDGE, bottom = DOCK_ROOM)) {
         SECTIONS.forEachIndexed { index, section ->
@@ -230,11 +238,11 @@ private fun SettingCards(state: NatkiUiState, playing: Track?, open: (SettingsPa
                                 SettingCard(
                                     icon = page.icon,
                                     title = title(page, strings),
-                                    note = summary(page, state, strings),
+                                    note = summary(page, state, linked, strings),
                                     noteColor = if (crashed) NatkiTheme.colors.errorText else NatkiTheme.colors.textSecondary,
                                     modifier = Modifier.weight(1f),
                                     onClick = { open(page) },
-                                ) { CardPicture(page, state, playing) }
+                                ) { CardPicture(page, state, linked, playing) }
                             }
                         }
                     }
@@ -289,6 +297,7 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?
             SettingsPage.LOOK -> item { LookSettings(state, playing, actions) }
             SettingsPage.HOME -> item { HomeSettings(state, actions) }
             SettingsPage.DOWNLOADS -> item { DownloadSettings(state, actions.setWifiOnly, actions.setSmartDownloads, actions.clearSmartDownloads) }
+            SettingsPage.DEVICES -> item { DevicesSettings(actions.link) }
             SettingsPage.CONNECTION -> item { ConnectionSettings(state.ipFamily, actions) }
             SettingsPage.ABOUT -> item { AboutSettings(state, actions) }
         }

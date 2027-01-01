@@ -51,6 +51,7 @@ import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.lyrics.LyricsLoader
+import app.natki.mobile.core.link.ComputerLink
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.playback.PlaybackController
 import app.natki.mobile.playback.PlaybackUiState
@@ -85,6 +86,7 @@ import kotlinx.coroutines.flow.update
 fun NatkiApp(
     viewModel: NatkiViewModel,
     playbackController: PlaybackController,
+    link: ComputerLink,
 ) {
     val ui by viewModel.state.collectAsState()
     val steady = remember(playbackController) { playbackController.state.map { it.withoutPlace() }.distinctUntilChanged() }
@@ -116,7 +118,7 @@ fun NatkiApp(
             // A screen reader stays with what lies on top
             val app = Modifier.fillMaxSize().backdropSource(behind, NatkiTheme.colors.canvas) { !overlays.isEmpty }
             Box(modifier = if (overlays.isBusy) app.clearAndSetSemantics {} else app) {
-                NatkiAppContent(ui, playback, viewModel, playbackController)
+                NatkiAppContent(ui, playback, viewModel, playbackController, link)
             }
             OverlayHost(overlays)
             OpeningScene()
@@ -130,6 +132,7 @@ private fun NatkiAppContent(
     playback: PlaybackUiState,
     viewModel: NatkiViewModel,
     playbackController: PlaybackController,
+    link: ComputerLink,
 ) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
@@ -391,6 +394,7 @@ private fun NatkiAppContent(
                                             checkForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
                                             openUpdate = viewModel::reopenUpdateDialog,
                                             openLogs = { showDiagnostics = true },
+                                            link = link,
                                         ),
                                     )
                                 }

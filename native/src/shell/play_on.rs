@@ -44,7 +44,7 @@ fn pick_output(shell: &mut Shell, id: Option<String>) {
 // the paired devices this computer can play on, a tv only ever follows its own phone so it's left out
 fn targets(shell: &Shell) -> Vec<DeviceView> {
     let Some(state) = shell.link_state.as_ref() else { return Vec::new() };
-    state.devices.iter().filter(|d| d.kind != "tv" && d.remote_control).cloned().collect()
+    state.devices.iter().filter(|d| d.kind != "tv" && !d.only_calls() && d.remote_control).cloned().collect()
 }
 
 pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {

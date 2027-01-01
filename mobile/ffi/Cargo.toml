@@ -21,8 +21,9 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 natki-core = { path = "../../core", default-features = false }
+serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 uniffi = "0.28.3"
 
 [dev-dependencies]

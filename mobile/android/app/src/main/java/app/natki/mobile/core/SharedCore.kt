@@ -1,15 +1,25 @@
 package app.natki.mobile.core
 
+import app.natki.mobile.core.link.CodeNews
+import app.natki.mobile.core.link.Computer
+import app.natki.mobile.core.link.Door
+import app.natki.mobile.core.link.Invite
+import app.natki.mobile.core.link.LinkCalls
+import app.natki.mobile.core.link.LinkFailure
+import app.natki.mobile.core.link.LinkProblem
 import app.natki.mobile.core.net.NatkiHttp
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flow
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uniffi.natki_ffi.Collection
 import uniffi.natki_ffi.CollectionPage
@@ -22,6 +32,11 @@ import uniffi.natki_ffi.HttpRequest
 import uniffi.natki_ffi.HttpSender
 import uniffi.natki_ffi.IpChoice
 import uniffi.natki_ffi.Item
+import uniffi.natki_ffi.LinkCaller
+import uniffi.natki_ffi.LinkDoor
+import uniffi.natki_ffi.LinkException
+import uniffi.natki_ffi.LinkNews
+import uniffi.natki_ffi.LinkPartner
 import uniffi.natki_ffi.LinkedTrack as BridgeTrack
 import uniffi.natki_ffi.LyricsSheet
 import app.natki.mobile.core.lyrics.placeWords
@@ -31,6 +46,7 @@ import uniffi.natki_ffi.NatkiCore
 import uniffi.natki_ffi.SearchKind
 import uniffi.natki_ffi.SendException
 import uniffi.natki_ffi.Song
+import uniffi.natki_ffi.readLinkInvite
 
 /**
  * natki-core, the Rust the desktop app runs on, seen in this app's own types.
@@ -271,3 +287,58 @@ private fun LyricsSheet.toData() = LyricsData(
     isSynced = isSynced,
     lines = lines.map { LyricLineUi(it.timeMs, it.text, placeWords(it.text, it.words), it.endMs) },
 )
+
+/** Natki Link, the part of natki-core that talks to a paired computer. [phoneId] is read when the first call is made. */
+class SharedLink(phoneId: () -> String, private val phoneName: () -> String) : LinkCalls {
+    private val caller by lazy { LinkCaller(phoneId()) }
+
+    override suspend fun knock(address: String): Door = ask { caller.knock(address) }.let { Door(it.id, it.name, it.kind, it.host, it.port.toInt()) }
+
+    override suspend fun pair(door: Door, code: String): Computer = ask {
+        caller.pair(LinkDoor(door.id, door.name, door.kind, door.host, door.port.toUShort()), code, phoneName())
+    }.toComputer()
+
+    override suspend fun hello(computer: Computer): String = ask { caller.hello(computer.toPartner()) }
+
+    override suspend fun unlink(computer: Computer) = ask { caller.unlink(computer.toPartner()) }
+
+    override fun readInvite(text: String): Invite? = readLinkInvite(text)?.let { Invite(it.id, it.code, it.addresses) }
+
+    override fun showCode(): Flow<CodeNews> = flow {
+        val door = ask { caller.openDoor(phoneName()) }
+        try {
+            while (true) {
+                when (val news = door.next() ?: break) {
+                    is LinkNews.Code -> emit(CodeNews.Shown(news.code, door.port().toInt()))
+                    is LinkNews.Paired -> emit(CodeNews.Paired(news.partner.toComputer()))
+                }
+            }
+        } finally {
+            door.shut()
+            door.destroy()
+        }
+    }
+
+    private fun LinkPartner.toComputer() = Computer(id, name, kind, host, port.toInt(), key)
+
+    private fun Computer.toPartner() = LinkPartner(id, name, kind, host, port.toUShort(), key)
+
+    private suspend fun <T> ask(call: suspend () -> T): T = withContext(Dispatchers.IO) {
+        try {
+            call()
+        } catch (e: LinkException) {
+            throw LinkFailure(
+                when (e) {
+                    is LinkException.Away -> LinkProblem.AWAY
+                    is LinkException.BadAddress -> LinkProblem.BAD_ADDRESS
+                    is LinkException.WrongCode -> LinkProblem.WRONG_CODE
+                    is LinkException.NotPairing -> LinkProblem.NOT_PAIRING
+                    is LinkException.Full -> LinkProblem.FULL
+                    is LinkException.TooOld -> LinkProblem.TOO_OLD
+                    is LinkException.NotPaired -> LinkProblem.NOT_PAIRED
+                    is LinkException.Refused -> LinkProblem.REFUSED
+                },
+            )
+        }
+    }
+}

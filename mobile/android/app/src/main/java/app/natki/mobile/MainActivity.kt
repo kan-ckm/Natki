@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
             NatkiApp(
                 viewModel = viewModel,
                 playbackController = playbackController,
+                link = app.computerLink,
             )
         }
     }

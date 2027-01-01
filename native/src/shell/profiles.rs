@@ -877,7 +877,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         });
     }
 
-    let first_phone = shell.link_state.as_ref().and_then(|s| s.devices.first()).map(|d| (d.id.clone(), d.name.clone()));
+    let first_phone = shell.link_state.as_ref().and_then(|s| s.devices.iter().find(|d| !d.only_calls())).map(|d| (d.id.clone(), d.name.clone()));
     if let Some((dev_id, dev_name)) = &first_phone {
         if ui.clicked(id("pf-sync-phone")) {
             shell.backend.link_sync(dev_id.clone());

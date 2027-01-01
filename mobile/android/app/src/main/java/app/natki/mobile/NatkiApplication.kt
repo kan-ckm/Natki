@@ -6,11 +6,16 @@ import android.os.Build
 import androidx.compose.runtime.getValue
 import app.natki.mobile.core.FileAvatarStore
 import app.natki.mobile.core.MobileCoreClient
+import app.natki.mobile.core.SharedLink
 import app.natki.mobile.core.SharedPreferencesNatkiPrefsStore
 import app.natki.mobile.core.db.NatkiDatabaseHelper
 import app.natki.mobile.core.db.SqliteLibraryStore
 import app.natki.mobile.core.db.SqliteOfflineStore
 import app.natki.mobile.core.db.SqliteQueueStore
+import app.natki.mobile.core.link.ComputerLink
+import app.natki.mobile.core.link.LinkFile
+import app.natki.mobile.core.link.WifiFinder
+import app.natki.mobile.core.link.phoneName
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiCrashHandler
 import app.natki.mobile.diag.NatkiLog
@@ -60,6 +65,12 @@ class NatkiApplication : Application(), ImageLoaderFactory {
     }
 
     val playback by lazy { PlaybackController(this, core, SqliteQueueStore(NatkiDatabaseHelper.get(this))) }
+
+    val computerLink by lazy {
+        val file = LinkFile(this)
+        val name = { phoneName(this) }
+        ComputerLink(file, SharedLink({ file.phoneId }, name), WifiFinder(this, { file.phoneId }, name), appScope)
+    }
 
     val linkImporter by lazy { LinkImporter(core, appScope) { url -> ImportWorker.keepRunning(this, url) } }
 
