@@ -570,7 +570,7 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
     let sync_line = dev.sync.as_ref().map(|s| {
         s.message.clone().unwrap_or_else(|| match s.phase.as_str() {
             "syncing" => "Syncing...".into(),
-            _ => "Library synced".into(),
+            _ => format!("Library synced at {}", s.clock()),
         })
     });
 
@@ -615,7 +615,7 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
                 .child(text(crate::i18n::tr(status_line.into()), font(13.0, if dev.live { GREEN } else { text_secondary() }))),
         )
         .child_opt(actions)
-        .child_opt(sync_line.map(|s| text(s, font(12.0, text_secondary())).margin(0.0, 0.0, 10.0, 6.0)))
+        .child_opt(sync_line.map(|s| text(crate::i18n::tr(s.into()), font(12.0, text_secondary())).margin(0.0, 0.0, 10.0, 6.0)))
         .child(section_title("Permissions"))
         .child(permissions)
         .child(section_title("Danger zone"))
