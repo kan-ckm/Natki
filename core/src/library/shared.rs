@@ -1,6 +1,7 @@
 // keeping this library and a paired phone's the same one: likes, playlists, lyrics offsets and plays
 
 use super::*;
+use crate::link::brake;
 use crate::link::first::{FirstSync, LyricsText};
 use crate::link::marks::{weave, Kind, Shelf, ShelfList, Turned};
 use crate::link::sync::{Play, SyncAsk, SyncReply};
@@ -15,7 +16,9 @@ const PLAYS_BACK_MS: i64 = 365 * DAY_MS;
 // a play with no time yet may be the song that's on
 const STILL_ON_MS: i64 = 3_600_000;
 
+#[derive(Default)]
 pub struct PhoneSynced {
+    // nothing else here counts when it was held back
     pub reply: SyncReply,
     // whether the library or the lyrics here are others now
     pub library: bool,
@@ -186,13 +189,6 @@ impl Library {
         if self.disk().blocked {
             return None;
         }
-        let dir = self.data_dir();
-        let taken_lyrics = take_lyrics(&dir, ask.lyrics, Self::now_ms());
-        let told_lyrics: HashSet<&String> = taken_lyrics.iter().map(|(song, _)| song).collect();
-        let listed = offline::list_lyrics(&dir);
-        let lyrics_head = listed.iter().map(|(_, at)| *at).fold(ask.lyrics_since, i64::max);
-        let fresh = listed.into_iter().filter(|(id, at)| *at > ask.lyrics_since && !told_lyrics.contains(id) && (store.is_shared(id) || !store.songs.contains_key(id)));
-        let lyrics: Vec<LyricsText> = fresh.filter_map(|(song, at)| Some(LyricsText { text: offline::load_lyrics(&dir, &song)?, song, at })).collect();
         if store.marks.is_off() {
             let _ = storage::write_json(&self.path.with_file_name("Library.before-sync.json"), &*store, WriteOptions::PRIVATE);
         }
@@ -210,13 +206,23 @@ impl Library {
             }
         }
         let same_lists = store.marks.find_twins(&ask.marks);
-        let turned = store.marks.take(ask.marks, phone, now);
+        let turned = match brake::take(&mut store.marks, ask.marks, phone, ask.removals, now) {
+            Ok(turned) => turned,
+            Err(loss) => return Some(PhoneSynced { reply: SyncReply { held: Some(loss), ..SyncReply::default() }, ..PhoneSynced::default() }),
+        };
         let StoreData { marks, songs, .. } = &mut *store;
         marks.forget_unknown(&turned, |id| songs.contains_key(id));
         let moved = turned != Turned::default();
         let mut changed = moved;
         let lists = turned.lists.iter().map(|id| (id.clone(), store.marks.list(id))).collect();
         let covers = store.take_over(turned, lists);
+        let dir = self.data_dir();
+        let taken_lyrics = take_lyrics(&dir, ask.lyrics, now);
+        let told_lyrics: HashSet<&String> = taken_lyrics.iter().map(|(song, _)| song).collect();
+        let listed = offline::list_lyrics(&dir);
+        let lyrics_head = listed.iter().map(|(_, at)| *at).fold(ask.lyrics_since, i64::max);
+        let fresh = listed.into_iter().filter(|(id, at)| *at > ask.lyrics_since && !told_lyrics.contains(id) && (store.is_shared(id) || !store.songs.contains_key(id)));
+        let lyrics: Vec<LyricsText> = fresh.filter_map(|(song, at)| Some(LyricsText { text: offline::load_lyrics(&dir, &song)?, song, at })).collect();
         let heard: HashSet<(String, i64)> = ask.plays.iter().map(|p| (p.song.clone(), p.at)).collect();
         let added = store.add_plays(ask.plays.into_iter().map(|p| (p.song, p.at.min(now), p.ms)));
         changed |= !added.is_empty();

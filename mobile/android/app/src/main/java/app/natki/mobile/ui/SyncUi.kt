@@ -33,7 +33,9 @@ import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.link.Brought
 import app.natki.mobile.core.link.ComputerLink
 import app.natki.mobile.core.link.LibrarySync
+import app.natki.mobile.core.link.Removals
 import app.natki.mobile.ui.components.LikedCover
+import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.glassButton
 import app.natki.mobile.ui.theme.NatkiTheme
 
@@ -72,9 +74,28 @@ internal fun SyncNews(sync: LibrarySync, isShown: Boolean, tell: (String) -> Uni
         if (!isShown) return@LaunchedEffect
         var wasRunning = false
         sync.state.collect {
-            if (wasRunning && !it.isRunning) tell(syncNote(it, it.problem, strings))
+            val hasNews = !it.isQuiet || it.brought?.isEmpty == false
+            if (wasRunning && !it.isRunning && it.hold == null && hasNews) tell(syncNote(it, it.problem, strings))
             wasRunning = it.isRunning
         }
+    }
+}
+
+/** Asked wherever someone is: much would go because of the other device. Closing it only puts the question off. */
+@Composable
+internal fun HoldQuestion(sync: LibrarySync) {
+    val state by sync.state.collectAsState()
+    val hold = state.hold ?: return
+    val words = NatkiTheme.strings.devices
+    NatkiDialog(
+        title = words.holdTitle(hold.onComputer),
+        onDismiss = { sync.answer(Removals.ASK) },
+        buttons = {
+            NatkiPill({ sync.answer(Removals.APPLY) }, label = words.removeThem, tone = PillTone.DANGER)
+            NatkiPill({ sync.answer(Removals.KEEP) }, label = words.keepThem, tone = PillTone.MAIN)
+        },
+    ) {
+        Text(words.holdWhat(hold), color = NatkiTheme.colors.textSecondary, fontSize = 15.sp, lineHeight = 23.sp)
     }
 }
 

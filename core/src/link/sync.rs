@@ -1,5 +1,6 @@
 // one sync in one call: the phone says what's new there and how far it has heard, and the answer is what it hasn't
 
+use super::brake::{Loss, Removals};
 use super::first::LyricsText;
 use super::marks::Mark;
 use super::seal;
@@ -54,12 +55,17 @@ pub struct SyncAsk {
     // the computer's time up to which its lyrics are known
     pub lyrics_since: i64,
     pub lyrics: Vec<LyricsText>,
+    // what the listener said about things that were taken away in numbers, on either side
+    pub removals: Removals,
     pub card: Card,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SyncReply {
+    // this much would go here, so nothing was taken over yet and the rest of the answer is empty
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<Loss>,
     pub epoch: String,
     pub head: u64,
     pub plays_head: u64,

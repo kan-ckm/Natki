@@ -31,6 +31,15 @@ class SharedLibrary(
     val done: List<Done>,
 )
 
+/** What the listener says to a sync that would take much away. */
+enum class Removals { ASK, APPLY, KEEP }
+
+/** So much would go, [onComputer] or here. Nothing was changed yet. */
+data class Hold(val onComputer: Boolean, val likes: Int, val playlists: Int, val songs: Int)
+
+/** A sync that waits for an answer, see [Hold]. */
+class HeldBack(val hold: Hold) : Exception()
+
 /** The library at one moment, and what it was told to remember by the sync before. */
 class LibrarySnapshot(
     val partnerId: String,

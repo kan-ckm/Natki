@@ -133,8 +133,14 @@ impl LinkHub {
         let Some(PhoneSynced { mut reply, library, lists, lyrics }) = self.library.sync_with_phone(&self.me, &device.id, ask).await else {
             return Response::status(503, "the library can't be read");
         };
-        reply.card = self.swap_cards(card).await;
+        let is_held = reply.held.is_some();
+        if !is_held {
+            reply.card = self.swap_cards(card).await;
+        }
         let Some(sealed) = sync::lock_reply(&device.key, &req.body, &reply) else { return Response::status(500, "") };
+        if is_held {
+            return Response::bytes(sealed, "application/octet-stream");
+        }
         // only what the phone says it has counts as heard, since this answer may not get there
         self.with_device(&device.id, |d| {
             d.pushed_seq = heard;

@@ -5,6 +5,8 @@ import app.natki.mobile.core.link.Computer
 import app.natki.mobile.core.link.CoverNews
 import app.natki.mobile.core.link.Deed
 import app.natki.mobile.core.link.Door
+import app.natki.mobile.core.link.HeldBack
+import app.natki.mobile.core.link.Hold
 import app.natki.mobile.core.link.Invite
 import app.natki.mobile.core.link.LibraryChanges
 import app.natki.mobile.core.link.LibrarySnapshot
@@ -12,6 +14,7 @@ import app.natki.mobile.core.link.LinkCalls
 import app.natki.mobile.core.link.LinkFailure
 import app.natki.mobile.core.link.LinkProblem
 import app.natki.mobile.core.link.Listener
+import app.natki.mobile.core.link.Removals
 import app.natki.mobile.core.link.SharedCover
 import app.natki.mobile.core.link.SharedLibrary
 import app.natki.mobile.core.link.SharedLike
@@ -66,7 +69,9 @@ import uniffi.natki_ffi.SharedLike as BridgeLike
 import uniffi.natki_ffi.SharedList as BridgeList
 import uniffi.natki_ffi.SharedLyrics as BridgeLyrics
 import uniffi.natki_ffi.SharedOffset
+import uniffi.natki_ffi.SharedOutcome
 import uniffi.natki_ffi.SharedPlay
+import uniffi.natki_ffi.SharedRemovals
 import uniffi.natki_ffi.Song
 import uniffi.natki_ffi.readLinkInvite
 import uniffi.natki_ffi.readSharedMemory
@@ -342,8 +347,11 @@ class SharedLink(private val phoneId: () -> String, private val phoneName: () ->
         }
     }
 
-    override suspend fun sync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges =
-        ask { caller.sync(computer.toPartner(), seen.memory, seen.library.toShared(listener)) }.toChanges()
+    override suspend fun sync(computer: Computer, seen: LibrarySnapshot, listener: Listener, removals: Removals): LibraryChanges =
+        when (val outcome = ask { caller.sync(computer.toPartner(), seen.memory, seen.library.toShared(listener), removals.toShared()) }) {
+            is SharedOutcome.Done -> outcome.changes.toChanges()
+            is SharedOutcome.Held -> throw outcome.hold.run { HeldBack(Hold(onComputer, likes.toInt(), playlists.toInt(), songs.toInt())) }
+        }
 
     override suspend fun covers(computer: Computer, have: Map<String, String>): CoverNews =
         ask { caller.covers(computer.toPartner(), have) }.let { news -> CoverNews(news.covers.map { SharedCover(it.listId, it.tag, it.picture) }, news.more) }
@@ -363,6 +371,12 @@ class SharedLink(private val phoneId: () -> String, private val phoneName: () ->
         name = listener.name,
         photo = listener.photo,
     )
+
+    private fun Removals.toShared(): SharedRemovals = when (this) {
+        Removals.ASK -> SharedRemovals.ASK
+        Removals.APPLY -> SharedRemovals.APPLY
+        Removals.KEEP -> SharedRemovals.KEEP
+    }
 
     /** The others can be seen in the library itself. */
     private fun Deed.toShared(): SharedDeed? = when (this) {

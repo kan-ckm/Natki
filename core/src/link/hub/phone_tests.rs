@@ -1,9 +1,10 @@
 // a phone and a computer over a real connection on this machine, pairing and keeping one library
 
 use super::caller::{self, Door, Partner};
+use crate::link::brake::{Loss, Removals};
 use crate::link::first::LyricsText;
 use crate::link::marks::ShelfList;
-use crate::link::pocket::{Belongings, Brought, Deed, Done, Pocket};
+use crate::link::pocket::{Belongings, Brought, Deed, Done, Hold, Pocket};
 use super::sync::{Play, SyncAsk, SyncReply};
 use super::*;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -67,11 +68,13 @@ struct Phone {
     memory: Option<String>,
     last: Brought,
     asked: SyncAsk,
+    removals: Removals,
+    held: Option<Hold>,
 }
 
 impl Phone {
     fn new(partner: Partner, likes: &[(&str, i64)], lists: &[(&str, &str, &[&str])]) -> Self {
-        let mut phone = Self { partner, have: Belongings::default(), memory: None, last: Brought::default(), asked: SyncAsk::default() };
+        let mut phone = Self { partner, have: Belongings::default(), memory: None, last: Brought::default(), asked: SyncAsk::default(), removals: Removals::Ask, held: None };
         phone.have.shelf.likes = likes.iter().map(|(s, at)| (s.to_string(), *at)).collect();
         for (id, name, songs) in lists {
             phone.have.shelf.lists.push(ShelfList { id: id.to_string(), name: name.to_string(), created_at: 50, songs: songs.iter().map(|s| s.to_string()).collect() });
@@ -95,7 +98,7 @@ impl Phone {
     async fn send(&mut self, client: &reqwest::Client) -> Result<(Pocket, SyncReply), Trouble> {
         self.meet_songs();
         let mut pocket = Pocket::open(self.memory.as_deref(), PHONE_ID, &self.partner.id);
-        self.asked = pocket.ask(&self.have, now_ms());
+        self.asked = pocket.ask(&self.have, self.removals, now_ms());
         let reply = caller::sync(client, &self.partner, PHONE_ID, &self.asked).await?;
         Ok((pocket, reply))
     }
@@ -103,7 +106,13 @@ impl Phone {
     async fn sync(&mut self, client: &reqwest::Client) -> Result<(), Trouble> {
         loop {
             let (mut pocket, reply) = self.send(client).await?;
-            let brought = pocket.take(reply, &self.have, now_ms());
+            let brought = match pocket.take(reply, &self.have, self.removals, now_ms()) {
+                Ok(brought) => brought,
+                Err(hold) => {
+                    self.held = Some(hold);
+                    return Ok(());
+                }
+            };
             self.memory = Some(pocket.memory());
             self.apply(brought);
             if !self.last.again {
@@ -466,6 +475,7 @@ async fn a_code_typed_on_the_computer_pairs_the_same_way() {
 async fn any_mix_of_changes_ends_in_one_library() {
     let desk = desk().await;
     let mut phone = Phone::new(desk.pair().await, &[], &[]);
+    phone.removals = Removals::Apply;
     phone.sync(&desk.hub.client).await.unwrap();
     let mut dice = 7u64;
     let mut roll = |sides: u64| {
@@ -559,4 +569,61 @@ async fn a_playlist_takes_its_picture_along() {
     desk.library.set_playlist_cover("p1", None).await;
     let reply = caller::covers(&desk.hub.client, &partner, PHONE_ID, &ask(&have)).await.unwrap();
     assert_eq!(reply.covers, [super::sync::Cover { list: "p1".into(), ..Default::default() }]);
+}
+
+// three playlists are too many to lose without a word
+const THREE: [(&str, &str, &[&str]); 3] = [("p", "Rain", &["a", "b"]), ("q", "Sun", &["b"]), ("r", "Snow", &["c"])];
+
+async fn shared_lists(desk: &Desk) -> Phone {
+    let mut phone = Phone::new(desk.pair().await, &[("a", 5)], &THREE);
+    phone.sync(&desk.hub.client).await.unwrap();
+    phone
+}
+
+fn drop_all(phone: &mut Phone) {
+    for (id, ..) in THREE {
+        phone.have.shelf.lists.retain(|l| l.id != id);
+        phone.did(Deed::ListGoneEverywhere, id, "");
+    }
+}
+
+#[tokio::test]
+async fn many_things_deleted_on_the_phone_wait_for_a_word() {
+    let desk = desk().await;
+    let client = desk.hub.client.clone();
+    let mut phone = shared_lists(&desk).await;
+    drop_all(&mut phone);
+    phone.sync(&client).await.unwrap();
+    assert_eq!(phone.held, Some(Hold { on_partner: true, loss: Loss { lists: 3, ..Loss::default() } }));
+    assert!(desk.playlist("p").await.is_some());
+
+    phone.removals = Removals::Keep;
+    phone.sync(&client).await.unwrap();
+    assert_eq!(phone.have.shelf.lists.len(), 3);
+    assert_eq!(desk.playlist("p").await.unwrap(), ["a", "b"]);
+
+    drop_all(&mut phone);
+    phone.removals = Removals::Apply;
+    phone.sync(&client).await.unwrap();
+    assert_eq!((desk.playlist("p").await, phone.have.shelf.lists.len()), (None, 0));
+}
+
+#[tokio::test]
+async fn many_things_deleted_on_the_computer_wait_for_a_word() {
+    let desk = desk().await;
+    let client = desk.hub.client.clone();
+    let mut phone = shared_lists(&desk).await;
+    for (id, ..) in THREE {
+        desk.library.delete_playlist(id, true).await;
+    }
+    phone.sync(&client).await.unwrap();
+    assert_eq!(phone.held, Some(Hold { on_partner: false, loss: Loss { lists: 3, ..Loss::default() } }));
+    assert_eq!(phone.have.shelf.lists.len(), 3);
+
+    phone.removals = Removals::Keep;
+    phone.sync(&client).await.unwrap();
+    // what the phone kept is told with the next one
+    phone.removals = Removals::Ask;
+    phone.sync(&client).await.unwrap();
+    assert_eq!((desk.playlist("p").await.unwrap(), phone.have.shelf.lists.len()), (vec!["a".to_string(), "b".to_string()], 3));
 }

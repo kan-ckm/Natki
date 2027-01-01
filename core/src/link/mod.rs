@@ -2,6 +2,7 @@
 // what has no cfg is what the phone needs too, and hub is the computer that answers it
 
 pub mod auth;
+pub mod brake;
 pub mod caller;
 pub mod door;
 pub mod first;

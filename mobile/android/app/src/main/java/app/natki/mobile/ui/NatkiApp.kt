@@ -313,6 +313,7 @@ private fun NatkiAppContent(
     val syncing by sync.state.collectAsState()
     // Wherever it was opened from
     LaunchedEffect(ui.openCollection?.id) { ui.openCollection?.let { sync.opened(it.id) } }
+    HoldQuestion(sync)
     SyncNews(sync, isShown = ui.selectedTab == AppTab.LIBRARY, tell = { viewModel.postToast(it) })
     val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly, syncing.unopened)
 

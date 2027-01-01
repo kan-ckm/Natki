@@ -1,6 +1,7 @@
 package app.natki.mobile.i18n
 
 import androidx.compose.runtime.Immutable
+import app.natki.mobile.core.link.Hold
 import app.natki.mobile.core.link.LinkProblem
 
 @Immutable
@@ -32,6 +33,10 @@ data class DeviceStrings(
     val allSame: String,
     val justCame: String,
     val isNew: String,
+    val holdTitle: (onComputer: Boolean) -> String,
+    val holdWhat: (Hold) -> String,
+    val removeThem: String,
+    val keepThem: String,
     val undo: String,
     val undoFirst: String,
     val undoTitle: String,
@@ -75,6 +80,10 @@ internal val EnglishDeviceStrings = DeviceStrings(
     allSame = "Both libraries match",
     justCame = "Just came",
     isNew = "New",
+    holdTitle = { onComputer -> if (onComputer) "Remove these from the computer too?" else "Remove these from this phone too?" },
+    holdWhat = { hold -> listOfNotNull(counted(hold.playlists, "playlist"), counted(hold.likes, "liked song"), counted(hold.songs, "song")?.let { "$it in playlists" }).joinToString("\n") },
+    removeThem = "Remove",
+    keepThem = "Keep",
     undo = "Undo",
     undoFirst = "Undo the first sync",
     undoTitle = "Undo the first sync?",
@@ -137,6 +146,16 @@ internal val VietnameseDeviceStrings = DeviceStrings(
     allSame = "Hai thư viện đã khớp",
     justCame = "Vừa nhận",
     isNew = "Mới",
+    holdTitle = { onComputer -> if (onComputer) "Xóa cả trên máy tính?" else "Xóa cả trên điện thoại này?" },
+    holdWhat = { hold ->
+        listOfNotNull(
+            "${hold.playlists} playlist".takeIf { hold.playlists > 0 },
+            "${hold.likes} bài đã thích".takeIf { hold.likes > 0 },
+            "${hold.songs} bài trong playlist".takeIf { hold.songs > 0 },
+        ).joinToString("\n")
+    },
+    removeThem = "Xóa",
+    keepThem = "Giữ lại",
     undo = "Hoàn tác",
     undoFirst = "Hoàn tác lần đồng bộ đầu",
     undoTitle = "Hoàn tác lần đồng bộ đầu?",

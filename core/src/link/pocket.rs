@@ -1,5 +1,6 @@
 // the phone's half of a sync. it keeps nothing itself: the app hands in what the phone has and what it was told to remember, and stores both again in one go
 
+use super::brake::{self, Loss, Removals};
 use super::first::{FirstSync, LyricsText};
 use super::marks::{Kind, Marks, Shelf, ShelfList};
 use super::sync::{Card, Play, SyncAsk, SyncReply};
@@ -62,6 +63,13 @@ pub struct Brought {
     pub again: bool,
 }
 
+// somebody has to say first whether all this should go, and until then neither library changes because of it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub on_partner: bool,
+    pub loss: Loss,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Pocket {
@@ -103,7 +111,7 @@ impl Pocket {
         self.first.as_ref().map_or(0, |f| f.at + UNDO_MS)
     }
 
-    pub fn ask(&mut self, have: &Belongings, now: i64) -> SyncAsk {
+    pub fn ask(&mut self, have: &Belongings, removals: Removals, now: i64) -> SyncAsk {
         let first = self.marks.is_off();
         if !first {
             self.replay(have, now);
@@ -130,6 +138,7 @@ impl Pocket {
             plays: have.plays.clone(),
             lyrics_since,
             lyrics: have.lyrics.iter().filter(|l| self.lyrics.get(&l.song) != Some(&l.at)).cloned().collect(),
+            removals,
             card: Card { photo, ..have.card.clone() },
         }
     }
@@ -162,7 +171,10 @@ impl Pocket {
         }
     }
 
-    pub fn take(&mut self, reply: SyncReply, have: &Belongings, now: i64) -> Brought {
+    pub fn take(&mut self, reply: SyncReply, have: &Belongings, removals: Removals, now: i64) -> Result<Brought, Hold> {
+        if let Some(loss) = reply.held {
+            return Err(Hold { on_partner: true, loss });
+        }
         let mut before = have.shelf.clone();
         let mut renamed = BTreeMap::new();
         for (old, new) in reply.same_lists {
@@ -175,7 +187,8 @@ impl Pocket {
         let mut songs: HashMap<String, SongItem> = reply.songs.into_iter().map(|s| (s.id.clone(), s)).collect();
         // a song this phone has keeps its own words here
         songs.extend(have.songs.iter().map(|(id, song)| (id.clone(), song.clone())));
-        let turned = self.marks.take(reply.marks, &self.partner, now);
+        let said = self.marks.head();
+        let turned = brake::take(&mut self.marks, reply.marks, &self.partner, removals, now).map_err(|loss| Hold { on_partner: false, loss })?;
         self.marks.forget_unknown(&turned, |id| songs.contains_key(id));
 
         let likes: Vec<_> = turned.likes.into_iter().filter(|(id, at)| at.is_none() || songs.contains_key(id)).collect();
@@ -195,14 +208,19 @@ impl Pocket {
             self.first = None;
         }
         let again = !self.epoch.is_empty() && self.epoch != reply.epoch;
-        self.told = if again { 0 } else { self.marks.head() };
+        self.told = match removals {
+            _ if again => 0,
+            // what was kept here has yet to be said there
+            Removals::Keep => said,
+            _ => self.marks.head(),
+        };
         self.epoch = reply.epoch;
         self.heard = reply.head;
         self.plays_heard = reply.plays_head;
         self.lyrics_heard = reply.lyrics_head;
         self.photo_wanted = have.card.has_photo && !reply.card.has_photo;
         self.synced_at = now;
-        Brought {
+        Ok(Brought {
             renamed,
             likes,
             lists,
@@ -213,7 +231,7 @@ impl Pocket {
             songs,
             card: reply.card,
             again,
-        }
+        })
     }
 
     // what takes the phone back to before the first sync, with everything done since

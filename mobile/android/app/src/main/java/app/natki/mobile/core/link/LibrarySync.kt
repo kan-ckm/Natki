@@ -6,8 +6,9 @@ import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -28,7 +30,8 @@ class Listener(val name: String = "", val photo: String = "")
 data class SyncMemory(val syncedAtMs: Long = 0L, val undoUntilMs: Long = 0L)
 
 interface SyncCalls {
-    suspend fun sync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges
+    /** Throws [HeldBack] when much would go and [removals] says to ask. */
+    suspend fun sync(computer: Computer, seen: LibrarySnapshot, listener: Listener, removals: Removals): LibraryChanges
 
     /** The computer goes back first, what comes back is for this phone to do the same. */
     suspend fun undoFirstSync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges
@@ -45,10 +48,16 @@ data class Brought(val likes: List<Track> = emptyList(), val playlists: List<Str
 }
 
 data class SyncState(
+    /** Whether the two below are known yet. */
+    val isRead: Boolean = false,
     val isRunning: Boolean = false,
+    /** Nobody asked for this one, so it only speaks up when it has something to say. */
+    val isQuiet: Boolean = false,
     val memory: SyncMemory = SyncMemory(),
     val brought: Brought? = null,
     val problem: LinkProblem? = null,
+    /** What it would take away, until somebody says what to do about it. */
+    val hold: Hold? = null,
     /** Playlists from the computer that weren't opened yet. Not those of the first sync, when everything is new. */
     val unopened: Set<String> = emptySet(),
 ) {
@@ -72,7 +81,7 @@ class LibrarySync(
     private val _changes = MutableSharedFlow<LibraryChanges>(extraBufferCapacity = 16)
     val changes: SharedFlow<LibraryChanges> = _changes.asSharedFlow()
 
-    private var job: Job? = null
+    private var job: Deferred<Boolean>? = null
 
     init {
         scope.launch {
@@ -83,7 +92,7 @@ class LibrarySync(
                     if (id == null) store.forget()
                     id?.let { recall(it) }
                 }
-                _state.value = SyncState(memory = memory ?: SyncMemory())
+                _state.value = SyncState(isRead = true, memory = memory ?: SyncMemory())
             }
         }
     }
@@ -91,32 +100,72 @@ class LibrarySync(
     fun opened(playlistId: String) = _state.update { if (playlistId in it.unopened) it.copy(unopened = it.unopened - playlistId) else it }
 
     fun sync() {
+        start(Removals.ASK, isQuiet = false)
+    }
+
+    /** Without anyone having asked for it. False when it may work later. */
+    suspend fun syncQuietly(): Boolean {
+        if (!state.first { it.isRead }.isShared) return true
+        // One that is on already may not know of what this is for
+        job?.join()
+        return start(Removals.ASK, isQuiet = true).await()
+    }
+
+    /** What to do about the [Hold]. Without an answer the next sync asks again. */
+    fun answer(removals: Removals) {
+        _state.update { it.copy(hold = null) }
+        if (removals != Removals.ASK) start(removals, isQuiet = false)
+    }
+
+    fun undo() {
+        run("undo", isQuiet = false, calls::undoFirstSync) { _state.update { it.copy(unopened = emptySet()) } }
+    }
+
+    private fun start(removals: Removals, isQuiet: Boolean): Deferred<Boolean> {
         val isFirst = !state.value.isShared
-        run("sync", calls::sync) { brought ->
-            // The library is right without them, so they can only be late
+        return run("sync", isQuiet, { computer, seen, me -> calls.sync(computer, seen, me, removals) }) { brought ->
+            // The library is right without these, so they can only be late
+            if (removals == Removals.KEEP) attempt { exchange { computer, seen, me -> calls.sync(computer, seen, me, Removals.ASK) } }
             attempt { fetchCovers() }.onFailure { NatkiLog.warn(LogCategory.APP, "Playlist covers", throwable = it) }
-            _state.update { it.copy(brought = brought, unopened = if (isFirst) emptySet() else it.unopened + brought.playlists) }
+            _state.update {
+                it.copy(
+                    brought = if (isQuiet && brought.isEmpty) it.brought else brought,
+                    unopened = if (isFirst) emptySet() else it.unopened + brought.playlists,
+                )
+            }
         }
     }
 
-    fun undo() = run("undo", calls::undoFirstSync) { _state.update { it.copy(unopened = emptySet()) } }
-
-    private fun run(what: String, ask: suspend (Computer, LibrarySnapshot, Listener) -> LibraryChanges, finish: suspend (Brought) -> Unit) {
-        if (job?.isActive == true) return
-        _state.update { it.copy(isRunning = true, problem = null, brought = null) }
-        job = scope.launch {
+    @Synchronized
+    private fun run(
+        what: String,
+        isQuiet: Boolean,
+        ask: suspend (Computer, LibrarySnapshot, Listener) -> LibraryChanges,
+        finish: suspend (Brought) -> Unit,
+    ): Deferred<Boolean> {
+        job?.takeIf { it.isActive }?.let { return it }
+        _state.update { it.copy(isRunning = true, isQuiet = isQuiet, problem = null, brought = it.brought.takeIf { isQuiet }) }
+        return scope.async {
             attempt { exchange(ask) }
                 .onSuccess { brought ->
                     NatkiLog.info(LogCategory.APP, "Library $what done", "likes=${brought.likes.size}, playlists=${brought.playlists.size}")
                     finish(brought)
-                    _state.update { it.copy(isRunning = false) }
+                    // Whatever there was to ask about has gone by now
+                    _state.update { it.copy(isRunning = false, hold = null) }
                 }
-                .onFailure { why ->
-                    val problem = (why as? LinkFailure)?.problem ?: LinkProblem.REFUSED
-                    NatkiLog.warn(LogCategory.APP, "Library $what: ${problem.name}", throwable = why.takeIf { it !is LinkFailure })
-                    _state.update { it.copy(isRunning = false, problem = problem) }
-                }
+                .onFailure { why -> _state.update { failed(it, what, why) } }
+                .isSuccess || state.value.hold != null
+        }.also { job = it }
+    }
+
+    private fun failed(now: SyncState, what: String, why: Throwable): SyncState {
+        if (why is HeldBack) {
+            NatkiLog.info(LogCategory.APP, "Library $what waits for an answer", "${why.hold}")
+            return now.copy(isRunning = false, hold = why.hold)
         }
+        val problem = (why as? LinkFailure)?.problem ?: LinkProblem.REFUSED
+        NatkiLog.warn(LogCategory.APP, "Library $what: ${problem.name}", throwable = why.takeIf { it !is LinkFailure })
+        return now.copy(isRunning = false, problem = problem.takeIf { !now.isQuiet })
     }
 
     private suspend fun exchange(ask: suspend (Computer, LibrarySnapshot, Listener) -> LibraryChanges): Brought {

@@ -172,7 +172,21 @@ fun NatkiDialog(
     danger: Boolean = false,
     dismiss: String = NatkiTheme.strings.cancel,
     content: @Composable ColumnScope.() -> Unit,
-) {
+) = NatkiDialog(
+    title = title,
+    onDismiss = onDismiss,
+    buttons = {
+        NatkiPill(onClick = onDismiss, label = dismiss)
+        if (confirm != null) {
+            NatkiPill(onClick = onConfirm, label = confirm, tone = if (danger) PillTone.DANGER else PillTone.MAIN, enabled = confirmEnabled)
+        }
+    },
+    content = content,
+)
+
+/** The same with [buttons] of its own, for when closing it isn't one of the answers. */
+@Composable
+fun NatkiDialog(title: String, onDismiss: () -> Unit, buttons: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val colors = NatkiTheme.colors
     Overlay(OverlayPlace.MIDDLE, title, onDismiss) {
         Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -182,12 +196,7 @@ fun NatkiDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 content = content,
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                NatkiPill(onClick = onDismiss, label = dismiss)
-                if (confirm != null) {
-                    NatkiPill(onClick = onConfirm, label = confirm, tone = if (danger) PillTone.DANGER else PillTone.MAIN, enabled = confirmEnabled)
-                }
-            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), content = buttons)
         }
     }
 }

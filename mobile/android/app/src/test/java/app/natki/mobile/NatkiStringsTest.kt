@@ -1,5 +1,6 @@
 package app.natki.mobile
 
+import app.natki.mobile.core.link.Hold
 import app.natki.mobile.core.link.LinkProblem
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.EnglishStrings
@@ -56,6 +57,7 @@ class NatkiStringsTest {
                 s.devices.title, s.devices.none, s.devices.pair, s.devices.pairAgain, s.devices.howTo, s.devices.typeAddress, s.devices.addressExample,
                 s.devices.code, s.devices.connected, s.devices.looking, s.devices.notThere, s.devices.blocked, s.devices.scan, s.devices.typeCode, s.devices.showCode, s.devices.cameraOn, s.devices.cameraSettings, s.devices.forgotten, s.devices.sync, s.devices.syncNow, s.devices.syncWhat, s.devices.syncing, s.devices.allSame,
                 s.devices.undo, s.devices.undoFirst, s.devices.undoTitle, s.devices.undoNote, s.devices.onlyHere, s.devices.everywhere, s.devices.syncedAt("12:45"), s.devices.brought(1, 2), s.devices.brought(0, 1),
+                s.devices.holdTitle(true), s.devices.holdTitle(false), s.devices.holdWhat(Hold(true, 2, 3, 4)), s.devices.removeThem, s.devices.keepThem,
                 s.devices.unpair, s.devices.unpairTitle("Desk"), s.devices.unpairNote,
                 s.moreSongsError,
                 s.screens.edit, s.screens.done, s.screens.dragToReorder, s.screens.seekBar, s.screens.removeFromPlaylist,

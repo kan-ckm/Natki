@@ -3,10 +3,11 @@
 use crate::convert::Song;
 use crate::partner::{LinkCaller, LinkError, LinkPartner};
 use crate::{cancellable, to_the_end};
+use natki_core::link::brake::Removals;
 use natki_core::link::caller;
 use natki_core::link::first::LyricsText;
 use natki_core::link::marks::{Shelf, ShelfList};
-use natki_core::link::pocket::{Belongings, Brought, Deed, Done, Pocket};
+use natki_core::link::pocket::{Belongings, Brought, Deed, Done, Hold, Pocket};
 use natki_core::link::sync::{Card, CoversAsk, Play};
 use natki_core::youtube::models::SongItem;
 use std::collections::HashMap;
@@ -100,6 +101,47 @@ pub struct SharedChanges {
     pub again: bool,
     // to be kept in the same go as the changes, nothing when the two libraries are strangers again
     pub memory: Option<String>,
+}
+
+// what the listener says to a sync that would take much away
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SharedRemovals {
+    Ask,
+    Apply,
+    Keep,
+}
+
+impl From<SharedRemovals> for Removals {
+    fn from(removals: SharedRemovals) -> Self {
+        match removals {
+            SharedRemovals::Ask => Self::Ask,
+            SharedRemovals::Apply => Self::Apply,
+            SharedRemovals::Keep => Self::Keep,
+        }
+    }
+}
+
+// so much would go, on the computer or here
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SharedHold {
+    pub on_computer: bool,
+    pub likes: u32,
+    pub playlists: u32,
+    pub songs: u32,
+}
+
+impl From<Hold> for SharedHold {
+    fn from(hold: Hold) -> Self {
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Self { on_computer: hold.on_partner, likes: count(hold.loss.likes), playlists: count(hold.loss.lists), songs: count(hold.loss.songs) }
+    }
+}
+
+#[derive(Clone, uniffi::Enum)]
+pub enum SharedOutcome {
+    Done { changes: SharedChanges },
+    // nothing was changed anywhere, it goes on once the listener has said how
+    Held { hold: SharedHold },
 }
 
 // a picture for a playlist, empty when it goes back to its songs' covers
@@ -198,15 +240,18 @@ fn now_ms() -> i64 {
 #[uniffi::export]
 impl LinkCaller {
     // one call, and what to change here because of it. the memory that comes with it is only right together with those changes
-    pub async fn sync(&self, partner: LinkPartner, memory: Option<String>, library: SharedLibrary) -> Result<SharedChanges, LinkError> {
+    pub async fn sync(&self, partner: LinkPartner, memory: Option<String>, library: SharedLibrary, removals: SharedRemovals) -> Result<SharedOutcome, LinkError> {
         let (client, me) = self.who();
+        let removals = Removals::from(removals);
         Ok(to_the_end(async move {
             let have = Belongings::from(library);
             let mut pocket = Pocket::open(memory.as_deref(), &me, &partner.id);
-            let ask = pocket.ask(&have, now_ms());
+            let ask = pocket.ask(&have, removals, now_ms());
             let reply = caller::sync(&client, &partner.into(), &me, &ask).await?;
-            let brought = pocket.take(reply, &have, now_ms());
-            Ok::<_, caller::Trouble>(changes(brought, Some(pocket.memory())))
+            Ok::<_, caller::Trouble>(match pocket.take(reply, &have, removals, now_ms()) {
+                Ok(brought) => SharedOutcome::Done { changes: changes(brought, Some(pocket.memory())) },
+                Err(hold) => SharedOutcome::Held { hold: hold.into() },
+            })
         })
         .await??)
     }

@@ -1,13 +1,15 @@
 package app.natki.mobile
 
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.link.Brought
 import app.natki.mobile.core.link.CodeNews
 import app.natki.mobile.core.link.Computer
 import app.natki.mobile.core.link.ComputerFinder
 import app.natki.mobile.core.link.ComputerLink
-import app.natki.mobile.core.link.Brought
 import app.natki.mobile.core.link.CoverNews
 import app.natki.mobile.core.link.Door
+import app.natki.mobile.core.link.HeldBack
+import app.natki.mobile.core.link.Hold
 import app.natki.mobile.core.link.Invite
 import app.natki.mobile.core.link.LibraryChanges
 import app.natki.mobile.core.link.LibrarySnapshot
@@ -18,6 +20,7 @@ import app.natki.mobile.core.link.LinkProblem
 import app.natki.mobile.core.link.LinkStore
 import app.natki.mobile.core.link.Listener
 import app.natki.mobile.core.link.Nearby
+import app.natki.mobile.core.link.Removals
 import app.natki.mobile.core.link.SharedCover
 import app.natki.mobile.core.link.SharedLibrary
 import app.natki.mobile.core.link.SharedLike
@@ -71,9 +74,13 @@ class LibrarySyncTest {
         override fun readInvite(text: String): Invite? = null
         override fun showCode(): Flow<CodeNews> = emptyFlow()
 
-        override suspend fun sync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges {
+        var holds: Hold? = null
+        val said = mutableListOf<Removals>()
+        override suspend fun sync(computer: Computer, seen: LibrarySnapshot, listener: Listener, removals: Removals): LibraryChanges {
             asked++
+            said += removals
             hold?.await()
+            holds?.let { if (removals == Removals.ASK) throw HeldBack(it) }
             return answers.removeFirstOrNull() ?: throw LinkFailure(LinkProblem.OFF)
         }
 
@@ -237,5 +244,74 @@ class LibrarySyncTest {
         assertEquals(1, shelf.forgotten)
         assertNull(shelf.memory)
         assertFalse(sync.state.value.isRunning || sync.state.value.isShared)
+    }
+
+    @Test
+    fun waitsForAnAnswerBeforeMuchGoes() = runTest {
+        val sync = sync(Shelf().apply { memory = "50" }, link(this))
+        desk.holds = Hold(onComputer = false, likes = 0, playlists = 4, songs = 0)
+        sync.sync()
+        settle()
+        assertEquals(desk.holds, sync.state.value.hold)
+        assertFalse(sync.state.value.isRunning)
+        assertNull(sync.state.value.problem)
+
+        sync.answer(Removals.ASK)
+        settle()
+        assertNull(sync.state.value.hold)
+        assertEquals(1, desk.asked)
+
+        // What is kept is told with a round of its own
+        desk.holds = null
+        desk.said.clear()
+        desk.answers += listOf(LibraryChanges(memory = "60"), LibraryChanges(memory = "70"))
+        sync.answer(Removals.KEEP)
+        settle()
+        assertEquals(listOf(Removals.KEEP, Removals.ASK), desk.said)
+        assertEquals(70L, sync.state.value.memory.syncedAtMs)
+    }
+
+    @Test
+    fun aQuietSyncOnlySpeaksUpWithNews() = runTest {
+        val sync = sync(Shelf().apply { memory = "50" }, link(this))
+        desk.answers += LibraryChanges(likes = listOf(SharedLike(song("a"), 5)), memory = "60")
+        var worked: Boolean? = null
+        fun quietly() {
+            worked = null
+            backgroundScope.launch { worked = sync.syncQuietly() }
+            settle()
+        }
+        quietly()
+        assertEquals(true, worked)
+        assertEquals(listOf(song("a")), sync.state.value.brought?.likes)
+
+        // What came before is still worth showing after one that brought nothing
+        desk.answers += LibraryChanges(memory = "70")
+        quietly()
+        assertEquals(listOf(song("a")), sync.state.value.brought?.likes)
+
+        quietly()
+        assertEquals(false, worked)
+        assertNull(sync.state.value.problem)
+
+        // Somebody has to answer, trying again wouldn't help
+        desk.holds = Hold(onComputer = true, likes = 30, playlists = 0, songs = 0)
+        quietly()
+        assertEquals(true, worked)
+        assertEquals(desk.holds, sync.state.value.hold)
+
+        // The playlists came back over there before anyone answered
+        desk.holds = null
+        desk.answers += LibraryChanges(memory = "80")
+        quietly()
+        assertNull(sync.state.value.hold)
+    }
+
+    @Test
+    fun neverStartsTheFirstSyncByItself() = runTest {
+        val sync = sync(Shelf(), link(this))
+        backgroundScope.launch { sync.syncQuietly() }
+        settle()
+        assertEquals(0, desk.asked)
     }
 }

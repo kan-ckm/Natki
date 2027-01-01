@@ -271,6 +271,37 @@ impl Marks {
         turned
     }
 
+    // what another device took away here stays after all, and it hears of that as something new
+    pub fn put_back(&mut self, before: &Marks, turned: &mut Turned, now: i64) {
+        let mut likes: Vec<(i64, String)> = turned.likes.iter().filter(|(_, at)| at.is_none()).filter_map(|(song, _)| Some((before.liked_at(song)?, song.clone()))).collect();
+        likes.sort();
+        // one after the other, so they stay in the order they were liked
+        for (song, at) in likes.iter().map(|(_, song)| song).zip(now - likes.len() as i64..) {
+            self.say(Kind::Like, "", song, true, "", at);
+        }
+        turned.likes.retain(|(_, at)| at.is_some());
+        for mut list in turned.lists.iter().filter_map(|id| before.list(id)) {
+            if let Some(now) = self.list(&list.id) {
+                if list.songs.iter().all(|song| now.songs.contains(song)) {
+                    continue;
+                }
+                // back to where they stood, with what the other device put in behind them
+                list.name = now.name;
+                let added: Vec<String> = now.songs.into_iter().filter(|song| !list.songs.contains(song)).collect();
+                list.songs.extend(added);
+            }
+            self.see_list(&list, now);
+        }
+    }
+
+    pub fn liked_at(&self, song: &str) -> Option<i64> {
+        self.get(Kind::Like, "", song).filter(|m| m.alive).map(|m| m.at)
+    }
+
+    pub fn like_count(&self) -> usize {
+        self.of_list(Kind::Like, "").filter(|m| m.alive).count()
+    }
+
     // what this device has to say from seq on, without what the asking device said itself, unless it starts over
     pub fn since(&self, seq: u64, to: &str) -> Vec<Mark> {
         let to = short(to);
