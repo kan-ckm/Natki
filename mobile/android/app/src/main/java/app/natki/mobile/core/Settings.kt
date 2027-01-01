@@ -15,7 +15,25 @@ enum class LyricSize(val sp: Int) {
     HUGE(33),
 }
 
-data class LyricsPrefs(val size: LyricSize = LyricSize.MEDIUM, val softLines: Boolean = true)
+data class LyricsPrefs(
+    val size: LyricSize = LyricSize.MEDIUM,
+    val softLines: Boolean = true,
+    val sources: LyricSources = LyricSources(),
+)
+
+/** Where lyrics are looked for. Only what was changed is kept, so a source that is new in the core joins in by itself. */
+data class LyricSources(val order: List<String> = emptyList(), val off: Set<String> = emptySet(), val inOrder: Boolean = false) {
+    fun arranged(all: List<String>): List<String> = order.filter { it in all } + all.filter { it !in order }
+
+    fun on(all: List<String>): List<String> = arranged(all).filter { it !in off }
+
+    /** The same for every choice that finds the same lyrics, empty for the one nobody changed. */
+    val stamp: String
+        get() {
+            val asked = off.sorted().map { "-$it" } + if (inOrder) order.filter { it !in off } + "!" else emptyList()
+            return if (asked.isEmpty()) "" else Integer.toHexString(asked.joinToString("\n").hashCode())
+        }
+}
 
 /** What YouTube suggests that someone would rather not see. */
 data class SuggestionFilter(val hideExplicit: Boolean = false, val hideAi: Boolean = true) {

@@ -57,6 +57,8 @@ class SharedCore(dataDir: File) {
 
     val lyricsSources: List<String> by lazy { core.lyricsSources() }
 
+    suspend fun setLyricsSources(sources: LyricSources) = readable { core.setLyricsSources(sources.on(lyricsSources), sources.inOrder) }
+
     suspend fun setIpFamily(mode: IpFamilyMode) = readable {
         core.setIpFamily(mode.toChoice())
         NatkiHttp.setIpFamily(mode)

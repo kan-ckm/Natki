@@ -38,6 +38,7 @@ import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -115,6 +116,8 @@ private const val MAX_COLLECTION_PAGES = 100
 /** As long as the desktop lets it be. */
 private const val MAX_NAME = 32
 
+private const val SOURCES_SETTLE_MS = 600L
+
 private const val HISTORY_PLAYS = 400
 
 class NatkiViewModel(
@@ -161,6 +164,8 @@ class NatkiViewModel(
 
     private var collectionJob: Job? = null
     private var lyricsJob: Job? = null
+    private var lyricsTrack: Track? = null
+    private var sourcesJob: Job? = null
     private var updateJob: Job? = null
     private var paletteJob: Job? = null
     private var filterJob: Job? = null
@@ -723,6 +728,7 @@ class NatkiViewModel(
         ) {
             return
         }
+        lyricsTrack = track
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             _state.update {
@@ -745,6 +751,11 @@ class NatkiViewModel(
 
     fun lyricsSources(): List<String> = core.lyricsSources()
 
+    /** The song may have moved on while someone was typing, then the one playing now keeps its lyrics on the screen. */
+    private fun reloadLyrics(track: Track) {
+        if (_state.value.lyricsTrackId == track.id) loadLyricsFor(track, forceReload = true, preferredProvider = null)
+    }
+
     fun selectLyricsProvider(track: Track, provider: String?) {
         loadLyricsFor(track, forceReload = true, preferredProvider = provider)
     }
@@ -758,7 +769,7 @@ class NatkiViewModel(
         viewModelScope.launch {
             core.importLyricsFromUrl(track.id, trimmed)
                 .onSuccess {
-                    loadLyricsFor(track, forceReload = true, preferredProvider = null)
+                    reloadLyrics(track)
                     postToast(currentStrings().lyricsSaved)
                 }
                 .onFailure {
@@ -772,7 +783,7 @@ class NatkiViewModel(
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
             core.saveCustomLyrics(track.id, trimmed)
-            loadLyricsFor(track, forceReload = true, preferredProvider = null)
+            reloadLyrics(track)
             postToast(currentStrings().lyricsSaved)
         }
     }
@@ -795,7 +806,7 @@ class NatkiViewModel(
     fun clearCustomLyrics(track: Track) {
         viewModelScope.launch {
             core.clearCustomLyrics(track.id)
-            loadLyricsFor(track, forceReload = true, preferredProvider = null)
+            reloadLyrics(track)
             postToast(currentStrings().lyricsCleared)
         }
     }
@@ -811,8 +822,18 @@ class NatkiViewModel(
     }
 
     fun setLyricsPrefs(lyrics: LyricsPrefs) {
+        val before = _state.value.lyricsPrefs.sources
         _state.update { it.copy(lyricsPrefs = lyrics) }
         persistPrefs()
+        if (lyrics.sources == before) return
+        sourcesJob?.cancel()
+        sourcesJob = viewModelScope.launch {
+            // Several are often changed in a row, every one of them would ask all over again
+            delay(SOURCES_SETTLE_MS)
+            core.setLyricsSources(lyrics.sources)
+            // Lyrics from a source picked by hand stay
+            if (_state.value.lyricsPreferredProvider == null) lyricsTrack?.let { loadLyricsFor(it, forceReload = true, preferredProvider = null) }
+        }
     }
 
     fun setGlass(enabled: Boolean) {

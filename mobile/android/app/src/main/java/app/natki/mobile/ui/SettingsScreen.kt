@@ -61,6 +61,8 @@ class SettingsActions(
     val setHighQuality: (Boolean) -> Unit,
     val setPlayback: (PlaybackPrefs) -> Unit,
     val setLyrics: (LyricsPrefs) -> Unit,
+    val lyricSources: () -> List<String>,
+    val openLyricsOptions: (Track) -> Unit,
     val setLanguage: (AppLanguage) -> Unit,
     val setCoverAccent: (Boolean) -> Unit,
     val setGlass: (Boolean) -> Unit,
@@ -138,7 +140,7 @@ private fun settingNames(strings: NatkiStrings): List<Pair<SettingsPage, String>
         SettingsPage.entries.forEach { on(it, title(it, strings)) }
         on(SettingsPage.PROFILE, strings.screens.profile.editName, strings.screens.profile.photo, strings.screens.profile.insights)
         on(SettingsPage.PLAYBACK, words.autoplay, words.evenVolume, words.skipSilence, words.skipFailed, strings.highQualityAudio)
-        on(SettingsPage.LYRICS, words.textSize)
+        on(SettingsPage.LYRICS, words.textSize, strings.lyricsSourceLabel)
         if (canBlur) on(SettingsPage.LYRICS, words.softLines)
         on(SettingsPage.LOOK, strings.coverAccentLabel)
         if (canBlur) on(SettingsPage.LOOK, words.glass)
@@ -153,7 +155,7 @@ private fun settingNames(strings: NatkiStrings): List<Pair<SettingsPage, String>
 private fun settingSearch(strings: NatkiStrings): SettingSearch<SettingsPage> =
     SettingSearch(settingNames(strings).zip(settingNames(stringsFor(AppLanguage.EN))) { (page, title), (_, english) -> SettingEntry(page, title, english) })
 
-private fun sizeLabel(size: LyricSize, strings: NatkiStrings): String = strings.screens.settings.let {
+internal fun sizeLabel(size: LyricSize, strings: NatkiStrings): String = strings.screens.settings.let {
     when (size) {
         LyricSize.SMALL -> it.small
         LyricSize.MEDIUM -> it.medium
@@ -266,6 +268,10 @@ private fun FoundSettings(query: String, open: (SettingEntry<SettingsPage>) -> U
 
 @Composable
 private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?, actions: SettingsActions) {
+    if (page == SettingsPage.LYRICS) {
+        LyricsSettings(state.lyricsPrefs, playing, remember { actions.lyricSources() }, actions.setLyrics, actions.openLyricsOptions)
+        return
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = PAGE_EDGE, end = PAGE_EDGE, top = 8.dp, bottom = DOCK_ROOM),
@@ -277,7 +283,8 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?
                 item { InsightsRow(actions.profile) }
             }
             SettingsPage.PLAYBACK -> item { PlaybackSettings(state, actions) }
-            SettingsPage.LYRICS -> item { LyricsSettings(state.lyricsPrefs, actions.setLyrics) }
+            // Has its own list, its rows are put in order
+            SettingsPage.LYRICS -> Unit
             SettingsPage.LOOK -> item { LookSettings(state, playing, actions) }
             SettingsPage.HOME -> item { HomeSettings(state, actions) }
             SettingsPage.DOWNLOADS -> item { DownloadSettings(state, actions.setWifiOnly, actions.setSmartDownloads, actions.clearSmartDownloads) }
@@ -303,22 +310,6 @@ private fun PlaybackSettings(state: NatkiUiState, actions: SettingsActions) {
         SettingsGroup(
             { SettingToggleRow(R.drawable.ic_music, strings.highQualityAudio, strings.highQualityAudioDesc, state.highQualityAudio, actions.setHighQuality) },
         )
-    }
-}
-
-@Composable
-private fun LyricsSettings(prefs: LyricsPrefs, onChange: (LyricsPrefs) -> Unit) {
-    val strings = NatkiTheme.strings
-    val words = strings.screens.settings
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SettingPicture { LyricsPicture(prefs) }
-        val rows = buildList<@Composable () -> Unit> {
-            add {
-                SettingChoiceRow(R.drawable.ic_text_size, words.textSize, LyricSize.entries, prefs.size, { onChange(prefs.copy(size = it)) }) { sizeLabel(it, strings) }
-            }
-            if (canBlur) add { SettingToggleRow(R.drawable.ic_soft_lines, words.softLines, null, prefs.softLines) { onChange(prefs.copy(softLines = it)) } }
-        }
-        SettingsGroup(*rows.toTypedArray())
     }
 }
 

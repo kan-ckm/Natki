@@ -48,12 +48,14 @@ class NatkiApplication : Application(), ImageLoaderFactory {
     }
 
     val core by lazy {
+        val saved = prefsStore.load()
         MobileCoreClient(
             context = this,
             installedVersion = BuildConfig.VERSION_NAME,
             store = SqliteLibraryStore(this),
             offline = offline,
-            ipFamily = prefsStore.load().ipFamily,
+            ipFamily = saved.ipFamily,
+            lyricSources = saved.lyrics.sources,
         )
     }
 

@@ -6,15 +6,18 @@ import app.natki.mobile.core.LyricWordUi
 /**
  * Lyrics as one text column: a line each, its time in ms, a tab, then the words. Where the source timed them, the time is
  * followed by `|` its end and `|` every word as start-end-from-to. Lines kept before that have the time alone.
+ * The first line is the version, and after a space the stamp of the sources they were chosen from if that wasn't all of them.
  * `v2` had words that are one cut into pieces, Des pa cito, so those are asked for once more.
  */
 object OfflineLyricsText {
     private const val WITH_WORDS = "v3"
 
-    fun knowsWords(body: String): Boolean = body.substringBefore('\n') == WITH_WORDS
+    fun knowsWords(body: String): Boolean = body.substringBefore('\n').substringBefore(' ') == WITH_WORDS
 
-    fun write(lines: List<LyricLineUi>): String =
-        (listOf(WITH_WORDS) + lines.map { "${times(it)}\t${it.text.replace('\n', ' ')}" }).joinToString("\n")
+    fun sourcesStamp(body: String): String = if (knowsWords(body)) body.substringBefore('\n').substringAfter(' ', "") else ""
+
+    fun write(lines: List<LyricLineUi>, sourcesStamp: String = ""): String =
+        (listOf("$WITH_WORDS $sourcesStamp".trim()) + lines.map { "${times(it)}\t${it.text.replace('\n', ' ')}" }).joinToString("\n")
 
     private fun times(line: LyricLineUi): String {
         if (line.endMs == null && line.words.isEmpty()) return "${line.timeMs}"

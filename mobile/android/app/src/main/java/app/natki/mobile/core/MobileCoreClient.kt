@@ -34,6 +34,7 @@ class MobileCoreClient(
     private val store: LibraryStore,
     private val offline: OfflineRepository,
     ipFamily: IpFamilyMode,
+    lyricSources: LyricSources,
 ) : NatkiCoreClient {
 
     private val appContext = context.applicationContext
@@ -43,8 +44,9 @@ class MobileCoreClient(
     private val paletteCache = object : LruCache<String, CoverPalette>(64) {}
 
     init {
-        // Downloads can start this process without any UI, so the saved choice is applied here
+        // Downloads can start this process without any UI, so the saved choices are applied here
         if (ipFamily != IpFamilyMode.AUTO) runBlocking { shared.setIpFamily(ipFamily) }
+        if (lyricSources != LyricSources()) runBlocking { useSources(lyricSources) }
     }
 
     override suspend fun appVersion(): String = installedVersion
@@ -252,6 +254,14 @@ class MobileCoreClient(
         }
 
     override fun lyricsSources(): List<String> = shared.lyricsSources + LyricsLoader.SOURCE_CUSTOM
+
+    override suspend fun setLyricsSources(sources: LyricSources) = withContext(Dispatchers.IO) { useSources(sources) }
+
+    private suspend fun useSources(sources: LyricSources) {
+        lyricsLoader.sources = sources
+        attempt { shared.setLyricsSources(sources) }
+            .onFailure { err -> NatkiLog.warn(LogCategory.CORE, "Lyrics sources not set", throwable = err) }
+    }
 
     override suspend fun importLyricsFromUrl(songId: String, url: String): Result<Unit> =
         withContext(Dispatchers.IO) {

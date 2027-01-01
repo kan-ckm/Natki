@@ -3,6 +3,7 @@ package app.natki.mobile
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
+import app.natki.mobile.core.LyricSources
 import app.natki.mobile.core.SettingEntry
 import app.natki.mobile.core.SettingSearch
 import app.natki.mobile.core.SuggestionFilter
@@ -59,5 +60,26 @@ class SettingsTest {
         assertFalse(QueueLogic.runsLow(queueSize = 10, currentIndex = 6))
         assertTrue(QueueLogic.runsLow(queueSize = 10, currentIndex = 7))
         assertEquals(listOf("3", "4"), QueueLogic.newSongs(listOf(song("1"), song("2")), listOf(song("2"), song("3"), song("3"), song("4"))).map { it.id })
+    }
+
+    @Test
+    fun sourcesKeepTheirOrderWhenTheCoreGainsAndLosesSome() {
+        val kept = LyricSources(order = listOf("C", "Gone", "A"), off = setOf("A", "Gone"))
+        assertEquals(listOf("C", "A", "B", "New"), kept.arranged(listOf("A", "B", "C", "New")))
+        assertEquals(listOf("C", "B", "New"), kept.on(listOf("A", "B", "C", "New")))
+        assertEquals(listOf("A", "B"), LyricSources().on(listOf("A", "B")))
+    }
+
+    @Test
+    fun onlyAChoiceThatFindsOtherLyricsHasAnotherStamp() {
+        assertEquals("", LyricSources().stamp)
+        assertEquals("An order nobody goes by changes nothing", "", LyricSources(order = listOf("B", "A")).stamp)
+        val stamps = listOf(
+            LyricSources(off = setOf("A")),
+            LyricSources(inOrder = true),
+            LyricSources(order = listOf("B", "A"), inOrder = true),
+            LyricSources(order = listOf("A", "B"), inOrder = true),
+        ).map { it.stamp }
+        assertEquals(stamps.size, (stamps - "").toSet().size)
     }
 }

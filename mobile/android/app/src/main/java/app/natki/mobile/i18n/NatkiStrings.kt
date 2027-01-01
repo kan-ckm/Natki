@@ -343,7 +343,7 @@ val EnglishStrings = NatkiStrings(
         String.format(java.util.Locale.US, "%s%.2fs", sign, ms / 1000.0)
     },
     lyricsProviderAuto = "Auto",
-    lyricsSourceLabel = "Source",
+    lyricsSourceLabel = "Lyrics source",
     importLyricsFile = "Import file",
     importLyricsUrl = "Import URL",
     lyricsUrlPlaceholder = "https://example.com/song.lrc",

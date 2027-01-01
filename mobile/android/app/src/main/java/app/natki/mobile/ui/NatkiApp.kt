@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.lyrics.LyricsLoader
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.playback.PlaybackController
 import app.natki.mobile.playback.PlaybackUiState
@@ -137,6 +138,7 @@ private fun NatkiAppContent(
     var showFocusMode by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
     var songMenu by remember { mutableStateOf<SongMenu?>(null) }
+    var lyricsOptions by remember { mutableStateOf<Track?>(null) }
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
     var newPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     var lastCompletedFocusCount by remember { mutableStateOf(playback.focusTimer.completedSessions) }
@@ -245,6 +247,7 @@ private fun NatkiAppContent(
             addToPlaylist = { playlistPickerTrack = it },
             openSleepTimer = { showSleepTimer = true },
             openFocus = { showFocusMode = true },
+            openLyricsOptions = { lyricsOptions = it },
         )
     }
     val songRows = remember(playback.currentTrack?.id, ui.likedIds) {
@@ -367,6 +370,8 @@ private fun NatkiAppContent(
                                             },
                                             setPlayback = viewModel::setPlaybackPrefs,
                                             setLyrics = viewModel::setLyricsPrefs,
+                                            lyricSources = { viewModel.lyricsSources() - LyricsLoader.SOURCE_CUSTOM },
+                                            openLyricsOptions = { lyricsOptions = it },
                                             setGlass = viewModel::setGlass,
                                             setSuggestions = viewModel::setSuggestions,
                                             setBannerTurns = viewModel::setBannerTurns,
@@ -473,9 +478,31 @@ private fun NatkiAppContent(
     }
 
     val playing = playback.currentTrack
+    val isLyricsSong = playing != null && ui.lyricsTrackId == playing.id
+    val lyricsUi = remember(ui.lyrics, isLyricsSong, ui.isLoadingLyrics, ui.lyricsPreferredProvider, ui.lyricsPrefs) {
+        LyricsUi(
+            lyrics = ui.lyrics.takeIf { isLyricsSong },
+            isLoading = ui.isLoadingLyrics,
+            sources = viewModel.lyricsSources(),
+            preferredSource = ui.lyricsPreferredProvider.takeIf { isLyricsSong },
+            prefs = ui.lyricsPrefs,
+        )
+    }
+    val lyricsActions = remember(viewModel, strings) {
+        LyricsActions(
+            load = { viewModel.loadLyricsFor(it) },
+            openOptions = { lyricsOptions = it },
+            selectSource = viewModel::selectLyricsProvider,
+            importUrl = viewModel::importLyricsFromUrl,
+            saveCustom = viewModel::saveCustomLyrics,
+            adjustOffset = viewModel::adjustLyricsOffset,
+            clearCustom = viewModel::clearCustomLyrics,
+            importFailed = { viewModel.postToast(strings.lyricsImportFailed, tone = ToastTone.ERROR) },
+        )
+    }
+    LyricsOptions(lyricsOptions, lyricsUi, lyricsActions, onClose = { lyricsOptions = null })
     if (playing != null) Island(island, DOCK_CORNER, BAR_COVER_CORNER, cover = { side -> SharpCover(playing, side, 0.dp) }) {
         val calm = NatkiTheme.reduceMotion
-        val isThisSong = ui.lyricsTrackId == playing.id
         // While the player is folded away nothing in it has to follow the song or spin
         val asleep = remember(playing.id, island.isShown) { playback.copy(isBuffering = false, isResolving = false) }
         val seen = if (island.isShown) playback else asleep
@@ -484,15 +511,7 @@ private fun NatkiAppContent(
                 island = island,
                 playback = seen,
                 isLiked = playing.id in ui.likedIds,
-                lyrics = remember(ui.lyrics, isThisSong, ui.isLoadingLyrics, ui.lyricsPreferredProvider, ui.lyricsPrefs) {
-                    LyricsUi(
-                        lyrics = ui.lyrics.takeIf { isThisSong },
-                        isLoading = ui.isLoadingLyrics,
-                        sources = viewModel.lyricsSources(),
-                        preferredSource = ui.lyricsPreferredProvider.takeIf { isThisSong },
-                        prefs = ui.lyricsPrefs,
-                    )
-                },
+                lyrics = lyricsUi,
                 actions = remember(playbackController, viewModel, island) {
                     PlayerActions(
                         close = island::close,
@@ -513,17 +532,7 @@ private fun NatkiAppContent(
                         openMenu = { songMenu = SongMenu(it, fromPlayer = true) },
                     )
                 },
-                lyricsActions = remember(viewModel, strings) {
-                    LyricsActions(
-                        load = { viewModel.loadLyricsFor(it) },
-                        selectSource = viewModel::selectLyricsProvider,
-                        importUrl = viewModel::importLyricsFromUrl,
-                        saveCustom = viewModel::saveCustomLyrics,
-                        adjustOffset = viewModel::adjustLyricsOffset,
-                        clearCustom = viewModel::clearCustomLyrics,
-                        importFailed = { viewModel.postToast(strings.lyricsImportFailed, tone = ToastTone.ERROR) },
-                    )
-                },
+                lyricsActions = lyricsActions,
             )
             // At the top, below it would lie over the play button
             AnimatedVisibility(

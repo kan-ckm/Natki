@@ -165,6 +165,8 @@ data class LyricsData(
     val offsetMs: Long = 0L,
     /** Kept by a version that didn't store when each word is sung, so the source may have more. */
     val lacksWordTimes: Boolean = false,
+    /** [LyricSources.stamp] of the choice they were found with, for the ones kept with a download. */
+    val sourcesStamp: String = "",
 )
 
 /** An album or a playlist of someone else, kept in the library with the songs it had when it was last open. */
@@ -219,6 +221,8 @@ interface NatkiCoreClient {
     suspend fun getLyrics(track: Track, preferredProvider: String? = null): Result<LyricsData?>
     /** Names the user can pick a source by, the user's own lyrics last. */
     fun lyricsSources(): List<String>
+    /** Where lyrics are looked for from now on. */
+    suspend fun setLyricsSources(sources: LyricSources)
     suspend fun importLyricsFromUrl(songId: String, url: String): Result<Unit>
     suspend fun saveCustomLyrics(songId: String, rawText: String)
     suspend fun updateLyricsOffset(songId: String, offsetMs: Long)

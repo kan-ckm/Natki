@@ -79,6 +79,11 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
                     ?.let { saved -> LyricSize.entries.firstOrNull { it.name == saved } }
                     ?: LyricSize.MEDIUM,
                 softLines = prefs.getBoolean(KEY_SOFT_LINES, true),
+                sources = LyricSources(
+                    order = prefs.getString(KEY_LYRIC_ORDER, null).orEmpty().split('\n').filter { it.isNotEmpty() },
+                    off = prefs.getStringSet(KEY_LYRIC_OFF, null).orEmpty().toSet(),
+                    inOrder = prefs.getBoolean(KEY_LYRIC_IN_ORDER, false),
+                ),
             ),
             suggestions = SuggestionFilter().let {
                 SuggestionFilter(prefs.getBoolean(KEY_HIDE_EXPLICIT, it.hideExplicit), prefs.getBoolean(KEY_HIDE_AI, it.hideAi))
@@ -129,6 +134,9 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putBoolean(KEY_SKIP_FAILED, prefs.playback.skipFailed)
             .putString(KEY_LYRIC_SIZE, prefs.lyrics.size.name)
             .putBoolean(KEY_SOFT_LINES, prefs.lyrics.softLines)
+            .putString(KEY_LYRIC_ORDER, prefs.lyrics.sources.order.joinToString("\n"))
+            .putStringSet(KEY_LYRIC_OFF, prefs.lyrics.sources.off)
+            .putBoolean(KEY_LYRIC_IN_ORDER, prefs.lyrics.sources.inOrder)
             .putBoolean(KEY_HIDE_EXPLICIT, prefs.suggestions.hideExplicit)
             .putBoolean(KEY_HIDE_AI, prefs.suggestions.hideAi)
             .putBoolean(KEY_GLASS, prefs.glass)
@@ -157,6 +165,9 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_SKIP_FAILED = "skip_failed"
         const val KEY_LYRIC_SIZE = "lyric_size"
         const val KEY_SOFT_LINES = "lyric_soft_lines"
+        const val KEY_LYRIC_ORDER = "lyric_source_order"
+        const val KEY_LYRIC_OFF = "lyric_sources_off"
+        const val KEY_LYRIC_IN_ORDER = "lyric_sources_in_order"
         const val KEY_HIDE_EXPLICIT = "hide_explicit"
         const val KEY_HIDE_AI = "hide_ai"
         const val KEY_GLASS = "glass"

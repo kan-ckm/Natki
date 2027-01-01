@@ -41,6 +41,7 @@ class SongActions(
     val addToPlaylist: (Track) -> Unit,
     val openSleepTimer: () -> Unit,
     val openFocus: () -> Unit,
+    val openLyricsOptions: (Track) -> Unit,
 )
 
 /** Everything a song can do besides playing, the same from every list and from the player. */
@@ -63,6 +64,7 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
         // The player has its own heart, and its song is already in the queue
         if (menu.fromPlayer) {
             SheetGroup {
+                SheetRow(R.drawable.ic_lyrics, strings.screens.lyricsOptions, { close { actions.openLyricsOptions(track) } })
                 val sleepOn = playback.sleepTimerOption != SleepTimerOption.OFF
                 val sleepLeft = playback.sleepRemainingMs?.takeIf { it > 0L }?.let(::formatDurationMs) ?: strings.sleepEndOfTrack
                 SheetRow(R.drawable.ic_moon, strings.sleepTimer, { close(actions.openSleepTimer) }, sleepLeft.takeIf { sleepOn }, isOn = sleepOn)

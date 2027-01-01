@@ -19,7 +19,7 @@ use natki_core::youtube::models::WatchEndpoint;
 use natki_core::youtube::session::{YouTubeLocale, YouTubeNetworkConfig};
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
@@ -67,10 +67,17 @@ async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 's
     RUNTIME.spawn(work).await.map_err(|e| CoreError::from(e.to_string()))
 }
 
+// whose lyrics are wanted, and whether the first one that has some beats one that has better ones
+struct AskedSources {
+    order: Vec<LyricsProvider>,
+    order_first: bool,
+}
+
 #[derive(uniffi::Object)]
 pub struct NatkiCore {
     innertube: Arc<InnerTube>,
     lyrics: Arc<LyricsService>,
+    asked: RwLock<AskedSources>,
     apple: AppleMusicStore,
     matches: SharedMatchCache,
 }
@@ -87,7 +94,8 @@ impl NatkiCore {
         innertube.set_locale(YouTubeLocale::parse(&locale, utc_offset_minutes));
         RUNTIME.block_on(innertube.attach_session_store(&dir));
         let lyrics = LyricsService::new(innertube.clone());
-        Ok(Arc::new(Self { innertube, lyrics, apple: AppleMusicStore::open(&dir), matches: SharedMatchCache::open(&dir) }))
+        let asked = RwLock::new(AskedSources { order: LyricsProvider::DEFAULT_ORDER.to_vec(), order_first: false });
+        Ok(Arc::new(Self { innertube, lyrics, asked, apple: AppleMusicStore::open(&dir), matches: SharedMatchCache::open(&dir) }))
     }
 
     pub fn version(&self) -> String {
@@ -227,13 +235,30 @@ impl NatkiCore {
         LyricsProvider::DEFAULT_ORDER.iter().map(|p| p.display_name().to_string()).collect()
     }
 
+    // the sources to ask from now on, by the names lyrics_sources gives. naming none asks all of them, lyrics can't be turned off this way
+    pub async fn set_lyrics_sources(&self, names: Vec<String>, order_first: bool) -> Result<(), CoreError> {
+        let mut order: Vec<LyricsProvider> =
+            names.iter().filter_map(|name| LyricsProvider::DEFAULT_ORDER.into_iter().find(|p| p.display_name() == name)).collect();
+        if order.is_empty() {
+            order = LyricsProvider::DEFAULT_ORDER.to_vec();
+        }
+        *self.asked.write().unwrap_or_else(|e| e.into_inner()) = AskedSources { order, order_first };
+        let service = self.lyrics.clone();
+        cancellable(async move { service.clear_cache().await }).await?;
+        Ok(())
+    }
+
     // from one source when it is named, otherwise the best any of them has
     pub async fn lyrics(&self, song: Song, source: Option<String>) -> Result<Option<LyricsSheet>, CoreError> {
         let query = LyricsQuery::from_song(&song.into(), None, None);
         let service = self.lyrics.clone();
+        let (order, order_first) = {
+            let asked = self.asked.read().unwrap_or_else(|e| e.into_inner());
+            (asked.order.clone(), asked.order_first)
+        };
         cancellable(async move {
             let Some(name) = source else {
-                return service.lyrics(query, &LyricsProvider::DEFAULT_ORDER, false).await.best.map(LyricsSheet::from);
+                return service.lyrics(query, &order, order_first).await.best.map(LyricsSheet::from);
             };
             let one = LyricsProvider::DEFAULT_ORDER.into_iter().find(|p| p.display_name() == name)?;
             service.all_candidates(query, &[one]).await.into_iter().next().map(|c| c.lyrics.into())
@@ -284,6 +309,21 @@ mod tests {
             assert_eq!(core.current_ip_family(), "Auto");
             core.reset_session().await.unwrap();
             assert!(core.search("   ".into(), SearchKind::Songs).await.unwrap().items.is_empty());
+        });
+    }
+
+    #[test]
+    fn lyrics_sources_follow_the_choice_and_never_run_out() {
+        let core = core("sources");
+        let asked = || core.asked.read().unwrap().order.iter().map(|p| p.display_name().to_string()).collect::<Vec<_>>();
+        let all = core.lyrics_sources();
+        let two = vec![all[3].clone(), all[0].clone()];
+        RUNTIME.block_on(async {
+            core.set_lyrics_sources([two.clone(), vec!["Gone".into()]].concat(), true).await.unwrap();
+            assert_eq!(asked(), two);
+            assert!(core.asked.read().unwrap().order_first);
+            core.set_lyrics_sources(Vec::new(), false).await.unwrap();
+            assert_eq!(asked(), all);
         });
     }
 

@@ -14,6 +14,7 @@ import app.natki.mobile.core.LinkedList
 import app.natki.mobile.core.LinkedTrack
 import app.natki.mobile.core.LyricSize
 import app.natki.mobile.core.LyricsData
+import app.natki.mobile.core.LyricSources
 import app.natki.mobile.core.LyricsPrefs
 import app.natki.mobile.core.MatchStep
 import app.natki.mobile.core.Mood
@@ -543,6 +544,31 @@ class NatkiViewModelTest {
     }
 
     @Test
+    fun sourcesChangedInARowAskAgainOnceForTheSongThatIsShown() = runTest {
+        val fake = FakeNatkiCoreClient()
+        val prefs = InMemoryPrefsStore()
+        val vm = NatkiViewModel(fake, prefsStore = prefs, background = testDispatcher)
+        val shown = Track("1", "Shown", "Artist", "")
+        vm.loadLyricsFor(shown)
+        advanceUntilIdle()
+        assertEquals(1, fake.lyricsAsked)
+
+        val off = LyricSources(off = setOf("A", "B"), inOrder = true)
+        vm.setLyricsPrefs(LyricsPrefs(sources = LyricSources(off = setOf("A"))))
+        vm.setLyricsPrefs(LyricsPrefs(sources = off))
+        advanceUntilIdle()
+        assertEquals(listOf(off), fake.sourceChanges)
+        assertEquals(2, fake.lyricsAsked)
+        assertEquals(off, prefs.load().lyrics.sources)
+
+        vm.setLyricsPrefs(LyricsPrefs(LyricSize.LARGE, sources = off))
+        vm.saveCustomLyrics(Track("2", "Gone by", "Artist", ""), "words")
+        advanceUntilIdle()
+        assertEquals("Neither the size nor another song's words touch what is shown", 2, fake.lyricsAsked)
+        assertEquals("1", vm.state.value.lyricsTrackId)
+    }
+
+    @Test
     fun selectLyricsProviderAndImportUrlUpdateState() = runTest {
         val track = Track(id = "song-1", title = "Track", artist = "Artist")
         val fake = FakeNatkiCoreClient()
@@ -640,6 +666,8 @@ class NatkiViewModelTest {
         private var nextId = 1
         var lastIpFamily: IpFamilyMode = IpFamilyMode.AUTO
         var lastLyricsProvider: String? = null
+        var lyricsAsked = 0
+        val sourceChanges = mutableListOf<LyricSources>()
         var lastImportedLyricsUrl: String? = null
 
         override suspend fun appVersion(): String = "beta-0.8"
@@ -711,10 +739,14 @@ class NatkiViewModelTest {
 
         override suspend fun getLyrics(track: Track, preferredProvider: String?): Result<LyricsData?> {
             lastLyricsProvider = preferredProvider
+            lyricsAsked++
             return Result.success(null)
         }
 
         override fun lyricsSources(): List<String> = listOf("LrcLib", "Custom")
+        override suspend fun setLyricsSources(sources: LyricSources) {
+            sourceChanges += sources
+        }
 
         override suspend fun importLyricsFromUrl(songId: String, url: String): Result<Unit> {
             lastImportedLyricsUrl = url

@@ -90,6 +90,7 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
                 isSynced = c.getInt(1) != 0,
                 lines = OfflineLyricsText.read(body),
                 lacksWordTimes = !OfflineLyricsText.knowsWords(body),
+                sourcesStamp = OfflineLyricsText.sourcesStamp(body),
             )
         }
     }
@@ -102,7 +103,7 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
                 put("song_id", songId)
                 put("source", lyrics.providerName)
                 put("is_synced", if (lyrics.isSynced) 1 else 0)
-                put("body", OfflineLyricsText.write(lyrics.lines))
+                put("body", OfflineLyricsText.write(lyrics.lines, lyrics.sourcesStamp))
             },
             SQLiteDatabase.CONFLICT_REPLACE,
         )
