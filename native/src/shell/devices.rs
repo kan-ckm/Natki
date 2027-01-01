@@ -70,6 +70,12 @@ impl DevicesUi {
         self.qr.as_ref().map(|(_, squares)| squares.clone())
     }
 
+    pub(super) fn qr_tile<'a>(&mut self, invite: &str, side: f32) -> Option<El<'a>> {
+        let squares = self.invite_qr(invite)?;
+        let code = paint(move |painter: &mut Painter<'_>, r: Rect| draw_qr(painter, r, &squares)).w(side).h(side);
+        Some(div().no_shrink().p(12.0).radius(18.0).bg(QR_PAPER).child(code))
+    }
+
     pub(crate) fn reset_sub(&mut self) {
         self.sub = DevicesSub::Main;
         self.pair_note = None;
@@ -301,18 +307,12 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
 
     // the same invitation twice: a picture for a phone's camera, and digits to type
     let code_block = if let Some(p) = &pairing {
-        let spaced = if p.code.len() == 6 {
-            format!("{} {}", &p.code[..3], &p.code[3..])
-        } else {
-            p.code.clone()
-        };
+        let spaced = spaced_code(&p.code);
         let addr_caption = match &p.address {
             Some(ip) => format!("{}  ·  {}:{}", p.name, ip, p.port),
             None => format!("{}  ·  port {}", p.name, p.port),
         };
-        let qr = p.invite.as_deref().and_then(|invite| shell.settings_ui.devices.invite_qr(invite)).map(|squares| {
-            div().no_shrink().p(12.0).radius(18.0).bg(QR_PAPER).child(paint(move |painter: &mut Painter<'_>, r: Rect| draw_qr(painter, r, &squares)).w(148.0).h(148.0))
-        });
+        let qr = p.invite.as_deref().and_then(|invite| shell.settings_ui.devices.qr_tile(invite, 148.0));
         row()
             .w_full()
             .p(18.0)
@@ -338,6 +338,8 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .bg(FIELD_BG)
             .child(text("Opening pairing window...", font(13.5, text_secondary())))
     };
+
+    let firewall = pairing.as_ref().and_then(|p| p.firewall.clone()).map(|command| firewall_hint(shell, ui, &command).margin(10.0, 0.0, 0.0, 0.0));
 
     // looking-for-devices banner with 3 pulsing dots matching .dev-looking & .dev-dots
     let t = ui.time();
@@ -493,11 +495,44 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(back_button(ui, id("dev-back"), "Device integration"))
         .child(page_title("Add a device"))
         .child(code_block)
+        .child_opt(firewall)
         .child(looking)
         .child(peers_col)
         .child(addr_toggle)
         .child_opt(addr_form)
         .child_opt(note_el)
+}
+
+pub(super) fn spaced_code(code: &str) -> String {
+    match code.split_at_checked(3) {
+        Some((first, rest)) if code.len() == 6 => format!("{first} {rest}"),
+        _ => code.to_string(),
+    }
+}
+
+// a firewall lets the phone see this computer and not reach it, which looks like a fault in natki from either side
+pub(super) fn firewall_hint<'a>(shell: &mut Shell, ui: &mut Ui, command: &str) -> El<'a> {
+    let copy = id("dev-firewall-copy");
+    if ui.clicked(copy) {
+        let note = if crate::system::copy_text(command.to_string()) { "Copied. Paste it into a terminal." } else { "Couldn't copy that." };
+        shell.toast(note.into());
+    }
+    row()
+        .w_full()
+        .pad(12.0, 14.0, 12.0, 18.0)
+        .gap(12.0)
+        .radius(22.0)
+        .align_center()
+        .bg(FIELD_BG)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(text("Phone can't connect? Open your firewall for it", bold(13.0, text_color()).lines(1)))
+                .child(crate::ui::text_raw(command.to_string(), font(11.0, text_secondary()).lines(2))),
+        )
+        .child(action_pill(ui, copy, "Copy", false, false))
 }
 
 // a phone that isn't calling right now isn't missing, it calls when natki is open on it

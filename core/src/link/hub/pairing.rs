@@ -27,7 +27,7 @@ impl LinkHub {
                 &addrs,
                 &[(mdns::ATTR_ID, &self.me), (mdns::ATTR_NAME, &name), (mdns::ATTR_KIND, KIND)],
             );
-            *slot = Some(Pairing { code: Code::new(), port, _server: server });
+            *slot = Some(Pairing { code: Code::new(), port, _server: server, firewall: firewall::command(&addrs).await });
             // on Android mobile hotspot, mDNS often stays quiet on the AP interface; probe the hotspot gateway automatically
             let hub = self.clone();
             tokio::spawn(async move {
@@ -63,7 +63,7 @@ impl LinkHub {
         let addresses: Vec<String> = lan_ipv4_addrs().iter().map(|ip| format!("{ip}:{port}")).collect();
         // without a network there is nowhere to send a phone
         let invite = (!addresses.is_empty()).then(|| door::Invite { id: self.me.clone(), code: code.clone(), addresses }.text());
-        PairingView { code, name, address: local_address(), port, invite }
+        PairingView { code, name, address: local_address(), port, invite, firewall: pairing.firewall.clone() }
     }
 
     async fn about_me(&self) -> Me {

@@ -377,10 +377,10 @@ pub enum LinkReply {
     Toast(String),
     PairResult(Result<DeviceView, String>),
     PairingResult(Result<PairingView, String>),
-    SyncResult { id: String, result: Result<String, String> },
+    SyncResult(Result<String, String>),
     RemoteError(String),
     // a device finished pairing with this computer, whichever side started it
-    Paired { id: String, name: String },
+    Paired { name: String },
 }
 
 pub(super) enum Request {

@@ -59,7 +59,7 @@ impl Ctx {
     pub(in crate::backend) async fn link_sync(self, id: String) -> Option<Reply> {
         let Ctx { library, link, lib_outgoing, link_outgoing, wake, .. } = self;
         let result = link.sync(&id).await;
-        let _ = link_outgoing.send(LinkReply::SyncResult { id, result });
+        let _ = link_outgoing.send(LinkReply::SyncResult(result));
         let _ = link_outgoing.send(LinkReply::State(link.state().await));
         let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
         wake();

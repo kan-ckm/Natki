@@ -1,5 +1,6 @@
 // the desktop's side of the link: who is paired, what it answers them, and keeping two computers in step
 
+mod firewall;
 mod cloud_sync;
 mod copies;
 mod pairing;
@@ -311,6 +312,8 @@ pub struct PairingView {
     pub port: u16,
     // the same as text for a qr code, for a phone to scan
     pub invite: Option<String>,
+    // what opens this computer's firewall to the phone, when one is on
+    pub firewall: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -336,6 +339,7 @@ struct Pairing {
     code: super::door::Code,
     port: u16,
     _server: http::Server,
+    firewall: Option<String>,
 }
 
 // whoever hears the link's events, the link only knows their names and payloads

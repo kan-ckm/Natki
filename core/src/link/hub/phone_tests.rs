@@ -45,7 +45,7 @@ async fn desk() -> Desk {
     let to_door = hub.clone();
     let server = http::Server::start(0, Arc::new(move |req| Box::pin(to_door.clone().door(req)))).await.unwrap();
     let port = server.port;
-    *hub.pairing.lock().await = Some(Pairing { code: "123456".into(), port, _server: server });
+    *hub.pairing.lock().await = Some(Pairing { code: "123456".into(), port, _server: server, firewall: None });
     let door = caller::knock(&hub.client, &format!("127.0.0.1:{port}")).await.unwrap();
     Desk { hub, library, door, dir }
 }

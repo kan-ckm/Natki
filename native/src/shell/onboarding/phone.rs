@@ -1,41 +1,27 @@
-// the phone half of the first run: connect, syncing and all set. locked behind the same switch as Device integration in settings
+// the phone half of the first run: the code it pairs with, and all set
 
 use super::{PhoneModal, Step};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::shell::devices::{firewall_hint, spaced_code};
 use crate::shell::Shell;
 use crate::theme::{accent, accent_ink, bold, border_glass, border_subtle, font, panel, surface, surface_hover, text_color, text_secondary, text_tertiary};
-use crate::ui::{col, div, icon, id, image, paint, row, text, Curve, El, Painter, Ui};
-use crate::widgets::{bounce, hover, logo, text_field, toggle_switch, TextFieldOpts};
+use crate::ui::{col, div, icon, id, image, row, text, text_raw, Curve, El, Ui};
+use crate::widgets::{bounce, hover, logo, text_field, TextFieldOpts};
 
-// moves the timed screens along, and notices a phone that paired from its own side
+// long enough to read where the sync is started
+const ALL_SET_SECS: f32 = 4.0;
+
+// all set gives way by itself
 pub(super) fn advance(shell: &mut Shell, ui: &mut Ui, time: f32) {
     if shell.onboarding.phone_modal == PhoneModal::Closed {
         return;
     }
     ui.keep_moving();
-    // syncing gives way once the sync is done and the bar has had a beat to fill
-    if shell.onboarding.phone_modal == PhoneModal::Syncing && !shell.onboarding.pinned {
-        let start = *shell.onboarding.sync_started_at.get_or_insert(time);
-        let elapsed = (time - start).max(0.0);
-        if (shell.onboarding.sync_finished && elapsed >= 1.1) || elapsed >= 4.5 {
-            shell.onboarding.open_modal(PhoneModal::AllSet, time);
-        }
-    }
     if shell.onboarding.phone_modal == PhoneModal::AllSet && !shell.onboarding.pinned {
         let start = *shell.onboarding.modal_at.get_or_insert(time);
-        if (time - start) >= 1.8 || ui.clicked(id("ob-allset-go")) {
+        if (time - start) >= ALL_SET_SECS || ui.clicked(id("ob-allset-go")) {
             shell.onboarding.phone_modal = PhoneModal::Closed;
             shell.onboarding.go(Step::Keys, time);
-        }
-    }
-    if shell.onboarding.phone_modal == PhoneModal::Connect {
-        let count = shell.link_state.as_ref().map(|s| s.devices.len()).unwrap_or(0);
-        if count > shell.onboarding.known_devices {
-            shell.onboarding.known_devices = count;
-            if let Some(dev) = shell.link_state.as_ref().and_then(|s| s.devices.last()) {
-                let dev_id = dev.id.clone();
-                shell.onboarding.on_paired(dev_id, &shell.backend);
-            }
         }
     }
 }
@@ -76,8 +62,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let content = match shell.onboarding.phone_modal {
         PhoneModal::Closed => div(),
-        PhoneModal::Connect => build_phone_connect(shell, ui, time, anim),
-        PhoneModal::Syncing => build_phone_syncing(shell, time, anim),
+        PhoneModal::Connect => build_phone_connect(shell, ui),
         PhoneModal::AllSet => build_phone_allset(shell, age, anim),
     };
 
@@ -121,48 +106,10 @@ fn modal_action_pill<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str) ->
         .child(text(label, bold(13.0, accent_ink())))
 }
 
-fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool) -> El<'a> {
-    let tog_id = id("ob-sync-local");
-    if ui.clicked(tog_id) {
-        shell.settings.share_local_files = !shell.settings.share_local_files;
-        shell.backend.update_settings(shell.settings.clone());
-    }
-    let th = hover(ui, tog_id);
-
+fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let state = shell.link_state.clone();
     let pairing = state.as_ref().and_then(|s| s.pairing.clone());
     let nearby_peer = state.as_ref().and_then(|s| s.nearby.first().cloned());
-    let existing_dev = state.as_ref().and_then(|s| s.devices.first().cloned());
-
-    let code_str = if let Some(p) = &pairing {
-        p.code.chars().map(|c| c.to_string()).collect::<Vec<_>>().join("  ")
-    } else if shell.onboarding.pinned {
-        "2  4  2  1  4  5".to_string()
-    } else {
-        let pulse = if anim { ((time * 3.0) as usize) % 3 } else { 0 };
-        format!("•  •  •  •  •  {}", if pulse == 0 { "•" } else { "◦" })
-    };
-
-    let addr_hint = pairing
-        .as_ref()
-        .map(|p| match &p.address {
-            Some(ip) => format!("{}  ·  {}:{}", p.name, ip, p.port),
-            None => format!("{}  ·  port {}", p.name, p.port),
-        })
-        .or_else(|| {
-            shell
-                .link_state
-                .as_ref()
-                .and_then(|s| s.address.as_ref().map(|ip| format!("{}  ·  {}:{}", s.name, ip, natki_core::link::PAIR_PORT)))
-                .or_else(|| natki_core::link::local_address().map(|ip| format!("This PC  ·  {ip}:{}", natki_core::link::PAIR_PORT)))
-        });
-
-    if let Some(dev) = &existing_dev {
-        if ui.clicked(id("ob-sync-existing")) {
-            let dev_id = dev.id.clone();
-            shell.onboarding.start_syncing_existing(dev_id, &shell.backend);
-        }
-    }
 
     if ui.clicked(id("ob-manual-toggle")) {
         shell.onboarding.manual_open = !shell.onboarding.manual_open;
@@ -213,19 +160,6 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
             )
             .child(div().w(104.0).no_shrink().child(code_el))
             .child(modal_action_pill(ui, pair_btn, "Pair"))
-    });
-
-    let existing_row = existing_dev.as_ref().map(|dev| {
-        row()
-            .w_full()
-            .pad(10.0, 14.0, 10.0, 14.0)
-            .gap(10.0)
-            .radius(18.0)
-            .align_center()
-            .bg(surface())
-            .stroke(1.0, border_subtle())
-            .child(text(crate::i18n::tr(format!("Already paired: {}", dev.name).into()), bold(13.5, text_color()).lines(1)).grow(1.0).min_w(0.0))
-            .child(modal_action_pill(ui, id("ob-sync-existing"), "Sync now"))
     });
 
     let manual_link_h = hover(ui, id("ob-manual-toggle"));
@@ -293,18 +227,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
         text(crate::i18n::tr(msg.clone().into()), font(12.0, if *err { Color::hex(0xff6b6b) } else { text_secondary() }))
     });
 
-    let options_pill = row()
-        .id(tog_id)
-        .h(48.0)
-        .px(16.0)
-        .gap(14.0)
-        .radius(16.0)
-        .align_center()
-        .bg(surface().lerp(surface_hover(), th))
-        .stroke(1.0, border_subtle())
-        .child(text("Sync local & downloaded too", bold(14.0, text_color())))
-        .child(toggle_switch(ui, tog_id, shell.settings.share_local_files));
-
+    let firewall = pairing.as_ref().and_then(|p| p.firewall.clone()).map(|command| firewall_hint(shell, ui, &command));
     let left = col()
         .grow(1.0)
         .min_w(0.0)
@@ -314,70 +237,30 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
             col()
                 .gap(10.0)
                 .child(phone_silhouette())
-                .child(text("Lets connect to\nyour phone", bold(30.0, text_color()).tracking(-0.025).line_height(1.12)))
-                .child(text("open Settings → Device integration → Add device", font(13.5, text_secondary())))
-                .child_opt(existing_row)
+                .child(text("Let's connect to\nyour phone", bold(30.0, text_color()).tracking(-0.025).line_height(1.12)))
+                .child(text("In Natki on your phone: Settings → Library → Devices", font(13.5, text_secondary())))
+                .child(text("No app yet? Get it at tomatodev.me/natki", font(12.5, text_tertiary())))
                 .child_opt(nearby_row)
                 .child(manual_toggle)
                 .child_opt(manual_form)
                 .child_opt(note_el),
         )
-        .child(
-            col()
-                .gap(8.0)
-                .child(text("Options", bold(14.0, text_secondary())))
-                .child(options_pill),
-        );
+        .child_opt(firewall);
 
+    let qr = pairing.as_ref().and_then(|p| p.invite.clone()).and_then(|invite| shell.settings_ui.devices.qr_tile(&invite, 196.0));
+    // the digits keep their place while the door is being opened
+    let code = pairing.as_ref().map_or_else(|| "••• •••".to_string(), |p| spaced_code(&p.code));
+    let place = pairing.as_ref().and_then(|p| p.address.as_ref().map(|ip| format!("{}  ·  {ip}:{}", p.name, p.port)));
     let right = col()
         .h_full()
-        .justify_end()
-        .align_start()
-        .gap(10.0)
-        .pad(0.0, 12.0, 6.0, 20.0)
-        .child(text("Code", bold(34.0, text_secondary()).tracking(-0.02)))
-        .child(text(code_str, font(44.0, text_color()).tracking(0.08)))
-        .child_opt(addr_hint.map(|h| text(h, font(12.0, text_tertiary()))));
+        .no_shrink()
+        .center()
+        .gap(14.0)
+        .child_opt(qr)
+        .child(text_raw(code, bold(38.0, text_color()).tracking(0.14)))
+        .child_opt(place.map(|p| text_raw(p, font(11.5, text_tertiary()))));
 
-    row().w_full().h_full().pad(44.0, 48.0, 40.0, 48.0).gap(24.0).child(left).child(right)
-}
-
-fn build_phone_syncing<'a>(shell: &Shell, time: f32, anim: bool) -> El<'a> {
-    let frac = if shell.onboarding.pinned {
-        0.72
-    } else {
-        let start = shell.onboarding.sync_started_at.unwrap_or(time);
-        let t = ((time - start) / 2.2).clamp(0.0, 1.0);
-        if shell.onboarding.sync_finished {
-            1.0
-        } else {
-            (0.18 + 0.72 * Curve::Ios.at(t)).min(0.92)
-        }
-    };
-    let bar = paint(move |p: &mut Painter<'_>, r: Rect| {
-        p.scene.fill(r, r.h * 0.5, text_color().with_alpha(0.14));
-        let w = (r.w * frac).max(r.h);
-        p.scene.fill(Rect::new(r.x, r.y, w, r.h), r.h * 0.5, accent());
-        if anim && frac < 0.99 {
-            let glow_x = r.x + w - 28.0;
-            p.scene.soft(Rect::new(glow_x.max(r.x), r.y - 2.0, 32.0, r.h + 4.0), 6.0, 8.0, accent().with_alpha(0.35));
-        }
-    })
-    .w_full()
-    .h(6.0);
-
-    col()
-        .w_full()
-        .h_full()
-        .pad(112.0, 64.0, 68.0, 64.0)
-        .justify_between()
-        .child(
-            col()
-                .gap(22.0)
-                .child(phone_silhouette())
-                .child(text("syncing...", bold(32.0, text_color()).tracking(-0.02))),
-        )
-        .child(bar)
+    row().w_full().h_full().pad(44.0, 56.0, 40.0, 48.0).gap(32.0).child(left).child(right)
 }
 
 fn build_phone_allset<'a>(shell: &Shell, age: f32, anim: bool) -> El<'a> {
@@ -406,4 +289,5 @@ fn build_phone_allset<'a>(shell: &Shell, age: f32, anim: bool) -> El<'a> {
         .gap(30.0)
         .child(avatar.scale(0.84 + 0.16 * pop).opacity(pop))
         .child(text(crate::i18n::tr(format!("all set, {display_name}!").into()), bold(28.0, text_color()).tracking(-0.02)).opacity(pop))
+        .child(text("Press Sync now on your phone to bring both libraries together", font(13.5, text_secondary())).opacity(pop))
 }

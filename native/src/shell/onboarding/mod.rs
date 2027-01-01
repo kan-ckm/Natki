@@ -71,7 +71,6 @@ impl Step {
 pub(crate) enum PhoneModal {
     Closed,
     Connect,
-    Syncing,
     AllSet,
 }
 
@@ -79,7 +78,6 @@ impl PhoneModal {
     pub(crate) fn from_str(s: &str) -> Option<Self> {
         match s {
             "connect" => Some(Self::Connect),
-            "syncing" => Some(Self::Syncing),
             "allset" | "done" => Some(Self::AllSet),
             _ => None,
         }
@@ -197,11 +195,6 @@ pub(crate) struct OnboardingUi {
     stale_avatar_tex: Option<ImageId>,
     stale_avatar_blur_tex: Option<ImageId>,
     avatar_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
-    // phone sync tracking
-    sync_started_at: Option<f32>,
-    sync_finished: bool,
-    syncing_id: Option<String>,
-    known_devices: usize,
     // inline manual/nearby pairing inside the Connect modal
     manual_open: bool,
     manual_addr: String,
@@ -245,10 +238,6 @@ impl Default for OnboardingUi {
             stale_avatar_tex: None,
             stale_avatar_blur_tex: None,
             avatar_rx: None,
-            sync_started_at: None,
-            sync_finished: false,
-            syncing_id: None,
-            known_devices: 0,
             manual_open: false,
             manual_addr: String::new(),
             manual_code: String::new(),
@@ -283,8 +272,6 @@ impl OnboardingUi {
         self.completing = false;
         self.open_follow_up = false;
         self.exit_progress = 0.0;
-        self.sync_started_at = None;
-        self.sync_finished = false;
         self.username = profile_name(settings);
         self.username_seeded = true;
         self.avatar_path = profile_avatar_path(settings);
@@ -352,10 +339,6 @@ impl OnboardingUi {
     pub(crate) fn open_modal(&mut self, modal: PhoneModal, now: f32) {
         self.phone_modal = modal;
         self.modal_at = Some(now);
-        if modal == PhoneModal::Syncing {
-            self.sync_started_at = Some(now);
-            self.sync_finished = false;
-        }
     }
 
     fn drop_avatar(&mut self, renderer: &mut Renderer) {
@@ -392,7 +375,7 @@ impl OnboardingUi {
 
     pub(crate) fn sync_profile_from_settings(&mut self, settings: &AppSettings) {
         let name = profile_name(settings);
-        if !name.is_empty() && (self.username.trim().is_empty() || self.phone_modal == PhoneModal::Syncing || !self.username_seeded) {
+        if !name.is_empty() && (self.username.trim().is_empty() || self.phone_modal == PhoneModal::AllSet || !self.username_seeded) {
             self.username = name;
             self.username_seeded = true;
         }
@@ -409,35 +392,14 @@ impl OnboardingUi {
         }
     }
 
-    // the link runs the first sync itself once a phone pairs, and onboarding waits for that one
-    pub(crate) fn on_paired(&mut self, dev_id: String, backend: &crate::backend::Backend) {
+    // a phone does the syncing from its own side, so nothing is waited for here
+    pub(crate) fn on_paired(&mut self, backend: &crate::backend::Backend) {
         if self.open && self.phone_modal == PhoneModal::Connect {
-            self.syncing_id = Some(dev_id);
-            self.phone_modal = PhoneModal::Syncing;
+            self.phone_modal = PhoneModal::AllSet;
             self.modal_at = None;
-            self.sync_started_at = None;
-            self.sync_finished = false;
             self.pair_note = None;
             // the code has done its job, so the computer stops waiting on the wi-fi for another one
             backend.link_close_pairing();
-        }
-    }
-
-    pub(crate) fn start_syncing_existing(&mut self, dev_id: String, backend: &crate::backend::Backend) {
-        if self.open && self.phone_modal == PhoneModal::Connect {
-            self.syncing_id = Some(dev_id.clone());
-            self.phone_modal = PhoneModal::Syncing;
-            self.modal_at = None;
-            self.sync_started_at = None;
-            self.sync_finished = false;
-            self.pair_note = None;
-            backend.link_sync(dev_id);
-        }
-    }
-
-    pub(crate) fn on_synced(&mut self, dev_id: &str) {
-        if self.open && self.phone_modal == PhoneModal::Syncing && self.syncing_id.as_deref().map_or(true, |id| id == dev_id) {
-            self.sync_finished = true;
         }
     }
 
@@ -790,11 +752,6 @@ fn footer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut T
     ui.render(scene, text_system, bar, Rect::new(0.0, spot.h - FOOT_H, spot.w, FOOT_H - 20.0).translate(0.0, 14.0 * (1.0 - shown)));
 }
 
-// the phone app isn't out yet, so pairing opens here the day it opens in settings
-fn phone_coming_soon() -> bool {
-    super::settings_prefs::category_coming_soon(super::settings_prefs::Category::Devices)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,7 +763,6 @@ mod tests {
             assert_eq!(Step::from_str(&i.to_string()), Some(Step::ALL[i]));
         }
         assert_eq!(PhoneModal::from_str("connect"), Some(PhoneModal::Connect));
-        assert_eq!(PhoneModal::from_str("syncing"), Some(PhoneModal::Syncing));
         assert_eq!(PhoneModal::from_str("allset"), Some(PhoneModal::AllSet));
     }
 

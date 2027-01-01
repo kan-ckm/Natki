@@ -148,9 +148,8 @@ impl LinkEvents {
             }
             "link://paired" => {
                 let _ = requests.send(Request::LinkState);
-                let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
                 let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                if !id.is_empty() && link_outgoing.send(LinkReply::Paired { id, name }).is_ok() {
+                if link_outgoing.send(LinkReply::Paired { name }).is_ok() {
                     wake();
                 }
             }
@@ -201,17 +200,15 @@ impl LinkEvents {
                 }
             }
             "link://synced" => {
-                if let Some(id) = payload.get("id").and_then(|v| v.as_str()).map(str::to_string) {
-                    let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let result = if ok {
-                        Ok(payload.get("message").and_then(|v| v.as_str()).unwrap_or_default().to_string())
-                    } else {
-                        Err(payload.get("error").and_then(|v| v.as_str()).unwrap_or("Sync failed").to_string())
-                    };
-                    let _ = link_outgoing.send(LinkReply::SyncResult { id, result });
-                    let _ = requests.send(Request::LinkState);
-                    wake();
-                }
+                let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let result = if ok {
+                    Ok(payload.get("message").and_then(|v| v.as_str()).unwrap_or_default().to_string())
+                } else {
+                    Err(payload.get("error").and_then(|v| v.as_str()).unwrap_or("Sync failed").to_string())
+                };
+                let _ = link_outgoing.send(LinkReply::SyncResult(result));
+                let _ = requests.send(Request::LinkState);
+                wake();
             }
             _ => {}
         }

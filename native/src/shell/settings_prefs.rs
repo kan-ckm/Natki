@@ -902,15 +902,13 @@ pub(crate) fn island_rows(s: &AppSettings) -> usize {
     (pref_f32(s, &["appearance", "islandRows"], 3.0).round() as usize).clamp(ISLAND_ROWS[0], ISLAND_ROWS[ISLAND_ROWS.len() - 1])
 }
 
-// lets whoever works on the link open its page before listeners can
-static LINK_PREVIEW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("NATKI_PREVIEW_LINK").is_some());
-
 pub(crate) fn category_coming_soon(cat: Category) -> bool {
-    match cat {
-        Category::Devices => !*LINK_PREVIEW,
-        Category::Modules | Category::Companion => true,
-        _ => false,
-    }
+    matches!(cat, Category::Modules | Category::Companion)
+}
+
+// works, and is still being tried out by everyone at once
+pub(crate) fn category_beta(cat: Category) -> bool {
+    cat == Category::Devices
 }
 
 pub(crate) fn home_bento_enabled(s: &AppSettings) -> bool {

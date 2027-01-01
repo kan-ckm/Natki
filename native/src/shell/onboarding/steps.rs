@@ -1,6 +1,6 @@
 // what each step of the first run says and asks: the hello under the planet, the rest on the left with something alive beside them
 
-use super::{main_button, phone_coming_soon, quiet_button, stage, FollowUp, PhoneModal, Spot, Step};
+use super::{main_button, quiet_button, stage, FollowUp, PhoneModal, Spot, Step};
 use crate::gfx::{Align, Color, Fill, Rect, Scene, TextSystem};
 use crate::shell::profiles::{id_card, IdCardProps};
 use crate::shell::settings::{choice_pills, set_language};
@@ -9,11 +9,10 @@ use crate::planet;
 use crate::shell::Shell;
 use crate::theme::{accent, accent_ink, bg, bold, border_glass, border_subtle, display, font, palette, pill_active, surface, surface_hover, text_color, text_secondary, text_tertiary, Palette};
 use crate::ui::{col, div, droplet, icon, id, id_at, row, sub, text, Curve, DropletStyle, El, Id, Spring, Ui};
-use crate::widgets::{bounce, coming_soon_pill, hover, text_field, TextFieldOpts};
+use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use serde_json::json;
 use std::sync::mpsc;
 
-const SOON_ALPHA: f32 = 0.55;
 const CARD_W: f32 = 468.0;
 // how tall the listener card comes out at that width
 pub(super) const CARD_H: f32 = 253.0;
@@ -304,25 +303,11 @@ fn music<'a>(shell: &mut Shell, ui: &mut Ui, spot: &Spot) -> El<'a> {
 
 fn phone_row<'a>(shell: &mut Shell, ui: &mut Ui, spot: &Spot) -> El<'a> {
     let me = id("ob-src-phone");
-    let source = Source { me, glyph: "phone", name: "Android phone", note: "Sync over Wi-Fi" };
-    if !phone_coming_soon() {
-        if ui.clicked(me) {
-            shell.onboarding.known_devices = shell.link_state.as_ref().map(|s| s.devices.len()).unwrap_or(0);
-            shell.backend.link_open_pairing();
-            shell.onboarding.open_modal(PhoneModal::Connect, spot.time);
-        }
-        return source_row(ui, source, None, Some(icon("chevron", 13.0, text_tertiary())));
+    if ui.clicked(me) {
+        shell.backend.link_open_pairing();
+        shell.onboarding.open_modal(PhoneModal::Connect, spot.time);
     }
-    // locked, so it doesn't answer the pointer at all
-    row()
-        .w_full()
-        .h(50.0)
-        .no_shrink()
-        .pad(0.0, 16.0, 0.0, 10.0)
-        .gap(13.0)
-        .child(row().size(38.0, 38.0).center().no_shrink().opacity(SOON_ALPHA).child(icon(source.glyph, 18.0, text_color())))
-        .child(text(source.name, bold(14.5, text_secondary()).lines(1)).grow(1.0).min_w(0.0))
-        .child(coming_soon_pill())
+    source_row(ui, Source { me, glyph: "phone", name: "Android phone", note: "Sync over Wi-Fi" }, None, Some(icon("chevron", 13.0, text_tertiary())))
 }
 
 // the service under the pointer, or the picked one, rides the ring where the note was, each at its own place

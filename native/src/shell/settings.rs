@@ -272,7 +272,7 @@ fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
                 shell.backend.storage_stats();
                 shell.settings_ui.doctor_busy = true;
                 shell.backend.diagnose_library();
-            } else if cat == Category::Devices && !super::settings_prefs::category_coming_soon(Category::Devices) {
+            } else if cat == Category::Devices {
                 shell.backend.link_state();
             }
         }
@@ -377,6 +377,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                     surface_hover().with_alpha(h * (1.0 - act_t))
                 };
                 let soon = super::settings_prefs::category_coming_soon(cat);
+                let tag = if soon { Some("Coming soon") } else { super::settings_prefs::category_beta(cat).then_some("Beta") };
                 let badge = row()
                     .size(26.0, 26.0)
                     .radius(7.0)
@@ -397,7 +398,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                     .stroke(1.0, if active && !cat_drop.active_drawn { border_subtle() } else { Color::TRANSPARENT })
                     .child(badge)
                     .child(text(cat.label(), bold(13.0, text_secondary().lerp(text_color(), act_t.max(h * 0.5))).lines(1)).grow(1.0).min_w(0.0))
-                    .child_if(soon, || {
+                    .child_opt(tag.map(|tag| {
                         row()
                             .px(7.0)
                             .py(2.0)
@@ -405,8 +406,8 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                             .bg(surface_hover())
                             .stroke(1.0, border_subtle())
                             .no_shrink()
-                            .child(text("Coming soon", bold(10.0, text_tertiary()).lines(1)))
-                    });
+                            .child(text(tag, bold(10.0, text_tertiary()).lines(1)))
+                    }));
                 list = list.child(item);
             }
         }
@@ -434,11 +435,6 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
         Category::Behavior => render_behavior(shell, ui, dirty),
         Category::Appearance => render_appearance(shell, ui, dirty),
         Category::Storage => render_storage(shell, ui),
-        Category::Devices if super::settings_prefs::category_coming_soon(Category::Devices) => coming_soon_category_page(
-            "swap",
-            "Device integration",
-            "Phone pairing, LAN sync, and remote playback control are under development and will be available soon.",
-        ),
         Category::Devices => devices::render(shell, ui, dirty),
         Category::Integrations => settings_integrations::render(shell, ui, dirty),
         Category::MediaServers => super::settings_sources::render(shell, ui),
