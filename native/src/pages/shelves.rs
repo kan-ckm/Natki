@@ -95,7 +95,9 @@ pub struct Frame {
 
 // exact vertical height of a shelf, used as a fallback spacer before the real laid-out height is measured
 pub fn shelf_height(section: &FeedSection, look: Look, index: usize, frame: &Frame) -> f32 {
-    let header_h = 8.0 + 8.0 + (9.5f32 * 1.25).ceil() + 1.0 + (20.5f32 * 1.14).ceil();
+    let label_h = if section.label.as_deref().is_some_and(|l| !l.is_empty()) { (9.5f32 * 1.25).ceil() + 1.0 } else { 0.0 };
+    let cover_h = if section.thumbnail.is_some() { HEADER_COVER } else { 0.0 };
+    let header_h = 8.0 + 8.0 + (label_h + (20.5f32 * 1.14).ceil()).max(cover_h);
     let usable = (frame.width - frame.content_x - frame.gutter).max(1.0);
     let body_h = match resolve_kind(section, look) {
         Kind::Videos(_) => 24.0 + VIDEO_H,
@@ -253,11 +255,9 @@ fn header<'a>(ui: &mut Ui, covers: &mut Covers<'_>, section: &'a FeedSection, in
     let show_nav = max_scroll > 1.0;
     let seed = section.thumbnail.as_deref().and_then(|url| covers.get(url, HEADER_COVER, HEADER_COVER));
     let mut titles = col().min_w(0.0).gap(1.0);
-    let eyebrow = match section.label.as_deref().filter(|l| !l.is_empty()) {
-        Some(label) => format!("{:02} · {}", index + 1, sentence_case(label).to_uppercase()),
-        None => format!("{:02}", index + 1),
-    };
-    titles = titles.child(text_raw(eyebrow, mono(9.5, accent().with_alpha(0.76)).lines(1)));
+    if let Some(label) = section.label.as_deref().filter(|l| !l.is_empty()) {
+        titles = titles.child(text_raw(label.to_uppercase(), mono(9.5, accent().with_alpha(0.76)).lines(1)));
+    }
     titles = titles.child(text_raw(crate::i18n::tr(section.title.as_str().into()), display(20.5, text_secondary().lerp(text_color(), 0.72 + 0.28 * h)).line_height(1.14).lines(1)));
     let nav_reserve = if show_nav { 78.0 } else { 0.0 };
     let mut head = row()
@@ -792,14 +792,6 @@ fn format_duration(secs: i64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-fn sentence_case(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase()),
-        None => String::new(),
-    }
-}
-
 // the line under a card's title, worded for each kind of thing
 fn subtitle(item: &YTItem) -> String {
     match item {
@@ -857,5 +849,16 @@ mod tests {
         let first = shelf_height(&section, Look::Covers, 0, &frame);
         let later = shelf_height(&section, Look::Covers, 1, &frame);
         assert!(first > later, "editorial showcase ({first}) should be taller than regular cover shelf ({later})");
+    }
+
+    #[test]
+    fn shelf_height_only_makes_room_for_a_label_it_has() {
+        let plain = FeedSection { title: "History".into(), label: None, thumbnail: None, more_browse_id: None, more_params: None, items: vec![] };
+        let empty = FeedSection { label: Some(String::new()), ..plain.clone() };
+        let labelled = FeedSection { label: Some("Similar to".into()), ..plain.clone() };
+        let frame = Frame { content_x: 32.0, gutter: 32.0, sticky_right: 0.0, width: 1200.0, top: 0.0, lift: 0.0, bottom: 0.0 };
+        let height = |section: &FeedSection| shelf_height(section, Look::Covers, 1, &frame);
+        assert_eq!(height(&plain), height(&empty));
+        assert_eq!(height(&labelled) - height(&plain), 13.0);
     }
 }

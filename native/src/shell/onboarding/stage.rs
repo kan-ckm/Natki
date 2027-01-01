@@ -275,8 +275,6 @@ fn page<'a>(pal: &Palette, v: &View, now: usize, k: f32) -> El<'a> {
                 .w_full()
                 .no_shrink()
                 .px(14.0 * k)
-                .gap(1.0 * k)
-                .child(text_raw("01", drawn(6.0 * k, Weight::SemiBold, pal.text_tertiary).mono()))
                 .child(text("Recently played", drawn(12.0 * k, Weight::Bold, pal.text).lines(1))),
         )
         .child(shelf)
