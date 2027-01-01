@@ -1,4 +1,5 @@
 mod backup;
+mod deleted;
 mod devices;
 mod doctor;
 mod follows;
@@ -11,6 +12,7 @@ mod stats;
 #[cfg(test)]
 mod tests;
 
+use deleted::DeletedPlaylist;
 use doctor::*;
 use playlists::*;
 use stats::*;
@@ -582,6 +584,8 @@ struct StoreData {
     songs: HashMap<String, LibrarySong>,
     #[serde(default)]
     playlists: Vec<LocalPlaylist>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deleted: Vec<DeletedPlaylist>,
     #[serde(default)]
     events: Vec<PlayEvent>,
     #[serde(default)]
@@ -752,6 +756,9 @@ pub struct LibrarySnapshot {
     pub liked_songs: Vec<SongItem>,
     pub recent_songs: Vec<SongItem>,
     pub playlists: Vec<PlaylistSummary>,
+    // can still be had back, the last one that went first
+    #[serde(default)]
+    pub deleted_playlists: Vec<PlaylistSummary>,
     pub on_repeat: Option<SongItem>,
     pub forgotten_favorites: Vec<SongItem>,
     pub gacha_pool: Vec<SongItem>,
@@ -1418,29 +1425,7 @@ impl Library {
         let playlists: Vec<PlaylistSummary> = store
             .playlists
             .iter()
-            .map(|p| {
-                let covers: Vec<String> = p
-                    .song_ids
-                    .iter()
-                    .take(4)
-                    .filter_map(|id| store.songs.get(id).map(|s| s.item.thumbnail.clone()))
-                    .filter(|t| !t.is_empty())
-                    .collect();
-                PlaylistSummary {
-                    id: p.id.clone(),
-                    name: p.name.clone(),
-                    created_at: p.created_at,
-                    song_ids: p.song_ids.clone(),
-                    is_pinned: p.is_pinned,
-                    covers,
-                    cover: p.cover.clone(),
-                    description: p.description.clone(),
-                    device_name: None,
-                    device_id: None,
-                    in_my_playlists: false,
-                    source: infer_playlist_source(p),
-                }
-            })
+            .map(|p| store.summary(p))
             .collect();
 
         let device_playlists: Vec<PlaylistSummary> = store
@@ -1614,6 +1599,7 @@ impl Library {
             liked_songs,
             recent_songs,
             playlists,
+            deleted_playlists: store.deleted_summaries(now),
             on_repeat,
             forgotten_favorites,
             gacha_pool,

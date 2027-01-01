@@ -1570,6 +1570,7 @@ mod tests {
                 in_my_playlists: false,
                 source: natki_core::library::PlaylistSource::Local,
             }],
+            deleted_playlists: vec![],
             on_repeat: None,
             forgotten_favorites: vec![],
             gacha_pool: vec![],

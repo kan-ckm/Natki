@@ -248,6 +248,14 @@ impl LibraryPage {
                 any = true;
             }
         }
+        if everything && query_folded.is_empty() && !snap.deleted_playlists.is_empty() {
+            let mut tiles = row().wrap().align_start().gap(TILE_GAP);
+            for (i, playlist) in snap.deleted_playlists.iter().enumerate() {
+                let choice = self.deleted_choices.get(i).and_then(Option::as_ref);
+                tiles = tiles.child(deleted_tile(ui, covers, playlist, choice, i, &mut out.action));
+            }
+            page = page.child(source_heading("trash", "Deleted in the last 30 days")).child(tiles);
+        }
         if !any && saved_indices_empty_check(&snap.saved_collections, &query_folded, tools.filter) {
             page = page.child(filter_bar::no_matches(ui, id("lib-pl-empty-reset"), "No playlists match your filter.").margin(20.0, 0.0, 0.0, 4.0));
         }

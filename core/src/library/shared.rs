@@ -112,7 +112,7 @@ impl StoreData {
     }
 
     // the same the other way round, for a library that goes back to what it was
-    fn become_shelf(&mut self, target: Shelf) -> Vec<String> {
+    fn become_shelf(&mut self, target: Shelf) -> Vec<LocalPlaylist> {
         let now = self.shelf();
         let liked: HashMap<String, i64> = target.likes.into_iter().collect();
         let mut turned = Turned { likes: now.likes.iter().filter(|(id, _)| !liked.contains_key(id)).map(|(id, _)| (id.clone(), None)).collect(), ..Turned::default() };
@@ -130,8 +130,8 @@ impl StoreData {
         self.take_over(turned, lists)
     }
 
-    // makes the library what the marks say, and gives back the covers nothing uses any more
-    fn take_over(&mut self, turned: Turned, lists: HashMap<String, Option<ShelfList>>) -> Vec<String> {
+    // makes the library what the marks say, and gives back the playlists that went
+    pub(super) fn take_over(&mut self, turned: Turned, lists: HashMap<String, Option<ShelfList>>) -> Vec<LocalPlaylist> {
         for (id, liked_at) in turned.likes {
             let Some(entry) = self.songs.get_mut(&id) else { continue };
             entry.liked_at = liked_at;
@@ -150,35 +150,30 @@ impl StoreData {
                 _ => self.lyrics_offsets.insert(id, ms),
             };
         }
-        let mut covers = Vec::new();
+        let mut gone = Vec::new();
         for (id, list) in lists {
             let at = self.playlists.iter().position(|p| p.id == id);
             match (list, at) {
-                (Some(list), Some(at)) => {
+                (Some(list), at) => {
+                    let at = at.unwrap_or_else(|| {
+                        // one that was here before has its picture and its own files still
+                        let back = self.take_deleted(&id).unwrap_or_else(|| LocalPlaylist::empty(&id, list.created_at));
+                        self.playlists.push(back);
+                        self.playlists.len() - 1
+                    });
                     let songs = weave(&self.playlists[at].song_ids, &list.songs, |id| !self.is_shared(id));
                     let here = &mut self.playlists[at];
                     here.name = list.name;
                     here.song_ids = songs;
                 }
-                (Some(list), None) => self.playlists.push(LocalPlaylist {
-                    id,
-                    name: list.name,
-                    created_at: list.created_at,
-                    song_ids: list.songs,
-                    is_pinned: false,
-                    cover: None,
-                    description: None,
-                    source: None,
-                    extra: HashMap::new(),
-                }),
                 (None, Some(at)) => {
-                    covers.extend(self.playlists.remove(at).cover);
+                    gone.push(self.playlists.remove(at));
                     prune_playlist_from_folders(self, &id);
                 }
                 (None, None) => {}
             }
         }
-        covers
+        gone
     }
 }
 
@@ -215,7 +210,8 @@ impl Library {
         let moved = turned != Turned::default();
         let mut changed = moved;
         let lists = turned.lists.iter().map(|id| (id.clone(), store.marks.list(id))).collect();
-        let covers = store.take_over(turned, lists);
+        let gone = store.take_over(turned, lists);
+        let unused = store.keep_deleted(gone, now);
         let dir = self.data_dir();
         let taken_lyrics = take_lyrics(&dir, ask.lyrics, now);
         let told_lyrics: HashSet<&String> = taken_lyrics.iter().map(|(song, _)| song).collect();
@@ -249,9 +245,7 @@ impl Library {
         let reply = SyncReply { epoch: store.marks.epoch().into(), head: store.marks.head(), plays_head: store.journal_seq, same_lists, marks, songs, plays, lyrics_head, lyrics, ..SyncReply::default() };
         self.save(&store).await;
         drop(store);
-        for cover in covers {
-            self.remove_managed_cover(Some(&cover));
-        }
+        self.remove_covers(unused);
         Some(PhoneSynced { reply, library: changed, lists: moved, lyrics: has_lyrics })
     }
 
@@ -297,7 +291,8 @@ impl Library {
         let mut all = self.first_syncs();
         let Some(first) = all.remove(phone) else { return Some(()) };
         let target = first.undone(&store.shelf());
-        let covers = store.become_shelf(target);
+        // the other device has them still, so there is nothing to keep
+        let unused = store.become_shelf(target).into_iter().filter_map(|p| p.cover).collect();
         let plays: HashSet<(String, i64)> = first.plays.into_iter().collect();
         store.drop_plays(&plays);
         // the marks tell of a library that isn't there any more, and the next sync starts like a first one
@@ -311,9 +306,7 @@ impl Library {
                 None => drop(offline::remove_lyrics(&dir, &song)),
             }
         }
-        for cover in covers {
-            self.remove_managed_cover(Some(&cover));
-        }
+        self.remove_covers(unused);
         self.keep_first_syncs(&all);
         Some(())
     }

@@ -171,12 +171,13 @@ impl Marks {
         if self.is_off() {
             return;
         }
+        // deleted here alone before, and back among the others now
+        self.skipped.remove(&list.id);
         // a playlist seen for the first time was filled when it was made, which any later word about it beats
         let fresh = self.get(Kind::List, &list.id, "").is_none();
         let at = if fresh { list.created_at.min(now) } else { now };
         let back = !fresh && !self.shows(&list.id);
         if fresh || back {
-            self.skipped.remove(&list.id);
             self.say(Kind::List, &list.id, "", true, &list.created_at.to_string(), at);
         }
         if self.get(Kind::ListName, &list.id, "").map(|m| m.value.as_str()) != Some(list.name.as_str()) {

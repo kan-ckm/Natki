@@ -2,6 +2,26 @@
 
 use super::*;
 
+impl StoreData {
+    pub(super) fn summary(&self, p: &LocalPlaylist) -> PlaylistSummary {
+        let covers = p.song_ids.iter().take(4).filter_map(|id| self.songs.get(id).map(|s| s.item.thumbnail.clone())).filter(|t| !t.is_empty()).collect();
+        PlaylistSummary {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            created_at: p.created_at,
+            song_ids: p.song_ids.clone(),
+            is_pinned: p.is_pinned,
+            covers,
+            cover: p.cover.clone(),
+            description: p.description.clone(),
+            device_name: None,
+            device_id: None,
+            in_my_playlists: false,
+            source: infer_playlist_source(p),
+        }
+    }
+}
+
 impl Library {
     // puts a device's playlist among the listener's own playlists, or takes it back out; true when it's now shown
     pub async fn toggle_in_my_playlists(&self, id: &str) -> bool {
@@ -188,10 +208,10 @@ impl Library {
 
     // a playlist a paired phone has too can go from both, or stay there
     pub async fn delete_playlist(&self, id: &str, everywhere: bool) {
-        let old = {
+        let unused = {
             let mut store = self.data.write().await;
-            let prev = store.playlists.iter().find(|p| p.id == id).and_then(|p| p.cover.clone());
-            store.playlists.retain(|p| p.id != id);
+            let gone = store.playlists.iter().position(|p| p.id == id).map(|at| store.playlists.remove(at));
+            let unused = store.keep_deleted(gone, Self::now_ms());
             prune_playlist_from_folders(&mut store, id);
             if everywhere {
                 store.marks.deleted_everywhere(id, Self::now_ms());
@@ -199,9 +219,9 @@ impl Library {
                 store.marks.deleted_here(id);
             }
             self.save(&store).await;
-            prev
+            unused
         };
-        self.remove_managed_cover(old.as_deref());
+        self.remove_covers(unused);
     }
 
     pub async fn create_folder(&self, id: String, name: String, initial_playlist_ids: Vec<String>) -> bool {

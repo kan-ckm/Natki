@@ -488,7 +488,12 @@ async fn any_mix_of_changes_ends_in_one_library() {
             match roll(5) {
                 0 | 1 => drop(desk.library.toggle_like(song(&id, &[])).await),
                 2 if desk.playlist(&list).await.is_none() => drop(desk.library.create_playlist(list.clone(), format!("PC {list}{round}"), None, None).await),
-                2 => desk.library.delete_playlist(&list, true).await,
+                2 => {
+                    desk.library.delete_playlist(&list, true).await;
+                    if roll(3) == 0 {
+                        desk.library.restore_playlist(&list).await;
+                    }
+                }
                 3 => desk.library.remove_from_playlist(&id, &list).await,
                 _ => drop(desk.library.add_all_to_playlist(vec![song(&id, &[])], &list).await),
             }
@@ -626,4 +631,44 @@ async fn many_things_deleted_on_the_computer_wait_for_a_word() {
     phone.removals = Removals::Ask;
     phone.sync(&client).await.unwrap();
     assert_eq!((desk.playlist("p").await.unwrap(), phone.have.shelf.lists.len()), (vec!["a".to_string(), "b".to_string()], 3));
+}
+
+#[tokio::test]
+async fn a_deleted_playlist_comes_back_on_both() {
+    let desk = desk().await;
+    let client = desk.hub.client.clone();
+    let mut phone = shared_lists(&desk).await;
+    // the phone's own doing is kept here too
+    phone.have.shelf.lists.retain(|l| l.id != "p");
+    phone.did(Deed::ListGoneEverywhere, "p", "");
+    phone.sync(&client).await.unwrap();
+    assert_eq!(desk.library.snapshot().await.deleted_playlists.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p"]);
+    assert_eq!(desk.library.restore_playlist("p").await.as_deref(), Some("Rain"));
+    assert!(desk.library.snapshot().await.deleted_playlists.is_empty());
+    phone.sync(&client).await.unwrap();
+    assert_eq!(phone.have.shelf.lists.iter().find(|l| l.id == "p").unwrap().songs, ["a", "b"]);
+
+    // one that went from the computer alone comes back the way the phone has it by now
+    desk.library.delete_playlist("q", false).await;
+    let list = phone.have.shelf.lists.iter_mut().find(|l| l.id == "q").unwrap();
+    list.songs.push("a".into());
+    phone.did(Deed::PutIn, "q", "a");
+    phone.sync(&client).await.unwrap();
+    assert_eq!(desk.playlist("q").await, None);
+    desk.library.restore_playlist("q").await;
+    assert_eq!(desk.playlist("q").await.unwrap(), ["b", "a"]);
+    phone.sync(&client).await.unwrap();
+    assert!(!phone.last.again);
+    assert_eq!(phone.have.shelf.lists.iter().find(|l| l.id == "q").unwrap().songs, ["b", "a"]);
+
+    // the same on the phone
+    phone.have.shelf.lists.retain(|l| l.id != "r");
+    phone.did(Deed::ListGoneHere, "r", "");
+    phone.sync(&client).await.unwrap();
+    desk.library.add_all_to_playlist(vec![song("a", &[])], "r").await;
+    phone.have.shelf.lists.push(ShelfList { id: "r".into(), name: "Snow".into(), created_at: 50, songs: vec!["c".into()] });
+    phone.did(Deed::ListChanged, "r", "");
+    phone.sync(&client).await.unwrap();
+    assert_eq!(phone.have.shelf.lists.iter().find(|l| l.id == "r").unwrap().songs, ["c", "a"]);
+    assert_eq!(desk.playlist("r").await.unwrap(), ["c", "a"]);
 }

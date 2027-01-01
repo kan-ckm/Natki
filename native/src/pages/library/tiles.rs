@@ -419,8 +419,6 @@ pub(super) fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'
     if ui.context_clicked(me) {
         *action = LibraryAction::Menu(playlist_item(&playlist.id, &playlist.name));
     }
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.97);
     if ui.clicked(me) {
         let cover = match choice {
             Some(CoverChoice::Picked(path)) => Some(path.clone()),
@@ -437,6 +435,24 @@ pub(super) fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'
         Some(device) => format!("{device} · {}", crate::i18n::song_count(playlist.song_ids.len())),
         None => crate::i18n::song_count(playlist.song_ids.len()),
     };
+    plain_tile(ui, me, art, &playlist.name, text(detail, font(11.5, text_secondary()).lines(1)))
+}
+
+// a playlist that went, and one click brings it back
+pub(super) fn deleted_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, choice: Option<&'a CoverChoice>, index: usize, action: &mut LibraryAction) -> El<'a> {
+    let me = id_at("lib-deleted-playlist", index);
+    if ui.clicked(me) {
+        *action = LibraryAction::Restore(playlist.id.clone());
+    }
+    let lit = hover(ui, me);
+    let art = artwork::artwork(covers, artwork::summary_art(playlist, choice), Shape::Rounded(ART_RADIUS), ART_SIZE, ART_SIZE).opacity(0.45 + 0.55 * lit);
+    let bring_back = row().gap(5.0).align_center().child(icon("undo", 11.5, text_secondary())).child(text("Restore", font(11.5, text_secondary()).lines(1)));
+    plain_tile(ui, me, art, &playlist.name, bring_back)
+}
+
+fn plain_tile<'a>(ui: &mut Ui, me: crate::ui::Id, art: El<'a>, name: &'a str, detail: El<'a>) -> El<'a> {
+    let h = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.97);
     col()
         .id(me)
         .w(TILE_W)
@@ -449,13 +465,7 @@ pub(super) fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'
         .scale(press * (1.0 + 0.015 * h))
         .offset(0.0, -3.0 * h)
         .child(art)
-        .child(
-            col()
-                .margin(8.0, 0.0, 0.0, 0.0)
-                .min_w(0.0)
-                .child(text_raw(playlist.name.as_str(), bold(13.0, text_color()).lines(1)))
-                .child(text(detail, font(11.5, text_secondary()).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
-        )
+        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(name, bold(13.0, text_color()).lines(1))).child(detail.margin(2.0, 0.0, 0.0, 0.0)))
 }
 
 pub(super) fn skeleton_grid<'a>() -> El<'a> {

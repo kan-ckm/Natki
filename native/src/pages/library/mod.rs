@@ -118,6 +118,7 @@ pub enum LibraryAction {
     CancelDownloads,
     TogglePin(String),
     Delete(String),
+    Restore(String),
     RemoveSaved { id: String, kind: SavedCollectionKind },
     OpenMediaServers,
     BrowseRemote { account_id: String, query: String },
@@ -167,6 +168,7 @@ pub struct LibraryPage {
     // parsed once whenever a snapshot lands so every frame borrows from self with no allocation
     choices: Vec<Option<CoverChoice>>,
     device_choices: Vec<Option<CoverChoice>>,
+    deleted_choices: Vec<Option<CoverChoice>>,
     saved_choices: Vec<Option<CoverChoice>>,
     picker: Option<PickerTarget>,
     filter: usize,
@@ -247,7 +249,9 @@ impl LibraryPage {
     // replaces the shown library when a fresh snapshot arrives from the backend
     pub fn accept(&mut self, snapshot: LibrarySnapshot) {
         self.choices = snapshot.playlists.iter().map(|p| parse_cover_choice(p.cover.as_deref())).collect();
-        self.device_choices = snapshot.device_playlists.iter().map(|p| parse_cover_choice(p.cover.as_deref())).collect();
+        let choices = |lists: &[PlaylistSummary]| lists.iter().map(|p| parse_cover_choice(p.cover.as_deref())).collect();
+        self.device_choices = choices(&snapshot.device_playlists);
+        self.deleted_choices = choices(&snapshot.deleted_playlists);
         self.saved_choices = snapshot.saved_collections.iter().map(|c| parse_cover_choice(c.custom_cover.as_deref())).collect();
         let still_exists = match &self.picker {
             Some(PickerTarget::Playlist { id }) => snapshot.playlists.iter().any(|p| &p.id == id),
@@ -399,6 +403,10 @@ impl LibraryPage {
                 } else {
                     self.delete_armed = Some(id);
                 }
+                None
+            }
+            LibraryAction::Restore(id) => {
+                backend.playlist(PlaylistEdit::Restore(id));
                 None
             }
             LibraryAction::RemoveSaved { id, kind } => {

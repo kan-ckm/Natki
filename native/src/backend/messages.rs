@@ -296,6 +296,8 @@ pub enum PlaylistEdit {
     Edit { id: String, name: String, description: Option<String>, cover: Option<CoverPick> },
     // everywhere takes it from the paired phones too
     Delete { id: String, everywhere: bool },
+    // a deleted one back from among those that are still kept
+    Restore(String),
     TogglePin(String),
     // a device's playlist shown among your own playlists and in the sidebar, or taken back out
     ToggleInMine(String),

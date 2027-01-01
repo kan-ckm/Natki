@@ -178,6 +178,10 @@ impl Ctx {
                 library.delete_playlist(&id, everywhere).await;
                 (true, Some("Playlist deleted.".to_string()))
             }
+            PlaylistEdit::Restore(id) => {
+                let name = library.restore_playlist(&id).await;
+                (name.is_some(), name.map(|name| format!("\u{201c}{name}\u{201d} is back.")))
+            }
             PlaylistEdit::TogglePin(id) => {
                 library.toggle_pin(&id).await;
                 (true, None)
