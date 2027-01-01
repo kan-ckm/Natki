@@ -6,12 +6,12 @@ import org.w3c.dom.Element
 val assets = rootDir.resolve("../../native/assets")
 val fonts = listOf("inter_semibold", "inter_bold")
 val icons = listOf(
-    "album", "arrowLeft", "artist", "calendar", "chart", "check", "chevron", "clock", "close", "copy", "download", "downloadDone",
+    "album", "arrowLeft", "artist", "calendar", "chart", "check", "chevron", "clock", "close", "computer", "copy", "download", "downloadDone",
     "droplet", "edit", "evenVolume", "explicit", "flask", "folder", "globe", "graphicEq", "grid", "headphones", "heart", "heartFilled",
     "home", "homeFilled", "hourglass", "image", "info", "jumpOver", "library", "libraryFilled", "link", "list", "lyrics", "minusCircle",
     "moon", "more", "motion", "music", "next", "palette", "pause", "phone", "pin", "play", "playlistAdd", "playlistPlay", "plus", "prev", "profile", "pulse",
     "queue", "queueMusic", "radio", "repeat", "repeatOne", "robot", "search", "searchFilled", "select", "settings", "share", "shuffle",
-    "silence", "slides", "softLines", "sortAz", "swap", "textSize", "trash", "undo", "update", "volume", "wifi",
+    "silence", "slides", "softLines", "sortAz", "swap", "textSize", "touch", "trash", "undo", "update", "volume", "wifi", "spotify", "youtubeMusic",
 )
 
 fun numbers(text: String) = text.trim().split(Regex("[\\s,]+")).map { it.toFloat() }

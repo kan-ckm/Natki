@@ -58,7 +58,7 @@ object PlanetFilm {
     /** Which picture is on at [at], from 0 to 1. */
     fun frame(at: Float): Int = (at * FILM_FRAMES).toInt().coerceIn(0, FILM_FRAMES - 1)
 
-    fun DrawScope.drawPlanet(film: ImageBitmap, at: Float, into: Rect) {
+    fun DrawScope.drawPlanet(film: ImageBitmap, at: Float, into: Rect, alpha: Float = 1f) {
         val side = film.width / FILM_ACROSS
         val frame = frame(at)
         drawImage(
@@ -67,6 +67,7 @@ object PlanetFilm {
             srcSize = IntSize(side, side),
             dstOffset = IntOffset(into.left.roundToInt(), into.top.roundToInt()),
             dstSize = IntSize(into.width.roundToInt(), into.height.roundToInt()),
+            alpha = alpha,
             filterQuality = if (into.width > side) FilterQuality.None else FilterQuality.Low,
         )
     }
@@ -87,4 +88,7 @@ fun RidingPlanet(size: Dp, modifier: Modifier = Modifier, at: () -> Float) {
 object OpeningLap {
     var isDone by mutableStateOf(false)
     var home: Rect? = null
+
+    /** Where the guide wants it first, if there is one. */
+    var stop: Rect? = null
 }

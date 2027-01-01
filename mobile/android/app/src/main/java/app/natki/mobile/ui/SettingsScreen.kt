@@ -59,6 +59,9 @@ import app.natki.mobile.ui.components.UnfoldingPage
 import app.natki.mobile.ui.components.canBlur
 import app.natki.mobile.ui.components.fadeEdges
 import app.natki.mobile.ui.components.rememberUnfoldState
+import app.natki.mobile.ui.guide.Guide
+import app.natki.mobile.ui.guide.GuideSettings
+import app.natki.mobile.ui.guide.Lesson
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 
@@ -90,6 +93,8 @@ class SettingsActions(
     val setAutoSync: (Boolean) -> Unit,
     val openLiked: () -> Unit,
     val openPlaylist: (UserPlaylist) -> Unit,
+    val openGuide: (Guide) -> Unit,
+    val importLink: () -> Unit,
 )
 
 enum class SettingsPage(@DrawableRes val icon: Int) {
@@ -101,6 +106,7 @@ enum class SettingsPage(@DrawableRes val icon: Int) {
     DOWNLOADS(R.drawable.ic_download),
     DEVICES(R.drawable.ic_phone),
     CONNECTION(R.drawable.ic_link),
+    GUIDE(R.drawable.ic_touch),
     ABOUT(R.drawable.ic_info),
 }
 
@@ -111,7 +117,7 @@ private val SECTIONS = listOf(
     SettingsSection({ it.listening }, SettingsPage.PLAYBACK, SettingsPage.LYRICS),
     SettingsSection({ it.look }, SettingsPage.LOOK, SettingsPage.HOME),
     SettingsSection({ it.library }, SettingsPage.DOWNLOADS, SettingsPage.DEVICES),
-    SettingsSection({ it.system }, SettingsPage.CONNECTION, SettingsPage.ABOUT),
+    SettingsSection({ it.system }, SettingsPage.GUIDE, SettingsPage.CONNECTION, SettingsPage.ABOUT),
 )
 
 private fun title(page: SettingsPage, strings: NatkiStrings): String = when (page) {
@@ -123,6 +129,7 @@ private fun title(page: SettingsPage, strings: NatkiStrings): String = when (pag
     SettingsPage.DOWNLOADS -> strings.downloads.settingsDownloadsSection
     SettingsPage.DEVICES -> strings.devices.title
     SettingsPage.CONNECTION -> strings.settingsNetworkSection
+    SettingsPage.GUIDE -> strings.guide.title
     SettingsPage.ABOUT -> strings.screens.aboutSection
 }
 
@@ -141,6 +148,7 @@ private fun summary(page: SettingsPage, state: NatkiUiState, link: LinkState, st
         }
         SettingsPage.DEVICES -> link.computer?.name ?: presenceLabel(link, strings)
         SettingsPage.CONNECTION -> ipLabel(state.ipFamily, strings)
+        SettingsPage.GUIDE -> strings.guide.practise
         SettingsPage.ABOUT -> state.update.availableUpdate?.let { strings.updateAvailable(it.tagName) } ?: state.version
     }
 }
@@ -162,6 +170,7 @@ private fun settingNames(strings: NatkiStrings): List<Pair<SettingsPage, String>
         on(SettingsPage.DOWNLOADS, strings.downloads.downloadWifiOnlyLabel, strings.downloads.smartDownloadsLabel)
         on(SettingsPage.DEVICES, strings.devices.pair, strings.devices.sync)
         on(SettingsPage.CONNECTION, strings.ipFamilyLabel, strings.resetSessionTitle)
+        on(SettingsPage.GUIDE, *Lesson.entries.map(strings.guide.lesson).toTypedArray(), strings.guide.again)
         on(SettingsPage.ABOUT, strings.settingsUpdatesSection, strings.includeBetaLabel, strings.settingsDiagnosticsSection)
     }
 }
@@ -221,7 +230,7 @@ fun SettingsScreen(state: NatkiUiState, playing: Track?, isCovered: Boolean, act
         }
         UnfoldingPage(page, rememberUnfoldState(isOpen = page != null)) { shown ->
             InnerPage(title(shown, strings), back = { page = null }) {
-                CompositionLocalProvider(LocalSoughtSetting provides sought) { PageContent(shown, state, playing, actions) }
+                CompositionLocalProvider(LocalSoughtSetting provides sought) { PageContent(shown, state, playing, actions) { open(it, null) } }
             }
         }
     }
@@ -282,7 +291,7 @@ private fun FoundSettings(query: String, open: (SettingEntry<SettingsPage>) -> U
 }
 
 @Composable
-private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?, actions: SettingsActions) {
+private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?, actions: SettingsActions, goTo: (SettingsPage) -> Unit) {
     if (page == SettingsPage.LYRICS) {
         LyricsSettings(state.lyricsPrefs, playing, remember { actions.lyricSources() }, actions.setLyrics, actions.openLyricsOptions)
         return
@@ -305,6 +314,7 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?
             SettingsPage.DOWNLOADS -> item { DownloadSettings(state, actions.setWifiOnly, actions.setSmartDownloads, actions.clearSmartDownloads) }
             SettingsPage.DEVICES -> item { DevicesSettings(actions.link, actions.sync, state.autoSync, actions.setAutoSync) { JustCame(it, state.playlists, actions.openLiked, actions.openPlaylist) } }
             SettingsPage.CONNECTION -> item { ConnectionSettings(state.ipFamily, actions) }
+            SettingsPage.GUIDE -> item { GuideSettings(state.lessonsDone, actions.openGuide, actions.importLink, goTo) }
             SettingsPage.ABOUT -> item { AboutSettings(state, actions) }
         }
     }

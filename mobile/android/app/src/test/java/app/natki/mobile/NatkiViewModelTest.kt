@@ -53,6 +53,9 @@ import app.natki.mobile.ui.NatkiViewModel
 import app.natki.mobile.ui.PlayerHint
 import app.natki.mobile.ui.SearchPage
 import app.natki.mobile.ui.collageCovers
+import app.natki.mobile.ui.guide.Guide
+import app.natki.mobile.ui.guide.GuideProgress
+import app.natki.mobile.ui.guide.GuideStep
 import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
 import java.io.File
@@ -591,6 +594,42 @@ class NatkiViewModelTest {
         vm.learn(PlayerHint.QUEUE)
         val later = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, background = testDispatcher)
         assertEquals(listOf(null, null), listOf(vm, later).map { it.state.value.playerHint })
+    }
+
+    @Test
+    fun theFirstRunGoesOnWhereItWasAndIsNeverShownAgain() = runTest {
+        val prefs = InMemoryPrefsStore()
+        fun open() = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, background = testDispatcher)
+        val first = open()
+        advanceUntilIdle()
+        assertEquals(Guide.Tour(GuideStep.HELLO), first.state.value.guide)
+        first.goInGuide(Guide.Tour(GuideStep.NAME))
+
+        val second = open()
+        advanceUntilIdle()
+        assertEquals(Guide.Tour(GuideStep.NAME), second.state.value.guide)
+        second.closeGuide(isOver = false)
+        assertEquals("It's in Settings, under How to use Natki", second.state.value.toast?.message)
+
+        val third = open()
+        advanceUntilIdle()
+        assertNull(third.state.value.guide)
+        // Seen again by choice, it is not kept and nobody is told where it is
+        third.goInGuide(Guide.Tour(GuideStep.LOOK))
+        third.closeGuide(isOver = false)
+        assertNull(third.state.value.toast)
+        assertEquals(GuideProgress.DONE, prefs.saved.guideAt)
+    }
+
+    @Test
+    fun whoeverHasMusicAlreadyIsLeftAlone() = runTest {
+        val prefs = InMemoryPrefsStore()
+        val fake = FakeNatkiCoreClient().apply { toggleLike(Track("1", "Here before", "Artist", "")) }
+        val vm = NatkiViewModel(fake, prefsStore = prefs, background = testDispatcher)
+        advanceUntilIdle()
+        assertNull(vm.state.value.guide)
+        assertTrue(vm.state.value.isGuideDecided)
+        assertEquals(GuideProgress.DONE, prefs.saved.guideAt)
     }
 
     @Test

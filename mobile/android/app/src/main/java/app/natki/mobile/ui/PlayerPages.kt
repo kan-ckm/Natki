@@ -42,7 +42,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 /** Lyrics lie to the left of the queue, and both of them under the cover. */
-internal enum class PlayerPanel {
+enum class PlayerPanel {
     COVER, LYRICS, QUEUE;
 
     /** What lies where a finger going ([x], [y]) is pulling from, null when nothing does. One of the two is always 0. */

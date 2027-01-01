@@ -1,0 +1,10 @@
+<!-- the same cover as in the desktop's first run, native/src/shell/onboarding/stage.rs -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="360dp" android:height="360dp" android:viewportWidth="100" android:viewportHeight="100">
+    <path android:pathData="M0,0h100v100h-100z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="100" android:endY="100" android:startColor="#5B4BD6" android:endColor="#1B1446"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M39.0,40.0a23.0,23.0 0 1,0 46.0,0a23.0,23.0 0 1,0 -46.0,0z" android:fillColor="#FFFFFF" android:fillAlpha="0.82"/>
+    <path android:pathData="M52.0,33.0a20.0,20.0 0 1,0 40.0,0a20.0,20.0 0 1,0 -40.0,0z" android:fillColor="#40349A" android:fillAlpha="1"/>
+</vector>

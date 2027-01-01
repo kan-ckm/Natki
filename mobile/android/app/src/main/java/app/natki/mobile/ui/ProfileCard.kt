@@ -61,10 +61,10 @@ class ProfileActions(
     val play: (List<Track>, Int) -> Unit,
 )
 
-/** The listener's card, `id_card` in native/src/shell/profiles.rs: the photo in front, itself blurred behind. */
+/** The listener's card, `id_card` in native/src/shell/profiles.rs: the photo in front, itself blurred behind. [isNamedHere] has the button for the name on it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProfileCard(state: NatkiUiState, actions: ProfileActions) {
+fun ProfileCard(state: NatkiUiState, actions: ProfileActions, isNamedHere: Boolean = true) {
     val colors = NatkiTheme.colors
     val words = NatkiTheme.strings.screens.profile
     val profile = state.profile
@@ -113,7 +113,7 @@ fun ProfileCard(state: NatkiUiState, actions: ProfileActions) {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("ID · ${profile.cardNumber}", style = NatkiTypography.mono(11f, colors.textTertiary), modifier = Modifier.weight(1f))
-                NatkiPill(onClick = { naming = true }, icon = R.drawable.ic_edit, label = words.editName)
+                if (isNamedHere) NatkiPill(onClick = { naming = true }, icon = R.drawable.ic_edit, label = words.editName)
             }
         }
     }

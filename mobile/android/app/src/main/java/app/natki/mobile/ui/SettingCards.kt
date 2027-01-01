@@ -25,7 +25,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -104,6 +107,7 @@ fun CardPicture(page: SettingsPage, state: NatkiUiState, link: LinkState, playin
         SettingsPage.DEVICES -> LinkPicture(if (link.computer == null) Presence.UNKNOWN else Presence.NEAR, Modifier.size(width = 92.dp, height = 25.dp))
         SettingsPage.CONNECTION -> Route(isChosen = state.ipFamily != IpFamilyMode.AUTO)
         SettingsPage.ABOUT -> PlanetMark(46.dp)
+        SettingsPage.GUIDE -> Swipe()
         SettingsPage.PROFILE -> Unit
     }
 }
@@ -140,6 +144,19 @@ private fun CoverAndAccent(song: Track?) {
         Box(Modifier.size(28.dp).clip(CircleShape).background(colors.accent), contentAlignment = Alignment.Center) {
             Glyph(R.drawable.ic_play, null, colors.accentInk, 11.dp)
         }
+    }
+}
+
+/** A finger and the way it came. */
+@Composable
+private fun Swipe() {
+    val colors = NatkiTheme.colors
+    Canvas(Modifier.size(70.dp, PICTURE)) {
+        val tip = 10.dp.toPx()
+        val end = Offset(size.width - tip, center.y)
+        drawLine(Brush.horizontalGradient(listOf(colors.textPrimary.copy(alpha = 0f), colors.textPrimary.copy(alpha = 0.4f))), Offset(0f, end.y), Offset(end.x - tip, end.y), tip, StrokeCap.Round)
+        drawCircle(colors.textPrimary, tip, end, alpha = 0.3f)
+        drawCircle(colors.textPrimary, tip, end, alpha = 0.95f, style = Stroke(2.dp.toPx()))
     }
 }
 

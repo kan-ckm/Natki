@@ -11,7 +11,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -26,6 +28,7 @@ import app.natki.mobile.ui.components.OpeningLap
 import app.natki.mobile.ui.components.PlanetFilm
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
+import kotlinx.coroutines.flow.first
 
 /** As long as the desktop's, LAP_SECS in native/src/shell/launch_splash.rs. */
 private const val LAP_MS = 1_500
@@ -36,10 +39,11 @@ private val START_SIDE = 192.dp
 
 /**
  * The app opens with the notes going once round the planet and colouring its ring. Then the planet flies to its place in
- * the dock while the page, which was loading underneath all along, comes up. A tap sends it off early.
+ * the dock while the page, which was loading underneath all along, comes up. A tap sends it off early. It waits until the app
+ * [isReady]: the first time it goes to the guide instead.
  */
 @Composable
-fun OpeningScene() {
+fun OpeningScene(isReady: Boolean) {
     val calm = NatkiTheme.reduceMotion
     if (calm) LaunchedEffect(Unit) { OpeningLap.isDone = true }
     if (calm || OpeningLap.isDone) return
@@ -49,6 +53,7 @@ fun OpeningScene() {
     val lap = remember { Animatable(0f) }
     val flight = remember { Animatable(0f) }
     var isLeaving by remember { mutableStateOf(false) }
+    val ready by rememberUpdatedState(isReady)
     LaunchedEffect(Unit) {
         // The first frames of the app take long, and the lap would be seen to skip over them
         repeat(3) { withFrameNanos { } }
@@ -57,6 +62,9 @@ fun OpeningScene() {
     }
     LaunchedEffect(isLeaving) {
         if (!isLeaving) return@LaunchedEffect
+        snapshotFlow { ready }.first { it }
+        // Whatever it goes to has to be there first
+        withFrameNanos { }
         flight.animateTo(1f, tween(FLIGHT_MS, easing = NatkiMotion.IosEasing))
         OpeningLap.isDone = true
     }
@@ -68,6 +76,6 @@ fun OpeningScene() {
         drawRect(colors.canvas, alpha = veil)
         val glow = Brush.radialGradient(listOf(colors.planetGlow, Color.Transparent), center, start.width)
         drawCircle(glow, start.width, center, alpha = 0.2f * veil * NatkiMotion.ease(lap.value, 0f, 0.3f))
-        with(PlanetFilm) { drawPlanet(film, lap.value, lerp(start, OpeningLap.home ?: start, t)) }
+        with(PlanetFilm) { drawPlanet(film, lap.value, lerp(start, OpeningLap.stop ?: OpeningLap.home ?: start, t)) }
     }
 }

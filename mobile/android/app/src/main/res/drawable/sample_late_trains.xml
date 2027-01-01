@@ -1,0 +1,13 @@
+<!-- the same cover as in the desktop's first run, native/src/shell/onboarding/stage.rs -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="360dp" android:height="360dp" android:viewportWidth="100" android:viewportHeight="100">
+    <path android:pathData="M0,0h100v100h-100z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="100" android:endY="100" android:startColor="#E0B04A" android:endColor="#5A3410"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M12.0,66.0h11.0v34.0h-11.0z" android:fillColor="#FFFFFF" android:fillAlpha="0.34"/>
+    <path android:pathData="M28.0,42.0h11.0v58.0h-11.0z" android:fillColor="#FFFFFF" android:fillAlpha="0.42"/>
+    <path android:pathData="M44.0,56.0h11.0v44.0h-11.0z" android:fillColor="#FFFFFF" android:fillAlpha="0.50"/>
+    <path android:pathData="M60.0,28.0h11.0v72.0h-11.0z" android:fillColor="#FFFFFF" android:fillAlpha="0.34"/>
+    <path android:pathData="M76.0,50.0h11.0v50.0h-11.0z" android:fillColor="#FFFFFF" android:fillAlpha="0.42"/>
+</vector>

@@ -15,6 +15,7 @@ import app.natki.mobile.core.LyricsPrefs
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
 import app.natki.mobile.core.PlaybackPrefs
+import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.PlaylistSort
 import app.natki.mobile.core.Profile
 import app.natki.mobile.core.SuggestionFilter
@@ -33,6 +34,9 @@ import app.natki.mobile.importer.ImportState
 import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.ui.components.ToastEvent
 import app.natki.mobile.ui.components.ToastTone
+import app.natki.mobile.ui.guide.Guide
+import app.natki.mobile.ui.guide.GuideProgress
+import app.natki.mobile.ui.guide.Lesson
 import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
 import java.io.File
@@ -115,6 +119,11 @@ data class NatkiUiState(
     val update: UpdateUiState = UpdateUiState(),
     val profile: Profile = Profile(),
     val toast: ToastEvent? = null,
+    /** Lies over the app while it is there. */
+    val guide: Guide? = null,
+    /** Whether someone needs the first run is only known once the library has been read. */
+    val isGuideDecided: Boolean = false,
+    val lessonsDone: Set<String> = emptySet(),
 ) {
     /** One at a time: the swipe is only shown to someone who has found the lyrics. */
     val playerHint: PlayerHint?
@@ -168,6 +177,7 @@ class NatkiViewModel(
             suggestions = initialPrefs.suggestions,
             glass = initialPrefs.glass,
             bannerTurns = initialPrefs.bannerTurns,
+            lessonsDone = initialPrefs.lessonsDone,
         ),
     )
     val state: StateFlow<NatkiUiState> = _state.asStateFlow()
@@ -187,6 +197,7 @@ class NatkiViewModel(
     /** Everything YouTube suggested, so a filter that is turned off again needs no connection. */
     private var allSections: List<HomeSection> = emptyList()
     private var lastToastId = 0L
+    private var guideAt = initialPrefs.guideAt
 
     init {
         viewModelScope.launch {
@@ -249,6 +260,8 @@ class NatkiViewModel(
                 suggestions = s.suggestions,
                 glass = s.glass,
                 bannerTurns = s.bannerTurns,
+                guideAt = guideAt,
+                lessonsDone = s.lessonsDone,
             ),
         )
     }
@@ -414,7 +427,38 @@ class NatkiViewModel(
                     openCollection = refreshedCollection,
                 )
             }
+            if (!_state.value.isGuideDecided) decideGuide(hasMusic = liked.isNotEmpty() || playlists.isNotEmpty() || history.isNotEmpty())
         }
+    }
+
+    private fun decideGuide(hasMusic: Boolean) {
+        val step = GuideProgress.resume(guideAt, hasMusic)
+        _state.update { it.copy(guide = step?.let(Guide::Tour), isGuideDecided = true) }
+        if (step == null && guideAt != GuideProgress.DONE) keepGuideAt(GuideProgress.DONE)
+    }
+
+    private fun keepGuideAt(place: String) {
+        guideAt = place
+        persistPrefs()
+    }
+
+    fun goInGuide(to: Guide) {
+        _state.update { it.copy(guide = to) }
+        // Seen again later on it starts over every time
+        if (to is Guide.Tour && guideAt != GuideProgress.DONE) keepGuideAt(to.step.name)
+    }
+
+    /** Whoever leaves early is told where to find it again. */
+    fun closeGuide(isOver: Boolean) {
+        val wasFirst = guideAt != GuideProgress.DONE
+        _state.update { it.copy(guide = null) }
+        if (wasFirst) keepGuideAt(GuideProgress.DONE)
+        if (wasFirst && !isOver) postToast(currentStrings().guide.skipped)
+    }
+
+    fun lessonDone(lesson: Lesson) {
+        _state.update { it.copy(lessonsDone = it.lessonsDone + lesson.name) }
+        persistPrefs()
     }
 
     fun openCollection(id: String, kind: CollectionKind, seedTitle: String = "", seedThumb: String = "") {
@@ -877,6 +921,8 @@ class NatkiViewModel(
         _state.update { it.copy(knowsLyricsTap = after.knowsLyricsTap, knowsQueueSwipe = after.knowsQueueSwipe) }
         persistPrefs()
     }
+
+    fun setPlayerLook(look: PlayerLook) = setPlaybackPrefs(_state.value.playbackPrefs.copy(look = look))
 
     fun setGlass(enabled: Boolean) {
         _state.update { it.copy(glass = enabled) }

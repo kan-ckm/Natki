@@ -31,6 +31,9 @@ data class AppPreferences(
     val knowsLyricsTap: Boolean = false,
     /** The same for the swipe up to the queue. */
     val knowsQueueSwipe: Boolean = false,
+    /** How far the first run has come, as GuideProgress has it. */
+    val guideAt: String = "",
+    val lessonsDone: Set<String> = emptySet(),
 )
 
 interface NatkiPrefsStore {
@@ -103,6 +106,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             bannerTurns = prefs.getBoolean(KEY_BANNER_TURNS, true),
             knowsLyricsTap = prefs.getBoolean(KEY_KNOWS_LYRICS_TAP, false),
             knowsQueueSwipe = prefs.getBoolean(KEY_KNOWS_QUEUE_SWIPE, false),
+            guideAt = prefs.getString(KEY_GUIDE_AT, null).orEmpty(),
+            lessonsDone = prefs.getStringSet(KEY_LESSONS_DONE, null).orEmpty().toSet(),
         )
     }
 
@@ -161,6 +166,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putBoolean(KEY_BANNER_TURNS, prefs.bannerTurns)
             .putBoolean(KEY_KNOWS_LYRICS_TAP, prefs.knowsLyricsTap)
             .putBoolean(KEY_KNOWS_QUEUE_SWIPE, prefs.knowsQueueSwipe)
+            .putString(KEY_GUIDE_AT, prefs.guideAt)
+            .putStringSet(KEY_LESSONS_DONE, prefs.lessonsDone)
             .apply()
     }
 
@@ -195,6 +202,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_LYRIC_IN_ORDER = "lyric_sources_in_order"
         const val KEY_KNOWS_LYRICS_TAP = "knows_lyrics_tap"
         const val KEY_KNOWS_QUEUE_SWIPE = "knows_queue_swipe"
+        const val KEY_GUIDE_AT = "guide_at"
+        const val KEY_LESSONS_DONE = "lessons_done"
         const val KEY_HIDE_EXPLICIT = "hide_explicit"
         const val KEY_HIDE_AI = "hide_ai"
         const val KEY_GLASS = "glass"

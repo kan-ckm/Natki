@@ -199,7 +199,7 @@ private enum class PairingWay { SCAN, TYPE, SHOW }
 
 /** Whichever device is at hand: this phone reads the computer's code, by camera or typed, or shows one for the computer. */
 @Composable
-private fun PairingSheet(pairing: Pairing, link: ComputerLink) {
+internal fun PairingSheet(pairing: Pairing, link: ComputerLink) {
     val words = NatkiTheme.strings.devices
     val colors = NatkiTheme.colors
     val context = LocalContext.current

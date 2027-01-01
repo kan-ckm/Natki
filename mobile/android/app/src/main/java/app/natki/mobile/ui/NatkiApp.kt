@@ -74,6 +74,9 @@ import app.natki.mobile.ui.components.backdropSource
 import app.natki.mobile.ui.components.rememberBackdrop
 import app.natki.mobile.ui.components.rememberIslandState
 import app.natki.mobile.ui.components.rememberUnfoldState
+import app.natki.mobile.ui.guide.GuideActions
+import app.natki.mobile.ui.guide.GuideScreen
+import app.natki.mobile.ui.guide.rememberGuideCover
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
@@ -123,13 +126,35 @@ fun NatkiApp(
             // A screen reader stays with what lies on top
             val app = Modifier.fillMaxSize().backdropSource(behind, NatkiTheme.colors.canvas) { !overlays.isEmpty }
             Box(modifier = if (overlays.isBusy) app.clearAndSetSemantics {} else app) {
-                NatkiAppContent(ui, playback, viewModel, playbackController, link, sync, autoSync)
+                val covering = rememberGuideCover(ui.guide)
+                // Under the guide the app gets ready, and nobody sees or reaches it yet
+                val under = if (ui.guide != null) Modifier.clearAndSetSemantics {} else Modifier
+                Box(under.drawWithContent { if (!covering.isWhole) drawContent() }) {
+                    NatkiAppContent(ui, playback, viewModel, playbackController, link, sync, autoSync)
+                }
+                GuideScreen(covering, ui, rememberGuideActions(viewModel, link, sync))
             }
             OverlayHost(overlays)
             NotificationAsk(isWanted = ui.importLink.state.isRunning || ui.offlineSongs.any { it.status == OfflineStatus.QUEUED || it.status == OfflineStatus.DOWNLOADING })
-            OpeningScene()
+            OpeningScene(isReady = ui.isGuideDecided)
         }
     }
+}
+
+@Composable
+private fun rememberGuideActions(viewModel: NatkiViewModel, link: ComputerLink, sync: LibrarySync): GuideActions = remember(viewModel, link, sync) {
+    GuideActions(
+        go = viewModel::goInGuide,
+        close = viewModel::closeGuide,
+        learn = viewModel::learn,
+        lessonDone = viewModel::lessonDone,
+        setLanguage = viewModel::setLanguage,
+        setLook = viewModel::setPlayerLook,
+        profile = ProfileActions(viewModel::setProfileName, viewModel::setProfilePhoto, listens = { emptyList() }, play = { _, _ -> }),
+        importLink = viewModel::showImportLink,
+        link = link,
+        sync = sync,
+    )
 }
 
 @Composable
@@ -418,6 +443,8 @@ private fun NatkiAppContent(
                                             },
                                             openLiked = viewModel::openLikedCollection,
                                             openPlaylist = viewModel::openUserPlaylist,
+                                            openGuide = viewModel::goInGuide,
+                                            importLink = viewModel::showImportLink,
                                         ),
                                     )
                                 }
@@ -532,9 +559,7 @@ private fun NatkiAppContent(
         )
     }
     LyricsOptions(lyricsOptions, lyricsUi, lyricsActions, onClose = { lyricsOptions = null })
-    val isBeside = LocalConfiguration.current.screenHeightDp < SHORT_SCREEN.value
-    val melting = if (ui.playbackPrefs.look == PlayerLook.EDGE) Modifier.meltsAway(isBeside, { island.progress }) else Modifier
-    if (playing != null) Island(island, DOCK_CORNER, BAR_COVER_CORNER, cover = { side -> Box(melting) { SharpCover(playing, side, 0.dp) } }) {
+    if (playing != null) Island(island, DOCK_CORNER, BAR_COVER_CORNER, cover = { side -> FlyingCover(playing, side, island, ui.playbackPrefs.look) }) {
         val calm = NatkiTheme.reduceMotion
         // While the player is folded away nothing in it has to follow the song or spin
         val asleep = remember(playing.id, island.isShown) { playback.copy(isBuffering = false, isResolving = false) }

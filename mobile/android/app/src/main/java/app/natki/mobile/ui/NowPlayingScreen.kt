@@ -84,6 +84,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -165,6 +166,7 @@ fun NowPlayingScreen(
     actions: PlayerActions,
     lyricsActions: LyricsActions,
     hint: PlayerHint?,
+    onPanel: (PlayerPanel) -> Unit = {},
 ) {
     val track = playback.currentTrack ?: return
     val colors = NatkiTheme.colors
@@ -172,6 +174,7 @@ fun NowPlayingScreen(
     val pages = rememberPlayerPages(actions.learn)
     val openMenu = { actions.openMenu(track, { pages.show(PlayerPanel.QUEUE) }.takeIf { pages.panel != PlayerPanel.QUEUE }) }
     val panel = pages.panel
+    LaunchedEffect(panel) { onPanel(panel) }
     val isEdge = LocalPlayerLook.current == PlayerLook.EDGE
     val hintPlay = rememberHintPlay(hint, island.isFull && panel == PlayerPanel.COVER, playback, lyrics, lyricsActions.load)
     BackHandler(enabled = island.isOpen) { if (panel == PlayerPanel.COVER) actions.close() else pages.show(PlayerPanel.COVER) }
@@ -184,7 +187,8 @@ fun NowPlayingScreen(
         SoftCover(track.thumbnail, Modifier.fillMaxSize(), strength = if (isEdge) 0.8f else 0.55f)
         // WARP_SHADE and the controls' own shade, white text has to stand out on a white cover
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to colors.canvas.copy(alpha = 0.22f), 0.5f to colors.canvas.copy(alpha = 0.3f), 1f to colors.canvas.copy(alpha = 0.72f))))
-        val short = maxHeight < SHORT_SCREEN
+        // A low window can still be a narrow one, side by side there is no room in it
+        val short = maxHeight < SHORT_SCREEN && maxWidth > maxHeight
         val toCover = { pages.show(PlayerPanel.COVER) }
         SharedTransitionLayout(modifier = Modifier.fillMaxSize().turnsPages(pages, island).statusBarsPadding().navigationBarsPadding().displayCutoutPadding()) {
             if (short) {
@@ -637,6 +641,13 @@ fun SharpCover(track: Track, side: Dp, corner: Dp) {
             modifier = Modifier.size(side).clip(RoundedCornerShape(corner)),
         )
     }
+}
+
+/** The cover on its way between the bar and the player, where it turns into the one [look] has. */
+@Composable
+internal fun FlyingCover(track: Track, side: Dp, island: IslandState, look: PlayerLook) {
+    val isBeside = LocalConfiguration.current.screenHeightDp < SHORT_SCREEN.value
+    Box(if (look == PlayerLook.EDGE) Modifier.meltsAway(isBeside, { island.progress }) else Modifier) { SharpCover(track, side, 0.dp) }
 }
 
 @Composable
