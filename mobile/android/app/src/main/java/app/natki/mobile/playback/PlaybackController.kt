@@ -16,7 +16,9 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import app.natki.mobile.core.NatkiCoreClient
+import app.natki.mobile.core.PlaybackPrefs
 import app.natki.mobile.core.StreamErrorInfo
+import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.attempt
 import app.natki.mobile.core.db.QueueStore
@@ -64,6 +66,8 @@ data class PlaybackUiState(
     val streamError: StreamErrorInfo? = null,
     /** Goes up once a play is in the history, which is a while after the song was chosen. */
     val playsSaved: Int = 0,
+    /** The song that was passed over because it wouldn't play, until someone has been told. */
+    val skipped: Track? = null,
 )
 
 /** Everything but the place in the song, which moves four times a second and would redraw every screen with it. */
@@ -87,6 +91,13 @@ class PlaybackController(
     private var resolveJob: Job? = null
     private var placeJob: Job? = null
     private var highQuality = true
+    private var prefs = PlaybackPrefs()
+    private var hideAi = false
+    private var loudnessDb: Double? = null
+    private var moreJob: Job? = null
+    /** The queue ran out before more songs were there. */
+    private var waitsForMore = false
+    private var failures = 0
     private var appInForeground = true
     private var unshuffledQueue: List<Track> = emptyList()
     /** The collection the queue was started from, whose songs may still be loading. */
@@ -109,6 +120,7 @@ class PlaybackController(
             listenTracker.setPlaying(isPlaying)
             if (isPlaying && appInForeground) startProgressPolling() else stopProgressPolling()
             if (isPlaying) startSavingPlace() else stopSavingPlace()
+            if (isPlaying) failures = 0
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -141,6 +153,7 @@ class PlaybackController(
                 error,
             )
             if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && renewLink()) return
+            if (error.errorCode !in NO_CONNECTION && skipFailed()) return
             _state.update {
                 it.copy(
                     isPlaying = false,
@@ -254,6 +267,7 @@ class PlaybackController(
                         .onSuccess { controller ->
                             mediaController = controller
                             controller.addListener(playerListener)
+                            applySound()
                             syncFromPlayer()
                             if (controller.isPlaying && appInForeground) {
                                 startProgressPolling()
@@ -268,6 +282,59 @@ class PlaybackController(
 
     fun setHighQuality(enabled: Boolean) {
         highQuality = enabled
+    }
+
+    fun setPrefs(playback: PlaybackPrefs, hideAi: Boolean) {
+        prefs = playback
+        this.hideAi = hideAi
+        applySound()
+        if (_state.value.isPlaying) keepQueueFull()
+    }
+
+    private fun applySound() {
+        val controller = mediaController ?: return
+        controller.volume = if (prefs.evenVolume) evenedVolume(loudnessDb) else 1f
+        controller.sendCustomCommand(
+            SessionCommand(NatkiPlaybackService.ACTION_SKIP_SILENCE, Bundle.EMPTY),
+            Bundle().apply { putBoolean(NatkiPlaybackService.EXTRA_ON, prefs.skipSilence) },
+        )
+    }
+
+    /** Songs like the last one join before the queue runs out. What is repeated stays as it is. */
+    private fun keepQueueFull() {
+        val snapshot = _state.value
+        if (!prefs.autoplay || snapshot.repeatMode != RepeatUiMode.OFF || moreJob?.isActive == true) return
+        if (!QueueLogic.runsLow(snapshot.queue.size, snapshot.currentIndex)) return
+        val seed = snapshot.queue.last()
+        moreJob = scope.launch {
+            val found = core.radio(seed.id).getOrDefault(emptyList()).filterNot { hideAi && core.looksAiMade(it.title, it.artist) }
+            val now = _state.value
+            // Another queue was started in the meantime, or the answer would land in the middle of this one
+            val stillWanted = prefs.autoplay && now.repeatMode == RepeatUiMode.OFF && now.queue.lastOrNull()?.id == seed.id
+            val fresh = if (stillWanted) QueueLogic.newSongs(now.queue, found) else emptyList()
+            if (fresh.isNotEmpty()) {
+                if (now.shuffleEnabled) unshuffledQueue = unshuffledQueue + fresh
+                _state.update { it.copy(queue = it.queue + fresh) }
+            }
+            if (waitsForMore) {
+                waitsForMore = false
+                if (fresh.isNotEmpty()) skipNext() else _state.update { it.copy(isPlaying = false, isBuffering = false) }
+            }
+        }
+    }
+
+    /** On to the next song when this one won't play. A few in a row mean that something else is wrong. */
+    private fun skipFailed(): Boolean {
+        val snapshot = _state.value
+        failures++
+        if (!prefs.skipFailed || failures >= MOST_FAILURES || snapshot.currentIndex + 1 >= snapshot.queue.size) return false
+        _state.update { it.copy(skipped = snapshot.currentTrack) }
+        jumpToQueueIndex(snapshot.currentIndex + 1)
+        return true
+    }
+
+    fun skippedShown() {
+        _state.update { it.copy(skipped = null) }
     }
 
     fun setAppInForeground(inForeground: Boolean) {
@@ -600,6 +667,7 @@ class PlaybackController(
         } else {
             Player.REPEAT_MODE_OFF
         }
+        keepQueueFull()
     }
 
     fun clearError() {
@@ -647,6 +715,12 @@ class PlaybackController(
                     jumpToQueueIndex(snapshot.currentIndex + 1)
                 } else {
                     _state.update { it.copy(isPlaying = false) }
+                    if (prefs.autoplay) {
+                        waitsForMore = true
+                        keepQueueFull()
+                        waitsForMore = moreJob?.isActive == true
+                        if (waitsForMore) _state.update { it.copy(isBuffering = true) }
+                    }
                 }
             }
         }
@@ -665,6 +739,7 @@ class PlaybackController(
     private fun resolveAndPlay(track: Track, startMs: Long = 0L, sameListen: Boolean = false) {
         resolveJob?.cancel()
         if (!sameListen) finishListen()
+        waitsForMore = false
         resolveJob = scope.launch {
             if (sameListen) core.forgetStream(track.id)
             NatkiLog.info(LogCategory.PLAYBACK, "Starting track ${track.id}", track.title)
@@ -719,6 +794,8 @@ class PlaybackController(
                     }
                     .build()
 
+                loudnessDb = stream.loudnessDb
+                controller.volume = if (prefs.evenVolume) evenedVolume(loudnessDb) else 1f
                 controller.setMediaItem(mediaItem, startMs)
                 controller.repeatMode = if (_state.value.repeatMode == RepeatUiMode.ONE) {
                     Player.REPEAT_MODE_ONE
@@ -740,6 +817,7 @@ class PlaybackController(
                 val startedAtMs = core.recordPlay(track)
                 _state.update { it.copy(playsSaved = it.playsSaved + 1) }
                 listenTracker.start(track, startedAtMs, controller.isPlaying)
+                keepQueueFull()
             }.onFailure { err ->
                 val raw = err.message ?: ""
                 val clean = raw
@@ -747,8 +825,18 @@ class PlaybackController(
                     .replace("Message: detail=", "")
                     .trim()
                 val classified = runCatching { core.classifyStreamError(clean) }.getOrNull()
+                // Whatever would stop the next song just the same is no reason to go through the whole queue
+                if (classified?.kind in THIS_SONG_ONLY && skipFailed()) return@onFailure
+                // The song before would play on under this one's name. Left empty, the play button tries this one again.
+                // Stopped first, as a player that is only emptied says its song has ended
+                mediaController?.takeIf { it.currentMediaItem?.mediaId != track.id }?.run {
+                    stop()
+                    clearMediaItems()
+                }
                 _state.update {
                     it.copy(
+                        positionMs = if (mediaController?.currentMediaItem?.mediaId == track.id) it.positionMs else startMs,
+                        durationMs = track.durationSecs?.let { secs -> secs * 1000L } ?: it.durationMs,
                         isResolving = false,
                         isBuffering = false,
                         isPlaying = false,
@@ -791,5 +879,8 @@ class PlaybackController(
     private companion object {
         const val SAVE_DELAY_MS = 500L
         const val PLACE_EVERY_MS = 20_000L
+        const val MOST_FAILURES = 3
+        val THIS_SONG_ONLY = setOf(StreamErrorKindUi.GEO_OR_UNAVAILABLE, StreamErrorKindUi.PREMIUM_OR_AGE_RESTRICTED, StreamErrorKindUi.CDN_FORBIDDEN, StreamErrorKindUi.OTHER)
+        val NO_CONNECTION = setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
     }
 }

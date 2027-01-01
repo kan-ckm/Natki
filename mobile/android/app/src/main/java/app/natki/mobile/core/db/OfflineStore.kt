@@ -22,7 +22,7 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
         helper.readableDatabase.rawQuery(
             """
             SELECT song_id, $SONG_COLUMNS, status, origin,
-                   added_at, downloaded_at, last_played_at, bytes, uri, is_hls, format_label, cache_keys
+                   added_at, downloaded_at, last_played_at, bytes, uri, is_hls, format_label, cache_keys, loudness_db
             FROM offline_songs ORDER BY added_at DESC
             """.trimIndent(),
             null,
@@ -40,6 +40,7 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
                     isHls = c.getInt(14) != 0,
                     formatLabel = c.getString(15),
                     cacheKeys = c.getString(16).split('\n').filter { it.isNotEmpty() },
+                    loudnessDb = if (c.isNull(17)) null else c.getDouble(17),
                 )
             }
         }
@@ -63,6 +64,7 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
                     put("is_hls", if (song.isHls) 1 else 0)
                     put("format_label", song.formatLabel)
                     put("cache_keys", song.cacheKeys.joinToString("\n"))
+                    put("loudness_db", song.loudnessDb)
                 },
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
@@ -82,10 +84,12 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
             arrayOf(songId),
         ).use { c ->
             if (!c.moveToFirst()) return null
+            val body = c.getString(2)
             return LyricsData(
                 providerName = c.getString(0),
                 isSynced = c.getInt(1) != 0,
-                lines = OfflineLyricsText.read(c.getString(2)),
+                lines = OfflineLyricsText.read(body),
+                lacksWordTimes = !OfflineLyricsText.knowsWords(body),
             )
         }
     }

@@ -71,7 +71,7 @@ impl InnerTube {
             codec: "AAC".to_string(),
             sample_rate: None,
             bitrate: None,
-            loudness_db: None,
+            loudness_db: streams::loudness_of(response),
             expires_at_unix: now_unix + streaming.get("expiresInSeconds").int().unwrap_or(21_540) - 60,
             is_hls: true,
             approx_duration: seconds,

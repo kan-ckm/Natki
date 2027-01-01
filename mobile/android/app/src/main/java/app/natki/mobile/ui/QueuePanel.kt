@@ -1,5 +1,14 @@
 package app.natki.mobile.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,7 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,10 +35,16 @@ import androidx.compose.ui.unit.dp
 import app.natki.mobile.R
 import app.natki.mobile.core.Track
 import app.natki.mobile.playback.PlaybackUiState
+import app.natki.mobile.ui.components.DragHandle
+import app.natki.mobile.ui.components.Keyed
+import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.PlanetNote
-import app.natki.mobile.ui.components.editRows
+import app.natki.mobile.ui.components.RowOrder
+import app.natki.mobile.ui.components.Swap
+import app.natki.mobile.ui.components.draggedRow
 import app.natki.mobile.ui.components.fadeEdges
 import app.natki.mobile.ui.components.rememberRowOrder
+import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 
@@ -41,6 +57,7 @@ fun QueuePanel(playback: PlaybackUiState, actions: PlayerActions, modifier: Modi
     val upcoming = remember(playback.queue, upcomingStart) { playback.queue.drop(upcomingStart) }
     var editing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val isEditing = editing && upcoming.isNotEmpty()
 
@@ -51,18 +68,17 @@ fun QueuePanel(playback: PlaybackUiState, actions: PlayerActions, modifier: Modi
                 style = NatkiTypography.display(18f, colors.textPrimary),
                 modifier = Modifier.weight(1f),
             )
-            if (isEditing) {
-                NatkiPill(onClick = actions.clearUpcoming, label = strings.clear)
-                Spacer(Modifier.width(8.dp))
-            } else if (playback.queue.isNotEmpty()) {
-                GlyphButton(R.drawable.ic_playlist_add, strings.saveQueueAsPlaylist, { saving = true })
-            }
-            if (upcoming.isNotEmpty()) {
-                NatkiPill(
-                    onClick = { editing = !editing },
-                    label = if (editing) strings.screens.done else strings.screens.edit,
-                    tone = if (editing) PillTone.MAIN else PillTone.QUIET,
-                )
+            Swap(isEditing, align = Alignment.CenterEnd) { isOn ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isOn) {
+                        NatkiPill(onClick = { clearing = true }, label = strings.screens.clearAll, icon = R.drawable.ic_trash)
+                        Spacer(Modifier.width(8.dp))
+                        NatkiPill(onClick = { editing = false }, label = strings.screens.done, tone = PillTone.MAIN)
+                    } else {
+                        if (playback.queue.isNotEmpty()) GlassDisc(R.drawable.ic_playlist_add, strings.saveQueueAsPlaylist, { saving = true })
+                        if (upcoming.isNotEmpty()) ToolChip(R.drawable.ic_select, strings.screens.edit) { editing = true }
+                    }
+                }
             }
         }
         if (upcoming.isEmpty()) {
@@ -74,17 +90,33 @@ fun QueuePanel(playback: PlaybackUiState, actions: PlayerActions, modifier: Modi
                 modifier = Modifier.fillMaxSize().fadeEdges(16.dp),
                 contentPadding = PaddingValues(vertical = 12.dp),
             ) {
-                if (isEditing) {
-                    editRows(order) { index, _ -> actions.removeFromQueue(upcomingStart + index) }
-                } else {
-                    itemsIndexed(order.rows, key = { _, row -> row.key }) { index, row ->
-                        QueueRow(row.item, onPlay = { actions.jumpTo(upcomingStart + index) })
-                    }
+                items(order.rows, key = { it.key }) { row ->
+                    QueueRow(
+                        row = row,
+                        order = order,
+                        isEditing = isEditing,
+                        onPlay = { actions.jumpTo(upcomingStart + order.indexOf(row.key)) },
+                        onRemove = { actions.removeFromQueue(upcomingStart + order.indexOf(row.key)) },
+                    )
                 }
             }
         }
     }
 
+    if (clearing) {
+        NatkiDialog(
+            title = strings.screens.clearQueueTitle(upcoming.size),
+            onDismiss = { clearing = false },
+            confirm = strings.screens.clearAll,
+            onConfirm = {
+                clearing = false
+                editing = false
+                actions.clearUpcoming()
+            },
+            danger = true,
+            dismiss = strings.screens.keepIt,
+        ) {}
+    }
     if (saving) {
         NameDialog(
             title = strings.saveQueueTitle,
@@ -95,9 +127,26 @@ fun QueuePanel(playback: PlaybackUiState, actions: PlayerActions, modifier: Modi
     }
 }
 
+/** The same row either way, what edits it moves in on both sides. */
 @Composable
-private fun QueueRow(track: Track, onPlay: () -> Unit) {
-    CoverRow(title = track.title, detail = track.artist.ifBlank { NatkiTheme.strings.unknownArtist }, onClick = onPlay) {
-        ArtworkBox(url = track.thumbnail, size = 46.dp, cornerRadius = 8.dp)
+private fun LazyItemScope.QueueRow(row: Keyed<Track>, order: RowOrder<Track>, isEditing: Boolean, onPlay: () -> Unit, onRemove: () -> Unit) {
+    val strings = NatkiTheme.strings
+    val calm = NatkiTheme.reduceMotion
+    val track = row.item
+    val comes = if (calm) EnterTransition.None else fadeIn(tween(NatkiMotion.TOGGLE_MS)) + expandHorizontally(NatkiMotion.close())
+    val goes = if (calm) ExitTransition.None else fadeOut(tween(NatkiMotion.MICRO_MS)) + shrinkHorizontally(NatkiMotion.close())
+    CoverRow(
+        title = track.title,
+        detail = track.artist.ifBlank { strings.unknownArtist },
+        modifier = draggedRow(order, row.key),
+        onClick = onPlay.takeIf { !isEditing },
+        trailing = { Box { AnimatedVisibility(isEditing, enter = comes, exit = goes, label = "handle") { DragHandle(order, row.key) } } },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AnimatedVisibility(isEditing, enter = comes, exit = goes, label = "remove") {
+                GlyphButton(R.drawable.ic_minus_circle, strings.delete, onRemove, tint = NatkiTheme.colors.errorText, size = 20.dp)
+            }
+            ArtworkBox(url = track.thumbnail, size = 46.dp, cornerRadius = 8.dp)
+        }
     }
 }

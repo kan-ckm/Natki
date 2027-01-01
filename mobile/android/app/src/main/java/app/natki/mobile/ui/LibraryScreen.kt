@@ -1,6 +1,7 @@
 package app.natki.mobile.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,12 +56,15 @@ import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.orderWith
 import app.natki.mobile.ui.components.Keyed
+import app.natki.mobile.ui.components.LikedCover
 import app.natki.mobile.ui.components.MenuDivider
 import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.NatkiMenu
 import app.natki.mobile.ui.components.PlanetNote
+import app.natki.mobile.ui.components.RisesIn
 import app.natki.mobile.ui.components.SheetRow
+import app.natki.mobile.ui.components.Swap
 import app.natki.mobile.ui.components.UnfoldingPage
 import app.natki.mobile.ui.components.rememberUnfoldState
 import app.natki.mobile.ui.components.stepsAside
@@ -104,6 +108,9 @@ data class LibraryUi(
     val downloadWifiOnly: Boolean,
 )
 
+/** What the page itself is doing, one further in than the other. */
+private enum class LibraryStep { BROWSE, FIND, EDIT }
+
 @Composable
 fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean) {
     val strings = NatkiTheme.strings
@@ -126,50 +133,46 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
     BackHandler(enabled = !isCovered && (page != null || query != null)) { if (page != null) page = null else query = null }
 
     Box(Modifier.fillMaxSize()) {
-        val typed = query
-        if (editing) {
-            EditPlaylists(arranged, shown, isCovered, actions) { editing = false }
-        } else if (typed != null) {
-            FindInLibrary(typed, { query = it }, { query = null }, state, actions) { menuOf = it }
-        } else {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = TEXT_EDGE).padding(top = 12.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PageTitle(title = strings.libraryTitle, modifier = Modifier.weight(1f))
-                    NatkiPill(onClick = { query = "" }, icon = R.drawable.ic_search, iconLabel = strings.screens.findInLibrary)
-                    NatkiPill(onClick = { showAdd = true }, icon = R.drawable.ic_plus, iconLabel = strings.screens.addMusic)
+        val step = if (editing) LibraryStep.EDIT else if (query != null) LibraryStep.FIND else LibraryStep.BROWSE
+        Swap(step, Modifier.fillMaxSize(), keeps = { it == LibraryStep.BROWSE }, comes = RisesIn) { now ->
+            when (now) {
+                LibraryStep.EDIT -> EditPlaylists(arranged, shown, isCovered, actions) { editing = false }
+                LibraryStep.FIND -> FindInLibrary(query.orEmpty(), { query = it }, { query = null }, state, actions) { menuOf = it }
+                LibraryStep.BROWSE -> Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = TEXT_EDGE).padding(top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PageTitle(title = strings.libraryTitle, modifier = Modifier.weight(1f))
+                        NatkiPill(onClick = { query = "" }, icon = R.drawable.ic_search, iconLabel = strings.screens.findInLibrary)
+                        NatkiPill(onClick = { showAdd = true }, icon = R.drawable.ic_plus, iconLabel = strings.screens.addMusic)
+                    }
+                    Playlists(
+                        state = state,
+                        playlists = shown,
+                        actions = actions,
+                        openMenu = { menuOf = it },
+                        create = { naming = true },
+                        shelves = { Shelves(state, actions.openLiked) { page = it } },
+                        heading = {
+                            Column(Modifier.padding(top = 12.dp)) {
+                                if (hasBoth) FilterBar(filter) { chosenFilter = it }
+                                ListTools(
+                                    title = if (hasBoth) null else if (shown.any { it.isAlbum }) strings.searchScopeAlbums else strings.filterPlaylists,
+                                    sort = sortLabel(state.playlistSort),
+                                    arrange = { showSort = true },
+                                    edit = { editing = true },
+                                )
+                            }
+                        },
+                    )
                 }
-                Playlists(
-                    state = state,
-                    playlists = shown,
-                    actions = actions,
-                    openMenu = { menuOf = it },
-                    create = { naming = true },
-                    shelves = { Shelves(state, actions.openLiked) { page = it } },
-                    heading = {
-                        Column(Modifier.padding(top = 12.dp)) {
-                            if (hasBoth) FilterBar(filter) { chosenFilter = it }
-                            ListTools(
-                                title = if (hasBoth) null else if (shown.any { it.isAlbum }) strings.searchScopeAlbums else strings.filterPlaylists,
-                                sort = sortLabel(state.playlistSort),
-                                arrange = { showSort = true },
-                                edit = { editing = true },
-                            )
-                        }
-                    },
-                )
             }
         }
 
         UnfoldingPage(page, rememberUnfoldState(isOpen = page != null)) { open ->
-            Column(Modifier.fillMaxSize().background(NatkiTheme.colors.canvas)) {
-                Row(Modifier.padding(start = 8.dp, end = TEXT_EDGE, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    GlyphButton(R.drawable.ic_arrow_left, strings.back, { page = null })
-                    PageTitle(if (open == LibraryPage.HISTORY) strings.filterHistory else strings.downloads.tab)
-                }
+            InnerPage(if (open == LibraryPage.HISTORY) strings.filterHistory else strings.downloads.tab, back = { page = null }) {
                 when (open) {
                     LibraryPage.HISTORY -> HistoryPage(state, actions)
                     LibraryPage.DOWNLOADS -> if (state.offlineSongs.isEmpty()) {
@@ -191,7 +194,7 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
     if (showSort) {
         NatkiMenu({ showSort = false }, title = strings.screens.sortBy) { close ->
             val orders = PlaylistSort.entries.filter { it != PlaylistSort.OWN || state.playlists.any { playlist -> playlist.position >= 0 } }
-            orders.forEach { sort -> SheetRow(null, sortLabel(sort), { close { actions.sort(sort) } }, isOn = sort == state.playlistSort) }
+            orders.forEach { sort -> SheetRow(sortIcon(sort), sortLabel(sort), { close { actions.sort(sort) } }, isOn = sort == state.playlistSort) }
             MenuDivider()
             SheetRow(R.drawable.ic_grid, strings.screens.grid, { close { actions.showAsGrid(true) } }, isOn = state.libraryAsGrid)
             SheetRow(R.drawable.ic_queue, strings.screens.list, { close { actions.showAsGrid(false) } }, isOn = !state.libraryAsGrid)
@@ -209,7 +212,7 @@ private fun Shelves(state: LibraryUi, openLiked: () -> Unit, open: (LibraryPage)
     val covers = remember(lately) { lately.map { it.thumbnail }.filter { it.isNotBlank() }.distinct().take(4) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuickTile(strings.filterLiked, strings.songsCount(state.likedSongs.size), Modifier.weight(1f), openLiked) { LikedCover(44.dp, 9.dp) }
+            QuickTile(strings.filterLiked, strings.songsCount(state.likedSongs.size), Modifier.weight(1f), openLiked) { LikedCover(state.likedSongs, 44.dp, 9.dp) }
             DownloadsTile(state.offlineSongs, Modifier.weight(1f)) { open(LibraryPage.DOWNLOADS) }
         }
         QuickTile(
@@ -375,34 +378,36 @@ private fun Playlists(
     val grid = rememberLazyGridState()
     val list = rememberLazyListState()
     // With nothing to lay out the list has room for what there is to do
-    if (state.libraryAsGrid && playlists.isNotEmpty()) {
-        CoverGrid(grid, top = 0.dp) { side ->
-            wide("shelves") { Box(Modifier.toTheEdges(TEXT_EDGE - PAGE_EDGE)) { shelves() } }
-            wide("heading") { heading() }
-            items(playlists, key = { it.id }, contentType = { "cover" }) { playlist ->
-                Box(stepsAside().padding(bottom = 18.dp)) {
-                    CoverCard(playlist.name, playlist.detail(), side, playlist.isPinned, { openMenu(playlist) }, { actions.openPlaylist(playlist) }) {
-                        PlaylistCover(playlist, side, CARD_CORNER)
+    Swap(state.libraryAsGrid && playlists.isNotEmpty(), Modifier.fillMaxSize()) { asGrid ->
+        if (asGrid) {
+            CoverGrid(grid, top = 0.dp) { side ->
+                wide("shelves") { Box(Modifier.toTheEdges(TEXT_EDGE - PAGE_EDGE)) { shelves() } }
+                wide("heading") { heading() }
+                items(playlists, key = { it.id }, contentType = { "cover" }) { playlist ->
+                    Box(stepsAside().padding(bottom = 18.dp)) {
+                        CoverCard(playlist.name, playlist.detail(), side, playlist.isPinned, { openMenu(playlist) }, { actions.openPlaylist(playlist) }) {
+                            PlaylistCover(playlist, side, CARD_CORNER)
+                        }
                     }
                 }
             }
-        }
-    } else {
-        SongList(list) {
-            item(key = "shelves") { shelves() }
-            if (playlists.isNotEmpty()) item(key = "heading") { Box(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE)) { heading() } }
-            items(playlists, key = { it.id }, contentType = { "playlist" }) { playlist ->
-                PlaylistRow(playlist, stepsAside(), { openMenu(playlist) }) { actions.openPlaylist(playlist) }
-            }
-            if (playlists.isEmpty()) {
-                item(key = "none") {
-                    PlanetNote(title = strings.emptyPlaylistsTitle) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            NatkiPill(onClick = create, label = strings.newPlaylist, icon = R.drawable.ic_plus, tone = PillTone.MAIN)
-                            NatkiPill(onClick = actions.importLink, label = strings.importLink.action, icon = R.drawable.ic_link)
+        } else {
+            SongList(list) {
+                item(key = "shelves") { shelves() }
+                if (playlists.isNotEmpty()) item(key = "heading") { Box(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE)) { heading() } }
+                items(playlists, key = { it.id }, contentType = { "playlist" }) { playlist ->
+                    PlaylistRow(playlist, stepsAside(), { openMenu(playlist) }) { actions.openPlaylist(playlist) }
+                }
+                if (playlists.isEmpty()) {
+                    item(key = "none") {
+                        PlanetNote(title = strings.emptyPlaylistsTitle) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                NatkiPill(onClick = create, label = strings.newPlaylist, icon = R.drawable.ic_plus, tone = PillTone.MAIN)
+                                NatkiPill(onClick = actions.importLink, label = strings.importLink.action, icon = R.drawable.ic_link)
+                            }
                         }
+                        Suggestions(state.suggested<HomeItem.Collection>(), actions)
                     }
-                    Suggestions(state.suggested<HomeItem.Collection>(), actions)
                 }
             }
         }
@@ -502,7 +507,7 @@ private fun EditPlaylists(all: List<UserPlaylist>, shown: List<UserPlaylist>, is
                 iconLabel = strings.downloads.download,
                 enabled = chosen.any { it.songs.isNotEmpty() },
             )
-            NatkiPill({ removing = chosen }, label = strings.delete, tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
+            NatkiPill({ removing = chosen }, label = strings.delete, icon = R.drawable.ic_trash, tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
         },
     ) { playlist, modifier, pick, trailing ->
         CoverRow(playlist.name, playlist.detail(), modifier, playlist.isPinned, onClick = pick, trailing = trailing) { PlaylistCover(playlist, 54.dp, 10.dp) }
@@ -523,4 +528,12 @@ private fun EditPlaylists(all: List<UserPlaylist>, shown: List<UserPlaylist>, is
             if (chosen.any { it.saved == null }) Text(words.removeChosenNote, color = NatkiTheme.colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
         }
     }
+}
+
+@DrawableRes
+private fun sortIcon(sort: PlaylistSort): Int = when (sort) {
+    PlaylistSort.RECENT -> R.drawable.ic_clock
+    PlaylistSort.NAME -> R.drawable.ic_sort_az
+    PlaylistSort.NEWEST -> R.drawable.ic_calendar
+    PlaylistSort.OWN -> R.drawable.ic_list
 }

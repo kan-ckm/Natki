@@ -2,14 +2,17 @@ package app.natki.mobile.ui
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,7 +59,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -81,7 +83,11 @@ import app.natki.mobile.R
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.ui.components.Backdrop
-import app.natki.mobile.ui.components.blurredBackdrop
+import app.natki.mobile.ui.components.LivelyGlyph
+import app.natki.mobile.ui.components.Swap
+import app.natki.mobile.ui.components.glassButton
+import app.natki.mobile.ui.components.glassOver
+import app.natki.mobile.ui.components.glassRim
 import app.natki.mobile.ui.components.isCover
 import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiMotion
@@ -114,7 +120,10 @@ fun GlyphButton(
     tint: Color = NatkiTheme.colors.textPrimary,
     size: Dp = 20.dp,
     enabled: Boolean = true,
-) {
+) = GlyphButton(onClick, modifier, enabled) { Glyph(icon, label, tint, size) }
+
+@Composable
+fun GlyphButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, glyph: @Composable () -> Unit) {
     val press = rememberPress(0.86f)
     Box(
         modifier = modifier
@@ -124,8 +133,55 @@ fun GlyphButton(
             .clip(CircleShape)
             .clickable(press.source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Glyph(icon, label, tint, size) }
+    ) { glyph() }
 }
+
+private val DISC = 40.dp
+
+/** A finger needs more room than the disc shows. */
+val DISC_AIR = 4.dp
+
+/** A round button on a disc of glass: what a page or the player offers at its top or beside a title. Rows use the bare [GlyphButton]. */
+@Composable
+fun GlassDisc(
+    @DrawableRes icon: Int,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = NatkiTheme.colors.textPrimary,
+    size: Dp = 17.dp,
+    turned: Float = 0f,
+    progress: Float? = null,
+) {
+    val press = rememberPress(0.88f)
+    Box(
+        modifier = modifier
+            .size(DISC + DISC_AIR * 2)
+            .clickable(press.source, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = press.modifier.size(DISC).glassButton(CircleShape).indication(press.source, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (progress != null) {
+                // Around its rim
+                CircularProgressIndicator(
+                    progress = { progress },
+                    color = NatkiTheme.colors.accent,
+                    trackColor = Color.Transparent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            LivelyGlyph(icon, label, tint, size, if (turned == 0f) Modifier else Modifier.rotate(turned))
+        }
+    }
+}
+
+/** A button whose words change gets wider or narrower instead of jumping. */
+@Composable
+private fun Modifier.growsWithText(): Modifier = if (NatkiTheme.reduceMotion) this else animateContentSize(NatkiMotion.close())
 
 enum class PillTone { QUIET, MAIN, DANGER }
 
@@ -142,7 +198,7 @@ fun NatkiPill(
 ) {
     val colors = NatkiTheme.colors
     val (ink, fill) = when (tone) {
-        PillTone.QUIET -> colors.textPrimary to colors.surfaceHover
+        PillTone.QUIET -> colors.textPrimary to null
         PillTone.MAIN -> colors.accentInk to colors.accent
         PillTone.DANGER -> colors.errorText to colors.errorSurface
     }
@@ -153,14 +209,14 @@ fun NatkiPill(
             .then(press.modifier)
             .alpha(if (enabled) 1f else 0.45f)
             .height(40.dp)
-            .clip(CircleShape)
-            .background(fill)
+            .then(if (fill == null) Modifier.glassButton(CircleShape) else Modifier.clip(CircleShape).background(fill))
             .clickable(press.source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
+            .growsWithText()
             .padding(horizontal = if (label == null) 12.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
     ) {
-        if (icon != null) Glyph(icon, iconLabel, ink, if (label == null) 16.dp else 14.dp)
+        if (icon != null) LivelyGlyph(icon, iconLabel, ink, if (label == null) 16.dp else 14.dp)
         if (label != null) Text(label, color = ink, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
@@ -247,6 +303,18 @@ fun PageTitle(title: String, modifier: Modifier = Modifier, summary: String? = n
     }
 }
 
+/** A page opened from one of the tabs, with the way back next to its name. */
+@Composable
+fun InnerPage(title: String, back: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().background(NatkiTheme.colors.canvas)) {
+        Row(Modifier.padding(start = 8.dp, end = TEXT_EDGE, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassDisc(R.drawable.ic_arrow_left, NatkiTheme.strings.back, back, Modifier.padding(end = 6.dp))
+            PageTitle(title)
+        }
+        content()
+    }
+}
+
 /** The name over a shelf, with its place on the page above it. */
 @Composable
 fun ShelfTitle(index: Int, title: String, modifier: Modifier = Modifier) {
@@ -330,24 +398,6 @@ internal fun collageCovers(songs: List<Track>): List<String> {
     return if (covers.size < 4) covers.take(1) else covers
 }
 
-/** Liked songs have a heart of their own, so they never borrow the cover of whichever song comes first. */
-@Composable
-fun LikedCover(size: Dp, cornerRadius: Dp) {
-    val colors = NatkiTheme.colors
-    val shape = RoundedCornerShape(cornerRadius)
-    Box(
-        modifier = Modifier
-            .isCover()
-            .size(size)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(colors.surfaceHover, colors.surface)))
-            .border(1.dp, colors.borderSubtle, shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Glyph(R.drawable.ic_heart_filled, null, colors.textPrimary, size * 0.38f)
-    }
-}
-
 /**
  * Standard opaque content-layer card (per Apple HIG Liquid Glass layer separation).
  */
@@ -370,7 +420,6 @@ fun SurfaceCard(
     }
 }
 
-private val GLASS_BLUR = 28.dp
 
 /**
  * Translucent functional-layer surface reserved strictly for floating chrome
@@ -390,9 +439,9 @@ fun GlassSurface(
     Box(
         modifier = modifier
             .clip(shape)
-            .then(if (backdrop != null) Modifier.blurredBackdrop(backdrop, GLASS_BLUR) else Modifier)
-            .background(if (elevated && backdrop == null) colors.glassElevated else colors.glassTint)
-            .border(1.dp, colors.borderGlass, shape),
+            .then(if (backdrop != null) Modifier.glassOver(backdrop, cornerRadius) else Modifier)
+            .background(if (backdrop != null) colors.glassThin else if (elevated) colors.glassElevated else colors.glassTint)
+            .glassRim(shape),
     ) {
         content()
     }
@@ -458,16 +507,20 @@ data class SongRowsUi(
 
 val LocalSongRows = compositionLocalOf { SongRowsUi() }
 
+/** Songs that can be chosen: while [isOn], the whole row is the box to tick, and [detail] is what there is to know about it then. */
+class Picking(val isOn: Boolean, val isPicked: Boolean, val detail: String, val toggle: () -> Unit)
+
 /** With a [number] it is a song on its album: the cover and the artist are on top of the page already. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, number: Int? = null, onRemove: (() -> Unit)? = null) {
+fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, number: Int? = null, onRemove: (() -> Unit)? = null, picking: Picking? = null) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
     val haptics = LocalHapticFeedback.current
     val rows = LocalSongRows.current
     val isCurrent = rows.currentId == track.id
     val openMenu = { rows.openMenu(SongMenu(track, onRemove = onRemove)) }
+    val picks = picking?.takeIf { it.isOn }
     val fill by animateColorAsState(
         targetValue = if (isCurrent) colors.pillActive else colors.pillActive.copy(alpha = 0f),
         animationSpec = tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS, easing = NatkiMotion.IosEasing),
@@ -479,13 +532,14 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
             .clip(RoundedCornerShape(12.dp))
             .background(fill)
             .combinedClickable(
-                onClick = onPlay,
-                onLongClickLabel = strings.moreOptions,
+                onClick = picks?.toggle ?: onPlay,
+                onLongClickLabel = strings.moreOptions.takeIf { picks == null },
                 onLongClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     openMenu()
-                },
+                }.takeIf { picks == null },
             )
+            .then(if (picks != null) Modifier.picks(picks.isPicked) else Modifier)
             .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -533,6 +587,27 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
             }
         }
         if (number != null) OfflineBadge(track.id)
+        if (picking == null) {
+            TrackEnd(track, openMenu)
+        } else {
+            Swap(picking, key = { it.isOn }, align = Alignment.CenterEnd, comes = { slideInHorizontally(NatkiMotion.close()) { it / 3 } }) {
+                if (it.isOn) {
+                    Row(Modifier.padding(start = 10.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(it.detail, style = NatkiTypography.mono(11.5f, colors.textTertiary))
+                        PickMark(it.isPicked)
+                    }
+                } else {
+                    TrackEnd(track, openMenu)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackEnd(track: Track, openMenu: () -> Unit) {
+    val colors = NatkiTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
         track.durationSecs?.takeIf { it > 0L }?.let {
             Text(
                 text = formatDurationMs(it * 1000L),
@@ -540,7 +615,7 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
                 modifier = Modifier.padding(start = 10.dp),
             )
         }
-        GlyphButton(R.drawable.ic_more, strings.moreOptions, openMenu, tint = colors.textSecondary, size = 16.dp)
+        GlyphButton(R.drawable.ic_more, NatkiTheme.strings.moreOptions, openMenu, tint = colors.textSecondary, size = 16.dp)
     }
 }
 
@@ -686,24 +761,36 @@ fun ListTools(title: String?, sort: String, arrange: () -> Unit, edit: (() -> Un
         if (title != null) {
             Text(title, style = NatkiTypography.display(17f, colors.textPrimary), modifier = Modifier.weight(1f).semantics { heading() })
         }
-        Row(
-            modifier = Modifier
-                .height(48.dp)
-                .clip(CircleShape)
-                .clickable(onClickLabel = strings.screens.sortBy, role = Role.Button, onClick = arrange)
-                .padding(start = if (title == null) 0.dp else 12.dp, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(sort, color = colors.textSecondary, fontSize = 14.sp)
-            Glyph(R.drawable.ic_chevron, null, colors.textTertiary, 14.dp, Modifier.rotate(90f))
-        }
+        ToolChip(R.drawable.ic_swap, sort, strings.screens.sortBy, arrange)
         if (edit == null) return@Row
-        if (title == null) Spacer(Modifier.weight(1f))
-        Box(
-            Modifier.height(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = edit).padding(start = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) { Text(strings.screens.edit, color = colors.textSecondary, fontSize = 14.sp) }
+        if (title == null) Spacer(Modifier.weight(1f)) else Spacer(Modifier.width(8.dp))
+        ToolChip(R.drawable.ic_select, strings.screens.edit, onClick = edit)
+    }
+}
+
+/** A tool of a list, quieter than the buttons that play it. [does] says what a touch does when [label] only says how things are. */
+@Composable
+fun ToolChip(@DrawableRes icon: Int, label: String, does: String? = null, onClick: () -> Unit) {
+    val colors = NatkiTheme.colors
+    val press = rememberPress()
+    Box(
+        modifier = Modifier
+            .height(48.dp)
+            .clickable(press.source, indication = null, onClickLabel = does, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = press.modifier
+                .height(34.dp)
+                .glassButton(CircleShape)
+                .growsWithText()
+                .padding(start = 11.dp, end = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Glyph(icon, null, colors.textSecondary, 14.dp)
+            Text(label, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
     }
 }
 
@@ -715,7 +802,7 @@ fun FindBar(query: String, type: (String) -> Unit, placeholder: String, leave: (
     val keyboard = LocalFocusManager.current
     LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
     Row(Modifier.padding(start = 8.dp, end = TEXT_EDGE, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        GlyphButton(R.drawable.ic_arrow_left, strings.back, leave)
+        GlassDisc(R.drawable.ic_arrow_left, strings.back, leave, Modifier.padding(end = 4.dp))
         NatkiField(
             value = query,
             onValueChange = type,

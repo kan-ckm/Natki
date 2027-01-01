@@ -2,6 +2,11 @@
 
 use super::*;
 
+// how far the song is from the loudness youtube evens everything out to
+pub(super) fn loudness_of(response: &Json) -> Option<f64> {
+    response.get("playerConfig").get("audioConfig").get("loudnessDb").double()
+}
+
 impl InnerTube {
     pub async fn stream(
         &self,
@@ -859,11 +864,7 @@ impl InnerTube {
             .unwrap_or_default()
             .as_secs() as i64;
         let expires_at_unix = now_unix + lifetime - 60;
-        let loudness = response
-            .get("playerConfig")
-            .get("audioConfig")
-            .get("loudnessDb")
-            .double();
+        let loudness = loudness_of(response);
 
         let mut audio: Vec<&Json> = streaming
             .get("adaptiveFormats")

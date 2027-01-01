@@ -1,7 +1,6 @@
 package app.natki.mobile.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -10,7 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -35,7 +33,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +44,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.Track
@@ -62,6 +58,7 @@ import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiToastHost
 import app.natki.mobile.ui.components.OverlayHost
 import app.natki.mobile.ui.components.Overlays
+import app.natki.mobile.ui.components.Swap
 import app.natki.mobile.ui.components.ToastTimer
 import app.natki.mobile.ui.components.ToastTone
 import app.natki.mobile.ui.components.UnfoldingPage
@@ -94,6 +91,7 @@ fun NatkiApp(
     NatkiTheme(
         coverPalette = if (ui.coverAccentEnabled) ui.currentCoverPalette else null,
         reduceMotion = ui.reduceMotion,
+        glass = ui.glass,
         language = ui.language,
     ) {
         val offlineActions = remember(viewModel) {
@@ -108,10 +106,12 @@ fun NatkiApp(
         val offlineUi = remember(ui.offlineSongs, ui.downloadsPaused) {
             OfflineUi(ui.offlineSongs.associateBy { it.track.id }, downloadProgress, ui.downloadsPaused, offlineActions)
         }
-        val overlays = remember { Overlays() }
+        val behind = rememberBackdrop()
+        val overlays = remember(behind) { Overlays(behind) }
         CompositionLocalProvider(LocalOfflineUi provides offlineUi, LocalSongClock provides clock, LocalOverlays provides overlays) {
             // A screen reader stays with what lies on top
-            Box(modifier = if (overlays.isBusy) Modifier.fillMaxSize().clearAndSetSemantics {} else Modifier.fillMaxSize()) {
+            val app = Modifier.fillMaxSize().backdropSource(behind, NatkiTheme.colors.canvas) { !overlays.isEmpty }
+            Box(modifier = if (overlays.isBusy) app.clearAndSetSemantics {} else app) {
                 NatkiAppContent(ui, playback, viewModel, playbackController)
             }
             OverlayHost(overlays)
@@ -159,6 +159,16 @@ private fun NatkiAppContent(
 
     LaunchedEffect(ui.highQualityAudio) {
         playbackController.setHighQuality(ui.highQualityAudio)
+    }
+
+    LaunchedEffect(ui.playbackPrefs, ui.suggestions.hideAi) {
+        playbackController.setPrefs(ui.playbackPrefs, ui.suggestions.hideAi)
+    }
+
+    LaunchedEffect(playback.skipped) {
+        val skipped = playback.skipped ?: return@LaunchedEffect
+        viewModel.postToast(stringsFor(ui.language).screens.settings.skipped(skipped.title), tone = ToastTone.WARN)
+        playbackController.skippedShown()
     }
 
     LaunchedEffect(playback.currentTrack?.id, ui.coverAccentEnabled) {
@@ -346,6 +356,8 @@ private fun NatkiAppContent(
                                     AppTab.LIBRARY -> LibraryScreen(library, libraryActions, isCovered = island.isOpen || openCol != null)
                                     AppTab.SETTINGS -> SettingsScreen(
                                         state = ui,
+                                        playing = playback.currentTrack,
+                                        isCovered = island.isOpen || openCol != null,
                                         actions = SettingsActions(
                                             setHighQuality = viewModel::setHighQualityAudio,
                                             profile = remember(viewModel, playbackController) {
@@ -353,6 +365,11 @@ private fun NatkiAppContent(
                                                     playbackController.playFromQueue(songs, at)
                                                 }
                                             },
+                                            setPlayback = viewModel::setPlaybackPrefs,
+                                            setLyrics = viewModel::setLyricsPrefs,
+                                            setGlass = viewModel::setGlass,
+                                            setSuggestions = viewModel::setSuggestions,
+                                            setBannerTurns = viewModel::setBannerTurns,
                                             setLanguage = viewModel::setLanguage,
                                             setCoverAccent = { viewModel.setCoverAccentEnabled(it, playback.currentTrack) },
                                             setOwnMusicOnly = viewModel::setHomeZenMode,
@@ -467,12 +484,13 @@ private fun NatkiAppContent(
                 island = island,
                 playback = seen,
                 isLiked = playing.id in ui.likedIds,
-                lyrics = remember(ui.lyrics, isThisSong, ui.isLoadingLyrics, ui.lyricsPreferredProvider) {
+                lyrics = remember(ui.lyrics, isThisSong, ui.isLoadingLyrics, ui.lyricsPreferredProvider, ui.lyricsPrefs) {
                     LyricsUi(
                         lyrics = ui.lyrics.takeIf { isThisSong },
                         isLoading = ui.isLoadingLyrics,
                         sources = viewModel.lyricsSources(),
                         preferredSource = ui.lyricsPreferredProvider.takeIf { isThisSong },
+                        prefs = ui.lyricsPrefs,
                     )
                 },
                 actions = remember(playbackController, viewModel, island) {
@@ -594,19 +612,14 @@ private fun NatkiAppContent(
 /** The pages of the dock. The new one comes from the side the droplet moves to, and each is found again as it was left. */
 @Composable
 private fun TabPages(selected: AppTab, page: @Composable (AppTab) -> Unit) {
-    val calm = NatkiTheme.reduceMotion
-    val kept = rememberSaveableStateHolder()
-    AnimatedContent(
-        targetState = selected,
-        transitionSpec = {
-            val side = if (targetState.ordinal > initialState.ordinal) 1 else -1
-            val comes = if (calm) EnterTransition.None else NatkiMotion.textIn() + slideInHorizontally(NatkiMotion.close()) { side * it / 10 }
-            comes togetherWith (if (calm) ExitTransition.None else NatkiMotion.textOut()) using null
+    Swap(
+        state = selected,
+        keeps = { true },
+        comes = {
+            val side = if ((targetState as AppTab).ordinal > (initialState as AppTab).ordinal) 1 else -1
+            slideInHorizontally(NatkiMotion.close()) { side * it / 10 }
         },
-        label = "tabPage",
-    ) { tab ->
-        kept.SaveableStateProvider(tab) { Box(Modifier.fillMaxSize()) { page(tab) } }
-    }
+    ) { tab -> Box(Modifier.fillMaxSize()) { page(tab) } }
 }
 
 @Composable

@@ -50,12 +50,15 @@ import app.natki.mobile.playback.PlaybackUiState
 import app.natki.mobile.ui.components.Backdrop
 import app.natki.mobile.ui.components.DropletStyle
 import app.natki.mobile.ui.components.IslandState
+import app.natki.mobile.ui.components.LivelyGlyph
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.NatkiToastHost
 import app.natki.mobile.ui.components.OpeningLap
 import app.natki.mobile.ui.components.PlanetMark
 import app.natki.mobile.ui.components.PlayGlyph
 import app.natki.mobile.ui.components.SeekWave
+import app.natki.mobile.ui.components.SkipButton
+import app.natki.mobile.ui.components.Swap
 import app.natki.mobile.ui.components.ToastEvent
 import app.natki.mobile.ui.components.islandBar
 import app.natki.mobile.ui.components.islandBarCover
@@ -155,46 +158,43 @@ private fun PlayBar(island: IslandState, playback: PlaybackUiState, track: Track
         Row(modifier = Modifier.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.islandBarCover(island)) { ArtworkBox(url = track.thumbnail, size = 44.dp, cornerRadius = BAR_COVER_CORNER) }
             Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = track.title,
-                    color = colors.textPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = track.artist.ifBlank { strings.unknownArtist },
-                    color = colors.textSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Swap(track, Modifier.weight(1f), key = { it.id }, align = Alignment.CenterStart) { song ->
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = song.title,
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = song.artist.ifBlank { strings.unknownArtist },
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             GlyphButton(
-                icon = if (isLiked) R.drawable.ic_heart_filled else R.drawable.ic_heart,
-                label = if (isLiked) strings.unlike else strings.like,
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     actions.toggleLike(track)
                 },
-                tint = if (isLiked) colors.accent else colors.textSecondary,
-                size = 17.dp,
-            )
+            ) {
+                LivelyGlyph(
+                    icon = if (isLiked) R.drawable.ic_heart_filled else R.drawable.ic_heart,
+                    label = if (isLiked) strings.unlike else strings.like,
+                    tint = if (isLiked) colors.accent else colors.textSecondary,
+                    size = 17.dp,
+                )
+            }
             PlayDisc(playback) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 actions.togglePlayPause()
             }
-            GlyphButton(
-                icon = R.drawable.ic_next,
-                label = strings.next,
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    actions.next()
-                },
-                size = 21.dp,
-            )
+            SkipButton(backwards = false, strings.next, size = 21.dp, onClick = actions.next)
         }
         BarSeek(playback, track, actions.seek)
     }

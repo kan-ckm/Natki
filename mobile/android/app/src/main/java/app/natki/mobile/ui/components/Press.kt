@@ -1,26 +1,17 @@
 package app.natki.mobile.ui.components
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -34,10 +25,6 @@ import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import app.natki.mobile.R
-import app.natki.mobile.ui.Glyph
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import kotlinx.coroutines.Job
@@ -123,27 +110,6 @@ private class SinkNode(private var source: InteractionSource, private var deepes
                 scaleX = scale.value
                 scaleY = scale.value
             }
-        }
-    }
-}
-
-private enum class PlayFace { PLAY, PAUSE, WAIT }
-
-/** Play turns into pause and back instead of being swapped, in the bar and in the player alike. */
-@Composable
-fun PlayGlyph(isPlaying: Boolean, isWaiting: Boolean, tint: Color, size: Dp) {
-    val strings = NatkiTheme.strings
-    val ms = if (NatkiTheme.reduceMotion) 0 else NatkiMotion.MICRO_MS
-    AnimatedContent(
-        targetState = if (isWaiting) PlayFace.WAIT else if (isPlaying) PlayFace.PAUSE else PlayFace.PLAY,
-        transitionSpec = { fadeIn(tween(ms)) + scaleIn(tween(ms), 0.6f) togetherWith fadeOut(tween(ms)) + scaleOut(tween(ms), 0.6f) },
-        contentAlignment = Alignment.Center,
-        label = "playGlyph",
-    ) { face ->
-        when (face) {
-            PlayFace.WAIT -> CircularProgressIndicator(color = tint, strokeWidth = 2.dp, modifier = Modifier.size(size))
-            PlayFace.PAUSE -> Glyph(R.drawable.ic_pause, strings.pause, tint, size)
-            PlayFace.PLAY -> Glyph(R.drawable.ic_play, strings.play, tint, size)
         }
     }
 }

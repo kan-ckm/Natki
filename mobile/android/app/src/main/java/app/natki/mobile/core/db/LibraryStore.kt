@@ -141,6 +141,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         upgradeToV5(db)
         upgradeToV6(db)
         upgradeToV7(db)
+        upgradeToV8(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -150,6 +151,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         if (oldVersion < 5) upgradeToV5(db)
         if (oldVersion < 6) upgradeToV6(db)
         if (oldVersion < 7) upgradeToV7(db)
+        if (oldVersion < 8) upgradeToV8(db)
     }
 
     /** beta-0.9: real listening time, skips, and the offline index. */
@@ -250,9 +252,14 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         db.execSQL("ALTER TABLE playlists ADD COLUMN position INTEGER NOT NULL DEFAULT -1")
     }
 
+    /** Downloaded songs are evened out like the others, also without a connection. */
+    private fun upgradeToV8(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE offline_songs ADD COLUMN loudness_db REAL")
+    }
+
     companion object {
         private const val DB_NAME = "natki_mobile.db"
-        private const val DB_VERSION = 7
+        private const val DB_VERSION = 8
 
         @Volatile
         private var instance: NatkiDatabaseHelper? = null

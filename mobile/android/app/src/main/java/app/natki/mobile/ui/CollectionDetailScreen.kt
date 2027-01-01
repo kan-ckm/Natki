@@ -1,6 +1,7 @@
 package app.natki.mobile.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
@@ -55,11 +56,14 @@ import app.natki.mobile.core.LibrarySearch
 import app.natki.mobile.core.TextFold
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.ui.components.LikedCover
 import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiMenu
 import app.natki.mobile.ui.components.PlanetLoading
 import app.natki.mobile.ui.components.PlanetNote
+import app.natki.mobile.ui.components.RisesIn
 import app.natki.mobile.ui.components.SheetRow
+import app.natki.mobile.ui.components.Swap
 import app.natki.mobile.ui.components.coverLandsHere
 import app.natki.mobile.ui.components.keyed
 import app.natki.mobile.ui.components.stepsAside
@@ -72,11 +76,22 @@ import coil.size.Precision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** What the page is doing, one further in than the other. */
+private enum class CollectionStep { BROWSE, FIND, EDIT }
+
 private enum class TrackSort {
     DEFAULT,
     TITLE,
     ARTIST,
     DURATION,
+}
+
+@DrawableRes
+private fun sortIcon(sort: TrackSort): Int = when (sort) {
+    TrackSort.DEFAULT -> R.drawable.ic_queue
+    TrackSort.TITLE -> R.drawable.ic_sort_az
+    TrackSort.ARTIST -> R.drawable.ic_artist
+    TrackSort.DURATION -> R.drawable.ic_clock
 }
 
 class CollectionActions(
@@ -130,67 +145,65 @@ fun CollectionDetailScreen(
     // Opened after the player was put together it would be asked before it, even when the player lies on top
     BackHandler(enabled = !isCovered) { if (query != null) query = null else actions.back() }
 
-    if (editing) {
-        // Every song in its own order, moving one within a sorted list would land it somewhere else
-        EditSongs(detail.songs, isCovered, actions) { editing = false }
-        return
-    }
-    query?.let { typed ->
-        FindSongs(typed, { query = it }, { query = null }, songs, actions)
-        return
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (detail.kind != CollectionKind.LIKED_SONGS) CoverWash(cover, list)
-        Column(modifier = Modifier.fillMaxSize()) {
-            TopBar(detail.title, list, actions.back) {
-                if (detail.songs.size > 1) GlyphButton(R.drawable.ic_search, strings.filterTracksPlaceholder, { query = "" }, size = 17.dp)
-                if (isUserPlaylist) GlyphButton(R.drawable.ic_more, strings.moreOptions, { showMenu = true })
-            }
-            LazyColumn(
-                state = list,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = PAGE_EDGE, end = PAGE_EDGE, bottom = DOCK_ROOM),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                item(key = "header") {
-                    CollectionHeader(
-                        detail = detail,
-                        // Counted once every song is here, a number that grows says nothing
-                        isWhole = !isLoading && !isLoadingMore && detail.more == null,
-                    ) { if (isLoading || songs.isNotEmpty()) HeaderButtons(detail, songs, isSaved, actions) }
-                }
-                if (isLoading) {
-                    item { PlanetLoading() }
-                } else if (error != null) {
-                    item {
-                        PlanetNote(title = error) { NatkiPill(onClick = actions.retry, label = strings.retry, tone = PillTone.MAIN) }
+    val step = if (editing) CollectionStep.EDIT else if (query != null) CollectionStep.FIND else CollectionStep.BROWSE
+    Swap(step, Modifier.fillMaxSize(), comes = RisesIn) { now ->
+        when (now) {
+            // Every song in its own order, moving one within a sorted list would land it somewhere else
+            CollectionStep.EDIT -> EditSongs(detail.songs, isCovered, actions) { editing = false }
+            CollectionStep.FIND -> FindSongs(query.orEmpty(), { query = it }, { query = null }, songs, actions)
+            CollectionStep.BROWSE -> Box(modifier = Modifier.fillMaxSize()) {
+                if (detail.kind != CollectionKind.LIKED_SONGS) CoverWash(cover, list)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    TopBar(detail.title, list, actions.back) {
+                        if (detail.songs.size > 1) GlassDisc(R.drawable.ic_search, strings.filterTracksPlaceholder, { query = "" })
+                        if (isUserPlaylist) GlassDisc(R.drawable.ic_more, strings.moreOptions, { showMenu = true })
                     }
-                } else if (songs.isEmpty()) {
-                    item {
-                        PlanetNote(title = if (detail.kind == CollectionKind.LIKED_SONGS) strings.emptyLikedHint else strings.collectionEmpty) {
-                            NatkiPill(actions.openSearch, label = strings.navSearch, icon = R.drawable.ic_search, tone = PillTone.MAIN)
+                    LazyColumn(
+                        state = list,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = PAGE_EDGE, end = PAGE_EDGE, bottom = DOCK_ROOM),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        item(key = "header") {
+                            CollectionHeader(
+                                detail = detail,
+                                // Counted once every song is here, a number that grows says nothing
+                                isWhole = !isLoading && !isLoadingMore && detail.more == null,
+                            ) { if (isLoading || songs.isNotEmpty()) HeaderButtons(detail, songs, isSaved, actions) }
                         }
-                    }
-                } else {
-                    if (songs.size > 1) {
-                        item(key = "tools") {
-                            Box(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE)) {
-                                ListTools(null, sortLabel(sortMode), { showSort = true }, edit = if (isUserPlaylist) ({ editing = true }) else null)
+                        if (isLoading) {
+                            item { PlanetLoading() }
+                        } else if (error != null) {
+                            item {
+                                PlanetNote(title = error) { NatkiPill(onClick = actions.retry, label = strings.retry, tone = PillTone.MAIN) }
+                            }
+                        } else if (songs.isEmpty()) {
+                            item {
+                                PlanetNote(title = if (detail.kind == CollectionKind.LIKED_SONGS) strings.emptyLikedHint else strings.collectionEmpty) {
+                                    NatkiPill(actions.openSearch, label = strings.navSearch, icon = R.drawable.ic_search, tone = PillTone.MAIN)
+                                }
+                            }
+                        } else {
+                            if (songs.size > 1) {
+                                item(key = "tools") {
+                                    Box(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE)) {
+                                        ListTools(null, sortLabel(sortMode), { showSort = true }, edit = if (isUserPlaylist) ({ editing = true }) else null)
+                                    }
+                                }
+                            }
+                            itemsIndexed(songs, key = { idx, t -> "${t.id}-$idx" }, contentType = { _, _ -> "song" }) { index, track ->
+                                TrackRow(
+                                    track = track,
+                                    onPlay = { actions.play(songs, index, false) },
+                                    modifier = stepsAside(),
+                                    number = numbers[track.id],
+                                    onRemove = if (isUserPlaylist) ({ actions.removeSongs(listOf(track)) }) else null,
+                                )
+                            }
+                            if (detail.more != null) {
+                                item(key = "more-songs") { MoreRow(isLoadingMore, strings.moreSongsError, actions.retryMore) }
                             }
                         }
-                    }
-                    itemsIndexed(songs, key = { idx, t -> "${t.id}-$idx" }, contentType = { _, _ -> "song" }) { index, track ->
-                        TrackRow(
-                            track = track,
-                            onPlay = { actions.play(songs, index, false) },
-                            modifier = stepsAside(),
-                            number = numbers[track.id],
-                            onRemove = if (isUserPlaylist) ({ actions.removeSongs(listOf(track)) }) else null,
-                        )
-                    }
-                    if (detail.more != null) {
-                        item(key = "more-songs") { MoreRow(isLoadingMore, strings.moreSongsError, actions.retryMore) }
                     }
                 }
             }
@@ -202,7 +215,7 @@ fun CollectionDetailScreen(
             TrackSort.entries.forEach { mode ->
                 val isOn = mode == sortMode
                 SheetRow(
-                    icon = null,
+                    icon = sortIcon(mode),
                     label = sortLabel(mode),
                     // Asking for the same order again turns it around
                     onClick = {
@@ -211,8 +224,8 @@ fun CollectionDetailScreen(
                             sortMode = mode
                         }
                     },
-                    badge = (if (sortDesc) "↓" else "↑").takeIf { isOn && mode != TrackSort.DEFAULT },
                     isOn = isOn,
+                    isDown = sortDesc.takeIf { mode != TrackSort.DEFAULT },
                 )
             }
         }
@@ -243,7 +256,7 @@ private fun TopBar(title: String, list: LazyListState, back: () -> Unit, buttons
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlyphButton(R.drawable.ic_arrow_left, NatkiTheme.strings.back, back)
+        GlassDisc(R.drawable.ic_arrow_left, NatkiTheme.strings.back, back)
         Text(
             text = title,
             style = NatkiTypography.display(17f, NatkiTheme.colors.textPrimary),
@@ -267,7 +280,7 @@ fun headerCoverSize(): Dp {
 fun CollectionCover(detail: CollectionDetail, size: Dp) {
     val corner = size * 0.085f
     when (detail.kind) {
-        CollectionKind.LIKED_SONGS -> LikedCover(size, corner)
+        CollectionKind.LIKED_SONGS -> LikedCover(detail.songs, size, corner)
         CollectionKind.USER_PLAYLIST -> PlaylistCover(detail.songs, size, corner)
         else -> ArtworkBox(detail.thumbnail.ifBlank { detail.songs.firstOrNull()?.thumbnail.orEmpty() }, size, corner)
     }
@@ -363,7 +376,7 @@ private fun EditSongs(songs: List<Track>, isCovered: Boolean, actions: Collectio
                 iconLabel = strings.downloads.download,
                 enabled = chosen.isNotEmpty(),
             )
-            NatkiPill({ removing = chosen }, label = strings.delete, tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
+            NatkiPill({ removing = chosen }, label = strings.delete, icon = R.drawable.ic_trash, tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
         },
     ) { track, modifier, pick, trailing ->
         CoverRow(track.title, track.artist.ifBlank { strings.unknownArtist }, modifier, onClick = pick, trailing = trailing) { ArtworkBox(track.thumbnail, 46.dp, 8.dp) }

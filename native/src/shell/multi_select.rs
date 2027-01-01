@@ -207,7 +207,7 @@ pub(crate) fn batch_controls<'a>(ui: &mut Ui, count: usize, can_remove: bool) ->
         .child(bar_btn(ui, id("ms-queue"), "queueMusic", "Queue", false, false))
         .child(bar_btn(ui, id("ms-playlist"), "playlistAdd", "Add to playlist", false, false))
         .child(bar_btn(ui, id("ms-download"), "download", "Download", false, false))
-        .child_if(can_remove, || bar_btn(ui, id("ms-remove"), "close", "Remove", true, false))
+        .child_if(can_remove, || bar_btn(ui, id("ms-remove"), "trash", "Remove", true, false))
         .child(bar_btn(ui, id("ms-clear"), "close", "", false, true))
 }
 

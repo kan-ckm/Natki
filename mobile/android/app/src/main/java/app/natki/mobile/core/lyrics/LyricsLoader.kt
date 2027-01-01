@@ -8,6 +8,7 @@ import app.natki.mobile.core.db.LibraryStore
 import app.natki.mobile.core.net.NatkiHttp
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 
 /** Lyrics stored with downloaded songs; songs that aren't downloaded have none and keep none. */
@@ -37,7 +38,14 @@ class LyricsLoader(
 
     private suspend fun automatic(track: Track): LyricsData? {
         val saved = kept.lyricsFor(track.id)
-        if (saved?.isSynced == true) return saved
+        if (saved?.isSynced == true) {
+            if (!saved.lacksWordTimes) return saved
+            // Good enough to sing along to, so a slow network doesn't get to hold them back
+            val timed = withTimeoutOrNull(WORD_TIMES_WAIT_MS) { attempt { core.lyrics(track, null) }.getOrNull() }
+            if (timed?.isSynced != true) return saved
+            kept.keepLyrics(track.id, timed)
+            return timed
+        }
         // Untimed ones are worth another look, a source may have timed them since
         val online = attempt { core.lyrics(track, null) }
         val better = online.getOrNull()?.takeIf { saved == null || it.isSynced }
@@ -76,5 +84,6 @@ class LyricsLoader(
     companion object {
         const val SOURCE_CUSTOM = "Custom"
         const val MAX_IMPORT_BYTES = 512 * 1024
+        private const val WORD_TIMES_WAIT_MS = 4_000L
     }
 }

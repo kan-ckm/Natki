@@ -213,6 +213,7 @@ fun DiagnosticsSheet(
                     onFeedback(strings.logsCopied)
                 },
                 label = strings.copy,
+                icon = R.drawable.ic_copy,
                 enabled = hasLogs,
             )
             NatkiPill(
@@ -227,7 +228,8 @@ fun DiagnosticsSheet(
                     NatkiLog.clear(context)
                     onFeedback(strings.logsCleared)
                 },
-                label = strings.clear,
+                icon = R.drawable.ic_trash,
+                iconLabel = strings.clear,
                 enabled = hasLogs,
             )
         }

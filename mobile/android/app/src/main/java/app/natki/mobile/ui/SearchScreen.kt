@@ -1,5 +1,13 @@
 package app.natki.mobile.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,7 +15,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,10 +30,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
@@ -36,7 +40,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -72,9 +75,11 @@ import app.natki.mobile.core.Track
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.PlanetLoading
 import app.natki.mobile.ui.components.PlanetNote
+import app.natki.mobile.ui.components.Swap
 import app.natki.mobile.ui.components.UnfoldingPage
 import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.components.rememberUnfoldState
+import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 
 
@@ -87,6 +92,7 @@ fun SearchScreen(
     val state by search.state.collectAsState()
     val strings = NatkiTheme.strings
     val focus = LocalFocusManager.current
+    val calm = NatkiTheme.reduceMotion
     val open = remember(onPlayQueue, onOpenCollection) { OpenItem(onPlayQueue, onOpenCollection) }
     val submit: (String) -> Unit = {
         focus.clearFocus()
@@ -114,8 +120,16 @@ fun SearchScreen(
                         null
                     },
                 )
-                // There is nothing to choose between before something was searched for
-                if (state.page != SearchPage.IDLE && state.page != SearchPage.TYPING) {
+            }
+
+            // There is nothing to choose between before something was searched for
+            AnimatedVisibility(
+                visible = state.page != SearchPage.IDLE && state.page != SearchPage.TYPING,
+                enter = if (calm) EnterTransition.None else fadeIn(tween(NatkiMotion.TOGGLE_MS)) + expandVertically(NatkiMotion.makeRoom()),
+                exit = if (calm) ExitTransition.None else fadeOut(tween(NatkiMotion.MICRO_MS)) + shrinkVertically(NatkiMotion.giveBackRoom()),
+                modifier = Modifier.padding(horizontal = TEXT_EDGE),
+            ) {
+                Box(Modifier.padding(top = 12.dp)) {
                     NatkiDropletSegmentedBar(
                         items = SearchScope.entries,
                         selected = state.scope,
@@ -134,16 +148,24 @@ fun SearchScreen(
                 }
             }
 
-            when (state.page) {
-                SearchPage.IDLE -> IdlePage(state, search, submit)
-                SearchPage.TYPING -> Hints(state, submit, open)
-                SearchPage.LOADING -> PlanetLoading()
-                SearchPage.FAILED -> PlanetNote(title = strings.searchErrorFallback) {
-                    NatkiPill(onClick = { submit(state.query) }, label = strings.retry, tone = PillTone.MAIN)
+            Swap(
+                state = state,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                // Every list starts at its own top, only the first page is found as it was left
+                key = { if (it.page == SearchPage.RESULTS) "${it.searched}/${it.scope}" else it.page.name },
+                keeps = { it.page == SearchPage.IDLE },
+            ) {
+                when (it.page) {
+                    SearchPage.IDLE -> IdlePage(it, search, submit)
+                    SearchPage.TYPING -> Hints(it, submit, open)
+                    SearchPage.LOADING -> PlanetLoading()
+                    SearchPage.FAILED -> PlanetNote(title = strings.searchErrorFallback) {
+                        NatkiPill(onClick = { submit(it.query) }, label = strings.retry, tone = PillTone.MAIN)
+                    }
+                    SearchPage.NOTHING -> PlanetNote(title = strings.searchNothingFound)
+                    // Every list starts at its own top
+                    SearchPage.RESULTS -> it.shown?.let { found -> Results(found, it.moreFailed, search::more, open) }
                 }
-                SearchPage.NOTHING -> PlanetNote(title = strings.searchNothingFound)
-                // Every list starts at its own top
-                SearchPage.RESULTS -> key(state.searched, state.scope) { state.shown?.let { Results(it, state.moreFailed, search::more, open) } }
             }
         }
 
@@ -209,7 +231,7 @@ private fun RecentSearches(queries: List<String>, onSearch: (String) -> Unit, on
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(strings.recentSearchesTitle, color = colors.textSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = onClear) { Text(strings.clear, color = colors.textSecondary, fontSize = 13.sp) }
+            GlyphButton(R.drawable.ic_trash, strings.clear, onClear, tint = colors.textSecondary, size = 17.dp)
         }
         // One line of them, the moods below stay in sight
         LazyRow(Modifier.toTheEdges(TEXT_EDGE), contentPadding = PaddingValues(horizontal = TEXT_EDGE), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -297,17 +319,19 @@ private fun MoodPage(open: OpenMood, back: () -> Unit, retry: () -> Unit, openIt
                 drawRect(Brush.verticalGradient(listOf(wash, colors.canvas), -clock, end), Offset(0f, -clock), Size(size.width, clock + end))
             },
     ) {
-        Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) { GlyphButton(R.drawable.ic_arrow_left, strings.back, back) }
-        val items = open.items
-        if (items.isNullOrEmpty()) {
-            PageTitle(open.mood.title, Modifier.padding(horizontal = TEXT_EDGE))
-            if (items == null && !open.failed) PlanetLoading() else PlanetNote(title = strings.collectionLoadError) {
-                NatkiPill(onClick = retry, label = strings.retry, tone = PillTone.MAIN)
-            }
-        } else {
-            SearchGrid(top = 0.dp) { side ->
-                wide("title") { PageTitle(open.mood.title, Modifier.padding(bottom = 18.dp)) }
-                covers(items, side, openItem)
+        Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) { GlassDisc(R.drawable.ic_arrow_left, strings.back, back) }
+        Swap(open, Modifier.fillMaxSize(), key = { it.items.isNullOrEmpty() && !it.failed }) { now ->
+            val items = now.items
+            if (items.isNullOrEmpty()) {
+                PageTitle(now.mood.title, Modifier.padding(horizontal = TEXT_EDGE))
+                if (items == null && !now.failed) PlanetLoading() else PlanetNote(title = strings.collectionLoadError) {
+                    NatkiPill(onClick = retry, label = strings.retry, tone = PillTone.MAIN)
+                }
+            } else {
+                SearchGrid(top = 0.dp) { side ->
+                    wide("title") { PageTitle(now.mood.title, Modifier.padding(bottom = 18.dp)) }
+                    covers(items, side, openItem)
+                }
             }
         }
     }

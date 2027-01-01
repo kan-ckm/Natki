@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 /** The profile card and the listening numbers, worded as on the desktop. */
 @Immutable
 data class ProfileStrings(
+    val title: String,
     val stranger: String,
     val joined: (String) -> String,
     val editName: String,
@@ -33,6 +34,7 @@ data class ProfileStrings(
 )
 
 internal val EnglishProfileStrings = ProfileStrings(
+    title = "Profile",
     stranger = "Stranger",
     joined = { "joined at $it" },
     editName = "Edit name",
@@ -61,6 +63,7 @@ internal val EnglishProfileStrings = ProfileStrings(
 )
 
 internal val VietnameseProfileStrings = ProfileStrings(
+    title = "Hồ sơ",
     stranger = "Bạn mới",
     joined = { "tham gia $it" },
     editName = "Sửa tên",

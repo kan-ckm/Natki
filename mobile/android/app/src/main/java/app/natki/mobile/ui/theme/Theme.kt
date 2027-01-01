@@ -39,27 +39,27 @@ import app.natki.mobile.ui.components.PressWash
 
 object NatkiMotion {
     val IosEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
-    const val MICRO_MS = 160
-    const val TOGGLE_MS = 200
-    const val COVER_FADE_MS = 450
+    const val MICRO_MS = 130
+    const val TOGGLE_MS = 170
+    const val COVER_FADE_MS = 380
 
     /** A picture that had to be loaded. Any longer and a list of covers seems slow however fast it came. */
-    const val PICTURE_MS = 180
+    const val PICTURE_MS = 150
 
     /**
      * Whatever opens and closes moves like the desktop's island, only slower: here it crosses the whole screen,
      * and takes about as long as the big player does there.
      */
-    fun <T> open(threshold: T? = null) = spring(0.88f, 210f, threshold)
-    fun <T> close(threshold: T? = null) = spring(0.95f, 330f, threshold)
+    fun <T> open(threshold: T? = null) = spring(0.9f, 275f, threshold)
+    fun <T> close(threshold: T? = null) = spring(0.96f, 440f, threshold)
 
     /** Room made for a line or two. */
-    fun <T> makeRoom(threshold: T? = null) = spring(0.9f, 300f, threshold)
-    fun <T> giveBackRoom(threshold: T? = null) = spring(1f, 440f, threshold)
+    fun <T> makeRoom(threshold: T? = null) = spring(0.92f, 390f, threshold)
+    fun <T> giveBackRoom(threshold: T? = null) = spring(1f, 570f, threshold)
 
-    /** One text gives way before the next one comes, two on top of each other can't be read. */
-    fun textIn(): EnterTransition = fadeIn(tween(160, delayMillis = 50))
-    fun textOut(): ExitTransition = fadeOut(tween(70))
+    /** One text gives way before the next one comes, two on top of each other can't be read. They meet where both are faint, or the page would blink. */
+    fun textIn(): EnterTransition = fadeIn(tween(130, delayMillis = 20))
+    fun textOut(): ExitTransition = fadeOut(tween(80))
 
     /** From 0 to 1 while [at] goes from [start] to [end], without a kink at either end. */
     fun ease(at: Float, start: Float, end: Float): Float {
@@ -124,6 +124,10 @@ data class NatkiColorScheme(
     val surfaceHover: Color = Color(0xFF28282E),
     val glassTint: Color = Color(0xCC101012),
     val glassElevated: Color = Color(0xF018181B),
+    /** Over a real blur. Thinner than the desktop's 0.80: a phone's glass is small, and looked solid. White text still reads on a white cover. */
+    val glassThin: Color = Color(0xAD101012),
+    /** A card on glass: light laid over it, a solid one would hide the glass again. */
+    val onGlass: Color = Color(0x12FFFFFF),
     val pillActive: Color = Color(0xFF2E2E32),
     val accent: Color = Color(0xFFE4E4E7),
     val accentInk: Color = Color(0xFF09090B),
@@ -145,6 +149,7 @@ val MonochromeDarkScheme = NatkiColorScheme()
 
 val LocalNatkiColors = compositionLocalOf { MonochromeDarkScheme }
 val LocalReduceMotion = compositionLocalOf { false }
+val LocalGlass = compositionLocalOf { true }
 
 object NatkiTheme {
     val colors: NatkiColorScheme
@@ -187,6 +192,7 @@ private fun rememberSystemReduceMotion(): Boolean {
 fun NatkiTheme(
     coverPalette: CoverPalette? = null,
     reduceMotion: Boolean = false,
+    glass: Boolean = true,
     language: AppLanguage = AppLanguage.EN,
     content: @Composable () -> Unit,
 ) {
@@ -243,6 +249,7 @@ fun NatkiTheme(
     CompositionLocalProvider(
         LocalNatkiColors provides scheme,
         LocalReduceMotion provides effectiveReduceMotion,
+        LocalGlass provides glass,
         LocalNatkiStrings provides localizedStrings,
     ) {
         MaterialTheme(

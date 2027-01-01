@@ -101,6 +101,9 @@ android {
         }
     }
 
+    // Both test builds are called Natki Debug, or the launcher shows two apps named Natki
+    sourceSets.getByName("fast").res.srcDir("src/debug/res")
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

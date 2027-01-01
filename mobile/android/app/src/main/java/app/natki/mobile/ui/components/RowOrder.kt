@@ -1,22 +1,18 @@
 package app.natki.mobile.ui.components
 
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyItemScope
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -39,16 +35,12 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import app.natki.mobile.R
 import app.natki.mobile.core.Track
-import app.natki.mobile.ui.ArtworkBox
 import app.natki.mobile.ui.Glyph
-import app.natki.mobile.ui.GlyphButton
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import kotlinx.coroutines.flow.map
@@ -161,18 +153,19 @@ fun <T> rememberRowOrder(items: List<T>, keyed: (List<T>) -> List<Keyed<T>>, lis
     return order
 }
 
+private val RowComes = tween<Float>(NatkiMotion.TOGGLE_MS)
+
+/** Gone before the others get there, they would slide over what is left of it. */
+private val RowGoes = tween<Float>(70)
+
 /** Rows make room and close up again like everything else. */
 @Composable
 fun LazyItemScope.stepsAside(): Modifier =
-    if (NatkiTheme.reduceMotion) Modifier else Modifier.animateItem(placementSpec = NatkiMotion.close(IntOffset.VisibilityThreshold))
+    if (NatkiTheme.reduceMotion) Modifier else Modifier.animateItem(RowComes, NatkiMotion.close(IntOffset.VisibilityThreshold), RowGoes)
 
 @Composable
 fun LazyGridItemScope.stepsAside(): Modifier =
-    if (NatkiTheme.reduceMotion) Modifier else Modifier.animateItem(placementSpec = NatkiMotion.close(IntOffset.VisibilityThreshold))
-
-fun LazyListScope.editRows(order: RowOrder<Track>, onRemove: (Int, Track) -> Unit) {
-    items(order.rows, key = { it.key }) { row -> EditRow(row, order, onRemove) }
-}
+    if (NatkiTheme.reduceMotion) Modifier else Modifier.animateItem(RowComes, NatkiMotion.close(IntOffset.VisibilityThreshold), RowGoes)
 
 /** How a row looks and moves while the rows are put in order; a screen reader gets the same as two actions. */
 @Composable
@@ -216,36 +209,5 @@ fun DragHandle(order: RowOrder<*>, key: String) {
         contentAlignment = Alignment.Center,
     ) {
         Glyph(R.drawable.ic_list, NatkiTheme.strings.screens.dragToReorder, NatkiTheme.colors.textSecondary, 18.dp)
-    }
-}
-
-@Composable
-private fun LazyItemScope.EditRow(row: Keyed<Track>, order: RowOrder<Track>, onRemove: (Int, Track) -> Unit) {
-    val colors = NatkiTheme.colors
-    val strings = NatkiTheme.strings
-    Row(
-        modifier = draggedRow(order, row.key)
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        GlyphButton(R.drawable.ic_close, strings.delete, { onRemove(order.indexOf(row.key), row.item) }, tint = colors.errorText, size = 15.dp)
-        ArtworkBox(url = row.item.thumbnail, size = 46.dp, cornerRadius = 8.dp)
-        Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(
-                text = row.item.title,
-                color = colors.textPrimary,
-                fontSize = 14.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = row.item.artist.ifBlank { strings.unknownArtist },
-                color = colors.textSecondary,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        DragHandle(order, row.key)
     }
 }

@@ -8,12 +8,14 @@ mod links;
 use convert::{CollectionPage, Found, HomeShelf, IpChoice, Item, LyricsSheet, MoodGroup, MoreSongs, SearchHints, SearchKind, Song, Stream, StreamError};
 use http::HttpSender;
 use links::{LinkedList, LinkedTrack, MatchListener};
+use natki_core::ai_filter::is_ai_generated_text;
 use natki_core::integrations::apple_music::AppleMusicStore;
 use natki_core::integrations::matcher::SharedMatchCache;
 use natki_core::lyrics::models::{LyricsProvider, LyricsQuery, IMPORTED_LYRICS_NAME};
 use natki_core::lyrics::parser::LyricsParser;
 use natki_core::lyrics::service::LyricsService;
 use natki_core::youtube::innertube::InnerTube;
+use natki_core::youtube::models::WatchEndpoint;
 use natki_core::youtube::session::{YouTubeLocale, YouTubeNetworkConfig};
 use std::future::Future;
 use std::path::PathBuf;
@@ -189,6 +191,27 @@ impl NatkiCore {
         to_the_end(async move { Ok(innertube.stream(&video_id, high_quality).await?.into()) }).await?
     }
 
+    // songs that go on from this one, without it
+    pub async fn radio(&self, video_id: String) -> Result<Vec<Song>, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move {
+            let endpoint = WatchEndpoint {
+                playlist_id: Some(format!("RDAMVM{video_id}")),
+                video_id: Some(video_id.clone()),
+                params: Some("wAEB".into()),
+                index: None,
+            };
+            let found = innertube.next(endpoint, None).await?.items;
+            Ok(found.into_iter().filter(|song| song.id != video_id).map(Song::from).collect())
+        })
+        .await?
+    }
+
+    // by its title or whoever made it
+    pub fn looks_ai_made(&self, title: String, by: String) -> bool {
+        is_ai_generated_text(&title) || is_ai_generated_text(&by)
+    }
+
     // for a link that stopped working, the next stream() asks youtube for a new one
     pub async fn forget_stream(&self, video_id: String) {
         self.innertube.invalidate_stream(&video_id).await;
@@ -274,6 +297,9 @@ mod tests {
 
         let marked = core.parse_lyrics("[00:01.000]{agent:v1}<00:01.000>Hello <00:01.500>world\n[00:03.200]{bg}<00:03.200>Echo   line".into()).unwrap();
         assert_eq!(marked.lines[0].text, "Hello world");
+        let words: Vec<(&str, i64)> = marked.lines[0].words.iter().map(|w| (w.text.trim(), w.start_ms)).collect();
+        assert_eq!(words, [("Hello", 1_000), ("world", 1_500)]);
+        assert!(sheet.lines[0].words.is_empty());
 
         let plain = core.parse_lyrics("Verse one\nVerse two".into()).unwrap();
         assert!(!plain.is_synced);

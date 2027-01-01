@@ -5,6 +5,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -40,6 +43,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,6 +64,7 @@ import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.SheetCard
 import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
+import app.natki.mobile.ui.components.Swap
 import app.natki.mobile.ui.components.stepsAside
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
@@ -118,7 +123,7 @@ fun RowScope.DownloadCard(track: Track, close: (() -> Unit) -> Unit) {
     val (icon, label) = when (status) {
         null -> R.drawable.ic_download to strings.download
         OfflineStatus.FAILED -> R.drawable.ic_download to strings.retryDownload
-        OfflineStatus.READY -> R.drawable.ic_check to strings.statusDownloaded
+        OfflineStatus.READY -> R.drawable.ic_download_done to strings.statusDownloaded
         OfflineStatus.QUEUED -> R.drawable.ic_clock to strings.statusQueued
         OfflineStatus.DOWNLOADING -> R.drawable.ic_clock to strings.statusDownloading
     }
@@ -138,7 +143,7 @@ fun DownloadRows(track: Track, close: (() -> Unit) -> Unit) {
         }
         val pending = song.status == OfflineStatus.QUEUED || song.status == OfflineStatus.DOWNLOADING
         SheetRow(
-            icon = R.drawable.ic_close,
+            icon = if (pending) R.drawable.ic_close else R.drawable.ic_trash,
             label = if (pending) strings.cancelDownload else strings.removeDownload,
             onClick = { close { offline.actions.onRemove(setOf(track.id)) } },
         )
@@ -175,7 +180,7 @@ fun DownloadAllButton(tracks: List<Track>) {
             icon = R.drawable.ic_close,
             iconLabel = strings.cancelDownload,
         )
-        DownloadStep.DONE -> NatkiPill({ confirm = true }, icon = R.drawable.ic_check, iconLabel = strings.removeDownload)
+        DownloadStep.DONE -> NatkiPill({ confirm = true }, icon = R.drawable.ic_download_done, iconLabel = strings.removeDownload)
     }
     if (confirm) RemoveDialog(tracks.mapNotNull { offline.songs[it.id] }, offline.actions.onRemove) { confirm = false }
 }
@@ -189,7 +194,7 @@ fun DownloadAllRow(tracks: List<Track>, close: (() -> Unit) -> Unit, askToRemove
     when (offline.stepOf(tracks)) {
         DownloadStep.NONE -> SheetRow(R.drawable.ic_download, strings.download, { close { offline.actions.onDownload(tracks) } })
         DownloadStep.RUNNING -> SheetRow(R.drawable.ic_close, strings.cancelDownload, { close { offline.actions.onRemove(offline.onTheWay(tracks)) } })
-        DownloadStep.DONE -> SheetRow(R.drawable.ic_close, strings.removeDownload, { close(askToRemove) })
+        DownloadStep.DONE -> SheetRow(R.drawable.ic_trash, strings.removeDownload, { close(askToRemove) })
     }
 }
 
@@ -237,25 +242,28 @@ fun DownloadsPage(songs: List<OfflineSong>, wifiOnly: Boolean, isCovered: Boolea
         item(key = "storage") { StorageBar(ready) }
         if (ready.isNotEmpty()) {
             item(key = "tools") {
-                Row(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val strings = NatkiTheme.strings
-                    if (chosen == null) {
-                        NatkiPill({ play(playable, 0, false) }, label = strings.play, icon = R.drawable.ic_play, tone = PillTone.MAIN)
-                        NatkiPill({ play(playable, 0, true) }, label = strings.shuffle, icon = R.drawable.ic_shuffle)
-                        Spacer(Modifier.weight(1f))
-                        NatkiPill({ picked = emptySet() }, label = strings.screens.edit)
-                    } else {
-                        val all = chosen.size == ready.size
-                        NatkiPill({ picked = if (all) emptySet() else playable.mapTo(HashSet()) { it.id } }, label = if (all) words.selectNone else words.selectAll)
-                        NatkiPill({ removing = chosen }, label = words.removeCount(chosen.size), tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
-                        Spacer(Modifier.weight(1f))
-                        NatkiPill({ picked = null }, label = strings.screens.done, tone = PillTone.MAIN)
+                val strings = NatkiTheme.strings
+                Swap(chosen != null, Modifier.fillMaxWidth()) { isPicking ->
+                    Row(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!isPicking) {
+                            NatkiPill({ play(playable, 0, false) }, label = strings.play, icon = R.drawable.ic_play, tone = PillTone.MAIN)
+                            NatkiPill({ play(playable, 0, true) }, label = strings.shuffle, icon = R.drawable.ic_shuffle)
+                            Spacer(Modifier.weight(1f))
+                            ToolChip(R.drawable.ic_select, strings.screens.edit) { picked = emptySet() }
+                        } else {
+                            val those = chosen.orEmpty()
+                            val all = those.size == ready.size
+                            NatkiPill({ picked = if (all) emptySet() else playable.mapTo(HashSet()) { it.id } }, label = if (all) words.selectNone else words.selectAll)
+                            NatkiPill({ removing = those }, label = words.removeCount(those.size), icon = R.drawable.ic_trash, tone = PillTone.DANGER, enabled = those.isNotEmpty())
+                            Spacer(Modifier.weight(1f))
+                            NatkiPill({ picked = null }, label = strings.screens.done, tone = PillTone.MAIN)
+                        }
                     }
                 }
             }
         }
         if (pending.isNotEmpty() && chosen == null) {
-            item(key = "pending") { PendingHeading(pending, wifiOnly, offline) { cancelling = true } }
+            item(key = "pending") { Box(stepsAside()) { PendingHeading(pending, wifiOnly, offline) { cancelling = true } } }
             items(pending, key = { "pending-${it.track.id}" }, contentType = { "pending" }) { song ->
                 PendingRow(song, offline, stepsAside()) { play(listOf(song.track), 0, false) }
             }
@@ -264,15 +272,18 @@ fun DownloadsPage(songs: List<OfflineSong>, wifiOnly: Boolean, isCovered: Boolea
             val group = ready.filter { it.origin == origin }
             if (group.isEmpty()) continue
             if (group.size < ready.size || pending.isNotEmpty() && chosen == null) {
-                item(key = "header-$origin") { ListHeading(if (origin == DownloadOrigin.SMART) words.smartSection else words.manualSection, isFirst = false) }
+                item(key = "header-$origin") { Box(stepsAside()) { ListHeading(if (origin == DownloadOrigin.SMART) words.smartSection else words.manualSection, isFirst = false) } }
             }
             items(group, key = { it.track.id }, contentType = { "song" }) { song ->
                 val id = song.track.id
-                if (chosen == null) {
-                    TrackRow(song.track, onPlay = { play(playable, playable.indexOf(song.track), false) }, modifier = stepsAside())
-                } else {
-                    PickRow(song, isPicked = id in picked.orEmpty(), stepsAside()) { picked = picked.orEmpty().let { if (id in it) it - id else it + id } }
-                }
+                TrackRow(
+                    track = song.track,
+                    onPlay = { play(playable, playable.indexOf(song.track), false) },
+                    modifier = stepsAside(),
+                    picking = Picking(isOn = chosen != null, isPicked = id in picked.orEmpty(), detail = formatStorage(song.bytes)) {
+                        picked = picked.orEmpty().let { if (id in it) it - id else it + id }
+                    },
+                )
             }
         }
     }
@@ -329,22 +340,6 @@ private fun PendingHeading(pending: List<OfflineSong>, wifiOnly: Boolean, offlin
     }
 }
 
-/** While songs are being chosen the whole row is the box to tick. */
-@Composable
-private fun PickRow(song: OfflineSong, isPicked: Boolean, modifier: Modifier, onToggle: () -> Unit) {
-    val colors = NatkiTheme.colors
-    CoverRow(
-        title = song.track.title,
-        detail = song.track.artist,
-        modifier = modifier.picks(isPicked),
-        onClick = onToggle,
-        trailing = {
-            Text(formatStorage(song.bytes), style = NatkiTypography.mono(11.5f, colors.textTertiary))
-            PickMark(isPicked)
-        },
-    ) { ArtworkBox(song.track.thumbnail, 46.dp, 8.dp) }
-}
-
 fun Modifier.picks(isPicked: Boolean): Modifier = semantics {
     selected = isPicked
     role = Role.Checkbox
@@ -353,11 +348,21 @@ fun Modifier.picks(isPicked: Boolean): Modifier = semantics {
 @Composable
 fun PickMark(isPicked: Boolean) {
     val colors = NatkiTheme.colors
-    Box(
-        Modifier.padding(end = 6.dp).size(24.dp).clip(CircleShape)
-            .then(if (isPicked) Modifier.background(colors.accent) else Modifier.border(1.5.dp, colors.textTertiary, CircleShape)),
-        contentAlignment = Alignment.Center,
-    ) { if (isPicked) Glyph(R.drawable.ic_check, null, colors.accentInk, 14.dp) }
+    val on by animateFloatAsState(if (isPicked) 1f else 0f, if (NatkiTheme.reduceMotion) snap() else spring(dampingRatio = 0.6f, stiffness = 700f), label = "pick")
+    Box(Modifier.padding(end = 6.dp).size(24.dp).border(1.5.dp, colors.textTertiary, CircleShape), contentAlignment = Alignment.Center) {
+        // Fills from the middle, and a little too far before it settles
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = on.coerceAtLeast(0f)
+                    scaleY = scaleX
+                    alpha = on.coerceIn(0f, 1f)
+                }
+                .background(colors.accent, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { Glyph(R.drawable.ic_check, null, colors.accentInk, 14.dp) }
+    }
 }
 
 private val PENDING_ORDER = listOf(OfflineStatus.DOWNLOADING, OfflineStatus.QUEUED, OfflineStatus.FAILED)
@@ -525,10 +530,10 @@ fun DownloadSettings(
     val smartSongs = state.offlineSongs.filter { it.origin == DownloadOrigin.SMART }
     val rows = buildList<@Composable () -> Unit> {
         add {
-            SettingToggleRow(R.drawable.ic_download, strings.downloadWifiOnlyLabel, strings.downloadWifiOnlyDesc, state.downloadWifiOnly, onWifiOnlyChange)
+            SettingToggleRow(R.drawable.ic_wifi, strings.downloadWifiOnlyLabel, null, state.downloadWifiOnly, onWifiOnlyChange)
         }
         add {
-            SettingToggleRow(R.drawable.ic_update, strings.smartDownloadsLabel, strings.smartDownloadsDesc, smart.enabled) {
+            SettingToggleRow(R.drawable.ic_download, strings.smartDownloadsLabel, strings.smartDownloadsDesc, smart.enabled) {
                 onSmartChange(smart.copy(enabled = it))
             }
         }
@@ -562,12 +567,12 @@ fun DownloadSettings(
             add {
                 val size = formatBytesMb(smartSongs.sumOf { it.bytes }).ifBlank { "0 MB" }
                 SettingRow(
-                    icon = R.drawable.ic_close,
+                    icon = R.drawable.ic_trash,
                     title = strings.clearSmartTitle,
-                    note = "${strings.downloadsSummary(smartSongs.size, size)}\n${strings.clearSmartDesc}",
+                    note = strings.downloadsSummary(smartSongs.size, size),
                 ) { NatkiPill(onClick = onClearSmart, label = NatkiTheme.strings.clear) }
             }
         }
     }
-    SettingsGroup(strings.settingsDownloadsSection, *rows.toTypedArray())
+    SettingsGroup(*rows.toTypedArray())
 }

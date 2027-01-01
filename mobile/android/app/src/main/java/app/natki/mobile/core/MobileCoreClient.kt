@@ -237,6 +237,10 @@ class MobileCoreClient(
                 }
         }
 
+    override suspend fun radio(videoId: String): Result<List<Track>> = asked("radio of $videoId", { it.size }) { shared.radio(videoId) }
+
+    override fun looksAiMade(title: String, by: String): Boolean = shared.looksAiMade(title, by)
+
     override suspend fun forgetStream(videoId: String) = shared.forgetStream(videoId)
 
     override suspend fun getLyrics(track: Track, preferredProvider: String?): Result<LyricsData?> =

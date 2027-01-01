@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,9 +96,10 @@ fun MenuDivider() {
 /** Rows that belong together share one card. */
 @Composable
 fun SheetGroup(content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(NatkiTheme.colors.surface), content = content)
+    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(NatkiTheme.colors.onGlass), content = content)
 }
 
+/** [isDown] belongs to an order that can be turned around: which way it runs now. */
 @Composable
 fun SheetRow(
     @DrawableRes icon: Int?,
@@ -106,6 +108,7 @@ fun SheetRow(
     badge: String? = null,
     isOn: Boolean = false,
     danger: Boolean = false,
+    isDown: Boolean? = null,
 ) {
     val colors = NatkiTheme.colors
     val tint = if (danger) colors.errorText else colors.textPrimary
@@ -120,7 +123,9 @@ fun SheetRow(
     ) {
         if (icon != null) Glyph(icon, null, tint.copy(alpha = 0.85f), 18.dp)
         Text(label, color = tint, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (badge != null) Badge(badge, isOn) else if (isOn) Glyph(R.drawable.ic_check, null, colors.accent, 16.dp)
+        if (badge != null) Badge(badge, isOn)
+        if (isOn && isDown != null) Glyph(R.drawable.ic_arrow_left, null, colors.accent, 15.dp, Modifier.rotate(if (isDown) -90f else 90f))
+        if (isOn && badge == null) Glyph(R.drawable.ic_check, null, colors.accent, 16.dp)
     }
 }
 
@@ -146,7 +151,7 @@ fun RowScope.SheetCard(@DrawableRes icon: Int, label: String, enabled: Boolean =
             .weight(1f)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(18.dp))
-            .background(colors.surface)
+            .background(colors.onGlass)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),

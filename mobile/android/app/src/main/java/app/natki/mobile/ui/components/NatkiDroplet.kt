@@ -107,8 +107,8 @@ fun <T> NatkiDropletSegmentedBar(
         val movingForward = selectedIndex >= previousIndexRef[0]
         previousIndexRef[0] = selectedIndex
 
-        val leadingSpec = if (reduceMotion) snap<Dp>() else spring(dampingRatio = 0.80f, stiffness = 460f)
-        val trailingSpec = if (reduceMotion) snap<Dp>() else spring(dampingRatio = 0.85f, stiffness = 220f)
+        val leadingSpec = if (reduceMotion) snap<Dp>() else spring(dampingRatio = 0.80f, stiffness = 600f)
+        val trailingSpec = if (reduceMotion) snap<Dp>() else spring(dampingRatio = 0.85f, stiffness = 290f)
 
         val animatedLeft = animateDpAsState(
             targetValue = targetLeft,

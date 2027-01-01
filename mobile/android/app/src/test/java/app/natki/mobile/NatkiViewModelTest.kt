@@ -12,7 +12,9 @@ import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.LinkedList
 import app.natki.mobile.core.LinkedTrack
+import app.natki.mobile.core.LyricSize
 import app.natki.mobile.core.LyricsData
+import app.natki.mobile.core.LyricsPrefs
 import app.natki.mobile.core.MatchStep
 import app.natki.mobile.core.Mood
 import app.natki.mobile.core.MoodCovers
@@ -28,6 +30,7 @@ import app.natki.mobile.core.SearchHints
 import app.natki.mobile.core.SearchScope
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
+import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.arranged
@@ -90,7 +93,7 @@ class NatkiViewModelTest {
     fun searchAndLikeSyncAcrossState() = runTest {
         val sample = Track(id = "abc", title = "Night Drive", artist = "Natki")
         val fake = FakeNatkiCoreClient(searchPool = listOf(sample))
-        val vm = NatkiViewModel(fake)
+        val vm = NatkiViewModel(fake, background = testDispatcher)
         advanceUntilIdle()
 
         vm.search.submit("Night")
@@ -114,7 +117,7 @@ class NatkiViewModelTest {
     @Test
     fun typingAsksOnceForAPauseAndTheSearchedWordsKeepTheirResults() = runTest {
         val fake = FakeNatkiCoreClient(searchPool = named("Rain", "Rain again"))
-        val search = NatkiViewModel(fake).search
+        val search = NatkiViewModel(fake, background = testDispatcher).search
         advanceUntilIdle()
         listOf("r", "ra", "rain").forEach(search::type)
         advanceUntilIdle()
@@ -140,7 +143,7 @@ class NatkiViewModelTest {
     @Test
     fun furtherResultsJoinTheListOnceAndGoingBackToAScopeAsksNothing() = runTest {
         val fake = FakeNatkiCoreClient(searchPool = named("Rain"))
-        val search = NatkiViewModel(fake).search
+        val search = NatkiViewModel(fake, background = testDispatcher).search
         search.submit("rain")
         advanceUntilIdle()
         search.more()
@@ -173,7 +176,7 @@ class NatkiViewModelTest {
     fun aMoodsCoverIsLookedUpOnceAndOpensItAtOnce() = runTest {
         val (chill, sad) = listOf("chill", "sad").map { Mood(it, null, "moods", it) }
         val fake = FakeNatkiCoreClient()
-        val search = NatkiViewModel(fake).search
+        val search = NatkiViewModel(fake, background = testDispatcher).search
         assertEquals("https://covers/top", search.cover(chill))
         // Not the one the tile before it has
         assertEquals("https://covers/sad", search.cover(sad))
@@ -182,7 +185,7 @@ class NatkiViewModelTest {
         assertEquals(2, search.state.value.openMood?.items?.size)
         assertEquals(listOf("mood chill", "mood sad"), fake.asked)
 
-        val later = NatkiViewModel(fake).search
+        val later = NatkiViewModel(fake, background = testDispatcher).search
         assertEquals("https://covers/sad", later.cover(sad))
         assertEquals(2, fake.asked.size)
     }
@@ -232,7 +235,7 @@ class NatkiViewModelTest {
     @Test
     fun aSavedAlbumOpensWithItsSongsWhenTheNetworkIsGone() = runTest {
         val core = FakeNatkiCoreClient()
-        val vm = NatkiViewModel(core)
+        val vm = NatkiViewModel(core, background = testDispatcher)
         advanceUntilIdle()
         val song = Track("s", "Song", "Artist")
         val album = CollectionDetail("album", "Album", "Artist", "cover", CollectionKind.YT_ALBUM, listOf(song))
@@ -259,7 +262,7 @@ class NatkiViewModelTest {
     @Test
     fun playingAPlaylistMovesItToTheFront() = runTest {
         val fake = FakeNatkiCoreClient()
-        val vm = NatkiViewModel(fake)
+        val vm = NatkiViewModel(fake, background = testDispatcher)
         vm.createPlaylist("first")
         vm.createPlaylist("second")
         advanceUntilIdle()
@@ -283,10 +286,34 @@ class NatkiViewModelTest {
     }
 
     @Test
+    fun suggestionsComeBackWithoutAskingAgainAndTheChoiceIsKept() = runTest {
+        val fake = FakeNatkiCoreClient()
+        val songs = listOf(Track("1", "Song", "a", explicit = true), Track("2", "AI cover", "b"), Track("3", "Other", "c"))
+        fake.home = Result.success(listOf(HomeSection("s", "Shelf", songs.map { HomeItem.Song(it) })))
+        val prefs = InMemoryPrefsStore()
+        val vm = NatkiViewModel(fake, prefsStore = prefs, background = testDispatcher)
+        advanceUntilIdle()
+        fun shown() = vm.state.value.homeSections.flatMap { it.items }.map { (it as HomeItem.Song).track.id }
+        assertEquals(listOf("1", "3"), shown())
+
+        vm.setSuggestions(SuggestionFilter(hideExplicit = true, hideAi = true))
+        advanceUntilIdle()
+        assertEquals(listOf("3"), shown())
+
+        fake.home = Result.failure(IOException("offline"))
+        vm.setSuggestions(SuggestionFilter(hideExplicit = false, hideAi = false))
+        advanceUntilIdle()
+        assertEquals(listOf("1", "2", "3"), shown())
+        vm.setLyricsPrefs(LyricsPrefs(LyricSize.LARGE, softLines = false))
+        assertEquals(SuggestionFilter(hideExplicit = false, hideAi = false), prefs.load().suggestions)
+        assertEquals(LyricsPrefs(LyricSize.LARGE, softLines = false), prefs.load().lyrics)
+    }
+
+    @Test
     fun homeThatFailsSaysSoInPlainWordsAndKeepsWhatItHad() = runTest {
         val fake = FakeNatkiCoreClient()
         fake.home = Result.failure(IOException("HTTP 403 for /youtubei/v1/browse"))
-        val vm = NatkiViewModel(fake)
+        val vm = NatkiViewModel(fake, background = testDispatcher)
         advanceUntilIdle()
         assertEquals("Check your connection and try again.", vm.state.value.homeError)
         assertEquals(null, vm.state.value.toast)
@@ -309,7 +336,7 @@ class NatkiViewModelTest {
         val track = Track(id = "t1", title = "Rain", artist = "Artist")
         val prefs = InMemoryPrefsStore()
         val offline = FakeOfflineManager(savedPrefs = prefs::load)
-        val vm = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, offline = offline)
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, offline = offline, background = testDispatcher)
         advanceUntilIdle()
 
         vm.downloadTracks(listOf(track))
@@ -348,7 +375,7 @@ class NatkiViewModelTest {
             override suspend fun keep(photo: String): String? = null
             override suspend fun forget(path: String) { forgotten += path }
         }
-        val vm = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, avatars = avatars)
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, avatars = avatars, background = testDispatcher)
         advanceUntilIdle()
 
         vm.setProfileName("  " + "B".repeat(40) + " ")
@@ -375,7 +402,7 @@ class NatkiViewModelTest {
             "PL1", "Long", "Natki", "", CollectionKind.YT_PLAYLIST, songs(1..2), more = "p2",
         )
         fake.morePages["p2"] = MoreSongs(songs(1..4), "p3")
-        val vm = NatkiViewModel(fake)
+        val vm = NatkiViewModel(fake, background = testDispatcher)
         advanceUntilIdle()
 
         vm.openCollection("PL1", CollectionKind.YT_PLAYLIST)
@@ -399,7 +426,7 @@ class NatkiViewModelTest {
         fake.link = LinkedList("spotify:1", "Road trip", wanted)
         fake.steps = flowOf(found(1), MatchStep.Waiting(3), MatchStep.Missing(wanted[1]), found(3, sure = false), MatchStep.Finished(true))
         val held = mutableListOf<String>()
-        val vm = NatkiViewModel(fake, importer = LinkImporter(fake, this) { held += it })
+        val vm = NatkiViewModel(fake, importer = LinkImporter(fake, this) { held += it }, background = testDispatcher)
         advanceUntilIdle()
 
         vm.search.submit("https://open.spotify.com/playlist/1")
@@ -433,7 +460,7 @@ class NatkiViewModelTest {
         val steps = MutableSharedFlow<MatchStep>()
         fake.steps = steps
         val importer = LinkImporter(fake, backgroundScope)
-        val vm = NatkiViewModel(fake, importer = importer)
+        val vm = NatkiViewModel(fake, importer = importer, background = testDispatcher)
         importer.heldBack()
         assertFalse(importer.state.value.heldBack)
 
@@ -455,7 +482,7 @@ class NatkiViewModelTest {
         val t1 = Track(id = "t1", title = "Rain", artist = "Artist")
         val t2 = Track(id = "t2", title = "Sun", artist = "Artist")
         val fake = FakeNatkiCoreClient()
-        val vm = NatkiViewModel(fake)
+        val vm = NatkiViewModel(fake, background = testDispatcher)
         advanceUntilIdle()
 
         vm.createPlaylist("Focus")
@@ -492,7 +519,7 @@ class NatkiViewModelTest {
         val t1Dup = Track(id = "t1-alt", title = "Dem Mua", artist = "An")
         val t2 = Track(id = "t2", title = "Sunrise", artist = "Kai")
         val fake = FakeNatkiCoreClient()
-        val vm = NatkiViewModel(fake)
+        val vm = NatkiViewModel(fake, background = testDispatcher)
         advanceUntilIdle()
 
         vm.createPlaylist("Mix")
@@ -519,7 +546,7 @@ class NatkiViewModelTest {
     fun selectLyricsProviderAndImportUrlUpdateState() = runTest {
         val track = Track(id = "song-1", title = "Track", artist = "Artist")
         val fake = FakeNatkiCoreClient()
-        val vm = NatkiViewModel(fake)
+        val vm = NatkiViewModel(fake, background = testDispatcher)
         advanceUntilIdle()
 
         vm.selectLyricsProvider(track, "LyricsPlus")
@@ -541,7 +568,7 @@ class NatkiViewModelTest {
     fun preferencesLanguageZenAndIpFamilyPersist() = runTest {
         val prefs = InMemoryPrefsStore()
         val fake = FakeNatkiCoreClient()
-        val vm = NatkiViewModel(fake, prefsStore = prefs, installedVersion = "beta-0.7")
+        val vm = NatkiViewModel(fake, prefsStore = prefs, installedVersion = "beta-0.7", background = testDispatcher)
         advanceUntilIdle()
 
         vm.setLanguage(AppLanguage.VI)
@@ -582,7 +609,7 @@ class NatkiViewModelTest {
             ): Result<File> = Result.failure(UnsupportedOperationException("Not used in JVM unit test"))
         }
 
-        val vm = NatkiViewModel(FakeNatkiCoreClient(), fakeUpdater, installedVersion = "beta-0.6")
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), fakeUpdater, installedVersion = "beta-0.6", background = testDispatcher)
         advanceUntilIdle()
 
         assertEquals("beta-0.7", vm.state.value.update.availableUpdate?.tagName)
@@ -622,6 +649,8 @@ class NatkiViewModelTest {
             return Result.success(Unit)
         }
         override suspend fun forgetStream(videoId: String) = Unit
+        override suspend fun radio(videoId: String): Result<List<Track>> = Result.success(emptyList())
+        override fun looksAiMade(title: String, by: String): Boolean = title.contains("AI cover")
         override suspend fun currentIpFamily(): String = lastIpFamily.name
         override suspend fun resetYouTubeSession() = Unit
         override suspend fun classifyStreamError(rawError: String): StreamErrorInfo =

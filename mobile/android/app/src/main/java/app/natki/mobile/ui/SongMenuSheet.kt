@@ -65,10 +65,10 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
             SheetGroup {
                 val sleepOn = playback.sleepTimerOption != SleepTimerOption.OFF
                 val sleepLeft = playback.sleepRemainingMs?.takeIf { it > 0L }?.let(::formatDurationMs) ?: strings.sleepEndOfTrack
-                SheetRow(R.drawable.ic_clock, strings.sleepTimer, { close(actions.openSleepTimer) }, sleepLeft.takeIf { sleepOn }, isOn = sleepOn)
+                SheetRow(R.drawable.ic_moon, strings.sleepTimer, { close(actions.openSleepTimer) }, sleepLeft.takeIf { sleepOn }, isOn = sleepOn)
                 val focus = playback.focusTimer
                 SheetRow(
-                    icon = R.drawable.ic_graphic_eq,
+                    icon = R.drawable.ic_hourglass,
                     label = strings.focusTitle,
                     onClick = { close(actions.openFocus) },
                     badge = formatDurationMs(focus.remainingMs).takeIf { focus.isRunning },
@@ -89,7 +89,7 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
         DownloadRows(track, close)
         menu.onRemove?.let { remove ->
             SheetGroup {
-                SheetRow(R.drawable.ic_close, strings.screens.removeFromPlaylist, { close(remove) }, danger = true)
+                SheetRow(R.drawable.ic_trash, strings.screens.removeFromPlaylist, { close(remove) }, danger = true)
             }
         }
     }

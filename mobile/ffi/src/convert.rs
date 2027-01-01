@@ -1,6 +1,6 @@
 // the core's types as the app sees them, flat and with only what it shows
 
-use natki_core::lyrics::models::Lyrics;
+use natki_core::lyrics::models::{Lyrics, LyricsSync};
 use natki_core::youtube::innertube::{InnerTube, IpFamily};
 use natki_core::youtube::models::{
     AlbumItem, AlbumPage, AlbumRef, ArtistRef, FeedSection, MoodItem, MoodSection, PlaylistItem, PlaylistPage, SearchResult, SearchSuggestions, SongItem, StreamInfo,
@@ -341,6 +341,8 @@ pub struct Stream {
     pub label: String,
     pub is_hls: bool,
     pub duration_secs: Option<f64>,
+    // how much louder than the rest the song is, when youtube says so
+    pub loudness_db: Option<f64>,
     pub headers: HashMap<String, String>,
     // the link only answers the kind of address it was given to, so the player has to use the same
     pub ip_family: IpChoice,
@@ -360,15 +362,27 @@ impl From<StreamInfo> for Stream {
             label,
             is_hls: info.is_hls,
             duration_secs: info.approx_duration,
+            loudness_db: info.loudness_db,
             headers: info.headers,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LyricsWord {
+    pub text: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct LyricsLine {
     pub time_ms: i64,
+    // when the singing stops, where the source says so
+    pub end_ms: Option<i64>,
     pub text: String,
+    // empty unless the source timed every word
+    pub words: Vec<LyricsWord>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -381,12 +395,24 @@ pub struct LyricsSheet {
 impl From<Lyrics> for LyricsSheet {
     fn from(lyrics: Lyrics) -> Self {
         let is_synced = lyrics.is_synced;
+        let has_words = lyrics.sync == LyricsSync::Word;
+        let ms = |secs: f64| (secs.max(0.0) * 1000.0).round() as i64;
         let lines = lyrics
             .lines
             .into_iter()
             // an empty line in timed lyrics is a pause worth showing, in plain ones it is only spacing
             .filter(|l| is_synced || !l.text.trim().is_empty())
-            .map(|l| LyricsLine { time_ms: (l.time.max(0.0) * 1000.0).round() as i64, text: l.text })
+            .map(|l| LyricsLine {
+                time_ms: ms(l.time),
+                end_ms: l.end.map(ms),
+                words: l
+                    .words
+                    .into_iter()
+                    .filter(|_| has_words)
+                    .map(|w| LyricsWord { text: w.text, start_ms: ms(w.start), end_ms: ms(w.end) })
+                    .collect(),
+                text: l.text,
+            })
             .collect();
         Self { source: lyrics.provider_name, is_synced, lines }
     }

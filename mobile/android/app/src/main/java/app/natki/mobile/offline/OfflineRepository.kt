@@ -231,6 +231,7 @@ class OfflineRepository(
             isHls = song.isHls,
             approxDurationSecs = song.track.durationSecs?.toDouble(),
             headers = emptyMap(),
+            loudnessDb = song.loudnessDb,
             cacheKey = if (song.isHls) null else song.cacheKeys.first(),
         )
     }
@@ -296,6 +297,7 @@ class OfflineRepository(
                     uri = stream.url,
                     isHls = stream.isHls,
                     formatLabel = stream.formatLabel,
+                    loudnessDb = stream.loudnessDb,
                     cacheKeys = keys,
                 )
             }

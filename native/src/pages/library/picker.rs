@@ -118,7 +118,7 @@ pub(super) fn cover_picker<'a>(
         .child(div().h(1.0).w_full().bg(border_subtle()))
         .child(picker_row(ui, pin, "pin", if item.is_pinned { "Unpin" } else { "Pin to the top" }, false))
         .child(div().h(1.0).w_full().bg(border_subtle()))
-        .child(picker_row(ui, delete, "close", remove_label, delete_armed));
+        .child(picker_row(ui, delete, "trash", remove_label, delete_armed));
 
     let panel = col()
         .absolute(Some(top), None, None, Some(left))

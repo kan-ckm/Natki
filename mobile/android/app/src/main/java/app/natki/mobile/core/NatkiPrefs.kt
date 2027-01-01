@@ -20,6 +20,11 @@ data class AppPreferences(
     val profile: Profile = Profile(),
     val libraryAsGrid: Boolean = true,
     val playlistSort: PlaylistSort = PlaylistSort.RECENT,
+    val playback: PlaybackPrefs = PlaybackPrefs(),
+    val lyrics: LyricsPrefs = LyricsPrefs(),
+    val suggestions: SuggestionFilter = SuggestionFilter(),
+    val glass: Boolean = true,
+    val bannerTurns: Boolean = true,
 )
 
 interface NatkiPrefsStore {
@@ -61,6 +66,25 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             playlistSort = prefs.getString(KEY_PLAYLIST_SORT, null)
                 ?.let { saved -> PlaylistSort.entries.firstOrNull { it.name == saved } }
                 ?: PlaylistSort.RECENT,
+            playback = PlaybackPrefs().let {
+                PlaybackPrefs(
+                    autoplay = prefs.getBoolean(KEY_AUTOPLAY, it.autoplay),
+                    evenVolume = prefs.getBoolean(KEY_EVEN_VOLUME, it.evenVolume),
+                    skipSilence = prefs.getBoolean(KEY_SKIP_SILENCE, it.skipSilence),
+                    skipFailed = prefs.getBoolean(KEY_SKIP_FAILED, it.skipFailed),
+                )
+            },
+            lyrics = LyricsPrefs(
+                size = prefs.getString(KEY_LYRIC_SIZE, null)
+                    ?.let { saved -> LyricSize.entries.firstOrNull { it.name == saved } }
+                    ?: LyricSize.MEDIUM,
+                softLines = prefs.getBoolean(KEY_SOFT_LINES, true),
+            ),
+            suggestions = SuggestionFilter().let {
+                SuggestionFilter(prefs.getBoolean(KEY_HIDE_EXPLICIT, it.hideExplicit), prefs.getBoolean(KEY_HIDE_AI, it.hideAi))
+            },
+            glass = prefs.getBoolean(KEY_GLASS, true),
+            bannerTurns = prefs.getBoolean(KEY_BANNER_TURNS, true),
         )
     }
 
@@ -99,6 +123,16 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putString(KEY_PROFILE_PHOTO, prefs.profile.photo)
             .putBoolean(KEY_LIBRARY_GRID, prefs.libraryAsGrid)
             .putString(KEY_PLAYLIST_SORT, prefs.playlistSort.name)
+            .putBoolean(KEY_AUTOPLAY, prefs.playback.autoplay)
+            .putBoolean(KEY_EVEN_VOLUME, prefs.playback.evenVolume)
+            .putBoolean(KEY_SKIP_SILENCE, prefs.playback.skipSilence)
+            .putBoolean(KEY_SKIP_FAILED, prefs.playback.skipFailed)
+            .putString(KEY_LYRIC_SIZE, prefs.lyrics.size.name)
+            .putBoolean(KEY_SOFT_LINES, prefs.lyrics.softLines)
+            .putBoolean(KEY_HIDE_EXPLICIT, prefs.suggestions.hideExplicit)
+            .putBoolean(KEY_HIDE_AI, prefs.suggestions.hideAi)
+            .putBoolean(KEY_GLASS, prefs.glass)
+            .putBoolean(KEY_BANNER_TURNS, prefs.bannerTurns)
             .apply()
     }
 
@@ -117,6 +151,16 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_SMART_MAX_MB = "smart_downloads_max_mb"
         const val KEY_PLAYLIST_SORT = "playlist_sort"
         const val KEY_LIBRARY_GRID = "library_as_grid"
+        const val KEY_AUTOPLAY = "autoplay"
+        const val KEY_EVEN_VOLUME = "even_volume"
+        const val KEY_SKIP_SILENCE = "skip_silence"
+        const val KEY_SKIP_FAILED = "skip_failed"
+        const val KEY_LYRIC_SIZE = "lyric_size"
+        const val KEY_SOFT_LINES = "lyric_soft_lines"
+        const val KEY_HIDE_EXPLICIT = "hide_explicit"
+        const val KEY_HIDE_AI = "hide_ai"
+        const val KEY_GLASS = "glass"
+        const val KEY_BANNER_TURNS = "banner_turns"
         const val KEY_PROFILE_NAME = "profile_name"
         const val KEY_PROFILE_PHOTO = "profile_photo"
         const val KEY_PROFILE_NUMBER = "profile_card_number"

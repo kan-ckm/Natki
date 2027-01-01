@@ -11,10 +11,13 @@ import app.natki.mobile.core.CoverPalette
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.LyricsData
+import app.natki.mobile.core.LyricsPrefs
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
+import app.natki.mobile.core.PlaybackPrefs
 import app.natki.mobile.core.PlaylistSort
 import app.natki.mobile.core.Profile
+import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.offline.OfflineManager
@@ -32,6 +35,8 @@ import app.natki.mobile.ui.components.ToastTone
 import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
 import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppTab {
     HOME,
@@ -86,6 +92,11 @@ data class NatkiUiState(
     val language: AppLanguage = AppLanguage.EN,
     val coverAccentEnabled: Boolean = false,
     val reduceMotion: Boolean = false,
+    val playbackPrefs: PlaybackPrefs = PlaybackPrefs(),
+    val lyricsPrefs: LyricsPrefs = LyricsPrefs(),
+    val suggestions: SuggestionFilter = SuggestionFilter(),
+    val glass: Boolean = true,
+    val bannerTurns: Boolean = true,
     val ipFamily: IpFamilyMode = IpFamilyMode.AUTO,
     val currentCoverPalette: CoverPalette? = null,
     val offlineSongs: List<OfflineSong> = emptyList(),
@@ -114,6 +125,7 @@ class NatkiViewModel(
     private val offline: OfflineManager? = null,
     private val importer: LinkImporter? = null,
     private val avatars: AvatarStore? = null,
+    private val background: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     private val initialPrefs = prefsStore?.load() ?: AppPreferences()
@@ -133,6 +145,11 @@ class NatkiViewModel(
             profile = initialPrefs.profile,
             libraryAsGrid = initialPrefs.libraryAsGrid,
             playlistSort = initialPrefs.playlistSort,
+            playbackPrefs = initialPrefs.playback,
+            lyricsPrefs = initialPrefs.lyrics,
+            suggestions = initialPrefs.suggestions,
+            glass = initialPrefs.glass,
+            bannerTurns = initialPrefs.bannerTurns,
         ),
     )
     val state: StateFlow<NatkiUiState> = _state.asStateFlow()
@@ -146,6 +163,9 @@ class NatkiViewModel(
     private var lyricsJob: Job? = null
     private var updateJob: Job? = null
     private var paletteJob: Job? = null
+    private var filterJob: Job? = null
+    /** Everything YouTube suggested, so a filter that is turned off again needs no connection. */
+    private var allSections: List<HomeSection> = emptyList()
     private var lastToastId = 0L
 
     init {
@@ -186,6 +206,11 @@ class NatkiViewModel(
                 profile = s.profile,
                 libraryAsGrid = s.libraryAsGrid,
                 playlistSort = s.playlistSort,
+                playback = s.playbackPrefs,
+                lyrics = s.lyricsPrefs,
+                suggestions = s.suggestions,
+                glass = s.glass,
+                bannerTurns = s.bannerTurns,
             ),
         )
     }
@@ -286,7 +311,9 @@ class NatkiViewModel(
             _state.update { it.copy(isLoadingHome = true, homeError = null) }
             core.homeFeed()
                 .onSuccess { sections ->
-                    _state.update { it.copy(isLoadingHome = false, homeSections = sections) }
+                    allSections = sections
+                    val shown = filtered(sections)
+                    _state.update { it.copy(isLoadingHome = false, homeSections = shown) }
                 }
                 .onFailure {
                     val words = currentStrings()
@@ -295,6 +322,19 @@ class NatkiViewModel(
                     // With the old suggestions still there the page has no place of its own to say so
                     if (_state.value.homeSections.isNotEmpty()) postToast(words.homeLoadErrorTitle, tone = ToastTone.WARN)
                 }
+        }
+    }
+
+    private suspend fun filtered(sections: List<HomeSection>): List<HomeSection> =
+        withContext(background) { _state.value.suggestions.apply(sections, core::looksAiMade) }
+
+    fun setSuggestions(filter: SuggestionFilter) {
+        _state.update { it.copy(suggestions = filter) }
+        persistPrefs()
+        filterJob?.cancel()
+        filterJob = viewModelScope.launch {
+            val shown = filtered(allSections)
+            _state.update { it.copy(homeSections = shown) }
         }
     }
 
@@ -762,6 +802,26 @@ class NatkiViewModel(
 
     fun setHighQualityAudio(enabled: Boolean) {
         _state.update { it.copy(highQualityAudio = enabled) }
+        persistPrefs()
+    }
+
+    fun setPlaybackPrefs(playback: PlaybackPrefs) {
+        _state.update { it.copy(playbackPrefs = playback) }
+        persistPrefs()
+    }
+
+    fun setLyricsPrefs(lyrics: LyricsPrefs) {
+        _state.update { it.copy(lyricsPrefs = lyrics) }
+        persistPrefs()
+    }
+
+    fun setGlass(enabled: Boolean) {
+        _state.update { it.copy(glass = enabled) }
+        persistPrefs()
+    }
+
+    fun setBannerTurns(enabled: Boolean) {
+        _state.update { it.copy(bannerTurns = enabled) }
         persistPrefs()
     }
 

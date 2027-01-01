@@ -307,11 +307,11 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             }
             let mut take_out = Vec::new();
             if playlist.is_some() {
-                take_out.push(Item(Act::RemoveFromPlaylist, "close", "Remove from this playlist"));
+                take_out.push(Item(Act::RemoveFromPlaylist, "trash", "Remove from this playlist"));
             }
             // the playing song can't leave the queue from under itself
             if queued.is_some_and(|i| i != shell.index) {
-                take_out.push(Item(Act::RemoveFromQueue, "close", "Remove from queue"));
+                take_out.push(Item(Act::RemoveFromQueue, "minusCircle", "Remove from queue"));
             }
             if !take_out.is_empty() {
                 groups.push(take_out);
@@ -325,7 +325,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 _ if natki_core::sources::is_live_remote_song(song) => ("radio", "Live stream"),
                 _ if shell.downloads.is_active(&song.id) => ("close", "Cancel download"),
                 _ if shell.downloads.broken.contains(&song.id) => ("download", "Re-download"),
-                _ if shell.downloads.ids.contains(&song.id) => ("check", "Remove download"),
+                _ if shell.downloads.ids.contains(&song.id) => ("trash", "Remove download"),
                 _ => ("download", "Download"),
             };
             ([Item(Act::Download, dl_icon, download), Item(Act::PlayNext, "playlistPlay", "Play next")], groups)
@@ -351,7 +351,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             if saved {
                 rows.push(Item(Act::MoveToFolder, "folder", "Move to folder"));
                 if folder_containing(shell, &p.id).is_some() {
-                    rows.push(Item(Act::RemoveFromFolder, "close", "Remove from folder"));
+                    rows.push(Item(Act::RemoveFromFolder, "minusCircle", "Remove from folder"));
                 }
             }
             (play, vec![lists.to_vec(), rows])
@@ -366,9 +366,9 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                     Item(Act::MoveToFolder, "folder", "Move to folder"),
                 ];
                 if folder_containing(shell, id).is_some() {
-                    rows.push(Item(Act::RemoveFromFolder, "close", "Remove from folder"));
+                    rows.push(Item(Act::RemoveFromFolder, "minusCircle", "Remove from folder"));
                 }
-                rows.push(Item(Act::Delete, "close", "Delete"));
+                rows.push(Item(Act::Delete, "trash", "Delete"));
                 groups.push(rows);
             } else if let Some(shown) = shell.library.snapshot().and_then(|s| s.device_playlists.iter().find(|p| p.id == *id).map(|p| p.in_my_playlists)) {
                 // a device's playlist can't be changed here, but it can sit among your own
@@ -381,7 +381,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             (play, groups)
         }
         Target::Folder { .. } | Target::Batch(_) => (
-            [Item(Act::RenameFolder, "edit", "Rename folder"), Item(Act::UngroupFolder, "close", "Ungroup folder")],
+            [Item(Act::RenameFolder, "edit", "Rename folder"), Item(Act::UngroupFolder, "minusCircle", "Ungroup folder")],
             Vec::new(),
         ),
         Target::Artist { id, .. } => {

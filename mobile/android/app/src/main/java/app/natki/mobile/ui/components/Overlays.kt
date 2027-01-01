@@ -3,7 +3,6 @@ package app.natki.mobile.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
@@ -72,11 +71,14 @@ enum class OverlayPlace {
 
 /** Sheets and dialogs. They live here instead of where they are asked for, so they can still fold away after that is gone. */
 @Stable
-class Overlays {
+class Overlays(internal val backdrop: Backdrop?) {
     internal val all = mutableStateListOf<Overlay>()
 
     /** Something lies over the app and takes the touches. */
     val isBusy: Boolean get() = all.any { it.isWanted }
+
+    /** One may still be on its way out. */
+    val isEmpty: Boolean get() = all.isEmpty()
 }
 
 @Stable
@@ -87,7 +89,7 @@ internal class Overlay(val place: OverlayPlace, val title: String?, val touched:
     var isWanted by mutableStateOf(true)
 }
 
-val LocalOverlays = staticCompositionLocalOf { Overlays() }
+val LocalOverlays = staticCompositionLocalOf { Overlays(null) }
 
 /** Shows [content] over everything for as long as this is part of the screen. */
 @Composable
@@ -109,12 +111,12 @@ fun Overlay(place: OverlayPlace, title: String?, onDismiss: () -> Unit, content:
 @Composable
 fun OverlayHost(overlays: Overlays) {
     overlays.all.forEach { overlay ->
-        key(overlay) { OverlayLayer(overlay) { overlays.all -= overlay } }
+        key(overlay) { OverlayLayer(overlay, overlays.backdrop) { overlays.all -= overlay } }
     }
 }
 
 @Composable
-private fun OverlayLayer(overlay: Overlay, onGone: () -> Unit) {
+private fun OverlayLayer(overlay: Overlay, backdrop: Backdrop?, onGone: () -> Unit) {
     val state = rememberUnfoldState()
     LaunchedEffect(overlay.isWanted) {
         if (overlay.isWanted) {
@@ -139,7 +141,8 @@ private fun OverlayLayer(overlay: Overlay, onGone: () -> Unit) {
         contentAlignment = if (isSheet) Alignment.BottomCenter else Alignment.Center,
     ) {
         val colors = NatkiTheme.colors
-        val shape = RoundedCornerShape(if (button != null) MENU_CORNER else PANEL_CORNER)
+        val corners = if (button != null) MENU_CORNER else PANEL_CORNER
+        val shape = RoundedCornerShape(corners)
         // Which corner of it is at the button
         var corner by remember { mutableStateOf(TransformOrigin.Center) }
         val placed = when {
@@ -169,8 +172,8 @@ private fun OverlayLayer(overlay: Overlay, onGone: () -> Unit) {
                     }
                 }
                 .clip(shape)
-                .background(colors.panel)
-                .border(1.dp, colors.borderGlass, shape)
+                .then(if (backdrop != null) Modifier.glassOver(backdrop, corners).background(colors.glassThin) else Modifier.background(colors.panel))
+                .glassRim(shape)
                 .semantics { overlay.title?.let { paneTitle = it } }
                 .then(if (overlay.isWanted) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier.ignoreTouches())
                 .then(if (isSheet) Modifier.pullsDown(state, overlay) else Modifier)

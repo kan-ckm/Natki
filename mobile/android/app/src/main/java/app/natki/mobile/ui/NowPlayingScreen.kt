@@ -3,6 +3,8 @@ package app.natki.mobile.ui
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -10,9 +12,11 @@ import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -27,6 +31,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,10 +45,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,14 +60,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -81,7 +92,9 @@ import app.natki.mobile.playback.SleepTimerOption
 import app.natki.mobile.ui.components.IslandState
 import app.natki.mobile.ui.components.PlayGlyph
 import app.natki.mobile.ui.components.SeekWave
+import app.natki.mobile.ui.components.SkipButton
 import app.natki.mobile.ui.components.SoftCover
+import app.natki.mobile.ui.components.glassButton
 import app.natki.mobile.ui.components.islandCover
 import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiMotion
@@ -90,8 +103,11 @@ import app.natki.mobile.ui.theme.NatkiTypography
 import app.natki.mobile.ui.theme.formatDurationMs
 import app.natki.mobile.ui.theme.largeCover
 import coil.compose.AsyncImage
-import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 
 class PlayerActions(
     val close: () -> Unit,
@@ -144,82 +160,131 @@ fun NowPlayingScreen(
         // WARP_SHADE and the controls' own shade, white text has to stand out on a white cover
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to colors.canvas.copy(alpha = 0.22f), 0.5f to colors.canvas.copy(alpha = 0.3f), 1f to colors.canvas.copy(alpha = 0.72f))))
         val short = maxHeight < SHORT_SCREEN
-        val compact = short || panel != PlayerPanel.COVER
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            SharedTransitionLayout(modifier = Modifier.weight(1f)) {
-                AnimatedContent(
-                    targetState = panel,
-                    transitionSpec = {
-                        if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None else NatkiMotion.textIn() togetherWith NatkiMotion.textOut()
-                    },
-                    label = "playerPanel",
-                    modifier = Modifier.fillMaxSize(),
-                ) { shown ->
-                    // The cover itself shrinks into the corner and grows back, like the player does into the bar
-                    val flight = if (reduceMotion) {
-                        Modifier
-                    } else {
-                        Modifier.sharedBounds(
-                            rememberSharedContentState("cover"),
-                            this,
-                            enter = EnterTransition.None,
-                            exit = ExitTransition.None,
-                            boundsTransform = { before, after -> if (after.width > before.width) NatkiMotion.open() else NatkiMotion.close() },
-                            resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(ContentScale.Crop),
-                        )
+        val toggle = { it: PlayerPanel -> panel = if (panel == it) PlayerPanel.COVER else it }
+        SharedTransitionLayout(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().displayCutoutPadding()) {
+            if (short) {
+                // Side by side: the controls keep their place, the cover makes room for lyrics and the queue
+                Row(modifier = Modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.weight(0.46f).fillMaxHeight()) {
+                        PlayerTop(actions.close, showsGrip = false) { actions.openMenu(track) }
+                        Spacer(Modifier.weight(1f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE - DISC_AIR, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AnimatedVisibility(
+                                visible = panel != PlayerPanel.COVER,
+                                enter = if (reduceMotion) EnterTransition.None else expandHorizontally(NatkiMotion.close()),
+                                exit = if (reduceMotion) ExitTransition.None else shrinkHorizontally(NatkiMotion.close()),
+                            ) { SmallCover(island, track, flight(this), Modifier.padding(end = 12.dp)) }
+                            SongNames(track, titleSize = 19f, titleLines = 1)
+                            LikeButton(isLiked) { actions.toggleLike(track) }
+                            DownloadButton(track) { actions.openMenu(track) }
+                        }
+                        Controls(playback, track, panel, compact = true, actions, toggle)
                     }
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        if (shown == PlayerPanel.COVER && !short) {
-                            CoverTop(actions.close) { actions.openMenu(track) }
-                            SwipeCover(island, track, actions, Modifier.weight(1f).fillMaxWidth().padding(horizontal = EDGE), flight)
-                            Badges(playback) { panel = PlayerPanel.QUEUE }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE - DISC_AIR, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SongNames(track, titleSize = 23f, titleLines = 2)
-                                LikeButton(isLiked) { actions.toggleLike(track) }
-                                DownloadButton(track) { actions.openMenu(track) }
-                            }
+                    PanelSwitch(panel, Modifier.weight(0.54f).fillMaxHeight().padding(vertical = 8.dp)) { shown ->
+                        if (shown == PlayerPanel.COVER) {
+                            SwipeCover(island, playback, actions, Modifier.fillMaxSize().clipToBounds().padding(EDGE), flight(this))
                         } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                CloseButton(actions.close)
-                                Box(flight.islandCover(island, 10.dp)) { ArtworkBox(url = track.thumbnail, size = 44.dp, cornerRadius = 10.dp) }
-                                Spacer(Modifier.width(12.dp))
-                                SongNames(track, titleSize = 15f, titleLines = 1)
-                                LikeButton(isLiked) { actions.toggleLike(track) }
-                                MenuButton { actions.openMenu(track) }
-                            }
-                            val room = Modifier.weight(1f).fillMaxWidth().padding(horizontal = EDGE)
-                            when (shown) {
-                                PlayerPanel.COVER -> Spacer(room)
-                                PlayerPanel.LYRICS -> LyricsPanel(track, lyrics, lyricsActions, actions.seek, room)
-                                PlayerPanel.QUEUE -> QueuePanel(playback, actions, Modifier.weight(1f).fillMaxWidth().padding(horizontal = PAGE_EDGE))
-                            }
+                            val room = Modifier.fillMaxSize().padding(end = PAGE_EDGE)
+                            if (shown == PlayerPanel.LYRICS) LyricsPanel(track, lyrics, lyricsActions, playback.isPlaying, actions.seek, room) else QueuePanel(playback, actions, room)
                         }
                     }
                 }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    PanelSwitch(panel, Modifier.weight(1f).fillMaxWidth()) { shown ->
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (shown == PlayerPanel.COVER) {
+                                PlayerTop(actions.close, showsGrip = true) { actions.openMenu(track) }
+                                SwipeCover(island, playback, actions, Modifier.weight(1f).fillMaxWidth().padding(horizontal = EDGE), flight(this@PanelSwitch))
+                                Badges(playback) { panel = PlayerPanel.QUEUE }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE - DISC_AIR, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SongNames(track, titleSize = 23f, titleLines = 2)
+                                    LikeButton(isLiked) { actions.toggleLike(track) }
+                                    DownloadButton(track) { actions.openMenu(track) }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE - DISC_AIR, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CloseButton(actions.close)
+                                    SmallCover(island, track, flight(this@PanelSwitch), Modifier.padding(start = 6.dp, end = 12.dp))
+                                    SongNames(track, titleSize = 15f, titleLines = 1)
+                                    LikeButton(isLiked) { actions.toggleLike(track) }
+                                    MenuButton { actions.openMenu(track) }
+                                }
+                                val room = Modifier.weight(1f).fillMaxWidth()
+                                if (shown == PlayerPanel.LYRICS) {
+                                    LyricsPanel(track, lyrics, lyricsActions, playback.isPlaying, actions.seek, room.padding(horizontal = EDGE))
+                                } else {
+                                    QueuePanel(playback, actions, room.padding(horizontal = PAGE_EDGE))
+                                }
+                            }
+                        }
+                    }
+                    Controls(playback, track, panel, compact = panel != PlayerPanel.COVER, actions, toggle)
+                }
             }
-            SeekRow(playback, track, compact, actions.seek)
-            Transport(playback, compact, actions)
-            PanelBar(playback, panel, actions) { panel = if (panel == it) PlayerPanel.COVER else it }
         }
     }
 }
 
 @Composable
-private fun CoverTop(onClose: () -> Unit, onMenu: () -> Unit) {
+private fun PanelSwitch(panel: PlayerPanel, modifier: Modifier, content: @Composable AnimatedVisibilityScope.(PlayerPanel) -> Unit) {
+    val reduceMotion = NatkiTheme.reduceMotion
+    AnimatedContent(
+        targetState = panel,
+        transitionSpec = {
+            if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None else NatkiMotion.textIn() togetherWith NatkiMotion.textOut()
+        },
+        label = "playerPanel",
+        modifier = modifier,
+    ) { content(it) }
+}
+
+/** The cover itself shrinks into the small place and grows back, like the player does into the bar. */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun SharedTransitionScope.flight(scope: AnimatedVisibilityScope): Modifier {
+    if (NatkiTheme.reduceMotion) return Modifier
+    return Modifier.sharedBounds(
+        rememberSharedContentState("cover"),
+        scope,
+        enter = EnterTransition.None,
+        exit = ExitTransition.None,
+        boundsTransform = { before, after -> if (after.width > before.width) NatkiMotion.open() else NatkiMotion.close() },
+        resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(ContentScale.Crop),
+    )
+}
+
+@Composable
+private fun SmallCover(island: IslandState, track: Track, flight: Modifier, modifier: Modifier) {
+    Box(modifier.then(flight).islandCover(island, 10.dp)) { ArtworkBox(url = track.thumbnail, size = 44.dp, cornerRadius = 10.dp) }
+}
+
+@Composable
+private fun Controls(playback: PlaybackUiState, track: Track, panel: PlayerPanel, compact: Boolean, actions: PlayerActions, onToggle: (PlayerPanel) -> Unit) {
+    SeekRow(playback, track, compact, actions.seek)
+    Transport(playback, compact, actions)
+    PanelBar(playback, panel, actions, onToggle)
+}
+
+@Composable
+private fun PlayerTop(onClose: () -> Unit, showsGrip: Boolean, onMenu: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE - DISC_AIR, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CloseButton(onClose)
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
             // Says it can be pulled down
-            Box(Modifier.size(36.dp, 5.dp).clip(CircleShape).background(NatkiTheme.colors.textPrimary.copy(alpha = 0.28f)))
+            if (showsGrip) Box(Modifier.size(36.dp, 5.dp).clip(CircleShape).background(NatkiTheme.colors.textPrimary.copy(alpha = 0.28f)))
         }
         MenuButton(onMenu)
     }
@@ -274,12 +339,12 @@ private fun Modifier.badge(ink: Color): Modifier = clip(CircleShape).background(
 
 @Composable
 private fun CloseButton(onClose: () -> Unit) {
-    GlyphButton(R.drawable.ic_chevron, NatkiTheme.strings.close, onClose, modifier = Modifier.rotate(90f), size = 24.dp)
+    GlassDisc(R.drawable.ic_chevron, NatkiTheme.strings.close, onClose, size = 22.dp, turned = 90f)
 }
 
 @Composable
 private fun MenuButton(onOpen: () -> Unit) {
-    GlyphButton(R.drawable.ic_more, NatkiTheme.strings.moreOptions, onOpen)
+    GlassDisc(R.drawable.ic_more, NatkiTheme.strings.moreOptions, onOpen)
 }
 
 @Composable
@@ -304,56 +369,19 @@ private fun RowScope.SongNames(track: Track, titleSize: Float, titleLines: Int) 
     }
 }
 
-private val DISC = 40.dp
-
-/** What a disc's touch area has around the disc, taken off the page's edge so the discs still line up with it. */
-private val DISC_AIR = 4.dp
-
-/** A disc of its own, as next to the title on the desktop. [progress] runs around its rim. */
-@Composable
-private fun Disc(@DrawableRes icon: Int, label: String, isOn: Boolean = false, progress: Float? = null, onClick: () -> Unit) {
-    val colors = NatkiTheme.colors
-    val press = rememberPress(0.88f)
-    Box(
-        modifier = Modifier
-            .size(DISC + DISC_AIR * 2)
-            .clickable(press.source, indication = null, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = press.modifier
-                .size(DISC)
-                .clip(CircleShape)
-                .background(colors.textPrimary.copy(alpha = 0.09f))
-                .border(1.dp, colors.borderGlass, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (progress != null) {
-                CircularProgressIndicator(
-                    progress = { progress },
-                    color = colors.accent,
-                    trackColor = Color.Transparent,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            Glyph(icon, label, if (isOn) colors.accent else colors.textPrimary, 17.dp)
-        }
-    }
-}
-
 @Composable
 private fun LikeButton(isLiked: Boolean, onToggle: () -> Unit) {
     val strings = NatkiTheme.strings
     val haptics = LocalHapticFeedback.current
-    Disc(
+    GlassDisc(
         icon = if (isLiked) R.drawable.ic_heart_filled else R.drawable.ic_heart,
         label = if (isLiked) strings.unlike else strings.like,
-        isOn = isLiked,
-    ) {
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        onToggle()
-    }
+        onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onToggle()
+        },
+        tint = if (isLiked) NatkiTheme.colors.accent else NatkiTheme.colors.textPrimary,
+    )
 }
 
 /** A song that is already here is only taken off the phone through the menu, not by a stray touch. */
@@ -362,45 +390,128 @@ private fun DownloadButton(track: Track, onOpenMenu: () -> Unit) {
     val offline = LocalOfflineUi.current ?: return
     val strings = NatkiTheme.strings.downloads
     when (offline.songs[track.id]?.status) {
-        OfflineStatus.READY -> Disc(R.drawable.ic_check, strings.statusDownloaded, isOn = true, onClick = onOpenMenu)
+        OfflineStatus.READY -> GlassDisc(R.drawable.ic_download_done, strings.statusDownloaded, onOpenMenu, tint = NatkiTheme.colors.accent)
         OfflineStatus.QUEUED, OfflineStatus.DOWNLOADING ->
-            Disc(R.drawable.ic_close, strings.cancelDownload, progress = offline.progress.value[track.id] ?: 0f) { offline.actions.onRemove(setOf(track.id)) }
-        else -> Disc(R.drawable.ic_download, strings.download) { offline.actions.onDownload(listOf(track)) }
+            GlassDisc(R.drawable.ic_close, strings.cancelDownload, { offline.actions.onRemove(setOf(track.id)) }, progress = offline.progress.value[track.id] ?: 0f)
+        else -> GlassDisc(R.drawable.ic_download, strings.download, { offline.actions.onDownload(listOf(track)) })
     }
 }
 
+/** The covers of the queue beside each other. The one in the middle is playing, a swipe goes one song on or back. */
 @Composable
-private fun SwipeCover(island: IslandState, track: Track, actions: PlayerActions, modifier: Modifier, flight: Modifier) {
+private fun SwipeCover(island: IslandState, playback: PlaybackUiState, actions: PlayerActions, modifier: Modifier, flight: Modifier) {
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val slide = remember(track.id) { Animatable(0f) }
+    val reel = rememberCoverReel(playback)
+    val reduceMotion = NatkiTheme.reduceMotion
+    val now by rememberUpdatedState(playback)
     val current by rememberUpdatedState(actions)
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
         val side = min(maxWidth, maxHeight)
-        Box(
-            modifier = flight
-                .islandCover(island, COVER_CORNER)
-                .pointerInput(track.id) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            val far = 72.dp.toPx()
-                            if (slide.value < -far || slide.value > far) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (slide.value < 0f) current.next() else current.previous()
-                            }
-                            scope.launch { slide.animateTo(0f) }
-                        },
-                        onDragCancel = { scope.launch { slide.animateTo(0f) } },
-                    ) { change, amount ->
-                        change.consume()
-                        scope.launch { slide.snapTo(slide.value + amount) }
+        // Far enough for the next one to wait right behind the edge
+        val page = with(LocalDensity.current) { (maxWidth + EDGE).toPx() }
+        val drag = Modifier.pointerInput(page) {
+            val speed = VelocityTracker()
+            var moved = 0f
+            detectHorizontalDragGestures(
+                onDragStart = {
+                    speed.resetTracking()
+                    moved = 0f
+                },
+                onDragEnd = {
+                    val pagesPerSecond = -speed.calculateVelocity().x / page
+                    val way = CoverReel.wayOf(pagesPerSecond, moved)
+                    val target = now.besideCurrent(way).takeIf { way != 0 }
+                    if (target == null) {
+                        scope.launch { reel.lean.settle() }
+                    } else {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        reel.going = way
+                        current.jumpTo(target)
                     }
+                },
+                onDragCancel = { scope.launch { reel.lean.settle() } },
+            ) { change, amount ->
+                change.consume()
+                speed.addPointerInputChange(change)
+                moved -= amount / page
+                // Nothing waits there, it gives way a little and comes back
+                val hold = if (now.besideCurrent(if (reel.lean.value + amount < 0f) 1 else -1) == null) 0.3f else 1f
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { reel.lean.snapTo((reel.lean.value + amount / page * hold).coerceIn(-1.9f, 1.9f)) }
+            }
+        }
+        Box(modifier = flight.islandCover(island, COVER_CORNER).then(drag).size(side)) {
+            // Two away only comes into sight when one swipe catches another
+            val isFar by remember(reel.lean) { derivedStateOf { abs(reel.lean.value) > 0.98f } }
+            val reach = if (reduceMotion) 0 else if (isFar) 2 else 1
+            for (step in -reach..reach) {
+                // The playing song is shown even if the queue has lost it
+                val index = if (step == 0) playback.currentIndex else playback.besideCurrent(step) ?: continue
+                val song = (if (step == 0) playback.currentTrack else playback.queue[index]) ?: continue
+                key(index) {
+                    Box(Modifier.graphicsLayer { translationX = (step + reel.lean.value) * page }) { SharpCover(song, side, COVER_CORNER) }
                 }
-                .graphicsLayer { translationX = slide.value * 0.7f },
-        ) {
-            SharpCover(track, side, COVER_CORNER)
+            }
         }
     }
+}
+
+/** Where in the queue the song [step] places from this one is, null when there is none. */
+internal fun PlaybackUiState.besideCurrent(step: Int): Int? {
+    val index = currentIndex + step
+    return when {
+        index in queue.indices -> index
+        repeatMode == RepeatUiMode.ALL && queue.size > 1 -> index.mod(queue.size)
+        else -> null
+    }
+}
+
+/** How far the covers are from resting, in covers. [lean] starts anew with every song, right where the last one was seen. */
+internal class CoverReel {
+    var lean = Animatable(0f)
+    var index = -1
+    var songId: String? = null
+
+    /** The way a swipe has just decided on, until the song changes. */
+    var going = 0
+
+    /** To be asked while the new song is being drawn for the first time, a frame later the covers would already have jumped. */
+    fun next(playback: PlaybackUiState): Animatable<Float, AnimationVector1D> {
+        val now = playback.currentTrack?.id
+        // The same song at another place in the queue, as after a shuffle, stays where it is seen
+        if (now != songId || (going != 0 && playback.currentIndex != index)) {
+            val way = when {
+                going != 0 -> going
+                playback.besideCurrent(-1) == index && index >= 0 -> 1
+                playback.besideCurrent(1) == index && index >= 0 -> -1
+                else -> 0
+            }
+            lean = Animatable(if (way == 0) 0f else (lean.value + way).coerceIn(-1.9f, 1.9f))
+        }
+        going = 0
+        index = playback.currentIndex
+        songId = now
+        return lean
+    }
+
+    companion object {
+        /** 1 on to the next, -1 back, 0 stays. A flick has to go the way the finger came, turning back is a change of mind. */
+        fun wayOf(pagesPerSecond: Float, moved: Float): Int =
+            swipeDirection(pagesPerSecond, moved, moving = false).takeIf { abs(moved) > 0.05f && it == moved.sign.toInt() } ?: 0
+    }
+}
+
+private suspend fun Animatable<Float, AnimationVector1D>.settle() {
+    animateTo(0f, NatkiMotion.close(0.0005f))
+}
+
+@Composable
+private fun rememberCoverReel(playback: PlaybackUiState): CoverReel {
+    val reel = remember { CoverReel() }
+    val lean = remember(playback.currentTrack?.id, playback.currentIndex) { reel.next(playback) }
+    val reduceMotion = NatkiTheme.reduceMotion
+    LaunchedEffect(lean) { if (reduceMotion) lean.snapTo(0f) else lean.settle() }
+    return reel
 }
 
 private val COVER_CORNER = 22.dp
@@ -479,7 +590,7 @@ private fun Transport(playback: PlaybackUiState, compact: Boolean, actions: Play
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TransportButton(R.drawable.ic_shuffle, strings.shuffle, toggledColor(playback.shuffleEnabled), isOn = playback.shuffleEnabled, onClick = actions.toggleShuffle)
-        TransportButton(R.drawable.ic_prev, strings.previous, colors.textPrimary, iconSize = 30.dp, onClick = actions.previous)
+        SkipButton(backwards = true, strings.previous, size = 30.dp, onClick = actions.previous)
         val press = rememberPress(0.9f)
         Box(
             modifier = press.modifier
@@ -492,7 +603,7 @@ private fun Transport(playback: PlaybackUiState, compact: Boolean, actions: Play
                 },
             contentAlignment = Alignment.Center,
         ) { PlayGlyph(playback.isPlaying, playback.isResolving || playback.isBuffering, colors.accentInk, playSize * 0.36f) }
-        TransportButton(R.drawable.ic_next, strings.next, colors.textPrimary, iconSize = 30.dp, onClick = actions.next)
+        SkipButton(backwards = false, strings.next, size = 30.dp, onClick = actions.next)
         TransportButton(
             icon = if (playback.repeatMode == RepeatUiMode.ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat,
             label = strings.repeat,
@@ -504,7 +615,7 @@ private fun Transport(playback: PlaybackUiState, compact: Boolean, actions: Play
 }
 
 @Composable
-private fun TransportButton(@DrawableRes icon: Int, label: String, tint: Color, iconSize: Dp = 20.dp, isOn: Boolean = false, onClick: () -> Unit) {
+private fun TransportButton(@DrawableRes icon: Int, label: String, tint: Color, isOn: Boolean = false, onClick: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     Box(contentAlignment = Alignment.Center) {
         GlyphButton(
@@ -516,7 +627,6 @@ private fun TransportButton(@DrawableRes icon: Int, label: String, tint: Color, 
             },
             modifier = Modifier.semantics { selected = isOn },
             tint = tint,
-            size = iconSize,
         )
         // The colours of on and off are close, the dot tells them apart
         if (isOn) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp).size(4.dp).clip(CircleShape).background(tint))
@@ -535,11 +645,11 @@ private fun PanelBar(playback: PlaybackUiState, panel: PlayerPanel, actions: Pla
         PanelButton(R.drawable.ic_queue_music, strings.queue, isOn = panel == PlayerPanel.QUEUE) { onToggle(PlayerPanel.QUEUE) }
         if (playback.sleepTimerOption != SleepTimerOption.OFF) {
             val left = playback.sleepRemainingMs?.takeIf { it > 0L }
-            PanelButton(R.drawable.ic_clock, strings.sleepTimer, isOn = true, countdown = left, onClick = actions.openSleepTimer)
+            PanelButton(R.drawable.ic_moon, strings.sleepTimer, isOn = true, countdown = left, onClick = actions.openSleepTimer)
         }
         val focus = playback.focusTimer
         if (focus.isRunning) {
-            PanelButton(R.drawable.ic_graphic_eq, strings.focusMode, isOn = true, countdown = focus.remainingMs, onClick = actions.openFocus)
+            PanelButton(R.drawable.ic_hourglass, strings.focusMode, isOn = true, countdown = focus.remainingMs, onClick = actions.openFocus)
         }
     }
 }
@@ -548,10 +658,12 @@ private fun PanelBar(playback: PlaybackUiState, panel: PlayerPanel, actions: Pla
 private fun RowScope.PanelButton(@DrawableRes icon: Int, label: String, isOn: Boolean, countdown: Long? = null, onClick: () -> Unit) {
     val colors = NatkiTheme.colors
     val haptics = LocalHapticFeedback.current
-    val tint = toggledColor(isOn)
+    val look = tween<Color>(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS, easing = NatkiMotion.IosEasing)
+    val tint by animateColorAsState(if (isOn) colors.accentInk else colors.textPrimary, look, label = "panelInk")
+    // Lit as a whole while it is on, like the desktop's
     val fill by animateColorAsState(
-        targetValue = colors.textPrimary.copy(alpha = if (isOn) 0.16f else 0.06f),
-        animationSpec = tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS, easing = NatkiMotion.IosEasing),
+        targetValue = colors.accent.copy(alpha = if (isOn) 1f else 0f),
+        animationSpec = look,
         label = "panelButton",
     )
     val press = rememberPress(0.96f)
@@ -560,7 +672,7 @@ private fun RowScope.PanelButton(@DrawableRes icon: Int, label: String, isOn: Bo
             .weight(1f)
             .then(press.modifier)
             .height(48.dp)
-            .clip(CircleShape)
+            .glassButton(CircleShape)
             .background(fill)
             .clickable(press.source, LocalIndication.current, role = Role.Button) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

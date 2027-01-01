@@ -26,6 +26,8 @@ data class OfflineSong(
     val uri: String = "",
     val isHls: Boolean = false,
     val formatLabel: String = "",
+    /** Null for songs downloaded before it was kept, they play as loud as they are. */
+    val loudnessDb: Double? = null,
     /** Every cache entry this song owns; HLS songs own one per segment plus the playlist. */
     val cacheKeys: List<String> = emptyList(),
 )

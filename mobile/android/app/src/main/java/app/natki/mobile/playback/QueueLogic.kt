@@ -24,6 +24,9 @@ data class ShuffleEnableResult(
 )
 
 object QueueLogic {
+    /** As many as the desktop keeps ready. */
+    private const val KEEP_AHEAD = 3
+
 
     /**
      * Keeps the currently playing track at index 0 and shuffles the remaining tracks,
@@ -96,6 +99,15 @@ object QueueLogic {
     fun lateSongs(playing: List<Track>, whole: List<Track>): List<Track>? {
         if (playing.isEmpty() || whole.size <= playing.size) return null
         return whole.drop(playing.size).takeIf { whole.subList(0, playing.size) == playing }
+    }
+
+    /** Whether songs like these should join before the queue runs out. */
+    fun runsLow(queueSize: Int, currentIndex: Int): Boolean = currentIndex >= 0 && queueSize <= currentIndex + KEEP_AHEAD
+
+    /** What of [found] can join [queue], nothing twice. */
+    fun newSongs(queue: List<Track>, found: List<Track>): List<Track> {
+        val known = queue.mapTo(HashSet()) { it.id }
+        return found.filter { known.add(it.id) }
     }
 
     fun removeAt(

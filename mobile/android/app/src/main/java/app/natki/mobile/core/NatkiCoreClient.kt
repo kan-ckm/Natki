@@ -140,13 +140,21 @@ data class ResolvedStream(
     val isHls: Boolean,
     val approxDurationSecs: Double?,
     val headers: Map<String, String>,
+    /** How much louder than the rest the song is, when YouTube says so. */
+    val loudnessDb: Double? = null,
     /** Set for downloaded progressive songs, whose signed URL differs from the key they are stored under. */
     val cacheKey: String? = null,
 )
 
+/** When the letters [from] until [to] of a line are sung. */
+data class LyricWordUi(val startMs: Long, val endMs: Long, val from: Int, val to: Int)
+
 data class LyricLineUi(
     val timeMs: Long,
     val text: String,
+    /** Empty unless the source timed every word. */
+    val words: List<LyricWordUi> = emptyList(),
+    val endMs: Long? = null,
 )
 
 data class LyricsData(
@@ -155,6 +163,8 @@ data class LyricsData(
     val lines: List<LyricLineUi>,
     val isCustom: Boolean = false,
     val offsetMs: Long = 0L,
+    /** Kept by a version that didn't store when each word is sung, so the source may have more. */
+    val lacksWordTimes: Boolean = false,
 )
 
 /** An album or a playlist of someone else, kept in the library with the songs it had when it was last open. */
@@ -203,6 +213,9 @@ interface NatkiCoreClient {
     suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream>
     /** After a link stopped working, so [resolveStream] finds a new one. */
     suspend fun forgetStream(videoId: String)
+    /** Songs that go on from this one. */
+    suspend fun radio(videoId: String): Result<List<Track>>
+    fun looksAiMade(title: String, by: String): Boolean
     suspend fun getLyrics(track: Track, preferredProvider: String? = null): Result<LyricsData?>
     /** Names the user can pick a source by, the user's own lyrics last. */
     fun lyricsSources(): List<String>

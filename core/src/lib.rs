@@ -1,7 +1,6 @@
 // everything natki knows that isn't drawing
 // what has no cfg is shared with the phone app through mobile/ffi, the rest is only for the desktop
 
-#[cfg(feature = "desktop")]
 pub mod ai_filter;
 #[cfg(feature = "desktop")]
 pub mod autoeq;

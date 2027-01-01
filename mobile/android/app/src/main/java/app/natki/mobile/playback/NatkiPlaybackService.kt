@@ -40,6 +40,8 @@ class NatkiPlaybackService : MediaSessionService() {
     companion object {
         const val ACTION_SET_HEADERS = "app.natki.mobile.SET_HEADERS"
         const val EXTRA_HEADERS = "headers"
+        const val ACTION_SKIP_SILENCE = "app.natki.mobile.SKIP_SILENCE"
+        const val EXTRA_ON = "on"
     }
 
     private var mediaSession: MediaSession? = null
@@ -85,6 +87,7 @@ class NatkiPlaybackService : MediaSessionService() {
                 val base = super.onConnect(session, controller)
                 val commands = base.availableSessionCommands.buildUpon()
                     .add(SessionCommand(ACTION_SET_HEADERS, Bundle.EMPTY))
+                    .add(SessionCommand(ACTION_SKIP_SILENCE, Bundle.EMPTY))
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(commands)
@@ -107,6 +110,10 @@ class NatkiPlaybackService : MediaSessionService() {
                         }
                     }
                     okHttpDataSourceFactory.setDefaultRequestProperties(headers)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                if (customCommand.customAction == ACTION_SKIP_SILENCE) {
+                    player.skipSilenceEnabled = args.getBoolean(EXTRA_ON)
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 return super.onCustomCommand(session, controller, customCommand, args)

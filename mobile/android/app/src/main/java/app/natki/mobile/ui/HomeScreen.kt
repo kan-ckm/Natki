@@ -37,8 +37,11 @@ import app.natki.mobile.core.PlaylistSort
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.arranged
+import app.natki.mobile.ui.components.LikedCover
 import app.natki.mobile.ui.components.PlanetLoading
 import app.natki.mobile.ui.components.PlanetNote
+import app.natki.mobile.ui.components.Swap
+import app.natki.mobile.ui.components.stepsAside
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 import java.util.Calendar
@@ -94,7 +97,7 @@ fun HomeScreen(state: NatkiUiState, listening: Listening, topInset: Dp, actions:
             item(key = "top") {
                 Column(modifier = Modifier.padding(bottom = SHELF_GAP), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Box {
-                        if (cards.isNotEmpty()) HomeBanner(cards, pool, listening, bannerHeight(topInset), actions)
+                        if (cards.isNotEmpty()) HomeBanner(cards, pool, listening, state.bannerTurns, bannerHeight(topInset), actions)
                         Text(
                             text = "Natki",
                             style = NatkiTypography.display(20f, colors.textPrimary),
@@ -124,13 +127,15 @@ fun HomeScreen(state: NatkiUiState, listening: Listening, topInset: Dp, actions:
             if (state.homeZenMode) return@LazyColumn
             if (state.homeSections.isEmpty()) {
                 item(key = "waiting") {
-                    if (state.isLoadingHome) {
-                        PlanetLoading()
-                    } else {
-                        PlanetNote(
-                            title = if (state.homeError != null) strings.homeLoadErrorTitle else strings.homeEmptyTitle,
-                            hint = state.homeError ?: strings.homeEmptyHint,
-                        ) { NatkiPill(onClick = actions.refresh, label = strings.retry, tone = PillTone.MAIN) }
+                    Swap(state, Modifier.fillMaxWidth(), key = { it.isLoadingHome }) {
+                        if (it.isLoadingHome) {
+                            PlanetLoading()
+                        } else {
+                            PlanetNote(
+                                title = if (it.homeError != null) strings.homeLoadErrorTitle else strings.homeEmptyTitle,
+                                hint = it.homeError ?: strings.homeEmptyHint,
+                            ) { NatkiPill(onClick = actions.refresh, label = strings.retry, tone = PillTone.MAIN) }
+                        }
                     }
                 }
             }
@@ -158,12 +163,14 @@ private fun LazyListScope.shelf(number: Int, section: HomeSection, actions: Home
     val songs = section.items.filterIsInstance<HomeItem.Song>().map { it.track }
     val rows = songs.take(6)
     item(key = section.id, contentType = if (collections.isEmpty()) "title" else "shelf") {
-        if (collections.isEmpty()) {
-            ShelfTitle(number, section.title, Modifier.padding(horizontal = TEXT_EDGE).padding(bottom = 8.dp))
-        } else {
-            Shelf(number, section.title, last = rows.isEmpty()) {
-                items(collections, key = { it.key }) { item ->
-                    CoverCard(item.title, item.subtitle, item.thumbnail) { actions.openCollection(item.id, item.kind, item.title, item.thumbnail) }
+        Box(stepsAside()) {
+            if (collections.isEmpty()) {
+                ShelfTitle(number, section.title, Modifier.padding(horizontal = TEXT_EDGE).padding(bottom = 8.dp))
+            } else {
+                Shelf(number, section.title, last = rows.isEmpty()) {
+                    items(collections, key = { it.key }) { item ->
+                        CoverCard(item.title, item.subtitle, item.thumbnail) { actions.openCollection(item.id, item.kind, item.title, item.thumbnail) }
+                    }
                 }
             }
         }
@@ -172,7 +179,7 @@ private fun LazyListScope.shelf(number: Int, section: HomeSection, actions: Home
         TrackRow(
             track = track,
             onPlay = { actions.playQueue(songs, at) },
-            modifier = Modifier.padding(horizontal = PAGE_EDGE).padding(bottom = if (at == rows.lastIndex) SHELF_GAP else 2.dp),
+            modifier = stepsAside().padding(horizontal = PAGE_EDGE).padding(bottom = if (at == rows.lastIndex) SHELF_GAP else 2.dp),
         )
     }
 }
@@ -197,7 +204,7 @@ private fun QuickTiles(state: NatkiUiState, actions: HomeActions) {
     val playlists = remember(state.playlists) { state.playlists.arranged(PlaylistSort.RECENT).take(3) }
     val tiles = buildList<@Composable (Modifier) -> Unit> {
         add { modifier ->
-            QuickTile(strings.filterLiked, strings.songsCount(state.likedSongs.size), modifier, actions.openLiked) { LikedCover(44.dp, 9.dp) }
+            QuickTile(strings.filterLiked, strings.songsCount(state.likedSongs.size), modifier, actions.openLiked) { LikedCover(state.likedSongs, 44.dp, 9.dp) }
         }
         playlists.forEach { playlist ->
             add { modifier ->

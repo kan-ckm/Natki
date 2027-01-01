@@ -96,9 +96,9 @@ private fun OwnRows(playlist: UserPlaylist, actions: PlaylistActions, close: (()
 private fun LastRow(playlist: UserPlaylist, actions: PlaylistActions, close: (() -> Unit) -> Unit, goTo: (MenuStep) -> Unit) {
     val strings = NatkiTheme.strings
     if (playlist.saved == null) {
-        SheetRow(R.drawable.ic_close, strings.deletePlaylistAction, { close { goTo(MenuStep.DELETE) } }, danger = true)
+        SheetRow(R.drawable.ic_trash, strings.deletePlaylistAction, { close { goTo(MenuStep.DELETE) } }, danger = true)
     } else {
         // Nothing is lost that one tap on its page wouldn't bring back
-        SheetRow(R.drawable.ic_close, strings.screens.removeFromLibrary, { close { actions.deleteAll(setOf(playlist.id)) } })
+        SheetRow(R.drawable.ic_minus_circle, strings.screens.removeFromLibrary, { close { actions.deleteAll(setOf(playlist.id)) } })
     }
 }

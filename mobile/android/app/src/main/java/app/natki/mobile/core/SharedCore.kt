@@ -24,6 +24,7 @@ import uniffi.natki_ffi.IpChoice
 import uniffi.natki_ffi.Item
 import uniffi.natki_ffi.LinkedTrack as BridgeTrack
 import uniffi.natki_ffi.LyricsSheet
+import app.natki.mobile.core.lyrics.placeWords
 import uniffi.natki_ffi.MatchListener
 import uniffi.natki_ffi.MatchStep as FoundStep
 import uniffi.natki_ffi.NatkiCore
@@ -150,8 +151,13 @@ class SharedCore(dataDir: File) {
             isHls = stream.isHls,
             approxDurationSecs = stream.durationSecs,
             headers = stream.headers,
+            loudnessDb = stream.loudnessDb,
         )
     }
+
+    suspend fun radio(videoId: String): List<Track> = readable { core.radio(videoId).map { it.toTrack() } }
+
+    fun looksAiMade(title: String, by: String): Boolean = core.looksAiMade(title, by)
 
     suspend fun forgetStream(videoId: String) = core.forgetStream(videoId)
 
@@ -247,5 +253,5 @@ private fun CollectionPage.toDetail(id: String, kind: CollectionKind) =
 private fun LyricsSheet.toData() = LyricsData(
     providerName = source,
     isSynced = isSynced,
-    lines = lines.map { LyricLineUi(it.timeMs, it.text) },
+    lines = lines.map { LyricLineUi(it.timeMs, it.text, placeWords(it.text, it.words), it.endMs) },
 )

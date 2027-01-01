@@ -123,8 +123,8 @@ fun ProfileCard(state: NatkiUiState, actions: ProfileActions) {
     }
     if (photoMenu) {
         NatkiMenu({ photoMenu = false }, title = words.photo) { close ->
-            SheetRow(R.drawable.ic_album, words.choosePhoto, { close(pick) })
-            SheetRow(R.drawable.ic_close, words.removePhoto, { close { actions.setPhoto(null) } }, danger = true)
+            SheetRow(R.drawable.ic_image, words.choosePhoto, { close(pick) })
+            SheetRow(R.drawable.ic_trash, words.removePhoto, { close { actions.setPhoto(null) } }, danger = true)
         }
     }
 }

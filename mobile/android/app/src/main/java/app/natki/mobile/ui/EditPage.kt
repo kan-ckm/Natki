@@ -19,9 +19,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.natki.mobile.R
 import app.natki.mobile.ui.components.DragHandle
 import app.natki.mobile.ui.components.Keyed
+import app.natki.mobile.ui.components.arrives
 import app.natki.mobile.ui.components.draggedRow
+import app.natki.mobile.ui.components.rememberArrival
 import app.natki.mobile.ui.components.rememberRowOrder
 import app.natki.mobile.ui.theme.NatkiTheme
 
@@ -41,6 +44,7 @@ fun <T> EditPage(
     val list = rememberLazyListState()
     val order = rememberRowOrder(items, keyed, list, move)
     val chosen = order.rows.filter { it.key in picked }.map { it.item }
+    val arrival = rememberArrival()
     BackHandler(enabled = !isCovered, onBack = done)
     LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) done() }
 
@@ -54,6 +58,7 @@ fun <T> EditPage(
             NatkiPill(
                 onClick = { picked = if (isAll) emptySet() else order.rows.mapTo(HashSet()) { it.key } },
                 label = if (isAll) strings.downloads.selectNone else strings.downloads.selectAll,
+                icon = R.drawable.ic_select,
             )
             Spacer(Modifier.weight(1f))
             tools(chosen)
@@ -62,8 +67,10 @@ fun <T> EditPage(
             items(order.rows, key = { it.key }) { (key, item) ->
                 val isPicked = key in picked
                 row(item, draggedRow(order, key).picks(isPicked), { picked = if (isPicked) picked - key else picked + key }) {
-                    PickMark(isPicked)
-                    DragHandle(order, key)
+                    Row(Modifier.arrives(arrival), verticalAlignment = Alignment.CenterVertically) {
+                        PickMark(isPicked)
+                        DragHandle(order, key)
+                    }
                 }
             }
         }

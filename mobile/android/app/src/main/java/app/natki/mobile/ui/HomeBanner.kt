@@ -32,20 +32,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -69,17 +77,17 @@ import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 import app.natki.mobile.ui.theme.largeCover
 import coil.compose.AsyncImage
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.filterIsInstance
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sqrt
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 enum class BannerKind { RESUME, RANDOM, PICK }
 
@@ -140,13 +148,14 @@ private fun greeting(words: ScreenStrings, hour: Int): String = when (hour) {
 }
 
 @Composable
-fun HomeBanner(cards: List<BannerCard>, pool: List<Track>, listening: Listening, height: Dp, actions: HomeActions) {
+fun HomeBanner(cards: List<BannerCard>, pool: List<Track>, listening: Listening, turns: Boolean, height: Dp, actions: HomeActions) {
     val canvas = NatkiTheme.colors.canvas
     val pager = rememberPagerState { cards.size }
     val dice = remember { Dice() }
     LaunchedEffect(pool) { dice.fill(pool) }
     val flicks = remember(pager) { EveryFlickCounts(pager) }
-    TurnPages(pager, cards, paused = listening.isCovered || dice.isRolling, onGrabbed = flicks::grabbed)
+    val waited = remember { mutableFloatStateOf(NOT_WAITING) }
+    TurnPages(pager, cards, paused = !turns || listening.isCovered || dice.isRolling, waited, onGrabbed = flicks::grabbed)
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(height)) {
         val wide = maxWidth > 600.dp
         cards.forEachIndexed { index, card ->
@@ -183,7 +192,7 @@ fun HomeBanner(cards: List<BannerCard>, pool: List<Track>, listening: Listening,
                 CardWords(card, dice, pool, listening, actions, Modifier.align(Alignment.BottomStart))
             }
         }
-        if (cards.size > 1) Dots(pager, cards.size, Modifier.align(Alignment.BottomEnd).padding(end = TEXT_EDGE, bottom = 21.dp))
+        if (cards.size > 1) Dots(pager, cards.size, waited, Modifier.align(Alignment.BottomEnd).padding(end = TEXT_EDGE, bottom = 21.dp))
     }
 }
 
@@ -208,7 +217,7 @@ fun swipeDirection(speed: Float, moved: Float, moving: Boolean): Int = when {
     else -> 0
 }
 
-private const val TURN_STIFFNESS = 380f
+private const val TURN_STIFFNESS = 460f
 
 private class EveryFlickCounts(private val pager: PagerState) : TargetedFlingBehavior {
     private val position get() = pager.currentPage + pager.currentPageOffsetFraction
@@ -241,9 +250,14 @@ private class EveryFlickCounts(private val pager: PagerState) : TargetedFlingBeh
     }
 }
 
-/** Turns to the next page now and then, until someone takes it into their own hands. */
+private const val NOT_WAITING = -1f
+
+/** As fine as the dot can show it. Following every frame would keep the screen busy for nothing. */
+private const val WAIT_STEPS = 70
+
+/** Turns to the next page now and then, until someone takes it into their own hands. [waited] goes from 0 to 1 until it does. */
 @Composable
-private fun TurnPages(pager: PagerState, cards: List<BannerCard>, paused: Boolean, onGrabbed: () -> Unit) {
+private fun TurnPages(pager: PagerState, cards: List<BannerCard>, paused: Boolean, waited: MutableFloatState, onGrabbed: () -> Unit) {
     val calm = NatkiTheme.reduceMotion
     var taken by remember { mutableStateOf(false) }
     // Heard directly: a quick flick is over before the next frame, and a state read by the page would never show it
@@ -260,8 +274,17 @@ private fun TurnPages(pager: PagerState, cards: List<BannerCard>, paused: Boolea
         // going comes to rest by itself, and straightening it here would stop it dead
         if (!taken && pager.currentPageOffsetFraction != 0f) pager.scrollToPage(pager.currentPage)
         if (calm || paused || taken || cards.size < 2) return@LaunchedEffect
-        delay(if (cards.getOrNull(pager.settledPage)?.kind == BannerKind.RANDOM) 11_000L else 7_000L)
-        pager.animateScrollToPage((pager.settledPage + 1) % cards.size, animationSpec = tween(620, easing = NatkiMotion.IosEasing))
+        val wait = if (cards.getOrNull(pager.settledPage)?.kind == BannerKind.RANDOM) 11_000L else 7_000L
+        try {
+            repeat(WAIT_STEPS) { step ->
+                // No frame comes while the app is out of sight, so it doesn't count on there
+                withFrameNanos { waited.floatValue = step / WAIT_STEPS.toFloat() }
+                delay(wait / WAIT_STEPS)
+            }
+        } finally {
+            waited.floatValue = NOT_WAITING
+        }
+        pager.animateScrollToPage((pager.settledPage + 1) % cards.size, animationSpec = tween(520, easing = NatkiMotion.IosEasing))
     }
 }
 
@@ -367,15 +390,22 @@ private fun CardWords(card: BannerCard, dice: Dice, pool: List<Track>, listening
     }
 }
 
+/** The dot of the page in sight fills up until the next one comes. */
 @Composable
-private fun Dots(pager: PagerState, count: Int, modifier: Modifier) {
+private fun Dots(pager: PagerState, count: Int, waited: FloatState, modifier: Modifier) {
     val colors = NatkiTheme.colors
-    val ms = if (NatkiTheme.reduceMotion) 0 else 300
+    val ms = if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS
+    val isWaiting by remember { derivedStateOf { waited.floatValue >= 0f } }
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         repeat(count) { index ->
             val here = index == pager.targetPage
-            val width by animateDpAsState(if (here) 18.dp else 6.dp, tween(ms, easing = NatkiMotion.IosEasing), label = "dot")
-            Box(Modifier.size(width, 6.dp).clip(CircleShape).background(colors.textPrimary.copy(alpha = if (here) 0.92f else 0.32f)))
+            val fills = here && isWaiting
+            val width by animateDpAsState(if (fills) 24.dp else if (here) 18.dp else 6.dp, tween(ms, easing = NatkiMotion.IosEasing), label = "dot")
+            Box(
+                Modifier.size(width, 6.dp).clip(CircleShape).background(colors.textPrimary.copy(alpha = if (here && !fills) 0.92f else 0.32f)).drawBehind {
+                    if (fills) drawRoundRect(colors.textPrimary, size = Size(size.width * waited.floatValue.coerceAtLeast(0f), size.height), cornerRadius = CornerRadius(size.height / 2f))
+                },
+            )
         }
     }
 }

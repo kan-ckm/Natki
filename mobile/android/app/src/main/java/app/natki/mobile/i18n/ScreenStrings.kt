@@ -33,6 +33,8 @@ data class ScreenStrings(
     val chosen: (Int) -> String,
     val totalTime: (Long) -> String,
     val removeSongsTitle: (Int) -> String,
+    val clearAll: String,
+    val clearQueueTitle: (Int) -> String,
     val pinChosen: String,
     val removeChosenTitle: (Int) -> String,
     val removeChosenNote: String,
@@ -42,7 +44,6 @@ data class ScreenStrings(
     val earlier: String,
     val startWith: String,
     val ownMusicOnly: String,
-    val ownMusicOnlyNote: String,
     val aboutSection: String,
     val checkNow: String,
     val lyricsOptions: String,
@@ -60,6 +61,7 @@ data class ScreenStrings(
     val roll: String,
     val rolling: String,
     val view: String,
+    val settings: SettingStrings,
     val profile: ProfileStrings,
 )
 
@@ -93,6 +95,8 @@ internal val EnglishScreenStrings = ScreenStrings(
     chosen = { count -> "$count chosen" },
     totalTime = { minutes -> if (minutes < 60) "$minutes min" else "${minutes / 60} h ${minutes % 60} min" },
     removeSongsTitle = { count -> if (count == 1) "Remove this song from the playlist?" else "Remove $count songs from the playlist?" },
+    clearAll = "Clear all",
+    clearQueueTitle = { count -> if (count == 1) "Clear the song that comes next?" else "Clear the $count songs that come next?" },
     pinChosen = "Pin",
     removeChosenTitle = { count -> if (count == 1) "Delete this one?" else "Delete these $count?" },
     removeChosenNote = "Your own playlists go away for good. Songs you liked or downloaded stay.",
@@ -102,7 +106,6 @@ internal val EnglishScreenStrings = ScreenStrings(
     earlier = "Earlier",
     startWith = "Start with one of these",
     ownMusicOnly = "Only my music on Home",
-    ownMusicOnlyNote = "Hides suggestions from YouTube Music",
     aboutSection = "About",
     checkNow = "Check",
     lyricsOptions = "Lyrics options",
@@ -120,6 +123,7 @@ internal val EnglishScreenStrings = ScreenStrings(
     roll = "Roll",
     rolling = "Rolling...",
     view = "View",
+    settings = EnglishSettingStrings,
     profile = EnglishProfileStrings,
 )
 
@@ -153,6 +157,8 @@ internal val VietnameseScreenStrings = ScreenStrings(
     chosen = { count -> "Đã chọn $count" },
     totalTime = { minutes -> if (minutes < 60) "$minutes phút" else "${minutes / 60} giờ ${minutes % 60} phút" },
     removeSongsTitle = { count -> "Bỏ $count bài khỏi playlist?" },
+    clearAll = "Xóa hết",
+    clearQueueTitle = { count -> "Xóa $count bài sắp phát?" },
     pinChosen = "Ghim",
     removeChosenTitle = { count -> "Xóa $count mục?" },
     removeChosenNote = "Playlist bạn tạo sẽ mất hẳn. Bài đã thích và đã tải vẫn còn.",
@@ -162,7 +168,6 @@ internal val VietnameseScreenStrings = ScreenStrings(
     earlier = "Trước đó",
     startWith = "Bắt đầu từ đây",
     ownMusicOnly = "Trang chủ chỉ có nhạc của tôi",
-    ownMusicOnlyNote = "Ẩn gợi ý từ YouTube Music",
     aboutSection = "Giới thiệu",
     checkNow = "Kiểm tra",
     lyricsOptions = "Tùy chọn lời",
@@ -180,5 +185,6 @@ internal val VietnameseScreenStrings = ScreenStrings(
     roll = "Quay",
     rolling = "Đang quay...",
     view = "Xem",
+    settings = VietnameseSettingStrings,
     profile = VietnameseProfileStrings,
 )
