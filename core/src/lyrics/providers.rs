@@ -581,6 +581,19 @@ async fn youlyplus_fetch(
     None
 }
 
+// the line says where its words end, the pieces alone don't: Des pa cito is one word, and japanese has no spaces at all
+fn spaced_like(pieces: &[String], line: &str) -> Option<Vec<String>> {
+    let mut rest = line.trim_start();
+    let mut spaced = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let piece = piece.trim();
+        let after = rest.strip_prefix(piece)?;
+        rest = after.trim_start();
+        spaced.push(if rest.len() < after.len() { format!("{piece} ") } else { piece.to_string() });
+    }
+    Some(spaced)
+}
+
 fn youlyplus_convert(items: &[Json]) -> Option<String> {
     if items.is_empty() {
         return None;
@@ -621,24 +634,11 @@ fn youlyplus_convert(items: &[Json]) -> Option<String> {
                 .iter()
                 .map(|s| s.get("text").string().unwrap_or_default())
                 .collect();
-            let spaced_by_api = texts
-                .iter()
-                .take(texts.len().saturating_sub(1))
-                .any(|t| t.chars().next_back().map(|c| c.is_whitespace()).unwrap_or(false));
+            let texts = spaced_like(&texts, &item.get("text").string().unwrap_or_default()).unwrap_or(texts);
             let mut line = format!("{}{}", line_stamp, marker);
-            for (idx, syl) in syllables.iter().enumerate() {
+            for (syl, text) in syllables.iter().zip(&texts) {
                 line.push_str(&fmt(syl.get("time").int().unwrap_or(0), true));
-                line.push_str(&texts[idx]);
-                if !spaced_by_api
-                    && idx + 1 < syllables.len()
-                    && !texts[idx]
-                        .chars()
-                        .next_back()
-                        .map(|c| c.is_whitespace())
-                        .unwrap_or(false)
-                {
-                    line.push(' ');
-                }
+                line.push_str(text);
             }
             line.trim().to_string()
         })
@@ -1302,6 +1302,27 @@ async fn kugou_download(http: &LyricsHTTP, id: &str, key: &str) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youlyplus_words_keep_the_spaces_of_their_line() {
+        let item = |at: usize, text: &str, pieces: &[&str]| {
+            let syllabus: Vec<_> = pieces.iter().enumerate().map(|(i, t)| json!({ "text": t, "time": at + i * 200 })).collect();
+            json!({ "time": at, "text": text, "syllabus": syllabus })
+        };
+        let items = Json::from_str(&json!([
+            item(1000, "Despacito", &["Des", "pa", "cito"]),
+            item(2000, "Quiero respirar", &["Quiero ", "res", "pi", "rar"]),
+            item(3000, "夢ならばどれほど", &["夢", "なら", "ば", "どれ", "ほど"]),
+            item(4000, "no spaces sent", &["no", "spaces", "sent"]),
+            item(5000, "something else", &["left ", "alone"]),
+        ]).to_string()).unwrap();
+        let raw = youlyplus_convert(&items.array()).unwrap();
+        let lyrics = crate::lyrics::parser::LyricsParser::parse(&raw, crate::lyrics::models::LyricsProvider::YouLyPlus).unwrap();
+        let texts: Vec<&str> = lyrics.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["Despacito", "Quiero respirar", "夢ならばどれほど", "no spaces sent", "left alone"]);
+        let words: Vec<&str> = lyrics.lines[0].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(words, ["Despacito"]);
+    }
 
     #[test]
     fn kugou_song_match_picks_right_title_and_artist_over_first_duration_match() {

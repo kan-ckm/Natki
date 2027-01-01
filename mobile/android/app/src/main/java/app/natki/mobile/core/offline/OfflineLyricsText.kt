@@ -6,9 +6,10 @@ import app.natki.mobile.core.LyricWordUi
 /**
  * Lyrics as one text column: a line each, its time in ms, a tab, then the words. Where the source timed them, the time is
  * followed by `|` its end and `|` every word as start-end-from-to. Lines kept before that have the time alone.
+ * `v2` had words that are one cut into pieces, Des pa cito, so those are asked for once more.
  */
 object OfflineLyricsText {
-    private const val WITH_WORDS = "v2"
+    private const val WITH_WORDS = "v3"
 
     fun knowsWords(body: String): Boolean = body.substringBefore('\n') == WITH_WORDS
 
