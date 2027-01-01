@@ -155,6 +155,7 @@ impl SheetState {
             Page::AboutSource => self.page = Page::AboutSong,
             Page::AboutSong | Page::StreamInfo => self.page = Page::SongDetails,
             Page::SongDetails | Page::SongTuning | Page::SongEdit | Page::SleepTimer | Page::Output if self.return_to_actions => self.page = Page::Actions,
+            Page::Delete if !self.return_to_actions => self.open = false,
             Page::Playlists | Page::Delete => self.page = Page::Actions,
             _ => self.open = false,
         }
@@ -171,6 +172,14 @@ pub(super) fn open(shell: &mut Shell, target: Target, anchor: Id, at: Option<(f3
     s.return_to_actions = true;
     s.anchor = anchor;
     s.at = at;
+}
+
+// asks where a playlist should go, straight from the library page
+pub(super) fn open_delete(shell: &mut Shell, playlist_id: String, at: Option<(f32, f32)>) {
+    let name = shell.library.snapshot().and_then(|s| s.playlists.iter().find(|p| p.id == playlist_id)).map(|p| p.name.clone()).unwrap_or_default();
+    open(shell, Target::Own { id: playlist_id, name, editable: true }, id("pointer-menu"), at);
+    shell.sheet.page = Page::Delete;
+    shell.sheet.return_to_actions = false;
 }
 
 // opens song details right over the title and artist text in the same menu panel style
@@ -752,12 +761,14 @@ fn folder_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
 
 fn delete_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
     if ui.clicked(id("sheet-back")) || ui.clicked(id("sheet-cancel")) {
+        shell.sheet.open = shell.sheet.return_to_actions;
         shell.sheet.page = Page::Actions;
         return;
     }
-    if let (true, Target::Own { id: playlist_id, .. }) = (ui.clicked(id("sheet-confirm")), &target) {
+    let everywhere = ui.clicked(id("sheet-everywhere"));
+    if let (true, Target::Own { id: playlist_id, .. }) = (everywhere || ui.clicked(id("sheet-confirm")), &target) {
         shell.sheet.open = false;
-        shell.backend.playlist(PlaylistEdit::Delete(playlist_id.clone()));
+        shell.backend.playlist(PlaylistEdit::Delete { id: playlist_id.clone(), everywhere });
     }
 }
 
@@ -923,7 +934,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         Page::Actions => actions(shell, ui, &target),
         Page::Playlists => playlists(shell, ui, &target),
         Page::Folders => folders_page(shell, ui, &target),
-        Page::Delete => confirm_delete(ui, &target),
+        Page::Delete => confirm_delete(ui, &target, shell.shares_playlists()),
         Page::SongDetails | Page::AboutSong | Page::AboutSource | Page::StreamInfo => match &target {
             Target::Song { song, .. } => super::song_details::build(shell, ui, page, song, show_back, scale),
             _ => (Vec::new(), 120.0),
@@ -1049,14 +1060,19 @@ fn folders_page<'a>(shell: &Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>>
     (body, ph)
 }
 
-fn confirm_delete<'a>(ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32) {
-    let ph = PAD * 2.0 + HEAD_H + GAP + NOTE_H + GAP + ROW_H + GAP + ROW_H;
+fn confirm_delete<'a>(ui: &mut Ui, target: &Target, is_shared: bool) -> (Vec<El<'a>>, f32) {
+    let ph = PAD * 2.0 + HEAD_H + GAP + NOTE_H + (GAP + ROW_H) * if is_shared { 3.0 } else { 2.0 };
     let name = match target {
         Target::Own { name, .. } => name.clone(),
         _ => String::new(),
     };
     let note = text(crate::i18n::tr(format!("\u{201c}{name}\u{201d} will be gone from this computer. Its songs stay in your library.").into()), font(13.0, text_secondary()).line_height(1.35)).w_full().h(NOTE_H).px(4.0);
-    (vec![head(ui, "Delete this playlist?"), note, wide_button(ui, id("sheet-confirm"), "Delete", true, true), wide_button(ui, id("sheet-cancel"), "Keep it", true, false)], ph)
+    let mut body = vec![head(ui, "Delete this playlist?"), note, wide_button(ui, id("sheet-confirm"), if is_shared { "Only on this computer" } else { "Delete" }, true, true)];
+    if is_shared {
+        body.push(wide_button(ui, id("sheet-everywhere"), "On all devices", true, true));
+    }
+    body.push(wide_button(ui, id("sheet-cancel"), "Keep it", true, false));
+    (body, ph)
 }
 
 // a back button and the form's title

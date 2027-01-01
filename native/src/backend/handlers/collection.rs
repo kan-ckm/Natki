@@ -174,8 +174,8 @@ impl Ctx {
                 };
                 (true, trouble.or_else(|| Some(format!("Made \u{201c}{name}\u{201d}."))))
             }
-            PlaylistEdit::Delete(id) => {
-                library.delete_playlist(&id, false).await;
+            PlaylistEdit::Delete { id, everywhere } => {
+                library.delete_playlist(&id, everywhere).await;
                 (true, Some("Playlist deleted.".to_string()))
             }
             PlaylistEdit::TogglePin(id) => {

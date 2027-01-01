@@ -664,6 +664,11 @@ impl Shell {
         self.link_state.as_ref().and_then(|s| s.remote.as_ref()).map(|r| r.name.clone())
     }
 
+    // a phone keeps the same playlists as this computer, unlike another computer, which only shows them
+    fn shares_playlists(&self) -> bool {
+        self.link_state.as_ref().is_some_and(|s| s.devices.iter().any(|d| d.only_calls() && d.mirror_library))
+    }
+
     pub(crate) fn push_player_mirror(&mut self, force: bool) {
         // while the player shows the steered phone, what it shows isn't this computer's to tell anyone
         if self.steer.is_some() {

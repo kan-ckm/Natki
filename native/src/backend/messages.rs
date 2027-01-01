@@ -294,7 +294,8 @@ pub enum PlaylistEdit {
     Create { id: String, name: String, description: Option<String>, cover: Option<CoverPick>, songs: Vec<SongItem> },
     // a new name and description, and a new cover when one was picked
     Edit { id: String, name: String, description: Option<String>, cover: Option<CoverPick> },
-    Delete(String),
+    // everywhere takes it from the paired phones too
+    Delete { id: String, everywhere: bool },
     TogglePin(String),
     // a device's playlist shown among your own playlists and in the sidebar, or taken back out
     ToggleInMine(String),

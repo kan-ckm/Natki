@@ -395,7 +395,7 @@ impl LibraryPage {
             LibraryAction::Delete(id) => {
                 if self.delete_armed.as_deref() == Some(id.as_str()) {
                     self.close_picker();
-                    backend.playlist(PlaylistEdit::Delete(id));
+                    backend.playlist(PlaylistEdit::Delete { id, everywhere: false });
                 } else {
                     self.delete_armed = Some(id);
                 }

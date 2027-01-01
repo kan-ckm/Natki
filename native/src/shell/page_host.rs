@@ -320,6 +320,11 @@ impl Shell {
                         self.open(opened, clicked_rect);
                     }
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
+                    // with a phone that has it too there is a question to ask first
+                    LibraryAction::Delete(list) if self.shares_playlists() => {
+                        self.library.close_picker();
+                        sheet::open_delete(self, list, ui.input.pointer);
+                    }
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
                     LibraryAction::DownloadAllLibrary => {
                         self.backend.download_all_library(settings_prefs::high_quality_stream(&self.settings));

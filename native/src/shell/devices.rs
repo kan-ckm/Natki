@@ -567,7 +567,12 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
         (true, None) => "Live on Wi-Fi".into(),
         (false, _) => away_label(&dev).into(),
     };
-    let sync_line = dev.sync.as_ref().and_then(|s| s.message.clone().or_else(|| Some(format!("Sync: {}", s.phase))));
+    let sync_line = dev.sync.as_ref().map(|s| {
+        s.message.clone().unwrap_or_else(|| match s.phase.as_str() {
+            "syncing" => "Syncing...".into(),
+            _ => "Library synced".into(),
+        })
+    });
 
     let unlink_block = if shell.settings_ui.devices.confirm_unlink.as_deref() == Some(dev.id.as_str()) {
         row()
