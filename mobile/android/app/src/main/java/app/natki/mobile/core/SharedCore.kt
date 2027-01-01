@@ -2,6 +2,7 @@ package app.natki.mobile.core
 
 import app.natki.mobile.core.link.CodeNews
 import app.natki.mobile.core.link.Computer
+import app.natki.mobile.core.link.CoverNews
 import app.natki.mobile.core.link.Deed
 import app.natki.mobile.core.link.Door
 import app.natki.mobile.core.link.Invite
@@ -11,6 +12,7 @@ import app.natki.mobile.core.link.LinkCalls
 import app.natki.mobile.core.link.LinkFailure
 import app.natki.mobile.core.link.LinkProblem
 import app.natki.mobile.core.link.Listener
+import app.natki.mobile.core.link.SharedCover
 import app.natki.mobile.core.link.SharedLibrary
 import app.natki.mobile.core.link.SharedLike
 import app.natki.mobile.core.link.SharedLyrics
@@ -342,6 +344,9 @@ class SharedLink(private val phoneId: () -> String, private val phoneName: () ->
 
     override suspend fun sync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges =
         ask { caller.sync(computer.toPartner(), seen.memory, seen.library.toShared(listener)) }.toChanges()
+
+    override suspend fun covers(computer: Computer, have: Map<String, String>): CoverNews =
+        ask { caller.covers(computer.toPartner(), have) }.let { news -> CoverNews(news.covers.map { SharedCover(it.listId, it.tag, it.picture) }, news.more) }
 
     override suspend fun undoFirstSync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges =
         ask { caller.undoFirstSync(computer.toPartner(), seen.memory.orEmpty(), seen.library.toShared(listener)) }.toChanges()

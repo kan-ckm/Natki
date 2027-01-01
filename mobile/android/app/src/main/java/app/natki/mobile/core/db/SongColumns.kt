@@ -37,3 +37,6 @@ internal inline fun SQLiteDatabase.transaction(block: (SQLiteDatabase) -> Unit) 
         endTransaction()
     }
 }
+
+internal inline fun SQLiteDatabase.each(query: String, vararg args: String, row: (Cursor) -> Unit) =
+    rawQuery(query, args).use { while (it.moveToNext()) row(it) }

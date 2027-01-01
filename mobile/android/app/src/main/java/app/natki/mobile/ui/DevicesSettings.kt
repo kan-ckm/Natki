@@ -105,12 +105,11 @@ internal fun presenceLabel(state: LinkState, strings: NatkiStrings): String = st
 }
 
 /** One line for how it went, or how it stands. */
-private fun syncNote(sync: SyncState, problem: LinkProblem?, strings: NatkiStrings): String = strings.devices.run {
-    val (likes, playlists) = sync.brought ?: Brought()
+internal fun syncNote(sync: SyncState, problem: LinkProblem?, strings: NatkiStrings): String = strings.devices.run {
     when {
         sync.isRunning -> syncing
         problem != null -> syncProblem(problem)
-        sync.brought != null -> if (likes + playlists > 0) brought(likes, playlists) else allSame
+        sync.brought != null -> if (sync.brought.isEmpty) allSame else brought(sync.brought.likes.size, sync.brought.playlists.size)
         sync.isShared -> syncedAt(shortTime(sync.memory.syncedAtMs))
         else -> syncWhat
     }
@@ -122,7 +121,7 @@ private fun shortTime(atMs: Long): String {
 }
 
 @Composable
-fun DevicesSettings(link: ComputerLink, sync: LibrarySync) {
+fun DevicesSettings(link: ComputerLink, sync: LibrarySync, justCame: @Composable (Brought) -> Unit) {
     val state by link.state.collectAsState()
     val syncing by sync.state.collectAsState()
     val strings = NatkiTheme.strings
@@ -155,11 +154,12 @@ fun DevicesSettings(link: ComputerLink, sync: LibrarySync) {
                     {
                         // The row above already says when the computer can't be reached
                         val problem = syncing.problem.takeIf { state.presence == Presence.NEAR }
-                        SettingRow(R.drawable.ic_swap, words.sync, note = syncNote(syncing, problem, strings), noteColor = if (problem != null) colors.warnText else colors.textSecondary) {
+                        SettingRow(R.drawable.ic_update, words.sync, note = syncNote(syncing, problem, strings), noteColor = if (problem != null) colors.warnText else colors.textSecondary) {
                             NatkiPill(sync::sync, label = words.syncNow, enabled = !syncing.isRunning, tone = if (syncing.isShared) PillTone.QUIET else PillTone.MAIN)
                         }
                     },
                 )
+                syncing.brought?.let { justCame(it) }
                 if (syncing.memory.undoUntilMs > System.currentTimeMillis()) {
                     NatkiPill({ undoing = true }, label = words.undoFirst, enabled = !syncing.isRunning)
                 }
@@ -409,7 +409,7 @@ fun LinkPicture(presence: Presence, modifier: Modifier, isSyncing: Boolean = fal
 
 /** Goes from 0 to 1 over and over. Nothing at all when it stands still, so that no frame is drawn for it. */
 @Composable
-private fun waveTurn(isMoving: Boolean): (() -> Float)? {
+internal fun waveTurn(isMoving: Boolean): (() -> Float)? {
     if (!isMoving || NatkiTheme.reduceMotion) return null
     val turn = rememberInfiniteTransition(label = "looking").animateFloat(0f, 1f, infiniteRepeatable(tween(1_400, easing = LinearEasing), RepeatMode.Restart), label = "turn")
     return { turn.value }
@@ -417,7 +417,7 @@ private fun waveTurn(isMoving: Boolean): (() -> Float)? {
 
 private val WAVE = WaveShape.heights("natki-link", 64)
 
-private fun DrawScope.drawWave(from: Float, to: Float, ink: Color, bars: Int, turn: (() -> Float)?) {
+internal fun DrawScope.drawWave(from: Float, to: Float, ink: Color, bars: Int, turn: (() -> Float)?) {
     val step = (to - from) / bars
     val wide = step * 0.46f
     val at = turn?.invoke()

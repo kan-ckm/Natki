@@ -1,5 +1,6 @@
 package app.natki.mobile.core.link
 
+import app.natki.mobile.core.Track
 import app.natki.mobile.core.attempt
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
@@ -32,17 +33,24 @@ interface SyncCalls {
     /** The computer goes back first, what comes back is for this phone to do the same. */
     suspend fun undoFirstSync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges
 
+    /** Pictures that are others than the ones told by their tags in [have]. */
+    suspend fun covers(computer: Computer, have: Map<String, String>): CoverNews
+
     fun read(memory: String, partnerId: String): SyncMemory
 }
 
-/** What the last sync added here, for a line that says so. */
-data class Brought(val likes: Int = 0, val playlists: Int = 0)
+/** What the last sync added here: songs that are liked now, and the ids of playlists. */
+data class Brought(val likes: List<Track> = emptyList(), val playlists: List<String> = emptyList()) {
+    val isEmpty: Boolean get() = likes.isEmpty() && playlists.isEmpty()
+}
 
 data class SyncState(
     val isRunning: Boolean = false,
     val memory: SyncMemory = SyncMemory(),
     val brought: Brought? = null,
     val problem: LinkProblem? = null,
+    /** Playlists from the computer that weren't opened yet. Not those of the first sync, when everything is new. */
+    val unopened: Set<String> = emptySet(),
 ) {
     /** A playlist that is deleted here is on the computer too. */
     val isShared: Boolean get() = memory.syncedAtMs > 0
@@ -80,18 +88,28 @@ class LibrarySync(
         }
     }
 
-    fun sync() = run("sync") { computer, seen, me -> calls.sync(computer, seen, me) }
+    fun opened(playlistId: String) = _state.update { if (playlistId in it.unopened) it.copy(unopened = it.unopened - playlistId) else it }
 
-    fun undo() = run("undo") { computer, seen, me -> calls.undoFirstSync(computer, seen, me) }
+    fun sync() {
+        val isFirst = !state.value.isShared
+        run("sync", calls::sync) { brought ->
+            // The library is right without them, so they can only be late
+            attempt { fetchCovers() }.onFailure { NatkiLog.warn(LogCategory.APP, "Playlist covers", throwable = it) }
+            _state.update { it.copy(brought = brought, unopened = if (isFirst) emptySet() else it.unopened + brought.playlists) }
+        }
+    }
 
-    private fun run(what: String, ask: suspend (Computer, LibrarySnapshot, Listener) -> LibraryChanges) {
+    fun undo() = run("undo", calls::undoFirstSync) { _state.update { it.copy(unopened = emptySet()) } }
+
+    private fun run(what: String, ask: suspend (Computer, LibrarySnapshot, Listener) -> LibraryChanges, finish: suspend (Brought) -> Unit) {
         if (job?.isActive == true) return
         _state.update { it.copy(isRunning = true, problem = null, brought = null) }
         job = scope.launch {
             attempt { exchange(ask) }
                 .onSuccess { brought ->
-                    NatkiLog.info(LogCategory.APP, "Library $what done", "likes=${brought.likes}, playlists=${brought.playlists}")
-                    _state.update { it.copy(isRunning = false, brought = brought.takeIf { what == "sync" }) }
+                    NatkiLog.info(LogCategory.APP, "Library $what done", "likes=${brought.likes.size}, playlists=${brought.playlists.size}")
+                    finish(brought)
+                    _state.update { it.copy(isRunning = false) }
                 }
                 .onFailure { why ->
                     val problem = (why as? LinkFailure)?.problem ?: LinkProblem.REFUSED
@@ -115,8 +133,8 @@ class LibrarySync(
             val liked = seen.library.likes.mapTo(HashSet()) { it.track.id }
             brought = Brought(
                 // One that both had may only take over the other's time
-                likes = brought.likes + changes.likes.count { it.atMs != null && it.track.id !in liked },
-                playlists = brought.playlists + changes.lists.count { it.id !in here },
+                likes = brought.likes + changes.likes.filter { it.atMs != null && it.track.id !in liked }.map { it.track },
+                playlists = brought.playlists + changes.lists.map { it.id }.filter { it !in here },
             )
             _state.update { it.copy(memory = memory) }
             _changes.emit(changes)
@@ -125,9 +143,20 @@ class LibrarySync(
         throw LinkFailure(LinkProblem.REFUSED)
     }
 
+    private suspend fun fetchCovers() {
+        val computer = link.state.value.computer ?: return
+        repeat(MAX_COVER_CALLS) {
+            val news = calls.covers(computer, withContext(disk) { store.coverTags() })
+            withContext(disk) { store.putCovers(news.covers) }
+            if (news.covers.isNotEmpty()) _changes.emit(LibraryChanges())
+            if (!news.more) return
+        }
+    }
+
     private fun recall(partnerId: String): SyncMemory = store.memory(partnerId)?.let { calls.read(it, partnerId) } ?: SyncMemory()
 
     private companion object {
         const val MAX_ROUNDS = 5
+        const val MAX_COVER_CALLS = 40
     }
 }

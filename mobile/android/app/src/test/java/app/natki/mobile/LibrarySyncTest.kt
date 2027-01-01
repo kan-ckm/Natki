@@ -6,6 +6,7 @@ import app.natki.mobile.core.link.Computer
 import app.natki.mobile.core.link.ComputerFinder
 import app.natki.mobile.core.link.ComputerLink
 import app.natki.mobile.core.link.Brought
+import app.natki.mobile.core.link.CoverNews
 import app.natki.mobile.core.link.Door
 import app.natki.mobile.core.link.Invite
 import app.natki.mobile.core.link.LibraryChanges
@@ -17,6 +18,7 @@ import app.natki.mobile.core.link.LinkProblem
 import app.natki.mobile.core.link.LinkStore
 import app.natki.mobile.core.link.Listener
 import app.natki.mobile.core.link.Nearby
+import app.natki.mobile.core.link.SharedCover
 import app.natki.mobile.core.link.SharedLibrary
 import app.natki.mobile.core.link.SharedLike
 import app.natki.mobile.core.link.SharedPlaylist
@@ -76,6 +78,11 @@ class LibrarySyncTest {
         }
 
         override suspend fun undoFirstSync(computer: Computer, seen: LibrarySnapshot, listener: Listener) = LibraryChanges()
+        val pictures = ArrayDeque<CoverNews>()
+        var hasPictures = true
+        override suspend fun covers(computer: Computer, have: Map<String, String>): CoverNews =
+            if (hasPictures) pictures.removeFirstOrNull() ?: CoverNews() else throw LinkFailure(LinkProblem.REFUSED)
+
         override fun read(memory: String, partnerId: String) = SyncMemory(memory.toLong(), memory.toLong() + 10)
     }
 
@@ -88,6 +95,11 @@ class LibrarySyncTest {
             if (busy-- > 0) return false
             memory = changes.memory
             return true
+        }
+        val covers = mutableListOf<String>()
+        override fun coverTags(): Map<String, String> = lists.associate { it.id to "" }
+        override fun putCovers(covers: List<SharedCover>) {
+            this.covers += covers.map { it.listId }
         }
         override fun memory(partnerId: String) = memory
         override fun forget() {
@@ -124,7 +136,9 @@ class LibrarySyncTest {
         )
         sync.sync()
         settle()
-        assertEquals(Brought(likes = 1, playlists = 1), sync.state.value.brought)
+        assertEquals(Brought(likes = listOf(song("a")), playlists = listOf("other")), sync.state.value.brought)
+        // Everything is new the first time, which needs no mark
+        assertTrue(sync.state.value.unopened.isEmpty())
         assertEquals(SyncMemory(50, 60), sync.state.value.memory)
         assertTrue(sync.state.value.isShared && !sync.state.value.isRunning)
         assertEquals(1, told.size)
@@ -133,6 +147,41 @@ class LibrarySyncTest {
         settle()
         assertFalse(sync.state.value.isShared)
         assertNull(sync.state.value.brought)
+    }
+
+    @Test
+    fun marksWhatCameLaterUntilItIsOpened() = runTest {
+        val sync = sync(Shelf().apply { memory = "50" }, link(this))
+        desk.answers += LibraryChanges(lists = listOf(SharedPlaylist("a", "Rain", 1, emptyList()), SharedPlaylist("b", "Sun", 1, emptyList())), memory = "60")
+        sync.sync()
+        settle()
+        assertEquals(setOf("a", "b"), sync.state.value.unopened)
+        sync.opened("a")
+        assertEquals(setOf("b"), sync.state.value.unopened)
+    }
+
+    @Test
+    fun fetchesPicturesUntilThereAreNoMoreAndDoesWithoutThem() = runTest {
+        val shelf = Shelf()
+        val sync = sync(shelf, link(this))
+        val told = mutableListOf<LibraryChanges>()
+        backgroundScope.launch { sync.changes.collect { told += it } }
+        fun picture(id: String) = listOf(SharedCover(id, "1", byteArrayOf(1)))
+        desk.answers += LibraryChanges(memory = "1")
+        desk.pictures += listOf(CoverNews(picture("a"), more = true), CoverNews(picture("b")), CoverNews(picture("never asked for")))
+        sync.sync()
+        settle()
+        assertEquals(listOf("a", "b"), shelf.covers)
+        // Once for the library and once for each lot of pictures
+        assertEquals(3, told.size)
+
+        // A computer that is a version behind knows no pictures
+        desk.hasPictures = false
+        desk.answers += LibraryChanges(memory = "2")
+        sync.sync()
+        settle()
+        assertNull(sync.state.value.problem)
+        assertEquals("2", shelf.memory)
     }
 
     @Test

@@ -307,9 +307,14 @@ private fun NatkiAppContent(
             showAsGrid = viewModel::setLibraryAsGrid,
             sort = viewModel::setPlaylistSort,
             playlist = playlistActions,
+            syncButton = { SyncButton(link, sync) },
         )
     }
-    val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly)
+    val syncing by sync.state.collectAsState()
+    // Wherever it was opened from
+    LaunchedEffect(ui.openCollection?.id) { ui.openCollection?.let { sync.opened(it.id) } }
+    SyncNews(sync, isShown = ui.selectedTab == AppTab.LIBRARY, tell = { viewModel.postToast(it) })
+    val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly, syncing.unopened)
 
     val playerOpen = island.isOpen && playback.currentTrack != null
     // Without a song there is nothing for the player to show, and the next song shouldn't throw it open
@@ -400,6 +405,8 @@ private fun NatkiAppContent(
                                             openLogs = { showDiagnostics = true },
                                             link = link,
                                             sync = sync,
+                                            openLiked = viewModel::openLikedCollection,
+                                            openPlaylist = viewModel::openUserPlaylist,
                                         ),
                                     )
                                 }

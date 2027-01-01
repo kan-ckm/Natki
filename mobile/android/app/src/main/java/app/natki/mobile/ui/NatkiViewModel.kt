@@ -390,17 +390,7 @@ class NatkiViewModel(
                             title = stringsFor(prev.language).filterLiked,
                             songs = liked,
                         )
-                        CollectionKind.USER_PLAYLIST -> {
-                            val updated = playlists.firstOrNull { it.id == col.id }
-                            updated?.let {
-                                col.copy(
-                                    title = it.name,
-                                    thumbnail = it.songs.firstOrNull()?.thumbnail.orEmpty(),
-                                    songs = it.songs,
-                                    isPinned = it.isPinned,
-                                )
-                            }
-                        }
+                        CollectionKind.USER_PLAYLIST -> playlists.firstOrNull { it.id == col.id }?.toDetail()
                         CollectionKind.YT_PLAYLIST, CollectionKind.YT_ALBUM -> col
                     }
                 }
@@ -537,15 +527,7 @@ class NatkiViewModel(
                 isLoadingMoreSongs = false,
                 isLoadingCollection = false,
                 collectionError = null,
-                openCollection = CollectionDetail(
-                    id = playlist.id,
-                    title = playlist.name,
-                    subtitle = "",
-                    thumbnail = playlist.songs.firstOrNull()?.thumbnail.orEmpty(),
-                    kind = CollectionKind.USER_PLAYLIST,
-                    songs = playlist.songs,
-                    isPinned = playlist.isPinned,
-                ),
+                openCollection = playlist.toDetail(),
             )
         }
     }

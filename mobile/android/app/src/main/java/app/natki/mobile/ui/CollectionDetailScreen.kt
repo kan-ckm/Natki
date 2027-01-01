@@ -281,7 +281,7 @@ fun CollectionCover(detail: CollectionDetail, size: Dp) {
     val corner = size * 0.085f
     when (detail.kind) {
         CollectionKind.LIKED_SONGS -> LikedCover(detail.songs, size, corner)
-        CollectionKind.USER_PLAYLIST -> PlaylistCover(detail.songs, size, corner)
+        CollectionKind.USER_PLAYLIST -> if (detail.cover.isEmpty()) PlaylistCover(detail.songs, size, corner) else ArtworkBox(detail.cover, size, corner)
         else -> ArtworkBox(detail.thumbnail.ifBlank { detail.songs.firstOrNull()?.thumbnail.orEmpty() }, size, corner)
     }
 }

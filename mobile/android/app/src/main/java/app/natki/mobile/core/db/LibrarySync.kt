@@ -1,7 +1,6 @@
 package app.natki.mobile.core.db
 
 import android.content.ContentValues
-import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.link.Deed
@@ -25,9 +24,6 @@ private const val PART_LETTERS = 400_000
 private const val HOUR_MS = 3_600_000L
 private const val YEAR_MS = 365L * 24 * HOUR_MS
 
-private inline fun SQLiteDatabase.each(query: String, vararg args: String, row: (Cursor) -> Unit) =
-    rawQuery(query, args).use { while (it.moveToNext()) row(it) }
-
 /** Writes down what was done, as long as there is a computer that will ask. */
 internal fun SQLiteDatabase.noteDone(deed: Deed, listId: String = "", songId: String = "") {
     execSQL(
@@ -47,6 +43,8 @@ internal fun SQLiteDatabase.forgetSync() {
     delete("sync_state", null, null)
     delete("library_changes", null, null)
     execSQL("UPDATE play_events SET synced = 0 WHERE synced = 1")
+    // The pictures stay, another computer just doesn't know them
+    execSQL("UPDATE playlists SET cover_tag = ''")
 }
 
 private fun SQLiteDatabase.remember(partnerId: String, memory: String) {
@@ -130,6 +128,8 @@ internal fun SQLiteDatabase.applySync(seen: LibrarySnapshot, changes: LibraryCha
     changes.plays.forEach { putPlay(it) }
     changes.gonePlays.forEach { delete("play_events", "song_id = ? AND played_at = ?", arrayOf(it.track.id, it.playedAtMs.toString())) }
     if (changes.memory == null) {
+        // Undone: a playlist that was here before goes by its songs again
+        execSQL("UPDATE playlists SET cover = ''")
         forgetSync()
         return true
     }

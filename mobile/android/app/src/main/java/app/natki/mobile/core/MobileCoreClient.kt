@@ -165,21 +165,7 @@ class MobileCoreClient(
                 )
                 CollectionKind.USER_PLAYLIST -> {
                     val found = store.playlists().firstOrNull { it.id == id }
-                    if (found != null) {
-                        Result.success(
-                            CollectionDetail(
-                                id = found.id,
-                                title = found.name,
-                                subtitle = "",
-                                thumbnail = found.songs.firstOrNull()?.thumbnail.orEmpty(),
-                                kind = CollectionKind.USER_PLAYLIST,
-                                songs = found.songs,
-                                isPinned = found.isPinned,
-                            ),
-                        )
-                    } else {
-                        Result.failure(IllegalArgumentException("Playlist not found"))
-                    }
+                    if (found != null) Result.success(found.toDetail()) else Result.failure(IllegalArgumentException("Playlist not found"))
                 }
                 CollectionKind.YT_PLAYLIST, CollectionKind.YT_ALBUM -> {
                     val started = System.currentTimeMillis()

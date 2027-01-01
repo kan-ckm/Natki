@@ -93,6 +93,7 @@ class LibraryActions(
     val showAsGrid: (Boolean) -> Unit,
     val sort: (PlaylistSort) -> Unit,
     val playlist: PlaylistActions,
+    val syncButton: @Composable () -> Unit,
 )
 
 /** Only what the library shows, compared piece by piece: whatever else happens in the app leaves the page alone. */
@@ -106,6 +107,8 @@ data class LibraryUi(
     val playlistSort: PlaylistSort,
     val libraryAsGrid: Boolean,
     val downloadWifiOnly: Boolean,
+    /** Came from the computer and weren't opened yet. */
+    val unopened: Set<String> = emptySet(),
 )
 
 /** What the page itself is doing, one further in than the other. */
@@ -145,6 +148,7 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         PageTitle(title = strings.libraryTitle, modifier = Modifier.weight(1f))
+                        actions.syncButton()
                         NatkiPill(onClick = { query = "" }, icon = R.drawable.ic_search, iconLabel = strings.screens.findInLibrary)
                         NatkiPill(onClick = { showAdd = true }, icon = R.drawable.ic_plus, iconLabel = strings.screens.addMusic)
                     }
@@ -308,7 +312,7 @@ private fun FindInLibrary(
 }
 
 @Composable
-private fun PlaylistRow(playlist: UserPlaylist, modifier: Modifier, openMenu: () -> Unit, open: () -> Unit) {
+private fun PlaylistRow(playlist: UserPlaylist, modifier: Modifier, openMenu: () -> Unit, isNew: Boolean = false, open: () -> Unit) {
     CoverRow(
         title = playlist.name,
         detail = playlist.detail(),
@@ -316,7 +320,12 @@ private fun PlaylistRow(playlist: UserPlaylist, modifier: Modifier, openMenu: ()
         pinned = playlist.isPinned,
         onClick = open,
         onLongClick = openMenu,
-    ) { PlaylistCover(playlist, 54.dp, 10.dp) }
+    ) {
+        Box {
+            PlaylistCover(playlist, 54.dp, 10.dp)
+            if (isNew) NewMark()
+        }
+    }
 }
 
 private fun LazyListScope.historyContent(days: List<Pair<HistoryDay, List<Track>>>, onPlayQueue: (List<Track>, Int) -> Unit) {
@@ -386,7 +395,10 @@ private fun Playlists(
                 items(playlists, key = { it.id }, contentType = { "cover" }) { playlist ->
                     Box(stepsAside().padding(bottom = 18.dp)) {
                         CoverCard(playlist.name, playlist.detail(), side, playlist.isPinned, { openMenu(playlist) }, { actions.openPlaylist(playlist) }) {
-                            PlaylistCover(playlist, side, CARD_CORNER)
+                            Box {
+                                PlaylistCover(playlist, side, CARD_CORNER)
+                                if (playlist.id in state.unopened) NewMark()
+                            }
                         }
                     }
                 }
@@ -396,7 +408,7 @@ private fun Playlists(
                 item(key = "shelves") { shelves() }
                 if (playlists.isNotEmpty()) item(key = "heading") { Box(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE)) { heading() } }
                 items(playlists, key = { it.id }, contentType = { "playlist" }) { playlist ->
-                    PlaylistRow(playlist, stepsAside(), { openMenu(playlist) }) { actions.openPlaylist(playlist) }
+                    PlaylistRow(playlist, stepsAside(), { openMenu(playlist) }, playlist.id in state.unopened) { actions.openPlaylist(playlist) }
                 }
                 if (playlists.isEmpty()) {
                     item(key = "none") {

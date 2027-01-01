@@ -369,10 +369,10 @@ private fun CoverPicture(url: String, modifier: Modifier) {
     AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
 }
 
-/** An album has its own cover, a playlist is known by what is in it. */
+/** An album has its own cover, a playlist without one is known by what is in it. */
 @Composable
 fun PlaylistCover(playlist: UserPlaylist, size: Dp, cornerRadius: Dp) {
-    val own = playlist.saved?.cover.orEmpty()
+    val own = playlist.saved?.cover ?: playlist.cover
     if (own.isEmpty()) PlaylistCover(playlist.songs, size, cornerRadius) else ArtworkBox(own, size, cornerRadius)
 }
 

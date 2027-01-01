@@ -14,10 +14,12 @@ import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.link.Deed
 import app.natki.mobile.core.link.LibraryChanges
 import app.natki.mobile.core.link.LibrarySnapshot
+import app.natki.mobile.core.link.SharedCover
 import app.natki.mobile.core.link.SyncStore
 import app.natki.mobile.core.offline.ListeningSnapshot
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.playback.isSkip
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -148,6 +150,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         upgradeToV7(db)
         upgradeToV8(db)
         upgradeToV9(db)
+        upgradeToV10(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -159,6 +162,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         if (oldVersion < 7) upgradeToV7(db)
         if (oldVersion < 8) upgradeToV8(db)
         if (oldVersion < 9) upgradeToV9(db)
+        if (oldVersion < 10) upgradeToV10(db)
     }
 
     /** beta-0.9: real listening time, skips, and the offline index. */
@@ -281,9 +285,15 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         db.execSQL("ALTER TABLE play_events ADD COLUMN synced INTEGER NOT NULL DEFAULT 0")
     }
 
+    /** The picture a playlist was given on the computer, and which one it is there. */
+    private fun upgradeToV10(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE playlists ADD COLUMN cover TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE playlists ADD COLUMN cover_tag TEXT NOT NULL DEFAULT ''")
+    }
+
     companion object {
         private const val DB_NAME = "natki_mobile.db"
-        private const val DB_VERSION = 9
+        private const val DB_VERSION = 10
 
         @Volatile
         private var instance: NatkiDatabaseHelper? = null
@@ -297,6 +307,11 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
 
 class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
     private val helper = NatkiDatabaseHelper.get(context)
+    private val covers = PlaylistCovers(helper, File(context.filesDir, "playlist-covers"))
+
+    override fun coverTags(): Map<String, String> = covers.tags()
+
+    override fun putCovers(covers: List<SharedCover>) = this.covers.put(covers)
 
     override fun snapshot(partnerId: String): LibrarySnapshot {
         lateinit var seen: LibrarySnapshot
@@ -435,7 +450,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
         val out = mutableListOf<UserPlaylist>()
         val db = helper.readableDatabase
         db.rawQuery(
-            "SELECT id, name, pinned, created_at, played_at, saved_kind, saved_artist, saved_cover, position FROM playlists ORDER BY pinned DESC, created_at DESC",
+            "SELECT id, name, pinned, created_at, played_at, saved_kind, saved_artist, saved_cover, position, cover FROM playlists ORDER BY pinned DESC, created_at DESC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -451,6 +466,7 @@ class SqliteLibraryStore(context: Context) : LibraryStore, SyncStore {
                         playedAtMs = c.getLong(4),
                         saved = kind?.let { SavedCollection(it, c.getString(6), c.getString(7)) },
                         position = c.getInt(8),
+                        cover = c.getString(9),
                     ),
                 )
             }

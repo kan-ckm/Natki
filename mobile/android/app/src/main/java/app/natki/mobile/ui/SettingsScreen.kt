@@ -40,6 +40,7 @@ import app.natki.mobile.core.SettingEntry
 import app.natki.mobile.core.SettingSearch
 import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.VideoUse
 import app.natki.mobile.core.link.ComputerLink
 import app.natki.mobile.core.link.LibrarySync
@@ -86,6 +87,8 @@ class SettingsActions(
     val profile: ProfileActions,
     val link: ComputerLink,
     val sync: LibrarySync,
+    val openLiked: () -> Unit,
+    val openPlaylist: (UserPlaylist) -> Unit,
 )
 
 enum class SettingsPage(@DrawableRes val icon: Int) {
@@ -299,7 +302,7 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?
             SettingsPage.LOOK -> item { LookSettings(state, playing, actions) }
             SettingsPage.HOME -> item { HomeSettings(state, actions) }
             SettingsPage.DOWNLOADS -> item { DownloadSettings(state, actions.setWifiOnly, actions.setSmartDownloads, actions.clearSmartDownloads) }
-            SettingsPage.DEVICES -> item { DevicesSettings(actions.link, actions.sync) }
+            SettingsPage.DEVICES -> item { DevicesSettings(actions.link, actions.sync) { JustCame(it, state.playlists, actions.openLiked, actions.openPlaylist) } }
             SettingsPage.CONNECTION -> item { ConnectionSettings(state.ipFamily, actions) }
             SettingsPage.ABOUT -> item { AboutSettings(state, actions) }
         }

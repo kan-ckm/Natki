@@ -10,6 +10,12 @@ data class SharedPlaylist(val id: String, val name: String, val createdAtMs: Lon
 /** Without a [text] the song goes back to having none of its own. */
 data class SharedLyrics(val songId: String, val text: String?, val atMs: Long)
 
+/** The [picture] a playlist has on the computer, empty when it goes by its songs. The [tag] tells it from the one before. */
+class SharedCover(val listId: String, val tag: String, val picture: ByteArray)
+
+/** The ones that changed, and whether there are [more] to ask for. */
+class CoverNews(val covers: List<SharedCover> = emptyList(), val more: Boolean = false)
+
 /** What can be done to the library between two syncs. A playlist's edit is one of them too, and the two that only [LIKED] or [LYRICS] can be seen in the library itself. */
 enum class Deed { LIKED, UNLIKED, PUT_IN, TAKEN_OUT, LIST_CHANGED, LIST_GONE_HERE, LIST_GONE_EVERYWHERE, OFFSET_CHANGED, LYRICS }
 
@@ -61,6 +67,11 @@ interface SyncStore {
 
     /** All of it or nothing. False when something was done here since [seen], and nothing was changed then. */
     fun apply(seen: LibrarySnapshot, changes: LibraryChanges): Boolean
+
+    /** The tag of the picture each playlist has, empty without one. */
+    fun coverTags(): Map<String, String>
+
+    fun putCovers(covers: List<SharedCover>)
 
     /** Null before the first sync. */
     fun memory(partnerId: String): String?

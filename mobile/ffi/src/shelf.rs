@@ -2,12 +2,12 @@
 
 use crate::convert::Song;
 use crate::partner::{LinkCaller, LinkError, LinkPartner};
-use crate::to_the_end;
+use crate::{cancellable, to_the_end};
 use natki_core::link::caller;
 use natki_core::link::first::LyricsText;
 use natki_core::link::marks::{Shelf, ShelfList};
 use natki_core::link::pocket::{Belongings, Brought, Deed, Done, Pocket};
-use natki_core::link::sync::{Card, Play};
+use natki_core::link::sync::{Card, CoversAsk, Play};
 use natki_core::youtube::models::SongItem;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -100,6 +100,20 @@ pub struct SharedChanges {
     pub again: bool,
     // to be kept in the same go as the changes, nothing when the two libraries are strangers again
     pub memory: Option<String>,
+}
+
+// a picture for a playlist, empty when it goes back to its songs' covers
+#[derive(Clone, uniffi::Record)]
+pub struct SharedCover {
+    pub list_id: String,
+    pub tag: String,
+    pub picture: Vec<u8>,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct SharedCovers {
+    pub covers: Vec<SharedCover>,
+    pub more: bool,
 }
 
 // what the app shows of a memory
@@ -195,6 +209,15 @@ impl LinkCaller {
             Ok::<_, caller::Trouble>(changes(brought, Some(pocket.memory())))
         })
         .await??)
+    }
+
+    // pictures that changed for these playlists, each told with the tag of the one the phone has
+    pub async fn covers(&self, partner: LinkPartner, have: HashMap<String, String>) -> Result<SharedCovers, LinkError> {
+        let (client, me) = self.who();
+        let ask = CoversAsk { have: have.into_iter().collect() };
+        let reply = cancellable(async move { caller::covers(&client, &partner.into(), &me, &ask).await }).await??;
+        let covers = reply.covers.iter().map(|c| SharedCover { list_id: c.list.clone(), tag: c.tag.clone(), picture: c.bytes() }).collect();
+        Ok(SharedCovers { covers, more: reply.more })
     }
 
     // takes the first sync back, on the computer before anything changes here

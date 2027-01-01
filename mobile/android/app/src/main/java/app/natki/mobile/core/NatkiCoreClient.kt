@@ -100,6 +100,8 @@ data class CollectionDetail(
     val kind: CollectionKind,
     val songs: List<Track>,
     val isPinned: Boolean = false,
+    /** The picture given to a playlist of one's own, empty when it goes by its songs. */
+    val cover: String = "",
     /** Asks for the songs after these; null once every song is here. */
     val more: String? = null,
 )
@@ -195,8 +197,16 @@ data class UserPlaylist(
     val saved: SavedCollection? = null,
     /** Its place in the order made by hand, below zero until it was given one. */
     val position: Int = -1,
+    /** The picture it was given on the computer, a file on this phone. Empty when it goes by its songs. */
+    val cover: String = "",
 ) {
     val isAlbum get() = saved?.kind == CollectionKind.YT_ALBUM
+
+    /** One picture that stands for it, where there is only room for one. */
+    val thumbnail get() = cover.ifEmpty { songs.firstOrNull()?.thumbnail.orEmpty() }
+
+    /** The page of a playlist of one's own. */
+    fun toDetail() = CollectionDetail(id, name, "", thumbnail, CollectionKind.USER_PLAYLIST, songs, isPinned, cover)
 }
 
 interface NatkiCoreClient {
