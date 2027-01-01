@@ -1,11 +1,9 @@
 package app.natki.mobile.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -245,42 +242,6 @@ private fun QuickTile(title: String, detail: String, modifier: Modifier, onClick
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(detail, style = NatkiTypography.mono(10.5f, colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun CoverCard(title: String, detail: String, cover: String, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
-    val colors = NatkiTheme.colors
-    val strings = NatkiTheme.strings
-    val press = rememberPress(0.96f)
-    Column(
-        modifier = Modifier
-            .width(136.dp)
-            .then(press.modifier)
-            // Round only around the cover, the last line of text would lose its first letter
-            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-            .combinedClickable(
-                interactionSource = press.source,
-                indication = LocalIndication.current,
-                onClick = onClick,
-                onLongClick = onLongClick,
-                onLongClickLabel = strings.moreOptions.takeIf { onLongClick != null },
-            ),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        ArtworkBox(url = cover, size = 136.dp, cornerRadius = 14.dp)
-        Text(
-            text = title,
-            color = colors.textPrimary,
-            fontSize = 13.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        if (detail.isNotBlank()) {
-            Text(detail, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

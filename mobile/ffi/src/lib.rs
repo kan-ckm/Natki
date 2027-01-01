@@ -5,7 +5,7 @@ mod convert;
 mod http;
 mod links;
 
-use convert::{CollectionPage, HomeShelf, IpChoice, Item, LyricsSheet, MoreSongs, SearchKind, Song, Stream, StreamError};
+use convert::{CollectionPage, Found, HomeShelf, IpChoice, Item, LyricsSheet, MoodGroup, MoreSongs, SearchHints, SearchKind, Song, Stream, StreamError};
 use http::HttpSender;
 use links::{LinkedList, LinkedTrack, MatchListener};
 use natki_core::integrations::apple_music::AppleMusicStore;
@@ -135,17 +135,34 @@ impl NatkiCore {
     }
 
     // a pasted youtube link gives the one thing it points at
-    pub async fn search(&self, query: String, kind: SearchKind) -> Result<Vec<Item>, CoreError> {
+    pub async fn search(&self, query: String, kind: SearchKind) -> Result<Found, CoreError> {
         let query = query.trim().to_string();
         if query.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Found { items: Vec::new(), more: None });
         }
         let innertube = self.innertube.clone();
-        cancellable(async move {
-            let found = innertube.search(&query, kind.filter()).await?;
-            Ok(found.items.into_iter().filter_map(convert::item).collect())
-        })
-        .await?
+        cancellable(async move { Ok(innertube.search(&query, kind.filter()).await?.into()) }).await?
+    }
+
+    pub async fn search_more(&self, token: String) -> Result<Found, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(innertube.search_continuation(&token).await?.into()) }).await?
+    }
+
+    // while someone is still typing
+    pub async fn search_hints(&self, typed: String) -> Result<SearchHints, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(innertube.search_suggestions(typed.trim()).await?.into()) }).await?
+    }
+
+    pub async fn moods(&self) -> Result<Vec<MoodGroup>, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(innertube.moods_and_genres().await?.into_iter().map(MoodGroup::from).collect()) }).await?
+    }
+
+    pub async fn mood(&self, browse_id: String, params: Option<String>) -> Result<Vec<Item>, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(convert::mood_items(innertube.browse_section(&browse_id, params.as_deref()).await?)) }).await?
     }
 
     pub async fn playlist(&self, id: String) -> Result<CollectionPage, CoreError> {
@@ -243,7 +260,7 @@ mod tests {
             core.set_ip_family(IpChoice::Auto).await.unwrap();
             assert_eq!(core.current_ip_family(), "Auto");
             core.reset_session().await.unwrap();
-            assert!(core.search("   ".into(), SearchKind::Songs).await.unwrap().is_empty());
+            assert!(core.search("   ".into(), SearchKind::Songs).await.unwrap().items.is_empty());
         });
     }
 
@@ -283,7 +300,7 @@ mod tests {
         let core = core("long");
         RUNTIME.block_on(async {
             let mut long = None;
-            for item in core.search("top 500 songs of all time".into(), SearchKind::Playlists).await.unwrap().into_iter().take(6) {
+            for item in core.search("top 500 songs of all time".into(), SearchKind::Playlists).await.unwrap().items.into_iter().take(6) {
                 let Item::Group { collection } = item else { continue };
                 let page = core.playlist(collection.id).await.unwrap();
                 if page.more.is_some() {
@@ -339,16 +356,42 @@ mod tests {
     // the whole way a song takes on the phone, against the real youtube
     #[test]
     #[ignore = "talks to YouTube"]
+    fn live_search_hints_further_pages_and_moods() {
+        let core = core("live-search");
+        RUNTIME.block_on(async {
+            let hints = core.search_hints("son tung".into()).await.unwrap();
+            println!("hints: {:?} and {} items", hints.queries, hints.items.len());
+            assert!(!hints.queries.is_empty());
+            for kind in [SearchKind::Songs, SearchKind::Albums, SearchKind::Playlists] {
+                let first = core.search("lofi".into(), kind).await.unwrap();
+                let next = core.search_more(first.more.clone().expect("a second page")).await.unwrap();
+                println!("{kind:?}: {} then {}, more: {}", first.items.len(), next.items.len(), next.more.is_some());
+                assert!(!next.items.is_empty());
+            }
+            let groups = core.moods().await.unwrap();
+            for group in &groups {
+                println!("{}: {:?}", group.title, group.moods.iter().map(|m| (m.title.as_str(), m.color)).collect::<Vec<_>>());
+            }
+            for mood in groups.iter().flat_map(|g| g.moods.iter().step_by(9)) {
+                let items = core.mood(mood.browse_id.clone(), mood.params.clone()).await.unwrap();
+                println!("{}: {} items", mood.title, items.len());
+                assert!(!items.is_empty(), "{}", mood.title);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "talks to YouTube"]
     fn live_home_search_collection_stream_and_lyrics() {
         let core = core("live");
         RUNTIME.block_on(async {
             let shelves = core.home().await.unwrap();
             assert!(shelves.iter().any(|s| !s.items.is_empty()));
-            let found = core.search("son tung mtp chung ta cua hien tai".into(), SearchKind::Songs).await.unwrap();
+            let found = core.search("son tung mtp chung ta cua hien tai".into(), SearchKind::Songs).await.unwrap().items;
             let Some(Item::Track { song }) = found.first().cloned() else { panic!("no song: {found:?}") };
             assert!(!song.artist.is_empty() && song.duration_secs.is_some(), "{song:?}");
             for kind in [SearchKind::Albums, SearchKind::Playlists] {
-                let items = core.search("son tung mtp".into(), kind).await.unwrap();
+                let items = core.search("son tung mtp".into(), kind).await.unwrap().items;
                 let Some(Item::Group { collection }) = items.first().cloned() else { panic!("{kind:?}: {items:?}") };
                 let page = if collection.is_album { core.album(collection.id).await } else { core.playlist(collection.id).await }.unwrap();
                 assert!(!page.songs.is_empty(), "{kind:?} {}", page.title);

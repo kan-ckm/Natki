@@ -81,6 +81,17 @@ data class HomeSection(
     val items: List<HomeItem>,
 )
 
+/** Some of what was found; [more] asks for what comes after it. */
+data class FoundItems(val items: List<HomeItem>, val more: String? = null)
+
+/** What YouTube offers while someone is still typing. */
+data class SearchHints(val queries: List<String>, val items: List<HomeItem>)
+
+/** A mood or a genre. [color] is its own one from YouTube. */
+data class Mood(val title: String, val color: Int?, val browseId: String, val params: String?)
+
+data class MoodGroup(val title: String, val moods: List<Mood>)
+
 data class CollectionDetail(
     val id: String,
     val title: String,
@@ -163,8 +174,13 @@ interface NatkiCoreClient {
     suspend fun classifyStreamError(rawError: String): StreamErrorInfo
     suspend fun extractCoverPalette(url: String): CoverPalette?
     suspend fun homeFeed(): Result<List<HomeSection>>
-    suspend fun search(query: String, scope: SearchScope): Result<List<HomeItem>>
-    suspend fun searchSongs(query: String): Result<List<Track>>
+    suspend fun search(query: String, scope: SearchScope): Result<FoundItems>
+    suspend fun searchMore(token: String): Result<FoundItems>
+    suspend fun searchHints(typed: String): Result<SearchHints>
+    suspend fun moods(): Result<List<MoodGroup>>
+    suspend fun moodItems(mood: Mood): Result<List<HomeItem>>
+    suspend fun savedMoodCover(mood: Mood): String?
+    suspend fun saveMoodCover(mood: Mood, url: String)
     suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail>
     suspend fun moreSongs(token: String): Result<MoreSongs>
     /** A Spotify or Apple Music link; YouTube's own are answered by [search]. */

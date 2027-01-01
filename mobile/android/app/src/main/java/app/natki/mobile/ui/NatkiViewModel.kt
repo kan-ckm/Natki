@@ -8,14 +8,12 @@ import app.natki.mobile.core.AvatarStore
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.CoverPalette
-import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
 import app.natki.mobile.core.Profile
-import app.natki.mobile.core.SearchScope
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.offline.OfflineManager
@@ -67,12 +65,6 @@ data class NatkiUiState(
     val isLoadingHome: Boolean = false,
     val homeSections: List<HomeSection> = emptyList(),
     val homeError: String? = null,
-    val searchQuery: String = "",
-    val searchScope: SearchScope = SearchScope.SONGS,
-    val isSearching: Boolean = false,
-    val searchItems: List<HomeItem> = emptyList(),
-    val searchError: String? = null,
-    val recentSearches: List<String> = emptyList(),
     val likedSongs: List<Track> = emptyList(),
     val likedIds: Set<String> = emptySet(),
     val recentSongs: List<Track> = emptyList(),
@@ -136,7 +128,8 @@ class NatkiViewModel(
     )
     val state: StateFlow<NatkiUiState> = _state.asStateFlow()
 
-    private var searchJob: Job? = null
+    val search = SearchModel(core, viewModelScope, importer?.let { ::importFound })
+
     private var collectionJob: Job? = null
     private var lyricsJob: Job? = null
     private var updateJob: Job? = null
@@ -279,7 +272,6 @@ class NatkiViewModel(
             val liked = core.likedSongs()
             val recent = core.recentSongs(30)
             val playlists = core.playlists()
-            val searches = core.recentSearches(12)
             _state.update { prev ->
                 // Keep any open local collection synced immediately (Cross-View State Sync)
                 val refreshedCollection = when (val col = prev.openCollection) {
@@ -308,80 +300,9 @@ class NatkiViewModel(
                     likedIds = liked.map { s -> s.id }.toSet(),
                     recentSongs = recent,
                     playlists = playlists,
-                    recentSearches = searches,
                     openCollection = refreshedCollection,
                 )
             }
-        }
-    }
-
-    fun onSearchQueryChange(query: String) {
-        _state.update { it.copy(searchQuery = query) }
-        if (query.isBlank()) {
-            _state.update { it.copy(searchItems = emptyList(), searchError = null) }
-        }
-    }
-
-    fun setSearchScope(scope: SearchScope) {
-        if (_state.value.searchScope == scope) return
-        _state.update { it.copy(searchScope = scope) }
-        if (_state.value.searchQuery.isNotBlank()) {
-            submitSearch()
-        }
-    }
-
-    fun submitSearch(explicitQuery: String? = null) {
-        val query = (explicitQuery ?: _state.value.searchQuery).trim()
-        val scope = _state.value.searchScope
-        _state.update { it.copy(searchQuery = query, searchError = null) }
-        if (query.isEmpty()) {
-            _state.update { it.copy(searchItems = emptyList(), isSearching = false) }
-            return
-        }
-        if (importer != null && core.isOtherServiceLink(query)) {
-            _state.update { it.copy(searchQuery = "", searchItems = emptyList(), isSearching = false) }
-            showImportLink(query)
-            startImport()
-            return
-        }
-        searchJob?.cancel()
-        searchJob = viewModelScope.launch {
-            _state.update { it.copy(isSearching = true, searchError = null) }
-            core.recordSearch(query)
-            val searches = core.recentSearches(12)
-            core.search(query, scope)
-                .onSuccess { items ->
-                    _state.update {
-                        it.copy(
-                            isSearching = false,
-                            searchItems = items,
-                            recentSearches = searches,
-                        )
-                    }
-                }
-                .onFailure {
-                    _state.update {
-                        it.copy(
-                            isSearching = false,
-                            recentSearches = searches,
-                            searchError = currentStrings().searchErrorFallback,
-                        )
-                    }
-                }
-        }
-    }
-
-    fun removeRecentSearch(query: String) {
-        viewModelScope.launch {
-            core.removeSearch(query)
-            _state.update { it.copy(recentSearches = core.recentSearches(12)) }
-        }
-    }
-
-    fun clearRecentSearches() {
-        viewModelScope.launch {
-            core.clearSearches()
-            _state.update { it.copy(recentSearches = emptyList()) }
         }
     }
 
@@ -508,6 +429,11 @@ class NatkiViewModel(
             val s = currentStrings()
             postToast(if (likedNow) s.addedToLiked else s.removedFromLiked)
         }
+    }
+
+    private fun importFound(link: String) {
+        showImportLink(link)
+        startImport()
     }
 
     fun showImportLink(link: String = "") {

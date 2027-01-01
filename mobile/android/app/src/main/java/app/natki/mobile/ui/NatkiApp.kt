@@ -1,5 +1,6 @@
 package app.natki.mobile.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -244,6 +245,10 @@ private fun NatkiAppContent(
     // Without a song there is nothing for the player to show, and the next song shouldn't throw it open
     LaunchedEffect(playback.currentTrack == null) { if (playback.currentTrack == null) island.close() }
     ToastTimer(ui.toast, viewModel::dismissToast)
+    // Here before everything else, so whatever is open on top is asked first
+    BackHandler(enabled = ui.selectedTab != AppTab.HOME) {
+        if (ui.selectedTab != AppTab.SEARCH || !viewModel.search.back()) viewModel.selectTab(AppTab.HOME)
+    }
     val backdrop = rememberBackdrop()
     Scaffold(
         // A screen reader would otherwise go on reading the page behind the player
@@ -288,16 +293,7 @@ private fun NatkiAppContent(
                                         )
                                     },
                                 )
-                                AppTab.SEARCH -> SearchScreen(
-                                    state = ui,
-                                    onQueryChange = viewModel::onSearchQueryChange,
-                                    onScopeChange = viewModel::setSearchScope,
-                                    onSubmitSearch = viewModel::submitSearch,
-                                    onRemoveRecentSearch = viewModel::removeRecentSearch,
-                                    onClearRecentSearches = viewModel::clearRecentSearches,
-                                    onPlayQueue = playQueue,
-                                    onOpenCollection = viewModel::openCollection,
-                                )
+                                AppTab.SEARCH -> SearchScreen(viewModel.search, playQueue, viewModel::openCollection)
                                 AppTab.LIBRARY -> LibraryScreen(
                                     state = ui,
                                     onPlayQueue = playQueue,
@@ -309,7 +305,6 @@ private fun NatkiAppContent(
                                 AppTab.SETTINGS -> SettingsScreen(
                                     state = ui,
                                     actions = SettingsActions(
-                                        back = { viewModel.selectTab(AppTab.HOME) },
                                         setHighQuality = viewModel::setHighQualityAudio,
                                         profile = remember(viewModel, playbackController) {
                                             ProfileActions(viewModel::setProfileName, viewModel::setProfilePhoto, viewModel::listens) { songs, at ->
@@ -341,6 +336,7 @@ private fun NatkiAppContent(
                                 isLoading = ui.isLoadingCollection,
                                 isLoadingMore = ui.isLoadingMoreSongs,
                                 error = ui.collectionError,
+                                isCovered = island.isOpen,
                                 actions = CollectionActions(
                                     back = viewModel::closeCollection,
                                     retry = { viewModel.openCollection(openCol.id, openCol.kind, openCol.title, openCol.thumbnail) },

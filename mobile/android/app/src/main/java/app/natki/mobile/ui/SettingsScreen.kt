@@ -1,6 +1,5 @@
 package app.natki.mobile.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,7 +26,6 @@ import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 
 class SettingsActions(
-    val back: () -> Unit,
     val setHighQuality: (Boolean) -> Unit,
     val setLanguage: (AppLanguage) -> Unit,
     val setCoverAccent: (Boolean) -> Unit,
@@ -47,7 +45,6 @@ class SettingsActions(
 
 @Composable
 fun SettingsScreen(state: NatkiUiState, actions: SettingsActions) {
-    BackHandler(onBack = actions.back)
     val strings = NatkiTheme.strings
 
     LazyColumn(

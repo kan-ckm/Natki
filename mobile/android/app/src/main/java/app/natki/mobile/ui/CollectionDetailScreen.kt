@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -84,6 +83,7 @@ fun CollectionDetailScreen(
     isLoading: Boolean,
     isLoadingMore: Boolean,
     error: String?,
+    isCovered: Boolean,
     actions: CollectionActions,
 ) {
     val colors = NatkiTheme.colors
@@ -122,7 +122,8 @@ fun CollectionDetailScreen(
     var editing by remember(detail.id) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val order = rememberRowOrder(detail.songs, list, actions.moveSong)
-    BackHandler { if (editing) editing = false else actions.back() }
+    // Opened after the player was put together it would be asked before it, even when the player lies on top
+    BackHandler(enabled = !isCovered) { if (editing) editing = false else actions.back() }
     val cover = detail.thumbnail.ifBlank { detail.songs.firstOrNull()?.thumbnail.orEmpty() }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -233,7 +234,7 @@ fun CollectionDetailScreen(
                         )
                     }
                     if (detail.more != null) {
-                        item(key = "more-songs") { MoreSongs(isLoadingMore, actions.retryMore) }
+                        item(key = "more-songs") { MoreRow(isLoadingMore, strings.moreSongsError, actions.retryMore) }
                     }
                 }
             }
@@ -368,20 +369,3 @@ private fun CoverWash(url: String, list: LazyListState) {
 
 private const val WASH_PIXELS = 5
 private val WASH_HEIGHT = 260.dp
-
-@Composable
-private fun MoreSongs(isLoading: Boolean, onRetry: () -> Unit) {
-    val colors = NatkiTheme.colors
-    val strings = NatkiTheme.strings
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (isLoading) {
-            CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-        } else {
-            Text(strings.moreSongsError, color = colors.textSecondary, fontSize = 13.sp)
-            NatkiPill(onClick = onRetry, label = strings.retry)
-        }
-    }
-}

@@ -17,6 +17,11 @@ import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
 import app.natki.mobile.core.Profile
 import app.natki.mobile.core.ResolvedStream
+import app.natki.mobile.core.FoundItems
+import app.natki.mobile.core.Mood
+import app.natki.mobile.core.MoodCovers
+import app.natki.mobile.core.MoodGroup
+import app.natki.mobile.core.SearchHints
 import app.natki.mobile.core.SearchScope
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
@@ -33,6 +38,7 @@ import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.importer.ImportPhase
 import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.ui.NatkiViewModel
+import app.natki.mobile.ui.SearchPage
 import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
 import java.io.File
@@ -79,10 +85,9 @@ class NatkiViewModelTest {
         val vm = NatkiViewModel(fake)
         advanceUntilIdle()
 
-        vm.submitSearch("Night")
+        vm.search.submit("Night")
         advanceUntilIdle()
-        assertEquals(1, vm.state.value.searchItems.size)
-        val first = vm.state.value.searchItems.first() as HomeItem.Song
+        val first = vm.search.state.value.shown?.items?.single() as HomeItem.Song
         assertEquals("abc", first.track.id)
 
         vm.toggleLike(sample)
@@ -94,6 +99,96 @@ class NatkiViewModelTest {
         advanceUntilIdle()
         assertFalse("abc" in vm.state.value.likedIds)
         assertTrue(vm.state.value.likedSongs.isEmpty())
+    }
+
+    private fun named(vararg titles: String) = titles.map { Track(id = it, title = it, artist = "Artist") }
+
+    @Test
+    fun typingAsksOnceForAPauseAndTheSearchedWordsKeepTheirResults() = runTest {
+        val fake = FakeNatkiCoreClient(searchPool = named("Rain", "Rain again"))
+        val search = NatkiViewModel(fake).search
+        advanceUntilIdle()
+        listOf("r", "ra", "rain").forEach(search::type)
+        advanceUntilIdle()
+        assertEquals(listOf("hints rain"), fake.asked)
+        assertEquals(SearchPage.TYPING, search.state.value.page)
+        assertEquals(listOf("rain remix"), search.state.value.hints?.queries)
+
+        search.submit()
+        assertEquals(SearchPage.LOADING, search.state.value.page)
+        advanceUntilIdle()
+        assertEquals(SearchPage.RESULTS, search.state.value.page)
+        search.type("rainy")
+        assertEquals(SearchPage.TYPING, search.state.value.page)
+        search.type("rain")
+        assertEquals(SearchPage.RESULTS, search.state.value.page)
+
+        assertTrue(search.back())
+        assertEquals(SearchPage.IDLE, search.state.value.page)
+        assertEquals(listOf("rain"), search.state.value.recent)
+        assertFalse(search.back())
+    }
+
+    @Test
+    fun furtherResultsJoinTheListOnceAndGoingBackToAScopeAsksNothing() = runTest {
+        val fake = FakeNatkiCoreClient(searchPool = named("Rain"))
+        val search = NatkiViewModel(fake).search
+        search.submit("rain")
+        advanceUntilIdle()
+        search.more()
+        advanceUntilIdle()
+        assertTrue(search.state.value.moreFailed)
+        assertEquals(1, search.state.value.shown?.items?.size)
+
+        fake.further = Result.success(FoundItems(named("Rain", "Storm").map { HomeItem.Song(it) }))
+        search.more()
+        advanceUntilIdle()
+        assertEquals(listOf("song-Rain", "song-Storm"), search.state.value.shown?.items?.map { it.key })
+        assertEquals(null, search.state.value.shown?.more)
+
+        search.setScope(SearchScope.ALBUMS)
+        advanceUntilIdle()
+        search.setScope(SearchScope.SONGS)
+        advanceUntilIdle()
+        assertEquals(listOf("SONGS rain", "ALBUMS rain"), fake.asked)
+        assertEquals(2, search.state.value.shown?.items?.size)
+
+        search.submit("offline")
+        advanceUntilIdle()
+        assertEquals(SearchPage.FAILED, search.state.value.page)
+        search.submit("snow")
+        advanceUntilIdle()
+        assertEquals(SearchPage.NOTHING, search.state.value.page)
+    }
+
+    @Test
+    fun aMoodsCoverIsLookedUpOnceAndOpensItAtOnce() = runTest {
+        val (chill, sad) = listOf("chill", "sad").map { Mood(it, null, "moods", it) }
+        val fake = FakeNatkiCoreClient()
+        val search = NatkiViewModel(fake).search
+        assertEquals("https://covers/top", search.cover(chill))
+        // Not the one the tile before it has
+        assertEquals("https://covers/sad", search.cover(sad))
+        search.cover(chill)
+        search.openMood(chill)
+        assertEquals(2, search.state.value.openMood?.items?.size)
+        assertEquals(listOf("mood chill", "mood sad"), fake.asked)
+
+        val later = NatkiViewModel(fake).search
+        assertEquals("https://covers/sad", later.cover(sad))
+        assertEquals(2, fake.asked.size)
+    }
+
+    @Test
+    fun keptMoodCoversSurviveARestartForAWeek() {
+        val file = File.createTempFile("mood", "covers").apply { deleteOnExit() }
+        val mood = Mood("Chill", null, "moods", "x=")
+        var now = 1_000L
+        MoodCovers(file) { now }.put(mood, "https://covers/a")
+        assertEquals("https://covers/a", MoodCovers(file) { now }.get(mood))
+        assertEquals(null, MoodCovers(file) { now }.get(mood.copy(params = "y=")))
+        now += 8L * 24 * 60 * 60 * 1000
+        assertEquals(null, MoodCovers(file) { now }.get(mood))
     }
 
     @Test
@@ -209,7 +304,7 @@ class NatkiViewModelTest {
         val vm = NatkiViewModel(fake, importer = LinkImporter(fake, this) { held += it })
         advanceUntilIdle()
 
-        vm.submitSearch("https://open.spotify.com/playlist/1")
+        vm.search.submit("https://open.spotify.com/playlist/1")
         advanceUntilIdle()
         val result = vm.state.value.importLink.state
         assertEquals(ImportPhase.DONE, result.phase)
@@ -217,7 +312,7 @@ class NatkiViewModelTest {
         assertEquals(listOf("Song 2"), result.missing.map { it.title })
         assertEquals(listOf("w3"), result.doubtful.map { it.wanted.id })
         assertEquals(listOf("s1", "s3"), vm.state.value.playlists.single().songs.map { it.id })
-        assertTrue(vm.state.value.recentSearches.isEmpty())
+        assertTrue(vm.search.state.value.recent.isEmpty())
 
         // The same link again adds to the same playlist, and stops early without losing what it found
         vm.closeImportLink()
@@ -436,15 +531,34 @@ class NatkiViewModelTest {
         var home: Result<List<HomeSection>> = Result.success(emptyList())
         override suspend fun homeFeed(): Result<List<HomeSection>> = home
 
-        override suspend fun search(query: String, scope: SearchScope): Result<List<HomeItem>> =
-            Result.success(
-                searchPool
-                    .filter { it.title.contains(query, ignoreCase = true) }
-                    .map { HomeItem.Song(it) },
-            )
+        val asked = mutableListOf<String>()
+        var further: Result<FoundItems> = Result.failure(IOException("offline"))
 
-        override suspend fun searchSongs(query: String): Result<List<Track>> =
-            Result.success(searchPool.filter { it.title.contains(query, ignoreCase = true) })
+        override suspend fun search(query: String, scope: SearchScope): Result<FoundItems> {
+            asked += "$scope $query"
+            if (query == "offline") return Result.failure(IOException("HTTP 500"))
+            return Result.success(FoundItems(searchPool.filter { it.title.contains(query, ignoreCase = true) }.map { HomeItem.Song(it) }, more = "page 2"))
+        }
+
+        override suspend fun searchMore(token: String): Result<FoundItems> = further
+
+        override suspend fun searchHints(typed: String): Result<SearchHints> {
+            asked += "hints $typed"
+            return Result.success(SearchHints(listOf("$typed remix"), emptyList()))
+        }
+
+        override suspend fun moods(): Result<List<MoodGroup>> = Result.success(emptyList())
+
+        override suspend fun moodItems(mood: Mood): Result<List<HomeItem>> {
+            asked += "mood ${mood.title}"
+            return Result.success(listOf("top", mood.title).map { HomeItem.Collection(it, it, "", "https://covers/$it", CollectionKind.YT_PLAYLIST) })
+        }
+
+        val savedCovers = mutableMapOf<String, String>()
+        override suspend fun savedMoodCover(mood: Mood): String? = savedCovers[mood.title]
+        override suspend fun saveMoodCover(mood: Mood, url: String) {
+            savedCovers[mood.title] = url
+        }
 
         override suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail> =
             Result.success(collection ?: CollectionDetail(id, "Test", "", "", kind, emptyList()))

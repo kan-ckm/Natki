@@ -38,6 +38,7 @@ class MobileCoreClient(
     private val appContext = context.applicationContext
     private val shared = SharedCore(appContext.noBackupFilesDir.resolve("core"))
     private val lyricsLoader = LyricsLoader(store, shared, offline)
+    private val moodCovers = MoodCovers(appContext.cacheDir.resolve("mood-covers"))
     private val paletteCache = object : LruCache<String, CoverPalette>(64) {}
 
     init {
@@ -124,26 +125,27 @@ class MobileCoreClient(
             }
     }
 
-    override suspend fun search(query: String, scope: SearchScope): Result<List<HomeItem>> =
-        withContext(Dispatchers.IO) {
-            val started = System.currentTimeMillis()
-            attempt { shared.search(query, scope) }
-                .onSuccess { items ->
-                    NatkiLog.info(
-                        LogCategory.CORE,
-                        "search[${scope.name}] \"$query\" -> ${items.size} items",
-                        "${System.currentTimeMillis() - started}ms",
-                    )
-                }
-                .onFailure { err ->
-                    NatkiLog.error(LogCategory.CORE, "search \"$query\" failed", throwable = err)
-                }
-        }
+    override suspend fun search(query: String, scope: SearchScope): Result<FoundItems> =
+        asked("search[${scope.name}] \"$query\"", { it.items.size }) { shared.search(query, scope) }
 
-    override suspend fun searchSongs(query: String): Result<List<Track>> =
-        search(query, SearchScope.SONGS).map { items ->
-            items.filterIsInstance<HomeItem.Song>().map { it.track }
-        }
+    override suspend fun searchMore(token: String): Result<FoundItems> = asked("more results", { it.items.size }) { shared.searchMore(token) }
+
+    override suspend fun searchHints(typed: String): Result<SearchHints> = withContext(Dispatchers.IO) { attempt { shared.searchHints(typed) } }
+
+    override suspend fun moods(): Result<List<MoodGroup>> = asked("moods", { it.size }) { shared.moods() }
+
+    override suspend fun moodItems(mood: Mood): Result<List<HomeItem>> = asked("mood \"${mood.title}\"", { it.size }) { shared.moodItems(mood) }
+
+    override suspend fun savedMoodCover(mood: Mood): String? = withContext(Dispatchers.IO) { moodCovers.get(mood) }
+
+    override suspend fun saveMoodCover(mood: Mood, url: String) = withContext(Dispatchers.IO) { moodCovers.put(mood, url) }
+
+    private suspend fun <T> asked(what: String, count: (T) -> Int, ask: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        attempt { ask() }
+            .onSuccess { NatkiLog.info(LogCategory.CORE, "$what -> ${count(it)} items", "${System.currentTimeMillis() - started}ms") }
+            .onFailure { NatkiLog.error(LogCategory.CORE, "$what failed", throwable = it) }
+    }
 
     override suspend fun fetchCollection(id: String, kind: CollectionKind): Result<CollectionDetail> =
         withContext(Dispatchers.IO) {

@@ -15,6 +15,7 @@ import uniffi.natki_ffi.Collection
 import uniffi.natki_ffi.CollectionPage
 import uniffi.natki_ffi.CoreException
 import uniffi.natki_ffi.ErrorKind
+import uniffi.natki_ffi.Found
 import uniffi.natki_ffi.HomeShelf
 import uniffi.natki_ffi.HttpAnswer
 import uniffi.natki_ffi.HttpRequest
@@ -83,14 +84,28 @@ class SharedCore(dataDir: File) {
 
     suspend fun home(): List<HomeSection> = readable { core.home().map { it.toSection() } }
 
-    suspend fun search(query: String, scope: SearchScope): List<HomeItem> = readable {
+    suspend fun search(query: String, scope: SearchScope): FoundItems = readable {
         val kind = when (scope) {
             SearchScope.SONGS -> SearchKind.SONGS
             SearchScope.ALBUMS -> SearchKind.ALBUMS
             SearchScope.PLAYLISTS -> SearchKind.PLAYLISTS
         }
-        core.search(query, kind).map { it.toHomeItem() }
+        core.search(query, kind).toFoundItems()
     }
+
+    suspend fun searchMore(token: String): FoundItems = readable { core.searchMore(token).toFoundItems() }
+
+    suspend fun searchHints(typed: String): SearchHints = readable {
+        core.searchHints(typed).let { hints -> SearchHints(hints.queries, hints.items.map { it.toHomeItem() }) }
+    }
+
+    suspend fun moods(): List<MoodGroup> = readable {
+        core.moods().map { group ->
+            MoodGroup(group.title, group.moods.map { Mood(it.title, it.color?.toInt(), it.browseId, it.params) })
+        }
+    }
+
+    suspend fun moodItems(mood: Mood): List<HomeItem> = readable { core.mood(mood.browseId, mood.params).map { it.toHomeItem() } }
 
     suspend fun collection(id: String, kind: CollectionKind): CollectionDetail = readable {
         val page = if (kind == CollectionKind.YT_ALBUM) core.album(id) else core.playlist(id)
@@ -213,6 +228,8 @@ private fun Item.toHomeItem(): HomeItem = when (this) {
     is Item.Track -> HomeItem.Song(song.toTrack())
     is Item.Group -> collection.toHomeItem()
 }
+
+private fun Found.toFoundItems() = FoundItems(items.map { it.toHomeItem() }, more)
 
 private fun HomeShelf.toSection() = HomeSection(id, title, items.map { it.toHomeItem() })
 

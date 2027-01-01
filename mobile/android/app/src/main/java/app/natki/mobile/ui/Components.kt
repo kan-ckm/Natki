@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
@@ -472,5 +473,59 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, on
             )
         }
         GlyphButton(R.drawable.ic_more, strings.moreOptions, openMenu, tint = colors.textSecondary, size = 16.dp)
+    }
+}
+
+/** A cover with its name below it, as they stand on a shelf or in a grid. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun CoverCard(title: String, detail: String, cover: String, side: Dp = 136.dp, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    val colors = NatkiTheme.colors
+    val strings = NatkiTheme.strings
+    val press = rememberPress(0.96f)
+    Column(
+        modifier = Modifier
+            .width(side)
+            .then(press.modifier)
+            // Round only around the cover, the last line of text would lose its first letter
+            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+            .combinedClickable(
+                interactionSource = press.source,
+                indication = LocalIndication.current,
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = strings.moreOptions.takeIf { onLongClick != null },
+            ),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        ArtworkBox(url = cover, size = side, cornerRadius = 14.dp)
+        Text(
+            text = title,
+            color = colors.textPrimary,
+            fontSize = 13.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        if (detail.isNotBlank()) {
+            Text(detail, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Under a list that isn't complete yet. */
+@Composable
+fun MoreRow(isLoading: Boolean, error: String, onRetry: () -> Unit) {
+    val colors = NatkiTheme.colors
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+        } else {
+            Text(error, color = colors.textSecondary, fontSize = 13.sp)
+            NatkiPill(onClick = onRetry, label = NatkiTheme.strings.retry)
+        }
     }
 }

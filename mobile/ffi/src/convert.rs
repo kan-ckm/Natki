@@ -2,7 +2,10 @@
 
 use natki_core::lyrics::models::Lyrics;
 use natki_core::youtube::innertube::{InnerTube, IpFamily};
-use natki_core::youtube::models::{AlbumItem, AlbumPage, AlbumRef, ArtistRef, FeedSection, PlaylistItem, PlaylistPage, SongItem, StreamInfo, YTItem};
+use natki_core::youtube::models::{
+    AlbumItem, AlbumPage, AlbumRef, ArtistRef, FeedSection, MoodItem, MoodSection, PlaylistItem, PlaylistPage, SearchResult, SearchSuggestions, SongItem, StreamInfo,
+    YTItem,
+};
 use natki_core::youtube::session::{classify_stream_error_kind, StreamErrorKind};
 use std::collections::{HashMap, HashSet};
 
@@ -193,6 +196,82 @@ pub(crate) fn item(item: YTItem) -> Option<Item> {
     }
 }
 
+fn items(found: Vec<YTItem>) -> Vec<Item> {
+    found.into_iter().filter_map(item).collect()
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Found {
+    pub items: Vec<Item>,
+    // asks for what comes after these
+    pub more: Option<String>,
+}
+
+impl From<SearchResult> for Found {
+    fn from(found: SearchResult) -> Self {
+        Self { items: items(found.items), more: found.continuation }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SearchHints {
+    pub queries: Vec<String>,
+    pub items: Vec<Item>,
+}
+
+impl From<SearchSuggestions> for SearchHints {
+    fn from(hints: SearchSuggestions) -> Self {
+        Self { queries: hints.queries, items: items(hints.items) }
+    }
+}
+
+// a mood or a genre, and what youtube wants to hear to open it
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Mood {
+    pub title: String,
+    pub color: Option<u32>,
+    pub browse_id: String,
+    pub params: Option<String>,
+}
+
+impl From<MoodItem> for Mood {
+    fn from(mood: MoodItem) -> Self {
+        Self {
+            title: mood.title,
+            // argb in the low 32 bits
+            color: mood.stripe_color.map(|c| c as u32),
+            browse_id: mood.browse_id,
+            params: mood.params,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MoodGroup {
+    pub title: String,
+    pub moods: Vec<Mood>,
+}
+
+impl From<MoodSection> for MoodGroup {
+    fn from(section: MoodSection) -> Self {
+        Self { title: section.title, moods: section.items.into_iter().map(Mood::from).collect() }
+    }
+}
+
+// what a mood opens, each thing once: youtube lists some under several headings
+pub(crate) fn mood_items(found: Vec<YTItem>) -> Vec<Item> {
+    let mut seen = HashSet::new();
+    items(found)
+        .into_iter()
+        .filter(|item| {
+            seen.insert(match item {
+                Item::Track { song } => song.id.clone(),
+                Item::Group { collection } => collection.id.clone(),
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct HomeShelf {
     pub id: String,
@@ -207,7 +286,7 @@ pub(crate) fn shelves(sections: Vec<FeedSection>) -> Vec<HomeShelf> {
         .filter_map(|section| {
             // the list on screen needs every id to be different
             let id = section.id();
-            let items: Vec<Item> = section.items.into_iter().filter_map(item).collect();
+            let items = items(section.items);
             (!items.is_empty() && seen.insert(id.clone())).then_some(HomeShelf { id, title: section.title, items })
         })
         .collect()

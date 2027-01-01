@@ -78,8 +78,9 @@ data class NatkiStrings(
     val recentSearchesTitle: String,
     val searchPlaceholder: String,
     val searchEmptyIdle: String,
-    val searchEmptyReady: String,
+    val searchNothingFound: String,
     val searchErrorFallback: String,
+    val searchMoreError: String,
 
     // Collection Detail
     val back: String,
@@ -297,8 +298,9 @@ val EnglishStrings = NatkiStrings(
     recentSearchesTitle = "Recent searches",
     searchPlaceholder = "Songs, albums or a YouTube link",
     searchEmptyIdle = "Search songs, playlists, or paste a YouTube link",
-    searchEmptyReady = "Submit search to find matching results",
+    searchNothingFound = "Nothing found. Try fewer or other words.",
     searchErrorFallback = "Search failed. Please try again.",
+    searchMoreError = "The next results did not load.",
 
     back = "Back",
     playAll = "Play",
@@ -531,8 +533,9 @@ val VietnameseStrings = NatkiStrings(
     recentSearchesTitle = "Tìm kiếm gần đây",
     searchPlaceholder = "Bài hát, album hoặc link YouTube",
     searchEmptyIdle = "Tìm bài hát, playlist hoặc dán link YouTube",
-    searchEmptyReady = "Nhấn tìm kiếm để xem kết quả",
+    searchNothingFound = "Không tìm thấy. Thử ít từ hơn hoặc từ khác.",
     searchErrorFallback = "Tìm kiếm thất bại. Vui lòng thử lại.",
+    searchMoreError = "Chưa tải được kết quả tiếp theo.",
 
     back = "Quay lại",
     playAll = "Phát",
