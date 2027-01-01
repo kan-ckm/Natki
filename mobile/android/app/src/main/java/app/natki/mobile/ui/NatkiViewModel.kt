@@ -20,6 +20,7 @@ import app.natki.mobile.core.Profile
 import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.core.link.LibraryChanges
 import app.natki.mobile.core.offline.OfflineManager
 import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.OfflineStatus
@@ -39,9 +40,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -134,6 +137,7 @@ class NatkiViewModel(
     private val offline: OfflineManager? = null,
     private val importer: LinkImporter? = null,
     private val avatars: AvatarStore? = null,
+    private val synced: Flow<LibraryChanges> = emptyFlow(),
     private val background: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
@@ -195,10 +199,25 @@ class NatkiViewModel(
             }
         }
         if (importer != null) viewModelScope.launch { importer.state.collect(::onImportState) }
+        viewModelScope.launch { synced.collect(::onSynced) }
         refreshAll()
         if (updater != null) {
             checkForUpdates(userInitiated = false)
         }
+    }
+
+    /** Whatever came from the computer shows at once, wherever someone is. */
+    private suspend fun onSynced(changes: LibraryChanges) {
+        _state.update { now ->
+            val open = now.openCollection
+            now.copy(openCollection = changes.renamed[open?.id]?.let { open?.copy(id = it) } ?: open)
+        }
+        refreshLibrary()
+        val song = lyricsTrack
+        if (song != null && (song.id in changes.offsets || changes.lyrics.any { it.songId == song.id })) reloadLyrics(song)
+        val profile = _state.value.profile
+        if (profile.name.isEmpty() && changes.name.isNotBlank()) setProfileName(changes.name)
+        if (profile.photo.isEmpty() && changes.photo.isNotEmpty()) avatars?.keepPacked(changes.photo)?.let { useProfilePhoto(it) }
     }
 
     private fun currentStrings() = stringsFor(_state.value.language)
@@ -705,17 +724,17 @@ class NatkiViewModel(
         }
     }
 
-    fun deletePlaylists(ids: Set<String>) {
+    fun deletePlaylists(ids: Set<String>, everywhere: Boolean) {
         viewModelScope.launch {
-            ids.forEach { core.deletePlaylist(it) }
+            ids.forEach { core.deletePlaylist(it, everywhere) }
             refreshLibrary()
             postToast(currentStrings().screens.goneFromLibrary(ids.size))
         }
     }
 
-    fun deletePlaylist(playlistId: String) {
+    fun deletePlaylist(playlistId: String, everywhere: Boolean) {
         viewModelScope.launch {
-            core.deletePlaylist(playlistId)
+            core.deletePlaylist(playlistId, everywhere)
             refreshLibrary()
             postToast(currentStrings().playlistDeleted)
         }
@@ -898,10 +917,14 @@ class NatkiViewModel(
         viewModelScope.launch {
             val kept = photo?.let { store.keep(it) ?: return@launch postToast(currentStrings().screens.profile.photoFailed, tone = ToastTone.ERROR) }
             val before = _state.value.profile.photo
-            _state.update { it.copy(profile = it.profile.copy(photo = kept.orEmpty())) }
-            persistPrefs()
+            useProfilePhoto(kept.orEmpty())
             if (before.isNotEmpty()) store.forget(before)
         }
+    }
+
+    private fun useProfilePhoto(path: String) {
+        _state.update { it.copy(profile = it.profile.copy(photo = path)) }
+        persistPrefs()
     }
 
     suspend fun listens(): List<PlayRecord> = core.listens()
@@ -1117,9 +1140,10 @@ class NatkiViewModel(
         private val offline: OfflineManager? = null,
         private val importer: LinkImporter? = null,
         private val avatars: AvatarStore? = null,
+        private val synced: Flow<LibraryChanges> = emptyFlow(),
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer, avatars) as T
+            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer, avatars, synced) as T
     }
 }

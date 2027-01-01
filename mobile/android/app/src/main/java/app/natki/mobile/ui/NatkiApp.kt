@@ -52,6 +52,7 @@ import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.lyrics.LyricsLoader
 import app.natki.mobile.core.link.ComputerLink
+import app.natki.mobile.core.link.LibrarySync
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.playback.PlaybackController
 import app.natki.mobile.playback.PlaybackUiState
@@ -87,6 +88,7 @@ fun NatkiApp(
     viewModel: NatkiViewModel,
     playbackController: PlaybackController,
     link: ComputerLink,
+    sync: LibrarySync,
 ) {
     val ui by viewModel.state.collectAsState()
     val steady = remember(playbackController) { playbackController.state.map { it.withoutPlace() }.distinctUntilChanged() }
@@ -118,7 +120,7 @@ fun NatkiApp(
             // A screen reader stays with what lies on top
             val app = Modifier.fillMaxSize().backdropSource(behind, NatkiTheme.colors.canvas) { !overlays.isEmpty }
             Box(modifier = if (overlays.isBusy) app.clearAndSetSemantics {} else app) {
-                NatkiAppContent(ui, playback, viewModel, playbackController, link)
+                NatkiAppContent(ui, playback, viewModel, playbackController, link, sync)
             }
             OverlayHost(overlays)
             OpeningScene()
@@ -133,6 +135,7 @@ private fun NatkiAppContent(
     viewModel: NatkiViewModel,
     playbackController: PlaybackController,
     link: ComputerLink,
+    sync: LibrarySync,
 ) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
@@ -267,7 +270,7 @@ private fun NatkiAppContent(
             playbackController.playFromQueue(songs, start, source)
         }
     }
-    val playlistActions = remember(viewModel, playFrom) {
+    val playlistActions = remember(viewModel, playFrom, sync) {
         PlaylistActions(
             play = { playlist, shuffle ->
                 playFrom(playlist.songs, 0, shuffle, playlist.id)
@@ -275,9 +278,10 @@ private fun NatkiAppContent(
             },
             rename = viewModel::renamePlaylist,
             togglePin = viewModel::togglePinPlaylist,
-            delete = {
-                viewModel.deletePlaylist(it)
-                if (viewModel.state.value.openCollection?.id == it) viewModel.closeCollection()
+            isShared = { sync.state.value.isShared },
+            delete = { id, everywhere ->
+                viewModel.deletePlaylist(id, everywhere)
+                if (viewModel.state.value.openCollection?.id == id) viewModel.closeCollection()
             },
             toggleSaved = viewModel::toggleSaved,
             pinAll = viewModel::setPinned,
@@ -395,6 +399,7 @@ private fun NatkiAppContent(
                                             openUpdate = viewModel::reopenUpdateDialog,
                                             openLogs = { showDiagnostics = true },
                                             link = link,
+                                            sync = sync,
                                         ),
                                     )
                                 }

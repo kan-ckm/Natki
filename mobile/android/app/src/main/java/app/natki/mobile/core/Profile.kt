@@ -2,6 +2,7 @@ package app.natki.mobile.core
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Base64
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,9 @@ interface AvatarStore {
     /** Keeps a square copy of the picture at this address, so the photo stays when the original is deleted. Null when it can't be read. */
     suspend fun keep(photo: String): String?
     suspend fun forget(path: String)
+
+    /** The same for a picture that came from the computer. */
+    suspend fun keepPacked(photo: String): String?
 }
 
 class FileAvatarStore(private val context: Context) : AvatarStore {
@@ -57,6 +61,16 @@ class FileAvatarStore(private val context: Context) : AvatarStore {
             check(half.renameTo(file))
             file.path
         }.getOrNull()
+    }
+
+    /** As it is sent to the computer, empty when there is none. */
+    fun packed(path: String): String =
+        if (path.isEmpty()) "" else attempt { Base64.encodeToString(File(path).readBytes(), Base64.NO_WRAP) }.getOrDefault("")
+
+    override suspend fun keepPacked(photo: String): String? = withContext(Dispatchers.IO) {
+        val sent = File(context.cacheDir, "computer-avatar")
+        attempt { sent.writeBytes(Base64.decode(photo, Base64.DEFAULT)) }.getOrNull() ?: return@withContext null
+        keep(sent.path).also { sent.delete() }
     }
 
     override suspend fun forget(path: String) {

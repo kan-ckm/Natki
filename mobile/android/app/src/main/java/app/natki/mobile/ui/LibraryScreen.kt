@@ -513,20 +513,18 @@ private fun EditPlaylists(all: List<UserPlaylist>, shown: List<UserPlaylist>, is
         CoverRow(playlist.name, playlist.detail(), modifier, playlist.isPinned, onClick = pick, trailing = trailing) { PlaylistCover(playlist, 54.dp, 10.dp) }
     }
     removing?.let { chosen ->
-        NatkiDialog(
+        val hasOwn = chosen.any { it.saved == null }
+        DeletePlaylistsDialog(
             title = words.removeChosenTitle(chosen.size),
-            onDismiss = { removing = null },
-            confirm = strings.delete,
-            onConfirm = {
+            note = words.removeChosenNote.takeIf { hasOwn },
+            isShared = hasOwn && actions.playlist.isShared(),
+            delete = { everywhere ->
                 removing = null
-                actions.playlist.deleteAll(chosen.mapTo(HashSet()) { it.id })
+                actions.playlist.deleteAll(chosen.mapTo(HashSet()) { it.id }, everywhere)
                 done()
             },
-            danger = true,
-            dismiss = words.keepIt,
-        ) {
-            if (chosen.any { it.saved == null }) Text(words.removeChosenNote, color = NatkiTheme.colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
-        }
+            onDismiss = { removing = null },
+        )
     }
 }
 

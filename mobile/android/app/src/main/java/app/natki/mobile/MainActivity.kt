@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
                 offline = app.offline,
                 importer = app.linkImporter,
                 avatars = app.avatars,
+                synced = app.librarySync.changes,
             ),
         )[NatkiViewModel::class.java]
 
@@ -75,6 +76,7 @@ class MainActivity : ComponentActivity() {
                 viewModel = viewModel,
                 playbackController = playbackController,
                 link = app.computerLink,
+                sync = app.librarySync,
             )
         }
     }

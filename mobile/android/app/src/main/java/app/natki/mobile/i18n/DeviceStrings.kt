@@ -24,12 +24,26 @@ data class DeviceStrings(
     val blocked: String,
     val forgotten: String,
     val sync: String,
-    val comingSoon: String,
+    val syncNow: String,
+    val syncWhat: String,
+    val syncing: String,
+    val syncedAt: (time: String) -> String,
+    val brought: (likes: Int, playlists: Int) -> String,
+    val allSame: String,
+    val undo: String,
+    val undoFirst: String,
+    val undoTitle: String,
+    val undoNote: String,
+    val onlyHere: String,
+    val everywhere: String,
     val unpair: String,
     val unpairTitle: (String) -> String,
     val unpairNote: String,
     val problem: (LinkProblem) -> String,
+    val syncProblem: (LinkProblem) -> String,
 )
+
+private fun counted(count: Int, what: String) = if (count == 0) null else if (count == 1) "1 $what" else "$count ${what}s"
 
 internal val EnglishDeviceStrings = DeviceStrings(
     title = "Devices",
@@ -51,7 +65,18 @@ internal val EnglishDeviceStrings = DeviceStrings(
     blocked = "Blocked by the computer's firewall",
     forgotten = "No longer paired",
     sync = "Library sync",
-    comingSoon = "Coming soon",
+    syncNow = "Sync now",
+    syncWhat = "Likes, playlists, history, lyrics",
+    syncing = "Syncing…",
+    syncedAt = { time -> "Synced $time" },
+    brought = { likes, playlists -> "Added " + listOfNotNull(counted(likes, "liked song"), counted(playlists, "playlist")).joinToString(", ") },
+    allSame = "Both libraries match",
+    undo = "Undo",
+    undoFirst = "Undo the first sync",
+    undoTitle = "Undo the first sync?",
+    undoNote = "Both devices drop what they got from each other. Anything you changed since stays.",
+    onlyHere = "This device",
+    everywhere = "All devices",
     unpair = "Unpair",
     unpairTitle = { name -> "Unpair $name?" },
     unpairNote = "Your music stays on both devices.",
@@ -65,7 +90,17 @@ internal val EnglishDeviceStrings = DeviceStrings(
             LinkProblem.NOT_PAIRING -> "The computer closed its pairing page. Open it again."
             LinkProblem.FULL -> "That computer has all the devices it takes"
             LinkProblem.TOO_OLD -> "Update Natki on the computer first"
-            LinkProblem.NOT_PAIRED, LinkProblem.REFUSED -> "Pairing didn't work. Try again."
+            LinkProblem.NOT_PAIRED, LinkProblem.OFF, LinkProblem.REFUSED -> "Pairing didn't work. Try again."
+        }
+    },
+    syncProblem = {
+        when (it) {
+            LinkProblem.AWAY -> "The computer isn't on this Wi‑Fi"
+            LinkProblem.BLOCKED -> "Blocked by the computer's firewall"
+            LinkProblem.OFF -> "Sharing is off on the computer"
+            LinkProblem.TOO_OLD -> "Update Natki on the computer first"
+            LinkProblem.NOT_PAIRED -> "No longer paired"
+            else -> "Sync didn't work. Try again."
         }
     },
 )
@@ -90,7 +125,18 @@ internal val VietnameseDeviceStrings = DeviceStrings(
     blocked = "Tường lửa trên máy tính đang chặn",
     forgotten = "Không còn ghép",
     sync = "Đồng bộ thư viện",
-    comingSoon = "Sắp ra mắt",
+    syncNow = "Đồng bộ ngay",
+    syncWhat = "Bài thích, playlist, lịch sử, lời",
+    syncing = "Đang đồng bộ…",
+    syncedAt = { time -> "Đã đồng bộ lúc $time" },
+    brought = { likes, playlists -> "Đã thêm " + listOfNotNull("$likes bài thích".takeIf { likes > 0 }, "$playlists playlist".takeIf { playlists > 0 }).joinToString(", ") },
+    allSame = "Hai thư viện đã khớp",
+    undo = "Hoàn tác",
+    undoFirst = "Hoàn tác lần đồng bộ đầu",
+    undoTitle = "Hoàn tác lần đồng bộ đầu?",
+    undoNote = "Hai máy bỏ những gì đã nhận của nhau. Thay đổi bạn làm sau đó vẫn còn.",
+    onlyHere = "Chỉ máy này",
+    everywhere = "Mọi thiết bị",
     unpair = "Hủy ghép",
     unpairTitle = { name -> "Hủy ghép $name?" },
     unpairNote = "Nhạc vẫn còn trên cả hai máy.",
@@ -104,7 +150,17 @@ internal val VietnameseDeviceStrings = DeviceStrings(
             LinkProblem.NOT_PAIRING -> "Máy tính đã đóng trang ghép. Hãy mở lại."
             LinkProblem.FULL -> "Máy tính đã ghép đủ số thiết bị"
             LinkProblem.TOO_OLD -> "Cập nhật Natki trên máy tính trước"
-            LinkProblem.NOT_PAIRED, LinkProblem.REFUSED -> "Chưa ghép được. Hãy thử lại."
+            LinkProblem.NOT_PAIRED, LinkProblem.OFF, LinkProblem.REFUSED -> "Chưa ghép được. Hãy thử lại."
+        }
+    },
+    syncProblem = {
+        when (it) {
+            LinkProblem.AWAY -> "Không thấy máy tính trên Wi‑Fi này"
+            LinkProblem.BLOCKED -> "Tường lửa trên máy tính đang chặn"
+            LinkProblem.OFF -> "Máy tính đang tắt chia sẻ"
+            LinkProblem.TOO_OLD -> "Cập nhật Natki trên máy tính trước"
+            LinkProblem.NOT_PAIRED -> "Không còn ghép"
+            else -> "Chưa đồng bộ được. Hãy thử lại."
         }
     },
 )

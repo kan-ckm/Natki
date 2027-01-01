@@ -261,7 +261,8 @@ interface NatkiCoreClient {
     suspend fun addSongsToPlaylist(playlistId: String, tracks: List<Track>): Int
     suspend fun removeSongFromPlaylist(playlistId: String, songId: String)
     suspend fun moveSongInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int)
-    suspend fun deletePlaylist(playlistId: String)
+    /** [everywhere] the one on the computer goes too. */
+    suspend fun deletePlaylist(playlistId: String, everywhere: Boolean = false)
     /** Saves it, or brings what was saved up to date. */
     suspend fun saveCollection(detail: CollectionDetail)
     suspend fun arrangePlaylists(ids: List<String>)

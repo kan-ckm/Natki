@@ -47,6 +47,8 @@ pub enum LinkError {
     TooOld,
     #[error("it doesn't know this phone")]
     NotPaired,
+    #[error("sharing with this phone is off there")]
+    Off,
     #[error("refused")]
     Refused,
 }
@@ -61,7 +63,8 @@ impl From<Trouble> for LinkError {
             Trouble::Full => Self::Full,
             Trouble::TooOld => Self::TooOld,
             Trouble::NotPaired => Self::NotPaired,
-            Trouble::Off | Trouble::Refused => Self::Refused,
+            Trouble::Off => Self::Off,
+            Trouble::Refused => Self::Refused,
         }
     }
 }
@@ -151,6 +154,12 @@ pub struct LinkCaller {
     me: String,
 }
 
+impl LinkCaller {
+    pub(crate) fn who(&self) -> (caller::Client, String) {
+        (self.client.clone(), self.me.clone())
+    }
+}
+
 #[uniffi::export]
 impl LinkCaller {
     // me is this phone's id, which the key is tied to
@@ -166,7 +175,7 @@ impl LinkCaller {
 
     // goes on when nobody waits any more, or the computer would keep a phone that never got its key
     pub async fn pair(&self, door: LinkDoor, code: String, phone_name: String) -> Result<LinkPartner, LinkError> {
-        let (client, me) = (self.client.clone(), self.me.clone());
+        let (client, me) = self.who();
         let about = json!({ "phoneName": phone_name, "kind": "phone" });
         Ok(to_the_end(async move { caller::pair(&client, &door.into(), &code, &me, about).await }).await??.into())
     }
@@ -180,12 +189,12 @@ impl LinkCaller {
 
     // the computer's name as it is now
     pub async fn hello(&self, partner: LinkPartner) -> Result<String, LinkError> {
-        let (client, me) = (self.client.clone(), self.me.clone());
+        let (client, me) = self.who();
         Ok(cancellable(async move { caller::hello(&client, &partner.into(), &me).await }).await??)
     }
 
     pub async fn unlink(&self, partner: LinkPartner) -> Result<(), LinkError> {
-        let (client, me) = (self.client.clone(), self.me.clone());
+        let (client, me) = self.who();
         Ok(to_the_end(async move { caller::unlink(&client, &partner.into(), &me).await }).await??)
     }
 }

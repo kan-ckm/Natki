@@ -54,7 +54,8 @@ class NatkiStringsTest {
                 s.importLink.doubtful(2), s.importLink.missing(1), s.importLink.missing(2), s.importLink.openPlaylist, s.importLink.view,
                 s.importLink.heldBack, s.importLink.allowBackground,
                 s.devices.title, s.devices.none, s.devices.pair, s.devices.pairAgain, s.devices.howTo, s.devices.typeAddress, s.devices.addressExample,
-                s.devices.code, s.devices.connected, s.devices.looking, s.devices.notThere, s.devices.blocked, s.devices.scan, s.devices.typeCode, s.devices.showCode, s.devices.cameraOn, s.devices.cameraSettings, s.devices.forgotten, s.devices.sync, s.devices.comingSoon,
+                s.devices.code, s.devices.connected, s.devices.looking, s.devices.notThere, s.devices.blocked, s.devices.scan, s.devices.typeCode, s.devices.showCode, s.devices.cameraOn, s.devices.cameraSettings, s.devices.forgotten, s.devices.sync, s.devices.syncNow, s.devices.syncWhat, s.devices.syncing, s.devices.allSame,
+                s.devices.undo, s.devices.undoFirst, s.devices.undoTitle, s.devices.undoNote, s.devices.onlyHere, s.devices.everywhere, s.devices.syncedAt("12:45"), s.devices.brought(1, 2), s.devices.brought(0, 1),
                 s.devices.unpair, s.devices.unpairTitle("Desk"), s.devices.unpairNote,
                 s.moreSongsError,
                 s.screens.edit, s.screens.done, s.screens.dragToReorder, s.screens.seekBar, s.screens.removeFromPlaylist,
@@ -84,7 +85,7 @@ class NatkiStringsTest {
                 s.screens.openPlayer, s.screens.nowPlaying, s.screens.continueListening, s.screens.goodMorning, s.screens.goodAfternoon,
                 s.screens.goodEvening, s.screens.lateNight, s.screens.quickMix, s.screens.randomPlays, s.screens.youGot,
                 s.screens.roll, s.screens.rolling, s.screens.view,
-            ) + LinkProblem.entries.map(s.devices.problem)
+            ) + LinkProblem.entries.map(s.devices.problem) + LinkProblem.entries.map(s.devices.syncProblem)
             samples.forEach { text ->
                 assertTrue("Expected non-blank localized text", text.isNotBlank())
                 assertFalse("Use touch vocabulary (tap) instead of click: $text", text.contains("click", ignoreCase = true))

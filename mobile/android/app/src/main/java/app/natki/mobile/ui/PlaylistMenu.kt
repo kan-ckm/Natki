@@ -16,6 +16,7 @@ import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.ui.components.MenuDivider
 import app.natki.mobile.ui.components.NatkiDialog
+import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.NatkiMenu
 import app.natki.mobile.ui.components.NatkiSheet
 import app.natki.mobile.ui.components.SheetCard
@@ -28,11 +29,13 @@ class PlaylistActions(
     val play: (playlist: UserPlaylist, shuffle: Boolean) -> Unit,
     val rename: (id: String, name: String) -> Unit,
     val togglePin: (id: String) -> Unit,
-    val delete: (id: String) -> Unit,
+    /** Whether the computer has one's playlists too, so that it matters where one is deleted. */
+    val isShared: () -> Boolean,
+    val delete: (id: String, everywhere: Boolean) -> Unit,
     /** Keeps an album or a playlist of someone else, or lets it go again. */
     val toggleSaved: (CollectionDetail) -> Unit,
     val pinAll: (playlists: List<UserPlaylist>, pinned: Boolean) -> Unit,
-    val deleteAll: (ids: Set<String>) -> Unit,
+    val deleteAll: (ids: Set<String>, everywhere: Boolean) -> Unit,
     val arrange: (ids: List<String>) -> Unit,
 )
 
@@ -69,18 +72,40 @@ fun PlaylistMenu(playlist: UserPlaylist, actions: PlaylistActions, onPage: Boole
             RemoveDialog(playlist.songs.mapNotNull { offline.songs[it.id] }, offline.actions.onRemove, onDismiss)
         }
         MenuStep.RENAME -> NameDialog(strings.renamePlaylist, playlist.name, strings.saveLyrics, { actions.rename(playlist.id, it) }, onDismiss = onDismiss)
-        MenuStep.DELETE -> NatkiDialog(
+        MenuStep.DELETE -> DeletePlaylistsDialog(
             title = strings.screens.deletePlaylistTitle,
-            onDismiss = onDismiss,
-            confirm = strings.delete,
-            onConfirm = {
+            note = strings.screens.deletePlaylistNote(playlist.name),
+            isShared = actions.isShared(),
+            delete = { everywhere ->
                 onDismiss()
-                actions.delete(playlist.id)
+                actions.delete(playlist.id, everywhere)
             },
-            danger = true,
-            dismiss = strings.screens.keepIt,
-        ) {
-            Text(strings.screens.deletePlaylistNote(playlist.name), color = NatkiTheme.colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+/** With a computer that has the same playlists it also asks whether they go there as well. */
+@Composable
+fun DeletePlaylistsDialog(title: String, note: String?, isShared: Boolean, delete: (everywhere: Boolean) -> Unit, onDismiss: () -> Unit) {
+    val strings = NatkiTheme.strings
+    var everywhere by remember { mutableStateOf(false) }
+    NatkiDialog(
+        title = title,
+        onDismiss = onDismiss,
+        confirm = strings.delete,
+        onConfirm = { delete(everywhere) },
+        danger = true,
+        dismiss = strings.screens.keepIt,
+    ) {
+        if (note != null) Text(note, color = NatkiTheme.colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
+        if (isShared) {
+            NatkiDropletSegmentedBar(
+                items = listOf(false, true),
+                selected = everywhere,
+                onSelect = { everywhere = it },
+                label = { if (it) strings.devices.everywhere else strings.devices.onlyHere },
+            )
         }
     }
 }
@@ -99,6 +124,6 @@ private fun LastRow(playlist: UserPlaylist, actions: PlaylistActions, close: (()
         SheetRow(R.drawable.ic_trash, strings.deletePlaylistAction, { close { goTo(MenuStep.DELETE) } }, danger = true)
     } else {
         // Nothing is lost that one tap on its page wouldn't bring back
-        SheetRow(R.drawable.ic_minus_circle, strings.screens.removeFromLibrary, { close { actions.deleteAll(setOf(playlist.id)) } })
+        SheetRow(R.drawable.ic_minus_circle, strings.screens.removeFromLibrary, { close { actions.deleteAll(setOf(playlist.id), false) } })
     }
 }

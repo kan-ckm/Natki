@@ -13,7 +13,9 @@ import app.natki.mobile.core.db.SqliteLibraryStore
 import app.natki.mobile.core.db.SqliteOfflineStore
 import app.natki.mobile.core.db.SqliteQueueStore
 import app.natki.mobile.core.link.ComputerLink
+import app.natki.mobile.core.link.LibrarySync
 import app.natki.mobile.core.link.LinkFile
+import app.natki.mobile.core.link.Listener
 import app.natki.mobile.core.link.WifiFinder
 import app.natki.mobile.core.link.phoneName
 import app.natki.mobile.diag.LogCategory
@@ -32,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Owns the process-wide services. The activity, playback service and download workers must share one
@@ -52,12 +55,14 @@ class NatkiApplication : Application(), ImageLoaderFactory {
         )
     }
 
+    private val library by lazy { SqliteLibraryStore(this) }
+
     val core by lazy {
         val saved = prefsStore.load()
         MobileCoreClient(
             context = this,
             installedVersion = BuildConfig.VERSION_NAME,
-            store = SqliteLibraryStore(this),
+            store = library,
             offline = offline,
             ipFamily = saved.ipFamily,
             lyricSources = saved.lyrics.sources,
@@ -66,10 +71,16 @@ class NatkiApplication : Application(), ImageLoaderFactory {
 
     val playback by lazy { PlaybackController(this, core, SqliteQueueStore(NatkiDatabaseHelper.get(this))) }
 
-    val computerLink by lazy {
-        val file = LinkFile(this)
-        val name = { phoneName(this) }
-        ComputerLink(file, SharedLink({ file.phoneId }, name), WifiFinder(this, { file.phoneId }, name), appScope)
+    private val linkFile by lazy { LinkFile(this) }
+    private val linkCalls by lazy { SharedLink({ linkFile.phoneId }, { phoneName(this) }) }
+
+    val computerLink by lazy { ComputerLink(linkFile, linkCalls, WifiFinder(this, { linkFile.phoneId }, { phoneName(this) }), appScope) }
+
+    val librarySync by lazy { LibrarySync(computerLink, linkCalls, library, ::listener, appScope) }
+
+    private suspend fun listener(): Listener = withContext(Dispatchers.IO) {
+        val profile = prefsStore.load().profile
+        Listener(profile.name, avatars.packed(profile.photo))
     }
 
     val linkImporter by lazy { LinkImporter(core, appScope) { url -> ImportWorker.keepRunning(this, url) } }

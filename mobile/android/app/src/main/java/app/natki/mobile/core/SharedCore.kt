@@ -2,24 +2,36 @@ package app.natki.mobile.core
 
 import app.natki.mobile.core.link.CodeNews
 import app.natki.mobile.core.link.Computer
+import app.natki.mobile.core.link.Deed
 import app.natki.mobile.core.link.Door
 import app.natki.mobile.core.link.Invite
+import app.natki.mobile.core.link.LibraryChanges
+import app.natki.mobile.core.link.LibrarySnapshot
 import app.natki.mobile.core.link.LinkCalls
 import app.natki.mobile.core.link.LinkFailure
 import app.natki.mobile.core.link.LinkProblem
+import app.natki.mobile.core.link.Listener
+import app.natki.mobile.core.link.SharedLibrary
+import app.natki.mobile.core.link.SharedLike
+import app.natki.mobile.core.link.SharedLyrics
+import app.natki.mobile.core.link.SharedPlaylist
+import app.natki.mobile.core.link.SyncCalls
+import app.natki.mobile.core.link.SyncMemory
+import app.natki.mobile.core.lyrics.placeWords
 import app.natki.mobile.core.net.NatkiHttp
+import app.natki.mobile.core.offline.PlayRecord
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uniffi.natki_ffi.Collection
 import uniffi.natki_ffi.CollectionPage
@@ -39,14 +51,23 @@ import uniffi.natki_ffi.LinkNews
 import uniffi.natki_ffi.LinkPartner
 import uniffi.natki_ffi.LinkedTrack as BridgeTrack
 import uniffi.natki_ffi.LyricsSheet
-import app.natki.mobile.core.lyrics.placeWords
 import uniffi.natki_ffi.MatchListener
 import uniffi.natki_ffi.MatchStep as FoundStep
 import uniffi.natki_ffi.NatkiCore
 import uniffi.natki_ffi.SearchKind
 import uniffi.natki_ffi.SendException
+import uniffi.natki_ffi.SharedChanges
+import uniffi.natki_ffi.SharedDeed
+import uniffi.natki_ffi.SharedDone
+import uniffi.natki_ffi.SharedLibrary as BridgeLibrary
+import uniffi.natki_ffi.SharedLike as BridgeLike
+import uniffi.natki_ffi.SharedList as BridgeList
+import uniffi.natki_ffi.SharedLyrics as BridgeLyrics
+import uniffi.natki_ffi.SharedOffset
+import uniffi.natki_ffi.SharedPlay
 import uniffi.natki_ffi.Song
 import uniffi.natki_ffi.readLinkInvite
+import uniffi.natki_ffi.readSharedMemory
 
 /**
  * natki-core, the Rust the desktop app runs on, seen in this app's own types.
@@ -289,7 +310,7 @@ private fun LyricsSheet.toData() = LyricsData(
 )
 
 /** Natki Link, the part of natki-core that talks to a paired computer. [phoneId] is read when the first call is made. */
-class SharedLink(phoneId: () -> String, private val phoneName: () -> String) : LinkCalls {
+class SharedLink(private val phoneId: () -> String, private val phoneName: () -> String) : LinkCalls, SyncCalls {
     private val caller by lazy { LinkCaller(phoneId()) }
 
     override suspend fun knock(address: String): Door = ask { caller.knock(address) }.let { Door(it.id, it.name, it.kind, it.host, it.port.toInt()) }
@@ -319,6 +340,52 @@ class SharedLink(phoneId: () -> String, private val phoneName: () -> String) : L
         }
     }
 
+    override suspend fun sync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges =
+        ask { caller.sync(computer.toPartner(), seen.memory, seen.library.toShared(listener)) }.toChanges()
+
+    override suspend fun undoFirstSync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges =
+        ask { caller.undoFirstSync(computer.toPartner(), seen.memory.orEmpty(), seen.library.toShared(listener)) }.toChanges()
+
+    override fun read(memory: String, partnerId: String): SyncMemory = readSharedMemory(memory, phoneId(), partnerId).let { SyncMemory(it.syncedAt, it.undoUntil) }
+
+    private fun SharedLibrary.toShared(listener: Listener) = BridgeLibrary(
+        likes = likes.map { BridgeLike(it.track.toSong(), it.atMs) },
+        lists = lists.map { BridgeList(it.id, it.name, it.createdAtMs, it.songs.map(Track::toSong)) },
+        offsets = offsets.map { (songId, ms) -> SharedOffset(songId, ms.toInt()) },
+        lyrics = lyrics.map { BridgeLyrics(it.songId, it.text, it.atMs) },
+        plays = plays.map { SharedPlay(it.track.toSong(), it.playedAtMs, it.listenedMs) },
+        done = done.mapNotNull { one -> one.deed.toShared()?.let { SharedDone(it, one.listId, one.songId, one.atMs) } },
+        name = listener.name,
+        photo = listener.photo,
+    )
+
+    /** The others can be seen in the library itself. */
+    private fun Deed.toShared(): SharedDeed? = when (this) {
+        Deed.LIKED, Deed.LYRICS -> null
+        Deed.UNLIKED -> SharedDeed.UNLIKED
+        Deed.PUT_IN -> SharedDeed.PUT_IN
+        Deed.TAKEN_OUT -> SharedDeed.TAKEN_OUT
+        Deed.LIST_CHANGED -> SharedDeed.LIST_CHANGED
+        Deed.LIST_GONE_HERE -> SharedDeed.LIST_GONE_HERE
+        Deed.LIST_GONE_EVERYWHERE -> SharedDeed.LIST_GONE_EVERYWHERE
+        Deed.OFFSET_CHANGED -> SharedDeed.OFFSET_CHANGED
+    }
+
+    private fun SharedChanges.toChanges() = LibraryChanges(
+        renamed = renamed,
+        likes = likes.map { SharedLike(it.song.toTrack(), it.at) },
+        lists = lists.map { list -> SharedPlaylist(list.id, list.name, list.createdAt, list.songs.map { it.toTrack() }) },
+        goneLists = goneLists,
+        offsets = offsets.associate { it.songId to it.ms.toLong() },
+        lyrics = lyrics.map { SharedLyrics(it.songId, it.text, it.at) },
+        plays = plays.map { PlayRecord(it.song.toTrack(), it.at, it.ms) },
+        gonePlays = gonePlays.map { PlayRecord(it.song.toTrack(), it.at) },
+        name = name,
+        photo = photo,
+        again = again,
+        memory = memory,
+    )
+
     private fun LinkPartner.toComputer() = Computer(id, name, kind, host, port.toInt(), key)
 
     private fun Computer.toPartner() = LinkPartner(id, name, kind, host, port.toUShort(), key)
@@ -336,6 +403,7 @@ class SharedLink(phoneId: () -> String, private val phoneName: () -> String) : L
                     is LinkException.Full -> LinkProblem.FULL
                     is LinkException.TooOld -> LinkProblem.TOO_OLD
                     is LinkException.NotPaired -> LinkProblem.NOT_PAIRED
+                    is LinkException.Off -> LinkProblem.OFF
                     is LinkException.Refused -> LinkProblem.REFUSED
                 },
             )

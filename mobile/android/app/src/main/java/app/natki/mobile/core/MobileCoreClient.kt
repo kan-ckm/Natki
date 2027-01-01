@@ -377,8 +377,8 @@ class MobileCoreClient(
             store.moveSongInPlaylist(playlistId, fromIndex, toIndex)
         }
 
-    override suspend fun deletePlaylist(playlistId: String) = withContext(Dispatchers.IO) {
-        store.deletePlaylist(playlistId)
+    override suspend fun deletePlaylist(playlistId: String, everywhere: Boolean) = withContext(Dispatchers.IO) {
+        store.deletePlaylist(playlistId, everywhere)
     }
 
     override suspend fun saveCollection(detail: CollectionDetail) = withContext(Dispatchers.IO) { store.saveCollection(detail) }

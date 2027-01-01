@@ -37,6 +37,7 @@ import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.arranged
 import app.natki.mobile.core.historyByDay
+import app.natki.mobile.core.link.LibraryChanges
 import app.natki.mobile.core.offline.DownloadOrigin
 import app.natki.mobile.core.offline.OfflineManager
 import app.natki.mobile.core.offline.OfflineSong
@@ -113,6 +114,34 @@ class NatkiViewModelTest {
         advanceUntilIdle()
         assertFalse("abc" in vm.state.value.likedIds)
         assertTrue(vm.state.value.likedSongs.isEmpty())
+    }
+
+    @Test
+    fun aSyncShowsAtOnceAndFillsOnlyAnEmptyProfile() = runTest {
+        val fake = FakeNatkiCoreClient()
+        val synced = MutableSharedFlow<LibraryChanges>()
+        val avatars = object : AvatarStore {
+            override suspend fun keep(photo: String): String? = null
+            override suspend fun forget(path: String) = Unit
+            override suspend fun keepPacked(photo: String) = "/kept/$photo"
+        }
+        val vm = NatkiViewModel(fake, avatars = avatars, synced = synced, background = testDispatcher)
+        advanceUntilIdle()
+        vm.createPlaylist("Rain")
+        advanceUntilIdle()
+        vm.openUserPlaylist(vm.state.value.playlists.single())
+        advanceUntilIdle()
+
+        val song = Track(id = "a", title = "A", artist = "B")
+        fake.toggleLike(song)
+        synced.emit(LibraryChanges(name = "Mai", photo = "one"))
+        advanceUntilIdle()
+        assertTrue("a" in vm.state.value.likedIds)
+        assertEquals("Rain", vm.state.value.openCollection?.title)
+        assertEquals("Mai" to "/kept/one", vm.state.value.profile.run { name to photo })
+        synced.emit(LibraryChanges(name = "Lan", photo = "two"))
+        advanceUntilIdle()
+        assertEquals("Mai" to "/kept/one", vm.state.value.profile.run { name to photo })
     }
 
     private fun named(vararg titles: String) = titles.map { Track(id = it, title = it, artist = "Artist") }
@@ -377,6 +406,7 @@ class NatkiViewModelTest {
         val avatars = object : AvatarStore {
             override suspend fun keep(photo: String): String? = null
             override suspend fun forget(path: String) { forgotten += path }
+            override suspend fun keepPacked(photo: String): String? = null
         }
         val vm = NatkiViewModel(FakeNatkiCoreClient(), prefsStore = prefs, avatars = avatars, background = testDispatcher)
         advanceUntilIdle()
@@ -511,7 +541,7 @@ class NatkiViewModelTest {
         advanceUntilIdle()
         assertEquals(1, vm.state.value.openCollection?.songs?.size)
 
-        vm.deletePlaylist(pl.id)
+        vm.deletePlaylist(pl.id, everywhere = false)
         advanceUntilIdle()
         assertTrue(vm.state.value.playlists.isEmpty())
     }
@@ -875,7 +905,7 @@ class NatkiViewModelTest {
         override suspend fun arrangePlaylists(ids: List<String>) =
             ids.forEachIndexed { at, id -> storedPlaylists[id]?.let { storedPlaylists[id] = it.copy(position = at) } }
 
-        override suspend fun deletePlaylist(playlistId: String) {
+        override suspend fun deletePlaylist(playlistId: String, everywhere: Boolean) {
             storedPlaylists.remove(playlistId)
         }
 

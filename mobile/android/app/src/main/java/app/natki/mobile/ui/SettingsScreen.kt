@@ -42,6 +42,7 @@ import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.VideoUse
 import app.natki.mobile.core.link.ComputerLink
+import app.natki.mobile.core.link.LibrarySync
 import app.natki.mobile.core.link.LinkState
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.SmartConfig
@@ -84,6 +85,7 @@ class SettingsActions(
     val openLogs: () -> Unit,
     val profile: ProfileActions,
     val link: ComputerLink,
+    val sync: LibrarySync,
 )
 
 enum class SettingsPage(@DrawableRes val icon: Int) {
@@ -154,7 +156,7 @@ private fun settingNames(strings: NatkiStrings): List<Pair<SettingsPage, String>
         on(SettingsPage.LOOK, strings.reduceMotionLabel, strings.languageLabel)
         on(SettingsPage.HOME, strings.screens.ownMusicOnly, words.bannerTurns, words.hideExplicit, words.hideAi)
         on(SettingsPage.DOWNLOADS, strings.downloads.downloadWifiOnlyLabel, strings.downloads.smartDownloadsLabel)
-        on(SettingsPage.DEVICES, strings.devices.pair)
+        on(SettingsPage.DEVICES, strings.devices.pair, strings.devices.sync)
         on(SettingsPage.CONNECTION, strings.ipFamilyLabel, strings.resetSessionTitle)
         on(SettingsPage.ABOUT, strings.settingsUpdatesSection, strings.includeBetaLabel, strings.settingsDiagnosticsSection)
     }
@@ -297,7 +299,7 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?
             SettingsPage.LOOK -> item { LookSettings(state, playing, actions) }
             SettingsPage.HOME -> item { HomeSettings(state, actions) }
             SettingsPage.DOWNLOADS -> item { DownloadSettings(state, actions.setWifiOnly, actions.setSmartDownloads, actions.clearSmartDownloads) }
-            SettingsPage.DEVICES -> item { DevicesSettings(actions.link) }
+            SettingsPage.DEVICES -> item { DevicesSettings(actions.link, actions.sync) }
             SettingsPage.CONNECTION -> item { ConnectionSettings(state.ipFamily, actions) }
             SettingsPage.ABOUT -> item { AboutSettings(state, actions) }
         }

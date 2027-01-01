@@ -45,7 +45,7 @@ sealed interface CodeNews {
 /** This phone's own code, and where a computer that doesn't hear it can call. */
 data class ShownCode(val digits: String, val address: String?)
 
-enum class LinkProblem { AWAY, BLOCKED, BAD_ADDRESS, NOT_AN_INVITE, WRONG_CODE, NOT_PAIRING, FULL, TOO_OLD, NOT_PAIRED, REFUSED }
+enum class LinkProblem { AWAY, BLOCKED, BAD_ADDRESS, NOT_AN_INVITE, WRONG_CODE, NOT_PAIRING, FULL, TOO_OLD, NOT_PAIRED, OFF, REFUSED }
 
 class LinkFailure(val problem: LinkProblem) : Exception(problem.name)
 
@@ -306,6 +306,21 @@ class ComputerLink(
             }
             if (now != null && now != computer) store.save(now)
         }
+    }
+
+    /** The computer as it answers right now, or the reason why it doesn't. */
+    suspend fun reached(): Computer {
+        look()
+        lookJob?.join()
+        val now = _state.value
+        throw LinkFailure(
+            when (now.presence) {
+                Presence.NEAR -> return now.computer ?: throw LinkFailure(LinkProblem.NOT_PAIRED)
+                Presence.FORGOTTEN -> LinkProblem.NOT_PAIRED
+                Presence.BLOCKED -> LinkProblem.BLOCKED
+                else -> LinkProblem.AWAY
+            },
+        )
     }
 
     /** Takes effect here even when the computer can't be told. */

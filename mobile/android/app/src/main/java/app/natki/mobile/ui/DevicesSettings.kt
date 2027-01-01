@@ -63,12 +63,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import app.natki.mobile.R
+import app.natki.mobile.core.link.Brought
 import app.natki.mobile.core.link.ComputerLink
+import app.natki.mobile.core.link.LibrarySync
 import app.natki.mobile.core.link.LinkProblem
 import app.natki.mobile.core.link.LinkState
 import app.natki.mobile.core.link.Nearby
 import app.natki.mobile.core.link.Pairing
 import app.natki.mobile.core.link.Presence
+import app.natki.mobile.core.link.SyncState
 import app.natki.mobile.core.link.phoneName
 import app.natki.mobile.i18n.NatkiStrings
 import app.natki.mobile.ui.components.NatkiDialog
@@ -78,6 +81,10 @@ import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.WaveShape
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -97,20 +104,39 @@ internal fun presenceLabel(state: LinkState, strings: NatkiStrings): String = st
     }
 }
 
+/** One line for how it went, or how it stands. */
+private fun syncNote(sync: SyncState, problem: LinkProblem?, strings: NatkiStrings): String = strings.devices.run {
+    val (likes, playlists) = sync.brought ?: Brought()
+    when {
+        sync.isRunning -> syncing
+        problem != null -> syncProblem(problem)
+        sync.brought != null -> if (likes + playlists > 0) brought(likes, playlists) else allSame
+        sync.isShared -> syncedAt(shortTime(sync.memory.syncedAtMs))
+        else -> syncWhat
+    }
+}
+
+private fun shortTime(atMs: Long): String {
+    val at = Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault())
+    return at.format(DateTimeFormatter.ofPattern(if (at.toLocalDate() == LocalDate.now()) "HH:mm" else "d/M HH:mm"))
+}
+
 @Composable
-fun DevicesSettings(link: ComputerLink) {
+fun DevicesSettings(link: ComputerLink, sync: LibrarySync) {
     val state by link.state.collectAsState()
+    val syncing by sync.state.collectAsState()
     val strings = NatkiTheme.strings
     val words = strings.devices
     val colors = NatkiTheme.colors
     val computer = state.computer
     var unpairing by rememberSaveable { mutableStateOf(false) }
+    var undoing by rememberSaveable { mutableStateOf(false) }
     LifecycleStartEffect(computer?.id) {
         if (computer != null) link.look()
         onStopOrDispose {}
     }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SettingPicture { LinkPicture(state.presence, Modifier.fillMaxWidth().height(150.dp).padding(horizontal = 40.dp, vertical = 38.dp)) }
+        SettingPicture { LinkPicture(state.presence, Modifier.fillMaxWidth().height(150.dp).padding(horizontal = 40.dp, vertical = 38.dp), syncing.isRunning) }
         when {
             !state.isRead -> Unit
             computer == null -> NatkiPill(link::startPairing, Modifier.fillMaxWidth(), words.pair, R.drawable.ic_link, tone = PillTone.MAIN)
@@ -126,13 +152,34 @@ fun DevicesSettings(link: ComputerLink) {
                             }
                         }
                     },
-                    { SettingRow(R.drawable.ic_swap, words.sync, note = words.comingSoon) },
+                    {
+                        // The row above already says when the computer can't be reached
+                        val problem = syncing.problem.takeIf { state.presence == Presence.NEAR }
+                        SettingRow(R.drawable.ic_swap, words.sync, note = syncNote(syncing, problem, strings), noteColor = if (problem != null) colors.warnText else colors.textSecondary) {
+                            NatkiPill(sync::sync, label = words.syncNow, enabled = !syncing.isRunning, tone = if (syncing.isShared) PillTone.QUIET else PillTone.MAIN)
+                        }
+                    },
                 )
+                if (syncing.memory.undoUntilMs > System.currentTimeMillis()) {
+                    NatkiPill({ undoing = true }, label = words.undoFirst, enabled = !syncing.isRunning)
+                }
                 NatkiPill({ unpairing = true }, label = words.unpair, tone = PillTone.DANGER)
             }
         }
     }
     state.pairing?.let { PairingSheet(it, link) }
+    if (undoing) {
+        NatkiDialog(
+            title = words.undoTitle,
+            onDismiss = { undoing = false },
+            confirm = words.undo,
+            onConfirm = {
+                undoing = false
+                sync.undo()
+            },
+            danger = true,
+        ) { Text(words.undoNote, color = colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp) }
+    }
     if (unpairing && computer != null) {
         NatkiDialog(
             title = words.unpairTitle(computer.name),
@@ -339,11 +386,11 @@ private fun Searching(modifier: Modifier) {
     Canvas(modifier) { drawWave(0f, size.width, colors.textSecondary, 7, at) }
 }
 
-/** This phone and the computer, with the sound between them: dots until they are paired, a wave when they hear each other. */
+/** This phone and the computer, with the sound between them: dots until they are paired, a wave when they hear each other, one that moves while they talk. */
 @Composable
-fun LinkPicture(presence: Presence, modifier: Modifier) {
+fun LinkPicture(presence: Presence, modifier: Modifier, isSyncing: Boolean = false) {
     val colors = NatkiTheme.colors
-    val at = waveTurn(isMoving = presence == Presence.LOOKING)
+    val at = waveTurn(isMoving = presence == Presence.LOOKING || isSyncing)
     Canvas(modifier) {
         val phone = Size(size.height * 0.52f, size.height)
         val computer = Size(size.height * 1.5f, size.height)
@@ -353,7 +400,7 @@ fun LinkPicture(presence: Presence, modifier: Modifier) {
         val from = phone.width + gap
         val to = size.width - computer.width - gap
         when (presence) {
-            Presence.NEAR -> drawWave(from, to, colors.accent, 13, null)
+            Presence.NEAR -> drawWave(from, to, colors.accent, 13, at)
             Presence.LOOKING -> drawWave(from, to, colors.textSecondary, 13, at)
             else -> repeat(5) { drawCircle(colors.textTertiary, size.height * 0.025f, Offset(from + (to - from) * it / 4f, center.y)) }
         }
