@@ -20,6 +20,10 @@ import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.playback.isSkip
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 data class CustomLyricsRecord(
     val songId: String,
@@ -28,6 +32,8 @@ data class CustomLyricsRecord(
 )
 
 interface LibraryStore {
+    /** Counts up with everything that is written to the library, by the listener or by a sync. */
+    val edits: StateFlow<Int>
     fun toggleLike(track: Track): Boolean
     fun isLiked(songId: String): Boolean
     fun likedSongs(): List<Track>
@@ -316,6 +322,8 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
 class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) : LibraryStore, SyncStore {
     private val helper = NatkiDatabaseHelper.get(context)
     private val covers = PlaylistCovers(helper, File(context.filesDir, "playlist-covers"))
+    private val _edits = MutableStateFlow(0)
+    override val edits = _edits.asStateFlow()
 
     override fun coverTags(): Map<String, String> = covers.tags()
 
@@ -330,6 +338,7 @@ class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) 
     override fun apply(seen: LibrarySnapshot, changes: LibraryChanges): Boolean {
         var isDone = false
         helper.writableDatabase.transaction { isDone = it.applySync(seen, changes) }
+        _edits.update { it + 1 }
         return isDone
     }
 
@@ -340,6 +349,7 @@ class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) 
     /** Something the listener does to the library, which [noteDone] writes down for the next sync. */
     private inline fun does(block: (SQLiteDatabase) -> Unit) {
         helper.writableDatabase.transaction(block)
+        _edits.update { it + 1 }
         onDone()
     }
 

@@ -65,8 +65,8 @@ data class PlaybackUiState(
     val formatLabel: String = "",
     val error: String? = null,
     val streamError: StreamErrorInfo? = null,
-    /** Goes up once a play is in the history, which is a while after the song was chosen. */
-    val playsSaved: Int = 0,
+    /** Goes up when something was written to the library from here: a play, a while after the song was chosen, or a like. */
+    val saves: Int = 0,
     /** The song that was passed over because it wouldn't play, until someone has been told. */
     val skipped: Track? = null,
 )
@@ -685,6 +685,14 @@ class PlaybackController(
         keepQueueFull()
     }
 
+    fun toggleLike() {
+        val track = _state.value.currentTrack ?: return
+        scope.launch {
+            core.toggleLike(track)
+            _state.update { it.copy(saves = it.saves + 1) }
+        }
+    }
+
     fun clearError() {
         _state.update { it.copy(error = null, streamError = null) }
     }
@@ -830,7 +838,7 @@ class PlaybackController(
                 }
                 if (sameListen) return@onSuccess
                 val startedAtMs = core.recordPlay(track)
-                _state.update { it.copy(playsSaved = it.playsSaved + 1) }
+                _state.update { it.copy(saves = it.saves + 1) }
                 listenTracker.start(track, startedAtMs, controller.isPlaying)
                 keepQueueFull()
             }.onFailure { err ->

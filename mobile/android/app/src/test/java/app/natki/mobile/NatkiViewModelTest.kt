@@ -860,6 +860,7 @@ class NatkiViewModelTest {
         }
 
         override suspend fun isLiked(songId: String): Boolean = liked.containsKey(songId)
+        override fun likes(songId: String): Flow<Boolean> = flowOf(liked.containsKey(songId))
         override suspend fun likedSongs(): List<Track> = liked.values.toList()
         override suspend fun recordPlay(track: Track): Long {
             recent.add(0, track)

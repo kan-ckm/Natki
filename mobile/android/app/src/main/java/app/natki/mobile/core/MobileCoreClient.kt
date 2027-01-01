@@ -19,7 +19,9 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -284,6 +286,8 @@ class MobileCoreClient(
     override suspend fun toggleLike(track: Track): Boolean = withContext(Dispatchers.IO) {
         store.toggleLike(track)
     }
+
+    override fun likes(songId: String): Flow<Boolean> = store.edits.map { store.isLiked(songId) }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     override suspend fun isLiked(songId: String): Boolean = withContext(Dispatchers.IO) {
         store.isLiked(songId)

@@ -25,8 +25,18 @@ import app.natki.mobile.NatkiApplication
 import app.natki.mobile.core.net.NatkiHttp
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
+import app.natki.mobile.i18n.stringsFor
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /** A refused link stays refused, so whoever plays it asks for a new one right away instead of after several silent tries. */
 @OptIn(UnstableApi::class)
@@ -37,6 +47,7 @@ internal object RefusedLinkPolicy : DefaultLoadErrorHandlingPolicy() {
     }
 }
 
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
 @OptIn(UnstableApi::class)
 class NatkiPlaybackService : MediaSessionService() {
 
@@ -47,6 +58,7 @@ class NatkiPlaybackService : MediaSessionService() {
         const val EXTRA_ON = "on"
     }
 
+    private val scope = MainScope()
     private var mediaSession: MediaSession? = null
     private lateinit var okHttpDataSourceFactory: OkHttpDataSource.Factory
 
@@ -96,6 +108,7 @@ class NatkiPlaybackService : MediaSessionService() {
                 val commands = base.availableSessionCommands.buildUpon()
                     .add(SessionCommand(ACTION_SET_HEADERS, Bundle.EMPTY))
                     .add(SessionCommand(ACTION_SKIP_SILENCE, Bundle.EMPTY))
+                    .apply { SessionButtons.commands.forEach(::add) }
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(commands)
@@ -124,6 +137,9 @@ class NatkiPlaybackService : MediaSessionService() {
                     player.skipSilenceEnabled = args.getBoolean(EXTRA_ON)
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
+                if (SessionButtons.press(customCommand.customAction, NatkiApplication.from(this@NatkiPlaybackService).playback)) {
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
                 return super.onCustomCommand(session, controller, customCommand, args)
             }
         }
@@ -132,7 +148,21 @@ class NatkiPlaybackService : MediaSessionService() {
             .setSessionActivity(sessionActivity)
             .setCallback(callback)
             .build()
+            .also(::keepButtons)
         NatkiLog.info(LogCategory.PLAYBACK, "NatkiPlaybackService created (OkHttpDataSource)")
+    }
+
+    /** The heart also changes in the app and by a sync, repeat only in the app. */
+    private fun keepButtons(session: MediaSession) {
+        val app = NatkiApplication.from(this)
+        val song = app.playback.state.map { it.currentTrack?.id }.distinctUntilChanged()
+        val isLiked = song.flatMapLatest { id -> if (id == null) flowOf(false) else app.core.likes(id) }
+        val repeat = app.playback.state.map { it.repeatMode }.distinctUntilChanged()
+        scope.launch {
+            combine(isLiked, repeat, ::Pair).distinctUntilChanged().collect { (isLiked, repeat) ->
+                session.setCustomLayout(SessionButtons.of(isLiked, repeat, stringsFor(app.prefsStore.load().language)))
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -147,6 +177,7 @@ class NatkiPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         NatkiLog.info(LogCategory.PLAYBACK, "NatkiPlaybackService destroyed")
+        scope.cancel()
         mediaSession?.run {
             player.release()
             release()

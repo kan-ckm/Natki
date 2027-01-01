@@ -254,6 +254,8 @@ interface NatkiCoreClient {
     suspend fun clearCustomLyrics(songId: String)
     suspend fun toggleLike(track: Track): Boolean
     suspend fun isLiked(songId: String): Boolean
+    /** Follows the heart of one song, wherever it is pressed. */
+    fun likes(songId: String): Flow<Boolean>
     suspend fun likedSongs(): List<Track>
     suspend fun recordPlay(track: Track): Long
     suspend fun recordListen(track: Track, startedAtMs: Long, listenedMs: Long, reachedEnd: Boolean)

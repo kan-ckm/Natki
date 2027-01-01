@@ -10,7 +10,7 @@ val icons = listOf(
     "droplet", "edit", "evenVolume", "explicit", "flask", "folder", "globe", "graphicEq", "grid", "headphones", "heart", "heartFilled",
     "home", "homeFilled", "hourglass", "image", "info", "jumpOver", "library", "libraryFilled", "link", "list", "lyrics", "minusCircle",
     "moon", "more", "motion", "music", "next", "palette", "pause", "phone", "pin", "play", "playlistAdd", "playlistPlay", "plus", "prev", "profile", "pulse",
-    "queue", "queueMusic", "radio", "repeat", "repeatOne", "robot", "search", "searchFilled", "select", "settings", "share", "shuffle",
+    "queue", "queueMusic", "radio", "repeat", "repeatOff", "repeatOne", "robot", "search", "searchFilled", "select", "settings", "share", "shuffle",
     "silence", "slides", "softLines", "sortAz", "swap", "textSize", "touch", "trash", "undo", "update", "volume", "wifi", "spotify", "youtubeMusic",
 )
 

@@ -216,7 +216,7 @@ private fun NatkiAppContent(
         viewModel.updateCoverPaletteFor(playback.currentTrack)
     }
 
-    LaunchedEffect(playback.playsSaved) { if (playback.playsSaved > 0) viewModel.refreshLibrary() }
+    LaunchedEffect(playback.saves) { if (playback.saves > 0) viewModel.refreshLibrary() }
 
     LaunchedEffect(playback.error, playback.streamError) {
         val rawErr = playback.error ?: return@LaunchedEffect

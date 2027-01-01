@@ -26,7 +26,7 @@ class NatkiStringsTest {
         bundles.forEach { s ->
             val samples = listOf(
                 s.navHome, s.navSearch, s.navLibrary, s.navSettings,
-                s.retry, s.play, s.pause, s.shuffle, s.repeat,
+                s.retry, s.play, s.pause, s.shuffle, s.repeat, s.repeatOne, s.repeatOff,
                 s.lyrics, s.queue, s.sleepTimer, s.settingsTitle,
                 s.languageLabel, s.coverAccentLabel, s.reduceMotionLabel,
                 s.ipFamilyLabel, s.resetSessionAction,
