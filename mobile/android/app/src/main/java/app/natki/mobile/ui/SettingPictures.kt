@@ -3,6 +3,7 @@ package app.natki.mobile.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -23,6 +24,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -40,6 +44,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,11 +53,13 @@ import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.PlaybackPrefs
+import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.Track
 import app.natki.mobile.ui.components.SoftCover
 import app.natki.mobile.ui.theme.largeCover
 import app.natki.mobile.ui.components.backdropSource
 import app.natki.mobile.ui.components.rememberBackdrop
+import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import coil.compose.AsyncImage
@@ -141,6 +148,61 @@ fun LookPicture(song: Track?) {
                     Glyph(R.drawable.ic_play, null, colors.accentInk, 15.dp)
                 }
             }
+        }
+    }
+}
+
+/** The two players in small, with the song's own cover. */
+@Composable
+fun PlayerLooks(song: Track?, chosen: PlayerLook, choose: (PlayerLook) -> Unit) {
+    val colors = NatkiTheme.colors
+    val words = NatkiTheme.strings.screens.settings
+    Column(Modifier.showsItself(words.playerStyle).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(words.playerStyle, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PlayerLook.entries.forEach { look ->
+                val isChosen = look == chosen
+                val lit by animateColorAsState(if (isChosen) colors.accent else colors.borderSubtle, label = "playerLook")
+                val press = rememberPress(0.97f)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(press.modifier)
+                        .selectable(isChosen, press.source, indication = null, role = Role.RadioButton) { choose(look) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SmallPlayer(song, look, Modifier.size(SMALL_PLAYER, SMALL_PLAYER * 1.7f).clip(SMALL_SHAPE).border(if (isChosen) 2.dp else 1.dp, lit, SMALL_SHAPE))
+                    Text(
+                        text = if (look == PlayerLook.SQUARE) words.playerSquare else words.playerEdge,
+                        color = if (isChosen) colors.textPrimary else colors.textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val SMALL_PLAYER = 96.dp
+private val SMALL_SHAPE = RoundedCornerShape(16.dp)
+
+@Composable
+private fun SmallPlayer(song: Track?, look: PlayerLook, modifier: Modifier) {
+    val colors = NatkiTheme.colors
+    val url = song?.thumbnail.orEmpty()
+    Box(modifier.background(colors.canvas).clearAndSetSemantics {}) {
+        SoftCover(url, Modifier.fillMaxSize(), strength = 0.55f)
+        if (look == PlayerLook.EDGE) {
+            val cover = Modifier.align(Alignment.TopCenter).wrapContentSize(Alignment.TopCenter, unbounded = true)
+            Box(cover.meltsAway(isBeside = false, share = { 1f })) { ArtworkBox(url, SMALL_PLAYER * EDGE_COVER, 0.dp) }
+        } else {
+            Box(Modifier.padding(start = 10.dp, top = 20.dp)) { ArtworkBox(url, SMALL_PLAYER - 20.dp, 6.dp) }
+        }
+        Column(Modifier.align(Alignment.BottomCenter).padding(10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(colors.textPrimary.copy(alpha = 0.35f)))
+            Box(Modifier.size(16.dp).clip(CircleShape).background(colors.textPrimary))
         }
     }
 }

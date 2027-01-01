@@ -1,11 +1,19 @@
 package app.natki.mobile.core
 
-/** How one song follows the other and how loud they are. Starts out as the desktop does. */
+/** When the song's music video may take the cover's place, it costs data and battery. */
+enum class VideoUse { OFF, WIFI, ALWAYS }
+
+/** The player's picture: a card, or up to the edges of the screen and melting into it. The desktop has the same two. */
+enum class PlayerLook { SQUARE, EDGE }
+
+/** How one song follows the other, how loud they are and what is seen with them. Starts out as the desktop does, but for the video. */
 data class PlaybackPrefs(
     val autoplay: Boolean = true,
     val evenVolume: Boolean = true,
     val skipSilence: Boolean = false,
     val skipFailed: Boolean = true,
+    val video: VideoUse = VideoUse.OFF,
+    val look: PlayerLook = PlayerLook.SQUARE,
 )
 
 enum class LyricSize(val sp: Int) {

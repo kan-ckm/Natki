@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,6 +22,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -225,6 +227,8 @@ fun Island(state: IslandState, barCorner: Dp, barCoverCorner: Dp, cover: @Compos
         val side = with(LocalDensity.current) { place.width.toDp() }
         Box(
             modifier = Modifier
+                // Its place can be wider than the screen
+                .wrapContentSize(Alignment.TopStart, unbounded = true)
                 .size(side)
                 .graphicsLayer {
                     val at = state.progress

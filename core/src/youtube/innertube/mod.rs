@@ -952,6 +952,13 @@ pub(super) struct PostedAs {
     channel: String,
 }
 
+impl PostedAs {
+    // youtube makes these itself, a song over its cover, and puts them on a channel of their own
+    fn is_art_track(&self) -> bool {
+        self.channel.ends_with(" - Topic")
+    }
+}
+
 // lobster 2.0 and part 2 are other songs than the one they're named after
 fn names_song(posted: &str, song: &str) -> bool {
     let (posted, song) = (search::search_words(posted), search::search_words(song));

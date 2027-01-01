@@ -44,7 +44,7 @@ val LocalSoughtSetting = compositionLocalOf<String?> { null }
 /** Scrolls to the row that was searched for and lights it up for a moment, so it is found among the others. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Modifier.showsItself(title: String): Modifier {
+internal fun Modifier.showsItself(title: String): Modifier {
     if (LocalSoughtSetting.current != title) return this
     val colors = NatkiTheme.colors
     val bring = remember { BringIntoViewRequester() }

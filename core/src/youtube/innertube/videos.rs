@@ -13,7 +13,20 @@ impl InnerTube {
             return None;
         }
         if let Some(known) = self.found_videos.lock().ok().and_then(|found| found.get(&song.id).cloned()) {
-            return known.or_else(|| fallback_self_video_id(song));
+            return known;
+        }
+        // nobody said what an untyped song is, and the phone never knows. youtube's card for it tells
+        let mut own = fallback_self_video_id(song);
+        if let Some(id) = &own {
+            match self.posted_as(id).await {
+                // only its cover standing still
+                Some(posted) if posted.is_art_track() => own = None,
+                Some(posted) if realness(song, &posted).is_some() => {
+                    self.remember_video(song, own.clone());
+                    return own;
+                }
+                _ => {}
+            }
         }
         let artist = song.artist_names();
         // CJK/bracket noise tags stripped (e.g. "エミリア（CV：高橋李依）")
@@ -38,11 +51,11 @@ impl InnerTube {
                 Err(_) => all_answered = false,
             }
         }
-        if all_answered {
-            self.remember_video(song, None);
-        }
         // untyped YouTube items (type=None) are often music videos or anime edits; play their own video instead of failing
-        fallback_self_video_id(song)
+        if all_answered {
+            self.remember_video(song, own.clone());
+        }
+        own
     }
 
     async fn real_video(&self, song: &SongItem, items: &[YTItem]) -> Option<String> {
@@ -68,8 +81,9 @@ impl InnerTube {
     // youtube's small public card for a video. some videos that can't be embedded have none
     async fn posted_as(&self, id: &str) -> Option<PostedAs> {
         let url = format!("https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v={id}");
-        let answer = self.yt_http().get(url).timeout(Duration::from_secs(5)).send().await.ok()?.error_for_status().ok()?;
-        let card: serde_json::Value = answer.json().await.ok()?;
+        let request = self.yt_http().get(url).timeout(Duration::from_secs(5));
+        let answer = self.exchange(request, self.active_ip_family()).await.ok().filter(|a| a.status == 200)?;
+        let card: serde_json::Value = serde_json::from_slice(&answer.body).ok()?;
         let text = |key: &str| card.get(key).and_then(|v| v.as_str()).map(str::to_string);
         Some(PostedAs { title: text("title")?, channel: text("author_name")? })
     }
@@ -102,6 +116,11 @@ impl InnerTube {
             now_unix,
         )
         .await;
+    }
+
+    // for a link that stopped working, the next video_stream() asks youtube for a new one
+    pub async fn forget_video_stream(&self, video_id: &str) {
+        self.video_cache.write().await.remove(video_id);
     }
 
     pub(super) async fn store_cached_video(&self, video_id: &str, entry: CachedVideo, now_unix: i64) {
@@ -226,17 +245,29 @@ impl InnerTube {
                     continue;
                 }
             };
+            let now_unix = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64;
             let Some(picked) = self.pick_video_stream(&response, client, video_id, max_height)
             else {
+                if let Ok(Some(info)) = self.hls_video(&response, client, video_id, max_height, now_unix).await {
+                    return Ok(info);
+                }
                 reasons.push(format!("{}: no playable h264 format", client.name));
                 continue;
             };
             self.align_ip_family_for_url(&picked.url);
             if client.needs_whole_song_probe {
-                if let Err(detail) = self
+                if let Err(mut detail) = self
                     .probe_whole_url(&picked.url, &picked.headers, picked.content_length)
                     .await
                 {
+                    match self.hls_video(&response, client, video_id, max_height, now_unix).await {
+                        Ok(Some(info)) => return Ok(info),
+                        Ok(None) => {}
+                        Err(refused) => detail = format!("{detail}, {refused}"),
+                    }
                     partial_hits += 1;
                     reasons.push(format!(
                         "{}: probe failed ({}x{}, {detail})",
@@ -245,10 +276,6 @@ impl InnerTube {
                     continue;
                 }
             }
-            let now_unix = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as i64;
             self.cache_video_formats(&response, client, video_id, now_unix)
                 .await;
             return Ok(picked);
@@ -338,6 +365,7 @@ impl InnerTube {
                 .int()
                 .and_then(|v| u64::try_from(v).ok()),
             duration,
+            is_hls: false,
         })
     }
 }

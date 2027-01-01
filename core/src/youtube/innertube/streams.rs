@@ -326,8 +326,11 @@ impl InnerTube {
             }
         }
         // reuse adaptive h.264 video formats from the same /player response so opening video costs 0 extra requests
-        self.cache_video_formats(response, client, video_id, now_unix)
-            .await;
+        // where the song itself needed hls its direct links stop early, and those of the video do too
+        if !info.is_hls {
+            self.cache_video_formats(response, client, video_id, now_unix)
+                .await;
+        }
         self.cache_stream_entry(video_id, info, now_unix).await;
         self.both_ip_families_blocked
             .store(false, Ordering::Release);

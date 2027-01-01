@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.StreamErrorKindUi
+import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.lyrics.LyricsLoader
 import app.natki.mobile.i18n.stringsFor
@@ -483,7 +485,8 @@ private fun NatkiAppContent(
     val lyricsUi = remember(ui.lyrics, isLyricsSong, ui.isLoadingLyrics, ui.lyricsPreferredProvider, ui.lyricsPrefs) {
         LyricsUi(
             lyrics = ui.lyrics.takeIf { isLyricsSong },
-            isLoading = ui.isLoadingLyrics,
+            // Not asked for yet isn't the same as there being none
+            isLoading = ui.isLoadingLyrics || !isLyricsSong,
             sources = viewModel.lyricsSources(),
             preferredSource = ui.lyricsPreferredProvider.takeIf { isLyricsSong },
             prefs = ui.lyricsPrefs,
@@ -502,18 +505,24 @@ private fun NatkiAppContent(
         )
     }
     LyricsOptions(lyricsOptions, lyricsUi, lyricsActions, onClose = { lyricsOptions = null })
-    if (playing != null) Island(island, DOCK_CORNER, BAR_COVER_CORNER, cover = { side -> SharpCover(playing, side, 0.dp) }) {
+    val isBeside = LocalConfiguration.current.screenHeightDp < SHORT_SCREEN.value
+    val melting = if (ui.playbackPrefs.look == PlayerLook.EDGE) Modifier.meltsAway(isBeside, { island.progress }) else Modifier
+    if (playing != null) Island(island, DOCK_CORNER, BAR_COVER_CORNER, cover = { side -> Box(melting) { SharpCover(playing, side, 0.dp) } }) {
         val calm = NatkiTheme.reduceMotion
         // While the player is folded away nothing in it has to follow the song or spin
         val asleep = remember(playing.id, island.isShown) { playback.copy(isBuffering = false, isResolving = false) }
         val seen = if (island.isShown) playback else asleep
-        Box {
+        val videoUse = ui.playbackPrefs.video
+        val video = remember(playbackController, videoUse) {
+            VideoSource(videoUse, playbackController::findVideo, playbackController::forgetVideo, playbackController::placeNow)
+        }
+        CompositionLocalProvider(LocalPlayerLook provides ui.playbackPrefs.look) {
             NowPlayingScreen(
                 island = island,
                 playback = seen,
                 isLiked = playing.id in ui.likedIds,
                 lyrics = lyricsUi,
-                actions = remember(playbackController, viewModel, island) {
+                actions = remember(playbackController, viewModel, island, video) {
                     PlayerActions(
                         close = island::close,
                         togglePlayPause = playbackController::togglePlayPause,
@@ -529,6 +538,7 @@ private fun NatkiAppContent(
                         saveQueue = viewModel::saveQueueAsPlaylist,
                         openSleepTimer = { showSleepTimer = true },
                         openFocus = { showFocusMode = true },
+                        video = video,
                         toggleLike = viewModel::toggleLike,
                         learn = viewModel::learn,
                         openMenu = { song, openQueue -> songMenu = SongMenu(song, fromPlayer = true, openQueue = openQueue) },
@@ -537,6 +547,8 @@ private fun NatkiAppContent(
                 lyricsActions = lyricsActions,
                 hint = ui.playerHint,
             )
+        }
+        Box(Modifier.fillMaxSize()) {
             // At the top, below it would lie over the play button
             AnimatedVisibility(
                 visible = ui.toast != null && island.isShown,

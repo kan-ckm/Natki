@@ -25,9 +25,9 @@ import app.natki.mobile.diag.NatkiLog
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
-/** A refused link stays refused, so [PlaybackController] gets a new one right away instead of after several silent tries. */
+/** A refused link stays refused, so whoever plays it asks for a new one right away instead of after several silent tries. */
 @OptIn(UnstableApi::class)
-private object RefusedLinkPolicy : DefaultLoadErrorHandlingPolicy() {
+internal object RefusedLinkPolicy : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         val refused = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode == 403
         return if (refused) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)

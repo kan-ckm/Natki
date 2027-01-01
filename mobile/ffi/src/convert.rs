@@ -3,7 +3,7 @@
 use natki_core::lyrics::models::{Lyrics, LyricsSync};
 use natki_core::youtube::innertube::{InnerTube, IpFamily};
 use natki_core::youtube::models::{
-    AlbumItem, AlbumPage, AlbumRef, ArtistRef, FeedSection, MoodItem, MoodSection, PlaylistItem, PlaylistPage, SearchResult, SearchSuggestions, SongItem, StreamInfo,
+    AlbumItem, AlbumPage, AlbumRef, ArtistRef, FeedSection, MoodItem, MoodSection, PlaylistItem, PlaylistPage, SearchResult, SearchSuggestions, SongItem, StreamInfo, VideoStreamInfo,
     YTItem,
 };
 use natki_core::youtube::session::{classify_stream_error_kind, StreamErrorKind};
@@ -363,6 +363,33 @@ impl From<StreamInfo> for Stream {
             is_hls: info.is_hls,
             duration_secs: info.approx_duration,
             loudness_db: info.loudness_db,
+            headers: info.headers,
+        }
+    }
+}
+
+// a song's video without its sound
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Video {
+    // which one it is, to forget its link
+    pub id: String,
+    pub url: String,
+    pub is_hls: bool,
+    pub width: u32,
+    pub height: u32,
+    pub headers: HashMap<String, String>,
+    pub ip_family: IpChoice,
+}
+
+impl From<VideoStreamInfo> for Video {
+    fn from(info: VideoStreamInfo) -> Self {
+        Self {
+            ip_family: InnerTube::url_bound_ip_family(&info.url).map_or(IpChoice::Auto, IpChoice::from),
+            id: info.video_id,
+            url: info.url,
+            is_hls: info.is_hls,
+            width: info.width,
+            height: info.height,
             headers: info.headers,
         }
     }

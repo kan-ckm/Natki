@@ -29,6 +29,7 @@ import app.natki.mobile.core.ResolvedStream
 import app.natki.mobile.core.SavedCollection
 import app.natki.mobile.core.SearchHints
 import app.natki.mobile.core.SearchScope
+import app.natki.mobile.core.SongVideo
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.SuggestionFilter
@@ -690,6 +691,8 @@ class NatkiViewModelTest {
             return Result.success(Unit)
         }
         override suspend fun forgetStream(videoId: String) = Unit
+        override suspend fun songVideo(track: Track, sharp: Boolean): Result<SongVideo?> = Result.success(null)
+        override suspend fun forgetVideo(videoId: String) = Unit
         override suspend fun radio(videoId: String): Result<List<Track>> = Result.success(emptyList())
         override fun looksAiMade(title: String, by: String): Boolean = title.contains("AI cover")
         override suspend fun currentIpFamily(): String = lastIpFamily.name

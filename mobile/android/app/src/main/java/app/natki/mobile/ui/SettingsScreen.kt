@@ -40,6 +40,7 @@ import app.natki.mobile.core.SettingEntry
 import app.natki.mobile.core.SettingSearch
 import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.VideoUse
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.diag.NatkiLog
@@ -139,10 +140,10 @@ private fun settingNames(strings: NatkiStrings): List<Pair<SettingsPage, String>
         fun on(page: SettingsPage, vararg names: String) = names.forEach { add(page to it) }
         SettingsPage.entries.forEach { on(it, title(it, strings)) }
         on(SettingsPage.PROFILE, strings.screens.profile.editName, strings.screens.profile.photo, strings.screens.profile.insights)
-        on(SettingsPage.PLAYBACK, words.autoplay, words.evenVolume, words.skipSilence, words.skipFailed, strings.highQualityAudio)
+        on(SettingsPage.PLAYBACK, words.autoplay, words.evenVolume, words.skipSilence, words.skipFailed, strings.highQualityAudio, words.video)
         on(SettingsPage.LYRICS, words.textSize, strings.lyricsSourceLabel)
         if (canBlur) on(SettingsPage.LYRICS, words.softLines)
-        on(SettingsPage.LOOK, strings.coverAccentLabel)
+        on(SettingsPage.LOOK, words.playerStyle, strings.coverAccentLabel)
         if (canBlur) on(SettingsPage.LOOK, words.glass)
         on(SettingsPage.LOOK, strings.reduceMotionLabel, strings.languageLabel)
         on(SettingsPage.HOME, strings.screens.ownMusicOnly, words.bannerTurns, words.hideExplicit, words.hideAi)
@@ -299,6 +300,13 @@ private fun PlaybackSettings(state: NatkiUiState, actions: SettingsActions) {
     val strings = NatkiTheme.strings
     val words = strings.screens.settings
     val prefs = state.playbackPrefs
+    val whenUsed = { use: VideoUse ->
+        when (use) {
+            VideoUse.OFF -> words.videoOff
+            VideoUse.WIFI -> words.videoWifi
+            VideoUse.ALWAYS -> words.videoAlways
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SettingPicture { PlaybackBars(prefs, Modifier.fillMaxWidth().height(116.dp).padding(18.dp)) }
         SettingsGroup(
@@ -309,6 +317,7 @@ private fun PlaybackSettings(state: NatkiUiState, actions: SettingsActions) {
         )
         SettingsGroup(
             { SettingToggleRow(R.drawable.ic_music, strings.highQualityAudio, strings.highQualityAudioDesc, state.highQualityAudio, actions.setHighQuality) },
+            { SettingChoiceRow(R.drawable.ic_play, words.video, VideoUse.entries, prefs.video, { actions.setPlayback(prefs.copy(video = it)) }, whenUsed) },
         )
     }
 }
@@ -317,7 +326,9 @@ private fun PlaybackSettings(state: NatkiUiState, actions: SettingsActions) {
 private fun LookSettings(state: NatkiUiState, playing: Track?, actions: SettingsActions) {
     val strings = NatkiTheme.strings
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SettingPicture { LookPicture(playing ?: state.recentSongs.firstOrNull() ?: state.likedSongs.firstOrNull()) }
+        val song = playing ?: state.recentSongs.firstOrNull() ?: state.likedSongs.firstOrNull()
+        SettingPicture { LookPicture(song) }
+        SettingsGroup({ PlayerLooks(song, state.playbackPrefs.look) { actions.setPlayback(state.playbackPrefs.copy(look = it)) } })
         val rows = buildList<@Composable () -> Unit> {
             add { SettingToggleRow(R.drawable.ic_album, strings.coverAccentLabel, null, state.coverAccentEnabled, actions.setCoverAccent) }
             if (canBlur) add { SettingToggleRow(R.drawable.ic_droplet, strings.screens.settings.glass, null, state.glass, actions.setGlass) }

@@ -239,6 +239,18 @@ class MobileCoreClient(
                 }
         }
 
+    override suspend fun songVideo(track: Track, sharp: Boolean): Result<SongVideo?> = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        attempt { shared.video(track, sharp) }
+            .onSuccess { video ->
+                val found = video?.let { "${it.id}, ${it.width}x${it.height}, hls=${it.isHls}" } ?: "none"
+                NatkiLog.info(LogCategory.CORE, "video of ${track.id}", "$found, ${System.currentTimeMillis() - started}ms")
+            }
+            .onFailure { err -> NatkiLog.warn(LogCategory.CORE, "video of ${track.id} failed", throwable = err) }
+    }
+
+    override suspend fun forgetVideo(videoId: String) = shared.forgetVideo(videoId)
+
     override suspend fun radio(videoId: String): Result<List<Track>> = asked("radio of $videoId", { it.size }) { shared.radio(videoId) }
 
     override fun looksAiMade(title: String, by: String): Boolean = shared.looksAiMade(title, by)

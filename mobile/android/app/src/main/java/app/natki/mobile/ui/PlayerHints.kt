@@ -135,14 +135,14 @@ internal fun rememberHintPlay(hint: PlayerHint?, isOpen: Boolean, playback: Play
     return play
 }
 
-/** The next songs, looking out from under the cover of [side] in a room [height] high. */
+/** The next songs, looking out from under the cover that has made way down to [coverEnd], in a room [height] high. */
 @Composable
-internal fun QueuePeek(play: HintPlay, playback: PlaybackUiState, side: Dp, height: Dp, modifier: Modifier) {
+internal fun QueuePeek(play: HintPlay, playback: PlaybackUiState, coverEnd: Dp, height: Dp, modifier: Modifier) {
     val isSeen by remember(play) { derivedStateOf { play.lifted > 0.001f } }
     if (!isSeen) return
     val colors = NatkiTheme.colors
     val label = NatkiTheme.strings.screens.settings.swipeForQueue
-    val top = (height + side) / 2 - side * PEEK_ROOM + PEEK_GAP
+    val top = coverEnd + PEEK_GAP
     val count = ((height - top) / PEEK_ROW).toInt().coerceIn(1, 2)
     Column(
         modifier = modifier

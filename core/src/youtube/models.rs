@@ -417,4 +417,6 @@ pub struct VideoStreamInfo {
     pub index_range: Option<(u64, u64)>,
     pub content_length: Option<u64>,
     pub duration: Option<f64>,
+    // a playlist of pieces without sound, only given to phones
+    pub is_hls: bool,
 }

@@ -157,6 +157,14 @@ class SharedCore(dataDir: File) {
         )
     }
 
+    suspend fun video(track: Track, sharp: Boolean): SongVideo? = readable {
+        val video = core.video(track.toSong(), sharp) ?: return@readable null
+        video.url.toHttpUrlOrNull()?.let { NatkiHttp.bindVideo(it.host, video.ipFamily.toMode()) }
+        SongVideo(video.id, video.url, video.isHls, video.width.toInt(), video.height.toInt(), video.headers)
+    }
+
+    suspend fun forgetVideo(videoId: String) = core.forgetVideo(videoId)
+
     suspend fun radio(videoId: String): List<Track> = readable { core.radio(videoId).map { it.toTrack() } }
 
     fun looksAiMade(title: String, by: String): Boolean = core.looksAiMade(title, by)

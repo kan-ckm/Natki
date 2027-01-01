@@ -17,6 +17,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.PlaybackPrefs
+import app.natki.mobile.core.SongVideo
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.Track
@@ -221,6 +222,13 @@ class PlaybackController(
             .onSuccess { savedSongs = saved.queue }
             .onFailure { NatkiLog.warn(LogCategory.PLAYBACK, "The queue could not be saved", throwable = it) }
     }
+
+    /** Where the song is this very moment, [state] can be a quarter of a second behind. */
+    fun placeNow(): Long = currentPosition()
+
+    suspend fun findVideo(track: Track, sharp: Boolean): SongVideo? = core.songVideo(track, sharp).getOrNull()
+
+    suspend fun forgetVideo(video: SongVideo) = core.forgetVideo(video.id)
 
     /** The player still holds the song before while the next one is being looked up. */
     private fun currentPosition(): Long {

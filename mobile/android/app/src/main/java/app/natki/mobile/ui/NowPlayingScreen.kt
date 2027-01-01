@@ -9,10 +9,12 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -52,6 +54,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -90,11 +93,13 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
+import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.playback.PlaybackUiState
@@ -135,6 +140,7 @@ class PlayerActions(
     val saveQueue: (String, List<Track>) -> Unit,
     val openSleepTimer: () -> Unit,
     val openFocus: () -> Unit,
+    val video: VideoSource,
     val toggleLike: (Track) -> Unit,
     val learn: (PlayerHint) -> Unit,
     /** For a song, and with what opens the queue unless that is open. */
@@ -163,6 +169,7 @@ fun NowPlayingScreen(
     val pages = rememberPlayerPages(actions.learn)
     val openMenu = { actions.openMenu(track, { pages.show(PlayerPanel.QUEUE) }.takeIf { pages.panel != PlayerPanel.QUEUE }) }
     val panel = pages.panel
+    val isEdge = LocalPlayerLook.current == PlayerLook.EDGE
     val hintPlay = rememberHintPlay(hint, island.isFull && panel == PlayerPanel.COVER, playback, lyrics, lyricsActions.load)
     BackHandler(enabled = island.isOpen) { if (panel == PlayerPanel.COVER) actions.close() else pages.show(PlayerPanel.COVER) }
 
@@ -171,7 +178,7 @@ fun NowPlayingScreen(
             .fillMaxSize()
             .background(colors.canvas),
     ) {
-        SoftCover(track.thumbnail, Modifier.fillMaxSize(), strength = 0.55f)
+        SoftCover(track.thumbnail, Modifier.fillMaxSize(), strength = if (isEdge) 0.8f else 0.55f)
         // WARP_SHADE and the controls' own shade, white text has to stand out on a white cover
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to colors.canvas.copy(alpha = 0.22f), 0.5f to colors.canvas.copy(alpha = 0.3f), 1f to colors.canvas.copy(alpha = 0.72f))))
         val short = maxHeight < SHORT_SCREEN
@@ -191,18 +198,19 @@ fun NowPlayingScreen(
                                 visible = panel != PlayerPanel.COVER,
                                 enter = if (reduceMotion) EnterTransition.None else expandHorizontally(NatkiMotion.close()),
                                 exit = if (reduceMotion) ExitTransition.None else shrinkHorizontally(NatkiMotion.close()),
-                            ) { SmallCover(island, track, pages, flight(this), Modifier.padding(end = 12.dp), toCover) }
+                            ) { SmallCover(island, track, pages, flight(this, isSmall = true), Modifier.padding(end = 12.dp), toCover) }
                             SongNames(track, titleSize = 19f, titleLines = 1)
                             LikeButton(isLiked) { actions.toggleLike(track) }
                             DownloadButton(track) { openMenu() }
                         }
                         Controls(playback, track, compact = true, actions)
                     }
-                    PanelSwitch(panel, Modifier.weight(0.54f).fillMaxHeight().padding(vertical = 8.dp)) { shown ->
+                    PanelSwitch(panel, Modifier.weight(0.54f).fillMaxHeight()) { shown ->
                         if (shown == PlayerPanel.COVER) {
-                            SwipeCover(island, playback, actions, pages, Modifier.fillMaxSize().clipToBounds().padding(EDGE), flight(this), hintPlay)
+                            val place = if (isEdge) Modifier.reachesEdges(bottom = true, right = true) else Modifier.padding(vertical = 8.dp).fillMaxSize().clipToBounds().padding(EDGE)
+                            SwipeCover(island, playback, actions, pages, place, flight(this), hintPlay)
                         } else {
-                            val room = Modifier.fillMaxSize().passesSideways(pages, island).then(room(pages, shown)).padding(end = PAGE_EDGE)
+                            val room = Modifier.padding(vertical = 8.dp).fillMaxSize().passesSideways(pages, island).then(room(pages, shown)).padding(end = PAGE_EDGE)
                             if (shown == PlayerPanel.LYRICS) LyricsPanel(track, lyrics, lyricsActions, playback.isPlaying, actions.seek, room) else QueuePanel(playback, actions, room)
                         }
                     }
@@ -212,8 +220,17 @@ fun NowPlayingScreen(
                     PanelSwitch(panel, Modifier.weight(1f).fillMaxWidth()) { shown ->
                         Column(modifier = Modifier.fillMaxSize()) {
                             if (shown == PlayerPanel.COVER) {
-                                PlayerTop(actions.close, showsGrip = true) { openMenu() }
-                                SwipeCover(island, playback, actions, pages, Modifier.weight(1f).fillMaxWidth().padding(horizontal = EDGE), flight(this@PanelSwitch), hintPlay)
+                                if (isEdge) {
+                                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                                        SwipeCover(island, playback, actions, pages, Modifier.reachesEdges(), flight(this@PanelSwitch), hintPlay)
+                                        // The cover flies over them, they come once it has landed
+                                        val landed = animateFloatAsState(if (island.isFull && !isTransitionActive) 1f else 0f, tween(NatkiMotion.MICRO_MS), label = "playerTop")
+                                        Box(Modifier.graphicsLayer { alpha = landed.value }) { PlayerTop(actions.close, showsGrip = true) { openMenu() } }
+                                    }
+                                } else {
+                                    PlayerTop(actions.close, showsGrip = true) { openMenu() }
+                                    SwipeCover(island, playback, actions, pages, Modifier.weight(1f).fillMaxWidth().padding(horizontal = EDGE), flight(this@PanelSwitch), hintPlay)
+                                }
                                 Badges(playback) { pages.show(PlayerPanel.QUEUE) }
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE - DISC_AIR, top = 8.dp, bottom = 8.dp),
@@ -229,7 +246,7 @@ fun NowPlayingScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     CloseButton(actions.close)
-                                    SmallCover(island, track, pages, flight(this@PanelSwitch), Modifier.padding(start = 6.dp, end = 12.dp), toCover)
+                                    SmallCover(island, track, pages, flight(this@PanelSwitch, isSmall = true), Modifier.padding(start = 6.dp, end = 12.dp), toCover)
                                     SongNames(track, titleSize = 15f, titleLines = 1)
                                     LikeButton(isLiked) { actions.toggleLike(track) }
                                     MenuButton { openMenu() }
@@ -244,6 +261,7 @@ fun NowPlayingScreen(
                         }
                     }
                     Controls(playback, track, compact = panel != PlayerPanel.COVER, actions)
+                    Spacer(Modifier.height(animatedSize(if (isEdge && panel == PlayerPanel.COVER) EDGE_LIFT else 0.dp)))
                 }
             }
         }
@@ -256,7 +274,9 @@ private fun PanelSwitch(panel: PlayerPanel, modifier: Modifier, content: @Compos
     AnimatedContent(
         targetState = panel,
         transitionSpec = {
-            if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None else NatkiMotion.textIn() togetherWith NatkiMotion.textOut()
+            val change = if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None else NatkiMotion.textIn() togetherWith NatkiMotion.textOut()
+            // Lyrics and the queue must not pass over the controls beside them, a cover may reach up to the screen's edges
+            change using SizeTransform(clip = initialState != PlayerPanel.COVER && targetState != PlayerPanel.COVER)
         },
         label = "playerPanel",
         modifier = modifier,
@@ -280,13 +300,15 @@ private fun AnimatedVisibilityScope.room(pages: PlayerPages, shown: PlayerPanel)
 /** The cover itself shrinks into the small place and grows back, like the player does into the bar. */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun SharedTransitionScope.flight(scope: AnimatedVisibilityScope): Modifier {
+private fun SharedTransitionScope.flight(scope: AnimatedVisibilityScope, isSmall: Boolean = false): Modifier {
     if (NatkiTheme.reduceMotion) return Modifier
+    // The small one lies on top. Without a card to turn into it has to clear the view of the one that melts away.
+    val clears = isSmall && LocalPlayerLook.current == PlayerLook.EDGE
     return Modifier.sharedBounds(
         rememberSharedContentState("cover"),
         scope,
-        enter = EnterTransition.None,
-        exit = ExitTransition.None,
+        enter = if (clears) fadeIn(tween(NatkiMotion.MICRO_MS)) else EnterTransition.None,
+        exit = if (clears) fadeOut(tween(NatkiMotion.MICRO_MS)) else ExitTransition.None,
         boundsTransform = { before, after -> if (after.width > before.width) NatkiMotion.open() else NatkiMotion.close() },
         resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(ContentScale.Crop),
     )
@@ -298,14 +320,17 @@ private fun SharedTransitionScope.flight(scope: AnimatedVisibilityScope): Modifi
  */
 private fun GraphicsLayerScope.shrinkUnderPull(pages: PlayerPages, more: Float = 0f) {
     transformOrigin = TransformOrigin(0.5f, 0f)
-    scaleX = 1f - (-pages.shift.y / 360.dp.toPx() + more).coerceIn(0f, 0.3f)
+    scaleX = 1f - pulledUp(pages, more)
     scaleY = scaleX
 }
+
+private fun Density.pulledUp(pages: PlayerPages, more: Float): Float = (-pages.shift.y / 360.dp.toPx() + more).coerceIn(0f, 0.3f)
 
 @Composable
 private fun SmallCover(island: IslandState, track: Track, pages: PlayerPages, flight: Modifier, modifier: Modifier, onOpen: () -> Unit) {
     val press = Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = NatkiTheme.strings.back, role = Role.Button, onClick = onOpen)
-    Box(modifier.then(flight).islandCover(island, 10.dp).graphicsLayer { shrinkUnderPull(pages) }.then(press)) { ArtworkBox(url = track.thumbnail, size = 44.dp, cornerRadius = 10.dp) }
+    val isEdge = LocalPlayerLook.current == PlayerLook.EDGE
+    Box(modifier.then(flight).islandCover(island, 10.dp).graphicsLayer { if (!isEdge) shrinkUnderPull(pages) }.then(press)) { ArtworkBox(url = track.thumbnail, size = 44.dp, cornerRadius = 10.dp) }
 }
 
 @Composable
@@ -443,13 +468,19 @@ private fun SwipeCover(island: IslandState, playback: PlaybackUiState, actions: 
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val reel = rememberCoverReel(playback)
+    val video = rememberVideo(actions.video, playback, island, isOnCover = pages.panel == PlayerPanel.COVER)
     val reduceMotion = NatkiTheme.reduceMotion
     val now by rememberUpdatedState(playback)
     val current by rememberUpdatedState(actions)
+    val density = LocalDensity.current
+    val isEdge = LocalPlayerLook.current == PlayerLook.EDGE
+    val corner = if (isEdge) 0.dp else COVER_CORNER
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
-        val side = min(maxWidth, maxHeight)
+        // Beside the controls instead of above them
+        val isBeside = maxWidth > maxHeight
+        val side = min(if (isEdge) maxWidth * EDGE_COVER else maxWidth, maxHeight)
         // Far enough for the next one to wait right behind the edge
-        val page = with(LocalDensity.current) { (maxWidth + EDGE).toPx() }
+        val page = with(density) { (if (isEdge) side else maxWidth + EDGE).toPx() }
         val drag = Modifier.pointerInput(page) {
             val speed = VelocityTracker()
             var moved = 0f
@@ -489,13 +520,21 @@ private fun SwipeCover(island: IslandState, playback: PlaybackUiState, actions: 
             actions.learn(PlayerHint.LYRICS)
             pages.show(PlayerPanel.LYRICS)
         }
-        QueuePeek(hint, playback, side, maxHeight, Modifier.align(Alignment.TopCenter).width(side))
+        val coverEnd = if (isEdge) side else (maxHeight + side) / 2
+        QueuePeek(hint, playback, coverEnd - side * PEEK_ROOM, maxHeight, Modifier.align(Alignment.TopCenter).width(if (isEdge) maxWidth - EDGE * 2 else side))
         // Each for itself: as a whole they would draw the next one in from the side
-        val giving = Modifier.graphicsLayer {
+        val giving = if (isEdge) Modifier else Modifier.graphicsLayer {
             scaleX = 1f - 0.05f * hint.pressed
             scaleY = scaleX
         }
-        Box(modifier = flight.islandCover(island, COVER_CORNER).then(press).then(drag).size(side)) {
+        // Up to the edges it can't get smaller, it melts away further instead
+        val melting = if (isEdge) Modifier.meltsAway(isBeside, { 1f }) { density.pulledUp(pages, hint.lifted * PEEK_ROOM) } else Modifier
+        val place = when {
+            !isEdge -> Modifier
+            isBeside -> Modifier.align(Alignment.CenterEnd)
+            else -> Modifier.align(Alignment.TopCenter).wrapContentSize(Alignment.TopCenter, unbounded = true)
+        }
+        Box(modifier = place.then(flight).islandCover(island, corner).then(press).then(drag).then(melting).size(side)) {
             // Two away only comes into sight when one swipe catches another
             val isFar by remember(reel.lean) { derivedStateOf { abs(reel.lean.value) > 0.98f } }
             val reach = if (reduceMotion) 0 else if (isFar) 2 else 1
@@ -504,14 +543,14 @@ private fun SwipeCover(island: IslandState, playback: PlaybackUiState, actions: 
                 val index = if (step == 0) playback.currentIndex else playback.besideCurrent(step) ?: continue
                 val song = (if (step == 0) playback.currentTrack else playback.queue[index]) ?: continue
                 key(index) {
-                    val place = Modifier.graphicsLayer {
+                    val beside = Modifier.graphicsLayer {
                         translationX = (step + reel.lean.value) * page
-                        shrinkUnderPull(pages, hint.lifted * PEEK_ROOM)
+                        if (!isEdge) shrinkUnderPull(pages, hint.lifted * PEEK_ROOM)
                     }
-                    Box(place.then(giving)) { SharpCover(song, side, COVER_CORNER) }
+                    Box(beside.then(giving)) { PlayingCover(song, side, corner, video.takeIf { step == 0 }) }
                 }
             }
-            playback.currentTrack?.let { LyricsGlimpse(hint, it, COVER_CORNER, giving) }
+            playback.currentTrack?.let { LyricsGlimpse(hint, it, corner, giving.align(Alignment.Center).width(min(side, this@BoxWithConstraints.maxWidth))) }
         }
     }
 }

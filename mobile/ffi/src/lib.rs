@@ -5,7 +5,7 @@ mod convert;
 mod http;
 mod links;
 
-use convert::{CollectionPage, Found, HomeShelf, IpChoice, Item, LyricsSheet, MoodGroup, MoreSongs, SearchHints, SearchKind, Song, Stream, StreamError};
+use convert::{CollectionPage, Found, HomeShelf, IpChoice, Item, LyricsSheet, MoodGroup, MoreSongs, SearchHints, SearchKind, Song, Stream, StreamError, Video};
 use http::HttpSender;
 use links::{LinkedList, LinkedTrack, MatchListener};
 use natki_core::ai_filter::is_ai_generated_text;
@@ -225,6 +225,20 @@ impl NatkiCore {
         self.innertube.invalidate_stream(&video_id).await;
     }
 
+    // the song's own music video without its sound, none when it has no real one
+    pub async fn video(&self, song: Song, high_quality: bool) -> Result<Option<Video>, CoreError> {
+        let innertube = self.innertube.clone();
+        let Some(id) = cancellable(async move { innertube.find_music_video_id(&song.into()).await }).await? else {
+            return Ok(None);
+        };
+        let innertube = self.innertube.clone();
+        to_the_end(async move { Ok(Some(innertube.video_stream(&id, high_quality).await?.into())) }).await?
+    }
+
+    pub async fn forget_video(&self, video_id: String) {
+        self.innertube.forget_video_stream(&video_id).await;
+    }
+
     // why the last song was turned away, client by client, for the log
     pub fn take_refusal_detail(&self) -> Option<String> {
         self.innertube.take_last_playability()
@@ -357,6 +371,34 @@ mod tests {
         assert_eq!(kind("Unable to resolve host \"music.youtube.com\""), ErrorKind::Network);
         assert_eq!(kind("Video unavailable"), ErrorKind::GeoOrUnavailable);
         assert_eq!(kind("something else"), ErrorKind::Other);
+    }
+
+    // the audio version of a song leads to its video, and a video to itself
+    #[test]
+    #[ignore = "talks to YouTube"]
+    fn live_songs_find_their_videos() {
+        let core = core("video");
+        let song = |id: &str, title: &str, artist: &str| Song {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: String::new(),
+            duration_secs: None,
+            thumbnail: String::new(),
+            explicit: false,
+        };
+        RUNTIME.block_on(async {
+            for (song, video) in [
+                (song("lYBUbBu4W08", "Never Gonna Give You Up", "Rick Astley"), Some("dQw4w9WgXcQ")),
+                (song("dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley"), Some("dQw4w9WgXcQ")),
+                (song("RKvRLLQtDbg", "Lạc Trôi", "Sơn Tùng M-TP"), Some("Llw9Q6akRo4")),
+            ] {
+                let found = core.video(song.clone(), false).await.unwrap();
+                println!("{} -> {:?}", song.id, found.as_ref().map(|v| (&v.id, v.width, v.height, v.is_hls)));
+                assert_eq!(found.as_ref().map(|v| v.id.as_str()), video);
+                assert!(found.is_none_or(|v| v.height <= 480));
+            }
+        });
     }
 
     // youtube hands out a hundred songs at a time, the count it gives has to be reached

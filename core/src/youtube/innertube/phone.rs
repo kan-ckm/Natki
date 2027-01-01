@@ -3,6 +3,7 @@
 use super::*;
 
 static RE_HLS_URI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"URI="(http[^"]+)""#).expect("hls uri regex"));
+static RE_HLS_SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"RESOLUTION=(\d+)x(\d+)").expect("hls size regex"));
 static RE_HLS_GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"GROUP-ID="(\d+)""#).expect("hls group regex"));
 
 // the best sounding format, or one near 96 kbps to spare mobile data
@@ -30,6 +31,26 @@ fn pick_hls_audio(master: &str, high_quality: bool) -> Option<String> {
         });
     let picked = if high_quality { audio.max_by_key(|(itag, _)| *itag) } else { audio.min_by_key(|(itag, _)| *itag) };
     picked.map(|(_, url)| url)
+}
+
+// the sharpest h.264 playlist up to max_height, or the smallest above it. it has no sound, that is a playlist of its own
+fn pick_hls_video(master: &str, max_height: u32) -> Option<(u32, u32, String)> {
+    let mut sizes: Vec<(u32, u32, String)> = Vec::new();
+    let mut lines = master.lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("#EXT-X-STREAM-INF:") || !line.contains("avc1") || !line.contains("AUDIO=") {
+            continue;
+        }
+        let Some(size) = RE_HLS_SIZE.captures(line) else { continue };
+        let (Ok(width), Ok(height)) = (size[1].parse(), size[2].parse()) else { continue };
+        if let Some(url) = lines.next().filter(|url| url.starts_with("http")) {
+            sizes.push((width, height, url.to_string()));
+        }
+    }
+    sizes.retain(|(_, height, _)| *height >= 240);
+    sizes.sort_by_key(|(_, height, _)| *height);
+    let fits = sizes.iter().rposition(|(_, height, _)| *height <= max_height).unwrap_or(0);
+    (fits < sizes.len()).then(|| sizes.swap_remove(fits))
 }
 
 // the last piece of the song in an audio playlist
@@ -60,9 +81,7 @@ impl InnerTube {
         let Some(url) = pick_hls_audio(&master, high_quality) else {
             return Ok(None);
         };
-        let playlist = self.hls_playlist(&url, &headers).await?;
-        let piece = last_hls_piece(&playlist, &url).ok_or("hls playlist is empty")?;
-        self.probe_byte_range(&piece, &headers, 0, false).await.map_err(|e| format!("hls {e}"))?;
+        self.probe_hls(&url, &headers).await?;
         let seconds = response.get("videoDetails").get("lengthSeconds").string().and_then(|s| s.parse().ok());
         Ok(Some(StreamInfo {
             url,
@@ -81,6 +100,54 @@ impl InnerTube {
             patched_init: None,
             client_name: Some(client.name),
         }))
+    }
+
+    // the video without its sound for a phone whose direct link stops early, kept for when the song is opened again
+    pub(super) async fn hls_video(
+        &self,
+        response: &Json,
+        client: &YouTubeClient,
+        video_id: &str,
+        max_height: u32,
+        now_unix: i64,
+    ) -> Result<Option<VideoStreamInfo>, String> {
+        if matches!(self.player, Player::Desktop) {
+            return Ok(None);
+        }
+        let streaming = response.get("streamingData");
+        let Some(master_url) = streaming.get("hlsManifestUrl").string() else {
+            return Ok(None);
+        };
+        let headers = client.stream_headers();
+        let master = self.hls_playlist(&master_url, &headers).await?;
+        let Some((width, height, url)) = pick_hls_video(&master, max_height) else {
+            return Ok(None);
+        };
+        self.probe_hls(&url, &headers).await?;
+        let info = VideoStreamInfo {
+            video_id: video_id.to_string(),
+            url,
+            headers,
+            width,
+            height,
+            fps: 30,
+            init_range: None,
+            index_range: None,
+            content_length: None,
+            duration: response.get("videoDetails").get("lengthSeconds").double(),
+            is_hls: true,
+        };
+        let expires_at_unix = now_unix + streaming.get("expiresInSeconds").int().unwrap_or(21_540) - 60;
+        // in the one quality it was asked for, the other would be another two requests
+        let (sd, hd) = if max_height > 480 { (None, Some(info.clone())) } else { (Some(info.clone()), None) };
+        self.store_cached_video(video_id, CachedVideo { sd, hd, expires_at_unix }, now_unix).await;
+        Ok(Some(info))
+    }
+
+    async fn probe_hls(&self, url: &str, headers: &HashMap<String, String>) -> Result<(), String> {
+        let playlist = self.hls_playlist(url, headers).await?;
+        let piece = last_hls_piece(&playlist, url).ok_or("hls playlist is empty")?;
+        self.probe_byte_range(&piece, headers, 0, false).await.map_err(|e| format!("hls {e}"))
     }
 
     async fn hls_playlist(&self, url: &str, headers: &HashMap<String, String>) -> Result<String, String> {
@@ -113,6 +180,26 @@ https://m.example/video.m3u8"#;
         assert_eq!(pick_hls_audio(MASTER, false).as_deref(), Some("https://m.example/itag/233/a.m3u8"));
         let video_only: Vec<&str> = MASTER.lines().filter(|l| !l.contains("TYPE=AUDIO")).collect();
         assert_eq!(pick_hls_audio(&video_only.join("\n"), true), None);
+    }
+
+    #[test]
+    fn hls_gives_the_sharpest_silent_h264_that_fits() {
+        let master = r#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=3,CODECS="avc1.4D401F,mp4a.40.2",RESOLUTION=1280x720,AUDIO="234"
+https://m.example/720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2,CODECS="avc1.4D401E,mp4a.40.2",RESOLUTION=854x480,AUDIO="234"
+https://m.example/480.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.4D400C,mp4a.40.5",RESOLUTION=256x144,AUDIO="233"
+https://m.example/144.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2,CODECS="vp09.00.30.08,mp4a.40.2",RESOLUTION=640x480,AUDIO="234"
+https://m.example/vp9.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2,CODECS="avc1.4D401E,mp4a.40.2",RESOLUTION=640x470
+https://m.example/with-sound.m3u8"#;
+        let pick = |max| pick_hls_video(master, max).map(|(_, _, url)| url);
+        assert_eq!(pick(480).as_deref(), Some("https://m.example/480.m3u8"));
+        assert_eq!(pick(720).as_deref(), Some("https://m.example/720.m3u8"));
+        assert_eq!(pick(360).as_deref(), Some("https://m.example/480.m3u8"));
+        assert_eq!(pick_hls_video("#EXTM3U", 480), None);
     }
 
     fn player_answer() -> Value {
@@ -243,5 +330,36 @@ https://m.example/video.m3u8"#;
         let v6 = "https://manifest.googlevideo.com/api/manifest/hls_playlist/ip/2001%3Adb8%3A%3A1/id/x";
         assert_eq!(InnerTube::url_bound_ip_family(v4), Some(IpFamily::V4));
         assert_eq!(InnerTube::url_bound_ip_family(v6), Some(IpFamily::V6));
+    }
+
+    // the phone knows no types, so only youtube's card tells a video from a cover that stands still
+    #[tokio::test]
+    async fn a_phone_asks_what_a_song_is_before_showing_its_own_video() {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let send: SendFn = Arc::new(move |request: ApiRequest| {
+            log.lock().unwrap().push(request.url.clone());
+            Box::pin(async move {
+                let card = |title: &str, by: &str| json!({ "title": title, "author_name": by }).to_string();
+                let body = if request.url.contains("v=videovideo1") {
+                    card("Rick Astley - Never Gonna Give You Up (Official Video)", "Rick Astley")
+                } else if request.url.contains("v=covercover1") {
+                    card("Never Gonna Give You Up", "Rick Astley - Topic")
+                } else {
+                    json!({}).to_string()
+                };
+                Ok(ApiAnswer { status: 200, body: body.into_bytes(), ..Default::default() })
+            })
+        });
+        let phone = InnerTube::for_phone(send);
+        let song = |id: &str| SongItem {
+            id: id.into(),
+            title: "Never Gonna Give You Up".into(),
+            artists: vec![ArtistRef { name: "Rick Astley".into(), id: None }],
+            ..Default::default()
+        };
+        assert_eq!(phone.find_music_video_id(&song("videovideo1")).await.as_deref(), Some("videovideo1"));
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(phone.find_music_video_id(&song("covercover1")).await, None);
     }
 }

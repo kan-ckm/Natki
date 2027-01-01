@@ -330,6 +330,7 @@
             index_range: Some((701, 1400)),
             content_length: Some(1_000_000),
             duration: Some(180.0),
+            is_hls: false,
         };
         it.store_cached_video(
             "vid12345678",

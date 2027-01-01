@@ -89,16 +89,29 @@ object NatkiHttp {
         }
         .build()
 
+    /**
+     * Apart from the song's: a video can come over the other kind of address, and being told so closes every connection
+     * that is idle, which would be the song's too.
+     */
+    private val videoDns = IpFamilyDns()
+    val videoClient: OkHttpClient = client.newBuilder().dns(videoDns).connectionPool(ConnectionPool(2, 1, TimeUnit.MINUTES)).build()
+
     private class UsedFamily(@Volatile var address: InetAddress? = null)
 
     fun setIpFamily(mode: IpFamilyMode) {
         ipFamilyDns.mode = mode
+        videoDns.mode = mode
         // Idle sockets would keep serving the old family
         client.connectionPool.evictAll()
+        videoClient.connectionPool.evictAll()
     }
 
     fun bindStream(host: String, family: IpFamilyMode) {
         if (ipFamilyDns.bind(host, family)) client.connectionPool.evictAll()
+    }
+
+    fun bindVideo(host: String, family: IpFamilyMode) {
+        if (videoDns.bind(host, family)) videoClient.connectionPool.evictAll()
     }
 
     class Answer(val status: Int, val retryAfter: String?, val body: ByteArray, val family: IpFamilyMode)

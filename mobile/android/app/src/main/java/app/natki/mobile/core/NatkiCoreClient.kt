@@ -146,6 +146,16 @@ data class ResolvedStream(
     val cacheKey: String? = null,
 )
 
+/** A song's music video without its sound. */
+data class SongVideo(
+    val id: String,
+    val url: String,
+    val isHls: Boolean,
+    val width: Int,
+    val height: Int,
+    val headers: Map<String, String>,
+)
+
 /** When the letters [from] until [to] of a line are sung. */
 data class LyricWordUi(val startMs: Long, val endMs: Long, val from: Int, val to: Int)
 
@@ -215,6 +225,9 @@ interface NatkiCoreClient {
     suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream>
     /** After a link stopped working, so [resolveStream] finds a new one. */
     suspend fun forgetStream(videoId: String)
+    /** Null when the song has no video of its own. [sharp] takes about twice the data. */
+    suspend fun songVideo(track: Track, sharp: Boolean): Result<SongVideo?>
+    suspend fun forgetVideo(videoId: String)
     /** Songs that go on from this one. */
     suspend fun radio(videoId: String): Result<List<Track>>
     fun looksAiMade(title: String, by: String): Boolean

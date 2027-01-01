@@ -76,6 +76,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
                     evenVolume = prefs.getBoolean(KEY_EVEN_VOLUME, it.evenVolume),
                     skipSilence = prefs.getBoolean(KEY_SKIP_SILENCE, it.skipSilence),
                     skipFailed = prefs.getBoolean(KEY_SKIP_FAILED, it.skipFailed),
+                    video = prefs.getString(KEY_VIDEO, null)?.let { saved -> VideoUse.entries.firstOrNull { use -> use.name == saved } } ?: it.video,
+                    look = prefs.getString(KEY_PLAYER_LOOK, null)?.let { saved -> PlayerLook.entries.firstOrNull { look -> look.name == saved } } ?: it.look,
                 )
             },
             lyrics = LyricsPrefs(
@@ -138,6 +140,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putBoolean(KEY_EVEN_VOLUME, prefs.playback.evenVolume)
             .putBoolean(KEY_SKIP_SILENCE, prefs.playback.skipSilence)
             .putBoolean(KEY_SKIP_FAILED, prefs.playback.skipFailed)
+            .putString(KEY_VIDEO, prefs.playback.video.name)
+            .putString(KEY_PLAYER_LOOK, prefs.playback.look.name)
             .putString(KEY_LYRIC_SIZE, prefs.lyrics.size.name)
             .putBoolean(KEY_SOFT_LINES, prefs.lyrics.softLines)
             .putString(KEY_LYRIC_ORDER, prefs.lyrics.sources.order.joinToString("\n"))
@@ -171,6 +175,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_EVEN_VOLUME = "even_volume"
         const val KEY_SKIP_SILENCE = "skip_silence"
         const val KEY_SKIP_FAILED = "skip_failed"
+        const val KEY_VIDEO = "music_video"
+        const val KEY_PLAYER_LOOK = "player_look"
         const val KEY_LYRIC_SIZE = "lyric_size"
         const val KEY_SOFT_LINES = "lyric_soft_lines"
         const val KEY_LYRIC_ORDER = "lyric_source_order"
