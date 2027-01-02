@@ -260,7 +260,8 @@ interface NatkiCoreClient {
     suspend fun openLink(url: String): Result<LinkedList>
     /** One [MatchStep.Found] or [MatchStep.Missing] per track, in order. */
     fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep>
-    suspend fun importedPlaylist(key: String, name: String): UserPlaylist
+    /** The one this [key] was imported to before, or else [alike], or a new one. */
+    suspend fun importedPlaylist(key: String, name: String, alike: String? = null): UserPlaylist
     /** From the phone when it is there. A song that YouTube has taken down is looked for under another id, which is kept for the next time. */
     suspend fun resolveStream(track: Track, highQuality: Boolean): Result<ResolvedStream>
     /** Everything that could be this song, for someone to choose from. */

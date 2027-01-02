@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
 import app.natki.mobile.core.AccountList
+import app.natki.mobile.core.AccountSong
 import app.natki.mobile.core.MusicAccount
 import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.UserPlaylist
@@ -52,11 +56,16 @@ import app.natki.mobile.ui.components.rememberUnfoldState
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 
+/** Whether songs are asked for as the YouTube Music account, which only its own page speaks of. */
+@Immutable
+class PlaysWithAccount(val isOn: Boolean, val set: (Boolean) -> Unit)
+
 /** An account's page, the service's page to sign in on, and the choice between all of them: over whatever asked for it. */
 @Composable
-fun AccountsHost(model: AccountsModel, state: AccountsUi, import: ImportState, playlists: List<UserPlaylist>, importLink: () -> Unit) {
+fun AccountsHost(model: AccountsModel, state: AccountsUi, import: ImportState, playlists: List<UserPlaylist>, playing: PlaysWithAccount, importLink: () -> Unit) {
     val here = remember(playlists) { playlists.mapTo(HashSet()) { it.id } }
-    UnfoldingPage(state.open, rememberUnfoldState(isOpen = state.open != null)) { AccountPage(it, model, state, import, here) }
+    UnfoldingPage(state.open, rememberUnfoldState(isOpen = state.open != null)) { AccountPage(it, model, state, import, here, playing) }
+    UnfoldingPage(state.openList, rememberUnfoldState(isOpen = state.openList != null)) { ListSongsPage(it, model, state) }
     UnfoldingPage(state.signingIn, rememberUnfoldState(isOpen = state.signingIn != null)) { session ->
         // Folding away it has nothing more to say
         if (state.signingIn == session) SignInPage(session, done = { model.signedIn(session) }, close = model::stopSignIn)
@@ -89,13 +98,14 @@ internal fun accountNote(account: MusicAccount, strings: NatkiStrings): String =
 }
 
 private fun listTitle(list: AccountList, service: MusicService, strings: NatkiStrings): String = when {
+    list.isArtists -> strings.accounts.artists
     !list.isLiked -> list.title
     service == MusicService.APPLE_MUSIC -> strings.accounts.librarySongs
     else -> strings.filterLiked
 }
 
 @Composable
-private fun AccountPage(service: MusicService, model: AccountsModel, state: AccountsUi, import: ImportState, here: Set<String>) {
+private fun AccountPage(service: MusicService, model: AccountsModel, state: AccountsUi, import: ImportState, here: Set<String>, playing: PlaysWithAccount) {
     val strings = NatkiTheme.strings
     val words = strings.accounts
     val account = state.account(service)
@@ -104,7 +114,7 @@ private fun AccountPage(service: MusicService, model: AccountsModel, state: Acco
         InnerPage(service.label, back = model::close) {
             when {
                 state.isChecking -> PlanetNote(words.checking)
-                account.isConnected -> ConnectedAccount(account, model, state, import, here)
+                account.isConnected -> ConnectedAccount(account, model, state, import, here, playing)
                 else -> {
                     val why = if (account.hasExpired) words.expired else if (state.signInFailed) words.signInFailed else words.signedOut
                     PlanetNote(why) { NatkiPill({ model.signIn(service) }, label = words.signIn, icon = service.icon, tone = PillTone.MAIN) }
@@ -115,7 +125,7 @@ private fun AccountPage(service: MusicService, model: AccountsModel, state: Acco
 }
 
 @Composable
-private fun ConnectedAccount(account: MusicAccount, model: AccountsModel, state: AccountsUi, import: ImportState, here: Set<String>) {
+private fun ConnectedAccount(account: MusicAccount, model: AccountsModel, state: AccountsUi, import: ImportState, here: Set<String>, playing: PlaysWithAccount) {
     val strings = NatkiTheme.strings
     val words = strings.accounts
     val ownImport = import.takeIf { it.account?.service == account.service }
@@ -124,7 +134,7 @@ private fun ConnectedAccount(account: MusicAccount, model: AccountsModel, state:
             modifier = Modifier.weight(1f).fadeEdges(10.dp),
             contentPadding = PaddingValues(start = PAGE_EDGE, end = PAGE_EDGE, top = 8.dp, bottom = 20.dp),
         ) {
-            item(key = "account") { AccountRows(account, model, state, isImporting = ownImport?.isRunning == true) }
+            item(key = "account") { AccountRows(account, model, state, isImporting = ownImport?.isRunning == true, playing) }
             item(key = "heading") {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Box(Modifier.weight(1f)) { ListHeading(words.lists, isFirst = false) }
@@ -135,7 +145,7 @@ private fun ConnectedAccount(account: MusicAccount, model: AccountsModel, state:
                 }
             }
             items(account.lists, key = { it.id }, contentType = { "list" }) { list ->
-                AccountListRow(list, listTitle(list, account.service, strings), isHere = list.playlistId in here && !list.isNew, isChosen = list.id in state.chosen) { model.choose(list.id) }
+                AccountListRow(list, listTitle(list, account.service, strings), isHere = list.playlistId in here && !list.isNew, isChosen = list.id in state.chosen, { model.choose(list.id) }) { model.openList(list) }
             }
             if (state.isReading && account.lists.size <= 1) item(key = "reading") { PlanetLoading() }
             if (state.readFailed) {
@@ -164,21 +174,23 @@ private fun ConnectedAccount(account: MusicAccount, model: AccountsModel, state:
 }
 
 @Composable
-private fun AccountRows(account: MusicAccount, model: AccountsModel, state: AccountsUi, isImporting: Boolean) {
+private fun AccountRows(account: MusicAccount, model: AccountsModel, state: AccountsUi, isImporting: Boolean, playing: PlaysWithAccount) {
     val strings = NatkiTheme.strings
     val words = strings.accounts
     var isMenuOpen by remember { mutableStateOf(false) }
     var isUndoing by remember { mutableStateOf(false) }
     var isLeaving by remember { mutableStateOf(false) }
     val note = if (state.wasUndone) words.undone else account.importedAtMs?.let { words.importedAt(shortTime(it)) } ?: words.neverImported
-    SettingsGroup(
+    val rows = listOfNotNull<@Composable () -> Unit>(
         {
             SettingRow(account.service.icon, account.name.ifBlank { account.service.label }, note = note) {
                 GlyphButton(R.drawable.ic_more, strings.moreOptions, { isMenuOpen = true })
             }
         },
         { SettingToggleRow(R.drawable.ic_update, words.autoImport, null, account.autoImport, model::setAutoImport) },
+        if (account.service != MusicService.YOUTUBE_MUSIC) null else ({ SettingToggleRow(R.drawable.ic_play, words.playWith, words.playWithNote, playing.isOn, playing.set) }),
     )
+    SettingsGroup(*rows.toTypedArray())
     if (isMenuOpen) {
         NatkiMenu({ isMenuOpen = false }, title = account.service.label) { close ->
             SheetRow(R.drawable.ic_update, words.readAgain, { close(model::readAgain) }, enabled = !state.isReading)
@@ -205,7 +217,7 @@ private fun Sure(title: String, note: String, yes: String, close: () -> Unit, ac
 }
 
 @Composable
-private fun AccountListRow(list: AccountList, title: String, isHere: Boolean, isChosen: Boolean, choose: () -> Unit) {
+private fun AccountListRow(list: AccountList, title: String, isHere: Boolean, isChosen: Boolean, choose: () -> Unit, open: () -> Unit) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
     val note = listOfNotNull(
@@ -223,10 +235,55 @@ private fun AccountListRow(list: AccountList, title: String, isHere: Boolean, is
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ArtworkBox(list.cover, 52.dp, without = if (list.isLiked) R.drawable.ic_heart_filled else R.drawable.ic_music)
+        ArtworkBox(list.cover, 52.dp, without = if (list.isLiked) R.drawable.ic_heart_filled else if (list.isArtists) R.drawable.ic_following else R.drawable.ic_music)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, color = colors.textPrimary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (note.isNotEmpty()) Text(note, color = colors.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        PickMark(isChosen)
+        if (list.isArtists) Spacer(Modifier.width(48.dp)) else GlyphButton(R.drawable.ic_chevron, strings.accounts.chooseSongs, open, size = 16.dp)
+    }
+}
+
+/** The songs of one list, for leaving some of them out. What is chosen counts once the page is closed. */
+@Composable
+private fun ListSongsPage(list: AccountList, model: AccountsModel, state: AccountsUi) {
+    val strings = NatkiTheme.strings
+    BackHandler(onBack = model::closeList)
+    Box(Modifier.fillMaxSize().background(NatkiTheme.colors.canvas).safeDrawingPadding()) {
+        InnerPage(listTitle(list, state.open ?: MusicService.SPOTIFY, strings), back = model::closeList) {
+            val songs = state.songs
+            when {
+                state.songsFailed -> PlanetNote(strings.importLink.accountFailed) { NatkiPill(model::readSongs, label = strings.retry, icon = R.drawable.ic_update) }
+                songs == null -> PlanetLoading()
+                else -> LazyColumn(contentPadding = PaddingValues(start = PAGE_EDGE, end = PAGE_EDGE, top = 8.dp, bottom = 20.dp)) {
+                    item(key = "all") {
+                        val isAll = state.leftOut.isEmpty()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) { ListHeading(strings.accounts.chosenSongs(songs.size - state.leftOut.size, songs.size), isFirst = true) }
+                            if (songs.isNotEmpty()) ToolChip(R.drawable.ic_select, if (isAll) strings.downloads.selectNone else strings.downloads.selectAll) { model.chooseAllSongs(!isAll) }
+                        }
+                    }
+                    // A list may have the same song twice
+                    items(songs.size, contentType = { "song" }) { at -> songs[at].let { song -> AccountSongRow(song, isChosen = song.id !in state.leftOut) { model.chooseSong(song.id) } } }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountSongRow(song: AccountSong, isChosen: Boolean, choose: () -> Unit) {
+    val colors = NatkiTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = choose).picks(isChosen).heightIn(min = 60.dp).padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ArtworkBox(song.cover, 44.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(song.title, color = if (isChosen) colors.textPrimary else colors.textSecondary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.artist, color = colors.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         PickMark(isChosen)
     }
@@ -237,7 +294,7 @@ private fun AccountListRow(list: AccountList, title: String, isHere: Boolean, is
 private fun ColumnScope.Bringing(import: ImportState, account: MusicAccount, stop: () -> Unit) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
-    val list = import.title.ifEmpty { account.lists.firstOrNull { it.isLiked }?.let { listTitle(it, account.service, strings) }.orEmpty() }
+    val list = import.title.ifEmpty { account.lists.firstOrNull { it.id == import.key }?.let { listTitle(it, account.service, strings) }.orEmpty() }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val title = if (import.lists == 0) strings.accounts.title else list

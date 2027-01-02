@@ -147,6 +147,7 @@ impl LinkHub {
             auto_control: false,
             stream_local: true,
             mirror_library: true,
+            share_accounts: false,
             pushed_seq: 0,
             events_mark: 0,
         })
@@ -277,6 +278,7 @@ impl LinkHub {
             auto_control: false,
             stream_local: true,
             mirror_library: true,
+            share_accounts: false,
             pushed_seq: 0,
             events_mark: 0,
         };

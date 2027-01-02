@@ -1,9 +1,12 @@
 // things outside Natki that follow what's playing, discord's status and the scrobble sites
 
 pub mod apple_music;
+pub mod artists;
+pub mod covers;
 pub mod discord;
 pub mod matcher;
 pub mod scrobble;
+pub mod shared;
 pub mod sign_in;
 pub mod spotify;
 pub mod youtube_music;

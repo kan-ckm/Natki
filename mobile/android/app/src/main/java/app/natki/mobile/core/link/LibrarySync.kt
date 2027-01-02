@@ -1,5 +1,6 @@
 package app.natki.mobile.core.link
 
+import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.attempt
 import app.natki.mobile.diag.LogCategory
@@ -39,8 +40,16 @@ interface SyncCalls {
     /** Pictures that are others than the ones told by their tags in [have]. */
     suspend fun covers(computer: Computer, have: Map<String, String>): CoverNews
 
+    /** What the two know of accounts at other services. [playlists] are all there are here, and a sign-in only goes along when both sides share them. */
+    suspend fun accounts(computer: Computer, playlists: List<String>, sharesSignIns: Boolean): AccountsNews
+
     fun read(memory: String, partnerId: String): SyncMemory
 }
+
+/** [isAllowed]: the computer lets sign-ins go both ways. This phone is [signedIn] to those now because the computer is. */
+data class AccountsNews(val isAllowed: Boolean = false, val signedIn: List<MusicService> = emptyList())
+
+enum class AccountSharing { UNKNOWN, ALLOWED, WAITING, TOO_OLD }
 
 /** What the last sync added here: songs that are liked now, and the ids of playlists. */
 data class Brought(val likes: List<Track> = emptyList(), val playlists: List<String> = emptyList()) {
@@ -58,6 +67,8 @@ data class SyncState(
     val problem: LinkProblem? = null,
     /** What it would take away, until somebody says what to do about it. */
     val hold: Hold? = null,
+    /** What the computer says to sharing sign-ins with it. */
+    val accounts: AccountSharing = AccountSharing.UNKNOWN,
     /** Playlists from the computer that weren't opened yet. Not those of the first sync, when everything is new. */
     val unopened: Set<String> = emptySet(),
 ) {
@@ -73,6 +84,7 @@ class LibrarySync(
     private val listener: suspend () -> Listener,
     private val scope: CoroutineScope,
     private val disk: CoroutineDispatcher = Dispatchers.IO,
+    private val sharesAccounts: suspend () -> Boolean = { false },
 ) {
     private val _state = MutableStateFlow(SyncState())
     val state: StateFlow<SyncState> = _state.asStateFlow()
@@ -126,6 +138,11 @@ class LibrarySync(
         return run("sync", isQuiet, { computer, seen, me -> calls.sync(computer, seen, me, removals) }) { brought ->
             // The library is right without these, so they can only be late
             if (removals == Removals.KEEP) attempt { exchange { computer, seen, me -> calls.sync(computer, seen, me, Removals.ASK) } }
+            attempt { shareAccounts() }.onFailure { why ->
+                // One from before accounts could be shared
+                if ((why as? LinkFailure)?.problem == LinkProblem.TOO_OLD) _state.update { it.copy(accounts = AccountSharing.TOO_OLD) }
+                else NatkiLog.warn(LogCategory.APP, "Sharing accounts", throwable = why)
+            }
             attempt { fetchCovers() }.onFailure { NatkiLog.warn(LogCategory.APP, "Playlist covers", throwable = it) }
             _state.update {
                 it.copy(
@@ -190,6 +207,16 @@ class LibrarySync(
             if (!changes.again) return brought
         }
         throw LinkFailure(LinkProblem.REFUSED)
+    }
+
+    /** After the library, so that both have the playlists this is about. */
+    private suspend fun shareAccounts() {
+        val computer = link.state.value.computer ?: return
+        val news = calls.accounts(computer, withContext(disk) { store.coverTags() }.keys.toList(), sharesAccounts())
+        _state.update { it.copy(accounts = if (news.isAllowed) AccountSharing.ALLOWED else AccountSharing.WAITING) }
+        if (news.signedIn.isEmpty()) return
+        NatkiLog.info(LogCategory.APP, "Signed in by the computer", news.signedIn.joinToString { it.label })
+        _changes.emit(LibraryChanges(signedIn = news.signedIn))
     }
 
     private suspend fun fetchCovers() {

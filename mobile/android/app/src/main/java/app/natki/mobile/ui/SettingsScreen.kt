@@ -97,6 +97,7 @@ class SettingsActions(
     val link: ComputerLink,
     val sync: LibrarySync,
     val setAutoSync: (Boolean) -> Unit,
+    val setShareAccounts: (Boolean) -> Unit,
     val openLiked: () -> Unit,
     val openPlaylist: (UserPlaylist) -> Unit,
     val openGuide: (Guide) -> Unit,
@@ -339,7 +340,7 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, sound: LabSound
                 SettingsGroup(*musicSources(accounts, actions.accounts::open, actions.importLink).toTypedArray())
             }
             SettingsPage.DOWNLOADS -> item { DownloadSettings(state, actions.setWifiOnly, actions.setSmartDownloads, actions.clearSmartDownloads) }
-            SettingsPage.DEVICES -> item { DevicesSettings(actions.link, actions.sync, state.autoSync, actions.setAutoSync) { JustCame(it, state.playlists, actions.openLiked, actions.openPlaylist) } }
+            SettingsPage.DEVICES -> item { DevicesSettings(actions.link, actions.sync, state.autoSync, actions.setAutoSync, state.shareAccounts, actions.setShareAccounts) { JustCame(it, state.playlists, actions.openLiked, actions.openPlaylist) } }
             SettingsPage.CONNECTION -> item { ConnectionSettings(state.ipFamily, actions) }
             SettingsPage.GUIDE -> item { GuideSettings(state.lessonsDone, actions.openGuide, goTo) }
             SettingsPage.ABOUT -> item { AboutSettings(state, actions) }

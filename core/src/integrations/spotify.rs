@@ -1,6 +1,8 @@
 // Spotify sync: atomic local store (SpotifySync.json), OAuth 2.0 PKCE, Web API client (/tracks -> /items fallback),
 // public link importer, Exportify CSV/JSON importer, and 5-tier TrackMatcher adapted from realidkroo/Mochy-Music.
 
+use crate::integrations::shared::{AccountCard, KnownList, LeftOut, Shares, SignedIn};
+use crate::integrations::sign_in::Renewed;
 use crate::secrets::SealedFile;
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::models::SongItem;
@@ -13,9 +15,11 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use url::Url;
@@ -62,6 +66,9 @@ pub struct SpotifyConfig {
     // Spotify track source_ids unchecked by the user (skipped in Liked Songs and Playlists sync)
     #[serde(default)]
     pub excluded_tracks: Vec<String>,
+    // the phone brings followed artists along with the lists, the desktop has a button for them
+    #[serde(default)]
+    pub sync_artists: bool,
 }
 
 impl Default for SpotifyConfig {
@@ -74,6 +81,7 @@ impl Default for SpotifyConfig {
             auto_download_synced: false,
             selected_playlists: None,
             excluded_tracks: Vec::new(),
+            sync_artists: false,
         }
     }
 }
@@ -117,11 +125,13 @@ pub struct UndoBatch {
     pub created_playlist_ids: Vec<String>,
     #[serde(default)]
     pub added_to_playlists: Vec<(String, Vec<String>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followed_artist_ids: Vec<String>,
 }
 
 impl UndoBatch {
     pub fn is_empty(&self) -> bool {
-        self.liked_ids.is_empty() && self.created_playlist_ids.is_empty() && self.added_to_playlists.iter().all(|(_, ids)| ids.is_empty())
+        self.liked_ids.is_empty() && self.created_playlist_ids.is_empty() && self.added_to_playlists.iter().all(|(_, ids)| ids.is_empty()) && self.followed_artist_ids.is_empty()
     }
 }
 
@@ -207,6 +217,12 @@ struct SpotifyStoreData {
     unmatched: Vec<UnmatchedTrack>,
     #[serde(default)]
     cached_playlists: Vec<SpotifyPlaylistMeta>,
+    #[serde(default)]
+    signed_in_at: i64,
+    #[serde(default)]
+    signed_out_at: i64,
+    #[serde(default)]
+    left_out_at: i64,
 }
 
 // token-free snapshot safe to send to the UI
@@ -263,16 +279,64 @@ impl SpotifyLinkKind {
     }
 }
 
+const RENEW_AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+// opens spotify's player unseen with that sp_dc cookie and listens as sign_in::Renewal says. each app has its own web view for it
+pub type OpenPlayerFn = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<Renewed, String>> + Send>> + Send + Sync>;
+
+#[derive(Default)]
+struct TokenRenewal {
+    player: OnceLock<OpenPlayerFn>,
+    // held while the player is open, so there is only ever one
+    failed_at: tokio::sync::Mutex<Option<Instant>>,
+}
+
 #[derive(Clone)]
 pub struct SpotifyStore {
     file: Arc<SealedFile>,
     data: Arc<Mutex<SpotifyStoreData>>,
+    renewal: Arc<TokenRenewal>,
+}
+
+impl Shares for SpotifyStore {
+    fn card(&self) -> AccountCard {
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        AccountCard {
+            signed_in: (Self::has_session(&data) && data.sp_dc.is_some()).then(|| SignedIn {
+                at: data.signed_in_at,
+                name: data.display_name.clone(),
+                // a token is over within the hour and nobody can see when, so the other device gets its own
+                session: serde_json::to_value(WebSessionCapture { access_token: None, ..Self::session_of(&data) }).unwrap_or_default(),
+            }),
+            lists: data.playlist_map.values().cloned().map(KnownList::from).collect(),
+            left_out: LeftOut { at: data.left_out_at, songs: data.config.excluded_tracks.clone() },
+            signed_out_at: data.signed_out_at,
+        }
+    }
+
+    fn take(&self, news: AccountCard) {
+        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(theirs) = news.signed_in {
+            if let Ok(session) = serde_json::from_value(theirs.session) {
+                Self::drop_session(&mut data);
+                Self::keep_session(&mut data, session, theirs.name, theirs.at);
+            }
+        }
+        for list in news.lists {
+            data.playlist_map.insert(list.id.clone(), list.into());
+        }
+        if news.left_out != LeftOut::default() {
+            data.left_out_at = news.left_out.at;
+            data.config.excluded_tracks = news.left_out.songs;
+        }
+        self.save_locked(&data);
+    }
 }
 
 impl SpotifyStore {
     pub fn open(data_dir: &Path) -> Self {
         let (file, data) = SealedFile::load(data_dir.join(STORE_FILE), SECRET_FIELDS);
-        Self { file: Arc::new(file), data: Arc::new(Mutex::new(data)) }
+        Self { file: Arc::new(file), data: Arc::new(Mutex::new(data)), renewal: Arc::default() }
     }
 
     pub fn now_unix() -> i64 {
@@ -318,6 +382,9 @@ impl SpotifyStore {
 
     pub fn save_config(&self, config: SpotifyConfig) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if data.config.excluded_tracks != config.excluded_tracks {
+            data.left_out_at = Self::now_unix();
+        }
         data.config = SpotifyConfig { client_id: config.client_id.trim().to_string(), ..config };
         self.save_locked(&data);
     }
@@ -341,6 +408,11 @@ impl SpotifyStore {
 
     pub fn set_web_session(&self, cap: WebSessionCapture, display_name: Option<String>) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        Self::keep_session(&mut data, cap, display_name, Self::now_unix());
+        self.save_locked(&data);
+    }
+
+    fn keep_session(data: &mut SpotifyStoreData, cap: WebSessionCapture, display_name: Option<String>, at: i64) {
         if let Some(tok) = cap.access_token.filter(|s| s.len() >= 20) {
             data.access_token = Some(tok);
             data.expires_at_unix = Self::now_unix() + 3300;
@@ -370,11 +442,14 @@ impl SpotifyStore {
             data.display_name = Some(name);
         }
         data.needs_reconnect = false;
-        self.save_locked(&data);
+        data.signed_in_at = at;
     }
 
     pub fn web_session(&self) -> WebSessionCapture {
-        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        Self::session_of(&self.data.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn session_of(data: &SpotifyStoreData) -> WebSessionCapture {
         WebSessionCapture {
             access_token: data.access_token.clone(),
             sp_dc: data.sp_dc.clone(),
@@ -385,6 +460,18 @@ impl SpotifyStore {
             app_version: data.app_version.clone(),
             pathfinder_queries: data.pathfinder_queries.clone(),
         }
+    }
+
+    pub fn use_player(&self, open: OpenPlayerFn) {
+        let _ = self.renewal.player.set(open);
+    }
+
+    // the same sign-in goes on with new tokens
+    fn renewed(&self, found: WebSessionCapture) {
+        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        let signed_in_at = data.signed_in_at;
+        Self::keep_session(&mut data, WebSessionCapture { sp_dc: None, ..found }, None, signed_in_at);
+        self.save_locked(&data);
     }
 
     pub fn update_web_token(&self, access_token: String, client_id: Option<String>) {
@@ -437,6 +524,12 @@ impl SpotifyStore {
 
     pub fn disconnect(&self) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        Self::drop_session(&mut data);
+        data.signed_out_at = Self::now_unix();
+        self.save_locked(&data);
+    }
+
+    fn drop_session(data: &mut SpotifyStoreData) {
         data.access_token = None;
         data.refresh_token = None;
         data.sp_dc = None;
@@ -451,7 +544,6 @@ impl SpotifyStore {
         data.display_name = None;
         data.needs_reconnect = false;
         data.cached_playlists.clear();
-        self.save_locked(&data);
     }
 
     pub fn mark_needs_reconnect(&self) {
@@ -987,82 +1079,40 @@ fn extract_script_body(html: &str, id: &str) -> Option<String> {
     Some(html[open_end..close].trim().to_string())
 }
 
-pub async fn refresh_access_token_from_cookie(http: &reqwest::Client, store: &SpotifyStore) -> Result<String, String> {
-    let sp_dc = store
-        .web_session()
-        .sp_dc
-        .filter(|s| s.len() >= 16)
-        .ok_or_else(|| {
-            store.mark_needs_reconnect();
-            "Spotify session expired. Please sign in again.".to_string()
-        })?;
-    let cookie = format!("sp_dc={sp_dc}");
-
-    let mut confirmed_anonymous_1 = false;
-    let mut confirmed_anonymous_2 = false;
-
-    // 1. Try /get_access_token endpoint first
-    if let Ok(resp) = http
-        .get("https://open.spotify.com/get_access_token?reason=transport&productType=web-player")
-        .header("Cookie", &cookie)
-        .header("User-Agent", BROWSER_UA)
-        .header("Accept", "application/json")
-        .header("Origin", "https://open.spotify.com")
-        .header("Referer", "https://open.spotify.com/")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<Value>().await {
-                let is_anon = json.get("isAnonymous").and_then(Value::as_bool).unwrap_or(false);
-                if is_anon {
-                    confirmed_anonymous_1 = true;
-                }
-                if let Some(tok) = json.get("accessToken").and_then(Value::as_str).filter(|t| t.len() >= 20 && !is_anon) {
-                    let cid = json.get("clientId").and_then(Value::as_str).map(str::to_string);
-                    store.update_web_token(tok.to_string(), cid);
-                    return Ok(tok.to_string());
-                }
-            }
-        }
+pub async fn refresh_access_token_from_cookie(store: &SpotifyStore) -> Result<String, String> {
+    const LATER: &str = "Couldn't refresh Spotify session right now. Check your connection and try again.";
+    let stale = store.web_session().access_token;
+    let mut failed_at = store.renewal.failed_at.lock().await;
+    let session = store.web_session();
+    // another caller did it in the meantime
+    if let Some(token) = session.access_token.filter(|token| stale.as_ref() != Some(token)) {
+        return Ok(token);
     }
-
-    // 2. Fallback: read inline <script id="session"> on open.spotify.com
-    if let Ok(resp) = http
-        .get("https://open.spotify.com/")
-        .header("Cookie", &cookie)
-        .header("User-Agent", BROWSER_UA)
-        .header("Accept", "text/html")
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(html) = resp.text().await {
-                if let Some(raw) = extract_script_body(&html, "session") {
-                    if let Ok(json) = serde_json::from_str::<Value>(&raw) {
-                        let is_anon = json.get("isAnonymous").and_then(Value::as_bool).unwrap_or(false);
-                        if is_anon {
-                            confirmed_anonymous_2 = true;
-                        }
-                        if let Some(tok) = json.get("accessToken").and_then(Value::as_str).filter(|t| t.len() >= 20 && !is_anon) {
-                            let cid = json.get("clientId").and_then(Value::as_str).map(str::to_string);
-                            store.update_web_token(tok.to_string(), cid);
-                            return Ok(tok.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Only mark needs_reconnect when Spotify explicitly confirmed the sp_dc cookie is anonymous/revoked.
-    if confirmed_anonymous_1 && confirmed_anonymous_2 {
+    let Some(sp_dc) = session.sp_dc.filter(|s| s.len() >= 16) else {
         store.mark_needs_reconnect();
         return Err("Spotify session expired. Please sign in again.".to_string());
+    };
+    // one thing asked of spotify tries this more than once
+    if failed_at.is_some_and(|at| at.elapsed() < RENEW_AGAIN_AFTER) {
+        return Err(LATER.to_string());
     }
-    Err("Couldn't refresh Spotify session right now. Check your connection and try again.".to_string())
+    let Some(open_player) = store.renewal.player.get() else { return Err(LATER.to_string()) };
+    match open_player(sp_dc).await {
+        Ok(Renewed::Session(found)) => {
+            *failed_at = None;
+            let token = found.access_token.clone().unwrap_or_default();
+            store.renewed(*found);
+            Ok(token)
+        }
+        Ok(Renewed::SignedOut) => {
+            store.mark_needs_reconnect();
+            Err("Spotify session expired. Please sign in again.".to_string())
+        }
+        Err(why) => {
+            *failed_at = Some(Instant::now());
+            Err(format!("{LATER} ({why})"))
+        }
+    }
 }
 
 // extracts Spotify Pathfinder persisted-query SHA-256 hashes from web player JS bundles
@@ -1178,7 +1228,7 @@ pub async fn ensure_session_token(http: &reqwest::Client, store: &SpotifyStore) 
         }
     }
     if store.has_sp_dc() {
-        return refresh_access_token_from_cookie(http, store).await;
+        return refresh_access_token_from_cookie(store).await;
     }
     if refresh.as_deref().is_some_and(|t| !t.is_empty()) {
         return ensure_valid_token(http, store).await;
@@ -1303,7 +1353,7 @@ async fn run_pathfinder(
         }
         let resp = req.send().await.ok()?;
         if resp.status().as_u16() == 401 && attempt == 0 && store.has_sp_dc() {
-            if let Ok(fresh) = refresh_access_token_from_cookie(http, store).await {
+            if let Ok(fresh) = refresh_access_token_from_cookie(store).await {
                 token = fresh;
                 continue;
             }
@@ -1663,7 +1713,7 @@ pub async fn verify_web_session(http: &reqwest::Client, store: &SpotifyStore) ->
     // 3. Fallback: Web API /v1/me (retry once only on 401; ignore 429/403 without wiping session)
     let mut me = spotify_get_json(http, &token, "https://api.spotify.com/v1/me").await;
     if matches!(me, Err(ApiError::Unauthorized)) && store.has_sp_dc() {
-        if let Ok(fresh) = refresh_access_token_from_cookie(http, store).await {
+        if let Ok(fresh) = refresh_access_token_from_cookie(store).await {
             token = fresh;
             me = spotify_get_json(http, &token, "https://api.spotify.com/v1/me").await;
         }
@@ -1715,7 +1765,7 @@ pub async fn fetch_liked_tracks_session(
     let token = ensure_session_token(http, store).await?;
     let mut web_res = fetch_liked_tracks(http, &token, known_ids, incremental).await;
     if web_res.as_ref().is_err_and(|e| e.contains("expired")) && store.has_sp_dc() {
-        if let Ok(fresh) = refresh_access_token_from_cookie(http, store).await {
+        if let Ok(fresh) = refresh_access_token_from_cookie(store).await {
             web_res = fetch_liked_tracks(http, &fresh, known_ids, incremental).await;
         }
     }
@@ -1761,7 +1811,7 @@ pub async fn fetch_playlists_session(http: &reqwest::Client, store: &SpotifyStor
     let token = ensure_session_token(http, store).await?;
     let mut web_res = fetch_playlists(http, &token).await;
     if web_res.as_ref().is_err_and(|e| e.contains("expired")) && store.has_sp_dc() {
-        if let Ok(fresh) = refresh_access_token_from_cookie(http, store).await {
+        if let Ok(fresh) = refresh_access_token_from_cookie(store).await {
             web_res = fetch_playlists(http, &fresh).await;
         }
     }
@@ -1888,7 +1938,7 @@ pub async fn fetch_followed_artists_session(http: &reqwest::Client, store: &Spot
     let token = ensure_session_token(http, store).await?;
     let mut web_res = fetch_followed_artists(http, &token).await;
     if web_res.as_ref().is_err_and(|e| e.contains("expired")) && store.has_sp_dc() {
-        if let Ok(fresh) = refresh_access_token_from_cookie(http, store).await {
+        if let Ok(fresh) = refresh_access_token_from_cookie(store).await {
             web_res = fetch_followed_artists(http, &fresh).await;
         }
     }
@@ -1919,7 +1969,7 @@ pub async fn fetch_playlist_tracks_session(
     let token = ensure_session_token(http, store).await?;
     let mut web_res = fetch_playlist_tracks(http, &token, playlist_id).await;
     if web_res.as_ref().is_err_and(|e| e.contains("expired")) && store.has_sp_dc() {
-        if let Ok(fresh) = refresh_access_token_from_cookie(http, store).await {
+        if let Ok(fresh) = refresh_access_token_from_cookie(store).await {
             web_res = fetch_playlist_tracks(http, &fresh, playlist_id).await;
         }
     }
@@ -2740,4 +2790,54 @@ spotify:track:2222222222222222222222,Đom Đóm,Jack,Single,245000,\r\n";
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    fn token_store(player: impl Fn(String) -> Result<Renewed, String> + Send + Sync + 'static) -> (SpotifyStore, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("natki-renew-{}", new_playlist_id()));
+        let store = SpotifyStore::open(&dir);
+        let old = WebSessionCapture { access_token: Some("old".repeat(10)), sp_dc: Some("c".repeat(20)), ..Default::default() };
+        store.set_web_session(old, Some("Mai".into()));
+        store.use_player(Arc::new(move |sp_dc| {
+            let end = player(sp_dc);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                end
+            })
+        }));
+        (store, dir)
+    }
+
+    #[tokio::test]
+    async fn an_old_token_is_renewed_once_for_everyone_who_asks() {
+        let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = opened.clone();
+        let (store, dir) = token_store(move |sp_dc| {
+            assert_eq!(sp_dc, "c".repeat(20));
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Renewed::Session(Box::new(WebSessionCapture { access_token: Some("new".repeat(10)), client_token: Some("second".into()), ..Default::default() })))
+        });
+        let signed_in_at = store.card().signed_in.unwrap().at;
+        let (a, b) = tokio::join!(refresh_access_token_from_cookie(&store), refresh_access_token_from_cookie(&store));
+        assert_eq!((a.unwrap(), b.unwrap()), ("new".repeat(10), "new".repeat(10)));
+        assert_eq!(opened.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let session = store.web_session();
+        assert_eq!((session.sp_dc, session.client_token.as_deref()), (Some("c".repeat(20)), Some("second")));
+        let card = store.card().signed_in.unwrap();
+        assert_eq!((card.at, card.name.as_deref()), (signed_in_at, Some("Mai")), "it is still the same sign-in");
+        assert!(card.session["accessToken"].is_null(), "the other device gets a token of its own");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn only_a_dead_cookie_ends_the_sign_in() {
+        let (store, dir) = token_store(|_| Err("offline".into()));
+        assert!(refresh_access_token_from_cookie(&store).await.unwrap_err().contains("offline"));
+        assert!(!refresh_access_token_from_cookie(&store).await.unwrap_err().contains("offline"), "not opened again right away");
+        assert!(store.snapshot().connected);
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (store, dir) = token_store(|_| Ok(Renewed::SignedOut));
+        assert!(refresh_access_token_from_cookie(&store).await.is_err());
+        assert!(store.snapshot().needs_reconnect);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

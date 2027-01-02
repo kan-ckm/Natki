@@ -24,6 +24,7 @@ data class ImportStrings(
     /** On the message that a hidden import has ended, opens the result. */
     val view: String,
     val added: (Int) -> String,
+    val followed: (Int) -> String,
     val nothingNew: String,
     val accountStopped: (Int) -> String,
     val accountFailed: String,
@@ -54,6 +55,7 @@ internal val EnglishImportStrings = ImportStrings(
     openPlaylist = "Open",
     view = "View",
     added = { n -> if (n == 1) "Added 1 song." else "Added $n songs." },
+    followed = { n -> if (n == 1) "Following 1 more artist." else "Following $n more artists." },
     nothingNew = "Everything is already here.",
     accountStopped = { n -> if (n == 1) "Stopped, 1 song added so far." else "Stopped, $n songs added so far." },
     accountFailed = "The lists did not load. Check that you are online.",
@@ -84,6 +86,7 @@ internal val VietnameseImportStrings = ImportStrings(
     openPlaylist = "Mở",
     view = "Xem",
     added = { n -> "Đã thêm $n bài." },
+    followed = { n -> "Đã theo dõi thêm $n nghệ sĩ." },
     nothingNew = "Mọi bài đều đã có ở đây.",
     accountStopped = { n -> "Đã dừng, mới thêm $n bài." },
     accountFailed = "Chưa đọc được danh sách. Kiểm tra lại mạng.",

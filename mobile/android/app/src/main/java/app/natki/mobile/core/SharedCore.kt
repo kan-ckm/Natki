@@ -20,6 +20,7 @@ import app.natki.mobile.core.link.SharedLibrary
 import app.natki.mobile.core.link.SharedLike
 import app.natki.mobile.core.link.SharedLyrics
 import app.natki.mobile.core.link.SharedPlaylist
+import app.natki.mobile.core.link.AccountsNews
 import app.natki.mobile.core.link.SyncCalls
 import app.natki.mobile.core.link.SyncMemory
 import app.natki.mobile.core.lyrics.placeWords
@@ -41,6 +42,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uniffi.natki_ffi.Account as BridgeAccount
+import uniffi.natki_ffi.AccountArtist as BridgeAccountArtist
 import uniffi.natki_ffi.AccountSongs as BridgeSongs
 import uniffi.natki_ffi.AddedSongs
 import uniffi.natki_ffi.ArtistPage
@@ -90,6 +92,9 @@ import uniffi.natki_ffi.ShelfReason as BridgeReason
 import uniffi.natki_ffi.Skipped
 import uniffi.natki_ffi.Song
 import uniffi.natki_ffi.SongInfo as BridgeInfo
+import uniffi.natki_ffi.ListKind as BridgeListKind
+import uniffi.natki_ffi.PlayerPage
+import uniffi.natki_ffi.ProofPage
 import uniffi.natki_ffi.SignInPage
 import uniffi.natki_ffi.SignInStep
 import uniffi.natki_ffi.readLinkInvite
@@ -100,7 +105,7 @@ import uniffi.natki_ffi.readSharedMemory
  * Nothing outside this file touches the generated bindings.
  */
 class SharedCore(dataDir: File, accountKey: ByteArray) {
-    private val core: NatkiCore = Locale.getDefault().let { locale ->
+    internal val core: NatkiCore = Locale.getDefault().let { locale ->
         NatkiCore(
             dataDir = dataDir.absolutePath,
             locale = "${locale.language}_${locale.country}",
@@ -291,7 +296,7 @@ class SharedCore(dataDir: File, accountKey: ByteArray) {
 
     suspend fun signIn(session: SignInSession): MusicAccount = readable { core.signIn((session as PageSession).page).toAccount() }
 
-    fun signOut(service: MusicService) = core.signOut(service.toBridge())
+    suspend fun signOut(service: MusicService) = readable { core.signOut(service.toBridge()) }
 
     fun account(service: MusicService): MusicAccount = core.account(service.toBridge()).toAccount()
 
@@ -310,13 +315,46 @@ class SharedCore(dataDir: File, accountKey: ByteArray) {
         }
     }
 
+    suspend fun listSongs(service: MusicService, list: String): List<AccountSong> = readable {
+        core.listSongs(service.toBridge(), list).map { AccountSong(it.id, it.title, it.artist, it.cover.orEmpty(), it.isLeftOut) }
+    }
+
+    fun leaveOut(service: MusicService, list: String, out: Set<String>, back: Set<String>) = core.leaveOut(service.toBridge(), list, out.toList(), back.toList())
+
+    suspend fun accountArtists(service: MusicService): List<AccountArtist> = readable { core.accountArtists(service.toBridge()).map { it.toArtist() } }
+
+    suspend fun findArtist(artist: AccountArtist, step: Int): AccountArtist? = readable {
+        core.findArtist(BridgeAccountArtist(artist.id, artist.name, artist.photo.ifEmpty { null }), step.toUInt())?.toArtist()
+    }
+
+    suspend fun accountCover(url: String): ByteArray = readable { core.accountCover(url) }
+
+    /** Where new Spotify tokens come from, to be given before anything is asked of an account. */
+    fun lendPlayer(web: SpotifyPlayerWeb) = core.lendPlayerPage(
+        object : PlayerPage {
+            override fun open(url: String, cookie: String, script: String): Boolean = attempt { web.open(url, cookie, script) }.isSuccess
+            override fun hear(): String? = web.hear()
+            override fun letGo(noCookie: String) = web.close(noCookie)
+        },
+    )
+
+    suspend fun playWithAccount(isOn: Boolean, web: ProofWeb) = readable {
+        core.playWithAccount(
+            isOn,
+            object : ProofPage {
+                override fun ask(url: String, agent: String, script: String): String? = web.ask(url, agent, script)
+                override fun letGo() = web.close()
+            },
+        )
+    }
+
     fun listBrought(service: MusicService, list: String, playlistId: String) = core.broughtList(service.toBridge(), list, playlistId)
 
     fun importEnded(service: MusicService, brought: BroughtOver) =
-        core.importEnded(service.toBridge(), BridgeBrought(brought.liked, brought.created, brought.added.map { (id, songs) -> AddedSongs(id, songs) }))
+        core.importEnded(service.toBridge(), BridgeBrought(brought.liked, brought.created, brought.added.map { (id, songs) -> AddedSongs(id, songs) }, brought.followed))
 
     fun takeBack(service: MusicService): BroughtOver? =
-        core.takeBack(service.toBridge())?.let { brought -> BroughtOver(brought.liked, brought.created, brought.added.associate { it.playlistId to it.songs }) }
+        core.takeBack(service.toBridge())?.let { brought -> BroughtOver(brought.liked, brought.created, brought.added.associate { it.playlistId to it.songs }, brought.followed) }
 
     /** The generated exception's message is a dump of its fields, the app shows and sorts by the text alone. */
     private inline fun <T> readable(block: () -> T): T = try {
@@ -348,19 +386,29 @@ private fun MusicService.toBridge(): BridgeService = when (this) {
     MusicService.YOUTUBE_MUSIC -> BridgeService.YOU_TUBE_MUSIC
 }
 
+private fun BridgeService.toService(): MusicService = when (this) {
+    BridgeService.SPOTIFY -> MusicService.SPOTIFY
+    BridgeService.APPLE_MUSIC -> MusicService.APPLE_MUSIC
+    BridgeService.YOU_TUBE_MUSIC -> MusicService.YOUTUBE_MUSIC
+}
+
+private fun BridgeListKind.toKind(): ListKind = when (this) {
+    BridgeListKind.LIKED -> ListKind.LIKED
+    BridgeListKind.ARTISTS -> ListKind.ARTISTS
+    BridgeListKind.PLAYLIST -> ListKind.PLAYLIST
+}
+
+private fun BridgeAccountArtist.toArtist() = AccountArtist(id, name, picture.orEmpty())
+
 private fun BridgeAccount.toAccount() = MusicAccount(
-    service = when (service) {
-        BridgeService.SPOTIFY -> MusicService.SPOTIFY
-        BridgeService.APPLE_MUSIC -> MusicService.APPLE_MUSIC
-        BridgeService.YOU_TUBE_MUSIC -> MusicService.YOUTUBE_MUSIC
-    },
+    service = service.toService(),
     isConnected = isConnected,
     hasExpired = hasExpired,
     name = name.orEmpty(),
     importedAtMs = importedAtSecs?.let { it * 1000 },
     autoImport = autoImport,
     canUndo = canUndo,
-    lists = lists.map { AccountList(it.id, it.key, it.title, it.cover.orEmpty(), it.songs.toInt(), it.isLiked, it.isChosen, it.playlistId, it.isNew) },
+    lists = lists.map { AccountList(it.id, it.key, it.title, it.cover.orEmpty(), it.songs.toInt(), it.kind.toKind(), it.isChosen, it.playlistId, it.isNew) },
 )
 
 private object OkHttpSender : HttpSender {
@@ -487,7 +535,7 @@ private fun LyricsSheet.toData() = LyricsData(
 )
 
 /** Natki Link, the part of natki-core that talks to a paired computer. [phoneId] is read when the first call is made. */
-class SharedLink(private val phoneId: () -> String, private val phoneName: () -> String) : LinkCalls, SyncCalls {
+class SharedLink(private val phoneId: () -> String, private val phoneName: () -> String, private val shared: () -> SharedCore) : LinkCalls, SyncCalls {
     private val caller by lazy { LinkCaller(phoneId()) }
 
     override suspend fun knock(address: String): Door = ask { caller.knock(address) }.let { Door(it.id, it.name, it.kind, it.host, it.port.toInt()) }
@@ -525,6 +573,9 @@ class SharedLink(private val phoneId: () -> String, private val phoneName: () ->
 
     override suspend fun covers(computer: Computer, have: Map<String, String>): CoverNews =
         ask { caller.covers(computer.toPartner(), have) }.let { news -> CoverNews(news.covers.map { SharedCover(it.listId, it.tag, it.picture) }, news.more) }
+
+    override suspend fun accounts(computer: Computer, playlists: List<String>, sharesSignIns: Boolean): AccountsNews =
+        ask { caller.shareAccounts(computer.toPartner(), shared().core, playlists, sharesSignIns) }.let { news -> AccountsNews(news.isAllowed, news.signedIn.map { it.toService() }) }
 
     override suspend fun undoFirstSync(computer: Computer, seen: LibrarySnapshot, listener: Listener): LibraryChanges =
         ask { caller.undoFirstSync(computer.toPartner(), seen.memory.orEmpty(), seen.library.toShared(listener)) }.toChanges()

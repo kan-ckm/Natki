@@ -14,6 +14,7 @@ mod tests;
 
 use cloud_sync::*;
 
+use crate::integrations::shared::Accounts;
 use crate::library::{AppSettings, IncomingChanges, Library, LocalPlaylist, PhoneSynced, RemoteLibrary};
 use crate::local::LocalMusic;
 use crate::secrets::SealedFile;
@@ -137,6 +138,9 @@ pub struct PairedDevice {
     // the two libraries are kept in step
     #[serde(default = "yes")]
     pub mirror_library: bool,
+    // sign-ins to other services go both ways. only once someone here has said so, since whoever has them has the accounts
+    #[serde(default)]
+    pub share_accounts: bool,
     // the last of this computer's changes it has heard
     #[serde(default)]
     pub pushed_seq: u64,
@@ -161,6 +165,7 @@ pub struct DeviceView {
     pub auto_control: bool,
     pub stream_local: bool,
     pub mirror_library: bool,
+    pub share_accounts: bool,
     pub file_count: usize,
     pub sync: Option<SyncStatus>,
     // what the device said about itself on its last hello, whether it lets this computer pull or stream
@@ -404,6 +409,9 @@ pub struct LinkHub {
     client: reqwest::Client,
     // where events go, the native app's ui, set once when the link starts
     events: OnceLock<EventSink>,
+    accounts: OnceLock<Accounts>,
+    // devices whose wish to share sign-ins was said out loud, once each run
+    accounts_asked: std::sync::Mutex<HashSet<String>>,
     // the app's own version, which the phone shows next to this computer's name
     app_version: OnceLock<&'static str>,
     name_cache: std::sync::RwLock<String>,
@@ -644,6 +652,11 @@ pub fn song_from_wire(value: &Value) -> Option<SongItem> {
 }
 
 impl LinkHub {
+    // the stores the app has open, a second one of the same file would write over the first
+    pub fn use_accounts(&self, accounts: Accounts) {
+        let _ = self.accounts.set(accounts);
+    }
+
     pub fn new(library: Arc<Library>, local: Arc<LocalMusic>) -> Arc<Self> {
         let (file, mut store) = SealedFile::load::<LinkStore>(library.data_dir().join("Link.json"), &LINK_SECRETS);
         if store.device_id.is_empty() {
@@ -695,6 +708,8 @@ impl LinkHub {
             gateway_peer: RwLock::new(None),
             client,
             events: OnceLock::new(),
+            accounts: OnceLock::new(),
+            accounts_asked: std::sync::Mutex::new(HashSet::new()),
             app_version: OnceLock::new(),
             name_cache: std::sync::RwLock::new(computer_name()),
         })
@@ -854,6 +869,7 @@ impl LinkHub {
                     auto_control: d.auto_control,
                     stream_local: d.stream_local,
                     mirror_library: d.mirror_library,
+                    share_accounts: d.share_accounts,
                     file_count: store.files.get(&d.id).map(|f| f.len()).unwrap_or(0),
                     sync: sync.get(&d.id).cloned(),
                     they_mirror: l.and_then(|l| l.mirror),
@@ -1090,6 +1106,9 @@ impl LinkHub {
         }
         if let Some(v) = patch.get("mirrorLibrary").and_then(|v| v.as_bool()) {
             d.mirror_library = v;
+        }
+        if let Some(v) = patch.get("shareAccounts").and_then(|v| v.as_bool()) {
+            d.share_accounts = v;
         }
         if let Some(v) = patch.get("name").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
             d.name = v.trim().to_string();

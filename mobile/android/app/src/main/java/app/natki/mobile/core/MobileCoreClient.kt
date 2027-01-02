@@ -38,10 +38,12 @@ class MobileCoreClient(
     private val personal: PersonalStore,
     ipFamily: IpFamilyMode,
     lyricSources: LyricSources,
+    playsWithAccount: Boolean,
 ) : NatkiCoreClient, AccountCalls {
 
     private val appContext = context.applicationContext
     private val shared = SharedCore(appContext.noBackupFilesDir.resolve("core"), accountKey(appContext.noBackupFilesDir.resolve("accounts-key")))
+    private val proofWeb = ProofWeb(appContext)
     private val lyricsLoader = LyricsLoader(store, shared, offline)
     private val moodCovers = MoodCovers(appContext.cacheDir.resolve("mood-covers"))
     private val paletteCache = object : LruCache<String, CoverPalette>(64) {}
@@ -50,6 +52,8 @@ class MobileCoreClient(
         // Downloads can start this process without any UI, so the saved choices are applied here
         if (ipFamily != IpFamilyMode.AUTO) runBlocking { shared.setIpFamily(ipFamily) }
         if (lyricSources != LyricSources()) runBlocking { useSources(lyricSources) }
+        shared.lendPlayer(SpotifyPlayerWeb(appContext))
+        if (playsWithAccount) runBlocking { playWithAccount(true) }
     }
 
     override suspend fun appVersion(): String = installedVersion
@@ -207,8 +211,8 @@ class MobileCoreClient(
 
     override fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep> = shared.findLinkedSongs(tracks)
 
-    override suspend fun importedPlaylist(key: String, name: String): UserPlaylist = withContext(Dispatchers.IO) {
-        store.importedPlaylist(key, name)
+    override suspend fun importedPlaylist(key: String, name: String, alike: String?): UserPlaylist = withContext(Dispatchers.IO) {
+        store.importedPlaylist(key, name, alike)
     }
 
     override fun beginSignIn(service: MusicService): SignInSession = shared.beginSignIn(service)
@@ -244,6 +248,36 @@ class MobileCoreClient(
         withContext(Dispatchers.IO) { shared.listBrought(service, list, playlistId) }
 
     override suspend fun importEnded(service: MusicService, brought: BroughtOver) = withContext(Dispatchers.IO) { shared.importEnded(service, brought) }
+
+    override suspend fun listSongs(service: MusicService, list: String): Result<List<AccountSong>> =
+        asked("songs of a list at ${service.label}", { it.size }) { shared.listSongs(service, list) }
+
+    override suspend fun leaveOut(service: MusicService, list: String, out: Set<String>, back: Set<String>) =
+        withContext(Dispatchers.IO) { shared.leaveOut(service, list, out, back) }
+
+    override suspend fun accountArtists(service: MusicService): Result<List<AccountArtist>> = asked("artists at ${service.label}", { it.size }) { shared.accountArtists(service) }
+
+    override suspend fun findArtist(artist: AccountArtist, step: Int): Result<AccountArtist?> = withContext(Dispatchers.IO) {
+        attempt { shared.findArtist(artist, step) }.onFailure { NatkiLog.warn(LogCategory.CORE, "Looking for artists stopped", throwable = it) }
+    }
+
+    override suspend fun followed(): List<FollowedArtist> = personal.now().followed
+
+    override suspend fun follow(artist: FollowedArtist) = personal.follow(artist)
+
+    override suspend fun unfollow(ids: List<String>) = ids.forEach { personal.unfollow(it) }
+
+    override suspend fun bringCover(list: AccountList, playlistId: String): Boolean = withContext(Dispatchers.IO) {
+        if (list.cover.isEmpty() || !store.wantsCover(playlistId, list.cover)) return@withContext false
+        attempt { store.keepCover(playlistId, list.cover, shared.accountCover(list.cover)) }
+            .onFailure { NatkiLog.warn(LogCategory.CORE, "A list's cover", throwable = it) }
+            .isSuccess
+    }
+
+    override suspend fun playWithAccount(isOn: Boolean) = shared.playWithAccount(isOn, proofWeb)
+
+    /** What the computer knows of accounts, see [app.natki.mobile.core.link.SyncCalls.accounts]. */
+    val accountsToShare get() = shared
 
     override suspend fun takeBack(service: MusicService): BroughtOver? = withContext(Dispatchers.IO) { shared.takeBack(service) }
 

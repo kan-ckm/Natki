@@ -1,6 +1,8 @@
 package app.natki.mobile.ui
 
 import app.natki.mobile.core.AccountCalls
+import app.natki.mobile.core.AccountList
+import app.natki.mobile.core.AccountSong
 import app.natki.mobile.core.MusicAccount
 import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.NatkiCoreClient
@@ -35,6 +37,12 @@ data class AccountsUi(
     val chosen: Set<String> = emptySet(),
     /** Said on the page until something else is imported or it is closed. */
     val wasUndone: Boolean = false,
+    /** The list whose songs are open to choose from, and nothing in [songs] until they are there. */
+    val openList: AccountList? = null,
+    val songs: List<AccountSong>? = null,
+    val songsFailed: Boolean = false,
+    /** Of the open list, as it is on screen. */
+    val leftOut: Set<String> = emptySet(),
 ) {
     fun account(service: MusicService): MusicAccount = all[service] ?: MusicAccount(service)
 }
@@ -50,15 +58,22 @@ class AccountsModel(
     private val _state = MutableStateFlow(AccountsUi())
     val state: StateFlow<AccountsUi> = _state.asStateFlow()
     private var reading: Job? = null
+    private var readingSongs: Job? = null
 
     init {
         if (calls != null) {
-            work.launch { MusicService.entries.forEach { show(calls.account(it)) } }
+            look()
             // What was brought and when, once one has ended
             if (importer != null) {
                 work.launch { importer.state.map { it.isRunning }.distinctUntilChanged().collect { if (!it) importer.state.value.account?.let { ended -> show(calls.account(ended.service)) } } }
             }
         }
+    }
+
+    /** Who is signed in now, for when that was done elsewhere. */
+    fun look() {
+        val calls = calls ?: return
+        work.launch { MusicService.entries.forEach { show(calls.account(it)) } }
     }
 
     private fun show(account: MusicAccount) = _state.update { it.copy(all = it.all + (account.service to account)) }
@@ -79,6 +94,7 @@ class AccountsModel(
 
     fun close() {
         reading?.cancel()
+        closeList()
         _state.update { it.copy(open = null, isReading = false, readFailed = false, wasUndone = false) }
     }
 
@@ -129,6 +145,40 @@ class AccountsModel(
         now.copy(chosen = if (isOn) now.open?.let { now.account(it).lists.mapTo(HashSet()) { list -> list.id } }.orEmpty() else emptySet())
     }
 
+    fun openList(list: AccountList) {
+        _state.update { it.copy(openList = list, songs = null, leftOut = emptySet()) }
+        readSongs()
+    }
+
+    fun readSongs() {
+        val now = _state.value
+        val (calls, service, list) = Triple(calls ?: return, now.open ?: return, now.openList ?: return)
+        readingSongs?.cancel()
+        _state.update { it.copy(songsFailed = false) }
+        readingSongs = work.launch {
+            val songs = calls.listSongs(service, list.id)
+            _state.update { it.copy(songs = songs.getOrNull(), songsFailed = songs.isFailure, leftOut = songs.getOrDefault(emptyList()).filter { song -> song.isLeftOut }.mapTo(HashSet()) { song -> song.id }) }
+        }
+    }
+
+    fun chooseSong(id: String) = _state.update { it.copy(leftOut = if (id in it.leftOut) it.leftOut - id else it.leftOut + id) }
+
+    fun chooseAllSongs(isOn: Boolean) = _state.update { it.copy(leftOut = if (isOn) emptySet() else it.songs.orEmpty().mapTo(HashSet()) { song -> song.id }) }
+
+    /** What was chosen counts from here on. */
+    fun closeList() {
+        readingSongs?.cancel()
+        val now = _state.value
+        _state.update { it.copy(openList = null, songs = null, songsFailed = false) }
+        val (calls, service, list) = Triple(calls ?: return, now.open ?: return, now.openList ?: return)
+        val before = now.songs.orEmpty().filter { it.isLeftOut }.mapTo(HashSet()) { it.id }
+        if (before == now.leftOut) return
+        work.launch {
+            calls.leaveOut(service, list.id, out = now.leftOut - before, back = before - now.leftOut)
+            show(calls.account(service))
+        }
+    }
+
     fun bring() {
         val (calls, importer) = (calls ?: return) to (importer ?: return)
         val service = _state.value.open ?: return
@@ -160,6 +210,7 @@ class AccountsModel(
         work.launch {
             val brought = calls.takeBack(service) ?: return@launch
             core.takeOut(brought)
+            calls.unfollow(brought.followed)
             show(calls.account(service))
             importer?.clear()
             libraryChanged()

@@ -1,6 +1,7 @@
 // what this computer answers when a paired device asks
 
 use super::*;
+use crate::integrations::shared::AccountsTold;
 
 impl LinkHub {
     pub(super) async fn route(self: Arc<Self>, req: Request) -> Response {
@@ -62,6 +63,7 @@ impl LinkHub {
             sync::PATH if req.method == "POST" => self.on_sync(&req, &device).await,
             sync::UNDO_PATH if req.method == "POST" => self.on_undo(&device).await,
             sync::COVERS_PATH if req.method == "POST" => self.on_covers(&req, &device).await,
+            sync::ACCOUNTS_PATH if req.method == "POST" => self.on_accounts(&req, &device).await,
             "/changes" if req.method == "POST" => {
                 if device.mirror_library {
                     self.apply_incoming(&req.json(), device.kind != KIND).await;
@@ -160,6 +162,30 @@ impl LinkHub {
             self.emit("link://toast", json!({ "message": format!("Synced with {}.", device.name) }));
         }
         Response::bytes(sealed, "application/octet-stream")
+    }
+
+    async fn on_accounts(&self, req: &Request, device: &PairedDevice) -> Response {
+        if !device.mirror_library {
+            return Response::status(403, "library sharing is off");
+        }
+        let Some(accounts) = self.accounts.get() else { return Response::status(404, "") };
+        let Some(theirs) = sync::open_ask::<AccountsTold>(&device.key, &req.body) else { return Response::status(400, "") };
+        let here: HashSet<String> = self.library.own_playlists().await.into_iter().map(|(p, _)| p.id).collect();
+        let wants_sign_ins = theirs.shares_sign_ins;
+        let signed_in = accounts.take(theirs, &here, device.share_accounts);
+        let mut reply = accounts.tell(&here, device.share_accounts && wants_sign_ins);
+        // the phone shows that it waits for a yes over here
+        reply.shares_sign_ins = device.share_accounts;
+        if !signed_in.is_empty() {
+            self.emit("link://accounts", json!({ "device": device.name, "services": signed_in.iter().map(|s| s.name()).collect::<Vec<_>>() }));
+        }
+        if wants_sign_ins && !device.share_accounts && self.accounts_asked.lock().unwrap_or_else(|e| e.into_inner()).insert(device.id.clone()) {
+            self.emit("link://toast", json!({ "message": format!("{} wants to share music accounts. Allow it under Devices.", device.name) }));
+        }
+        match sync::lock_reply(&device.key, &req.body, &reply) {
+            Some(sealed) => Response::bytes(sealed, "application/octet-stream"),
+            None => Response::status(500, ""),
+        }
     }
 
     async fn on_covers(&self, req: &Request, device: &PairedDevice) -> Response {

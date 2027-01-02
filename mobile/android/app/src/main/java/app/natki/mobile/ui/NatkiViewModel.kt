@@ -120,6 +120,8 @@ data class NatkiUiState(
     val downloadsPaused: Boolean = false,
     val downloadWifiOnly: Boolean = true,
     val autoSync: Boolean = true,
+    val shareAccounts: Boolean = false,
+    val playsWithAccount: Boolean = false,
     val smartDownloads: SmartConfig = SmartConfig(),
     val importLink: ImportLinkUi = ImportLinkUi(),
     val update: UpdateUiState = UpdateUiState(),
@@ -156,7 +158,7 @@ class NatkiViewModel(
     songCovers: AvatarStore? = null,
     private val background: CoroutineDispatcher = Dispatchers.Default,
     private val storage: StorageTrouble = StorageTrouble(),
-    accountCalls: AccountCalls? = null,
+    private val accountCalls: AccountCalls? = null,
 ) : ViewModel(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + storage.asked)) {
 
     private val initialPrefs = prefsStore?.load() ?: AppPreferences()
@@ -172,6 +174,8 @@ class NatkiViewModel(
             ipFamily = initialPrefs.ipFamily,
             downloadWifiOnly = initialPrefs.downloadWifiOnly,
             autoSync = initialPrefs.autoSync,
+            shareAccounts = initialPrefs.shareAccounts,
+            playsWithAccount = initialPrefs.playsWithAccount,
             smartDownloads = initialPrefs.smartDownloads,
             update = UpdateUiState(includeBeta = initialPrefs.includeBetaUpdates),
             profile = initialPrefs.profile,
@@ -252,6 +256,11 @@ class NatkiViewModel(
     private suspend fun onSynced(changes: LibraryChanges) {
         pages.renamed(changes.renamed)
         refreshLibrary()
+        accounts.look()
+        changes.signedIn.firstOrNull()?.let { first ->
+            val s = currentStrings()
+            postToast(s.accounts.signedInToo(changes.signedIn.joinToString { it.label }), actionLabel = s.importLink.view, onAction = { accounts.open(first) })
+        }
         val song = lyricsTrack
         if (song != null && (song.id in changes.offsets || changes.lyrics.any { it.songId == song.id })) reloadLyrics(song)
         val profile = _state.value.profile
@@ -274,6 +283,8 @@ class NatkiViewModel(
                 ipFamily = s.ipFamily,
                 downloadWifiOnly = s.downloadWifiOnly,
                 autoSync = s.autoSync,
+                shareAccounts = s.shareAccounts,
+                playsWithAccount = s.playsWithAccount,
                 smartDownloads = s.smartDownloads,
                 profile = s.profile,
                 libraryAsGrid = s.libraryAsGrid,
@@ -340,6 +351,17 @@ class NatkiViewModel(
     fun setAutoSync(enabled: Boolean) {
         _state.update { it.copy(autoSync = enabled) }
         persistPrefs()
+    }
+
+    fun setShareAccounts(enabled: Boolean) {
+        _state.update { it.copy(shareAccounts = enabled) }
+        persistPrefs()
+    }
+
+    fun setPlaysWithAccount(enabled: Boolean) {
+        _state.update { it.copy(playsWithAccount = enabled) }
+        persistPrefs()
+        viewModelScope.launch { accountCalls?.playWithAccount(enabled) }
     }
 
     fun setSmartDownloads(config: SmartConfig) {
@@ -547,11 +569,9 @@ class NatkiViewModel(
     fun closeImportLink() = _state.update { it.copy(importLink = it.importLink.copy(visible = false)) }
 
     fun openImportedPlaylist() {
-        val key = importer?.state?.value?.key ?: return
+        val id = importer?.state?.value?.playlistId ?: return
         closeImportLink()
-        viewModelScope.launch {
-            pages.openPlaylist(core.importedPlaylist(key, importer.state.value.title))
-        }
+        viewModelScope.launch { core.playlists().firstOrNull { it.id == id }?.let(pages::openPlaylist) }
     }
 
     private fun reopenImportLink() = _state.update { it.copy(importLink = it.importLink.copy(visible = true)) }

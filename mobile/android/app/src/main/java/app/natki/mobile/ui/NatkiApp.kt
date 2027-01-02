@@ -137,7 +137,11 @@ fun NatkiApp(
                     NatkiAppContent(ui, playback, viewModel, playbackController, link, sync, autoSync)
                 }
                 GuideScreen(covering, ui, rememberGuideActions(viewModel, link, sync))
-                AccountsHost(viewModel.accounts, accounts, ui.importLink.state, ui.playlists, viewModel::showImportLink)
+                val playing = PlaysWithAccount(ui.playsWithAccount, viewModel::setPlaysWithAccount)
+                AccountsHost(viewModel.accounts, accounts, ui.importLink.state, ui.playlists, playing, viewModel::showImportLink)
+                // The computer hears of it soon, as of any other change
+                val signedInTo = accounts.all.values.filter { it.isConnected }.map { it.service }
+                LaunchedEffect(signedInTo, ui.shareAccounts) { if (ui.shareAccounts && signedInTo.isNotEmpty()) autoSync.libraryChanged() }
             }
             OverlayHost(overlays)
             NotificationAsk(isWanted = ui.importLink.state.run { isRunning && account?.isQuiet != true } || ui.offlineSongs.any { it.status == OfflineStatus.QUEUED || it.status == OfflineStatus.DOWNLOADING })
@@ -574,6 +578,10 @@ private fun NatkiAppContent(
                                             setAutoSync = { isOn ->
                                                 viewModel.setAutoSync(isOn)
                                                 if (isOn) autoSync.libraryChanged() else autoSync.stop()
+                                            },
+                                            setShareAccounts = { isOn ->
+                                                viewModel.setShareAccounts(isOn)
+                                                if (isOn) sync.sync()
                                             },
                                             openLiked = viewModel.pages::openLiked,
                                             openPlaylist = viewModel.pages::openPlaylist,

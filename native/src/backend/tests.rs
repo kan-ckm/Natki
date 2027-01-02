@@ -174,16 +174,6 @@ fn should_apply_synced_cover_protects_manual_covers() {
     assert!(!should_apply_synced_cover(&dir, Some(&img_str), Some("https://example.com/a.jpg"), "https://example.com/b.jpg"));
     assert!(!should_apply_synced_cover(&dir, Some("bl"), Some("https://example.com/a.jpg"), "https://example.com/b.jpg"));
 
-    // Apple Music picker URL upgrades cleanly to 720px
-    assert_eq!(
-        upgrade_sync_cover_url("https://is1-ssl.mzstatic.com/image/thumb/abc/256x256cc.jpg"),
-        "https://is1-ssl.mzstatic.com/image/thumb/abc/720x720cc.jpg"
-    );
-    assert_eq!(
-        upgrade_sync_cover_url("https://i.scdn.co/image/cover"),
-        "https://i.scdn.co/image/cover"
-    );
-
     let _ = std::fs::remove_dir_all(&dir);
 }
 

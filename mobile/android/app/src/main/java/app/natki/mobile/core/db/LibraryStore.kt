@@ -51,7 +51,10 @@ interface LibraryStore {
     fun playlists(): List<UserPlaylist>
     fun createPlaylist(name: String): UserPlaylist
     /** The playlist this link was imported into before, or a new one. */
-    fun importedPlaylist(key: String, name: String): UserPlaylist
+    fun importedPlaylist(key: String, name: String, alike: String? = null): UserPlaylist
+    /** Whether a playlist that an import made has another picture than [url], and not one from the computer. */
+    fun wantsCover(playlistId: String, url: String): Boolean
+    fun keepCover(playlistId: String, url: String, picture: ByteArray)
     fun renamePlaylist(playlistId: String, newName: String)
     fun togglePinPlaylist(playlistId: String): Boolean
     fun playlistPlayed(playlistId: String)
@@ -541,13 +544,18 @@ class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) 
         return songs
     }
 
-    override fun importedPlaylist(key: String, name: String): UserPlaylist {
+    override fun wantsCover(playlistId: String, url: String): Boolean = covers.isWanted(playlistId, url)
+
+    override fun keepCover(playlistId: String, url: String, picture: ByteArray) = covers.keep(playlistId, url, picture)
+
+    override fun importedPlaylist(key: String, name: String, alike: String?): UserPlaylist {
         helper.readableDatabase.rawQuery("SELECT id FROM playlists WHERE import_key = ? AND deleted_at = 0", arrayOf(key)).use { c ->
             if (c.moveToFirst()) {
                 val id = c.getString(0)
                 playlists().firstOrNull { it.id == id }?.let { return it }
             }
         }
+        alike?.let { id -> playlists().firstOrNull { it.id == id } }?.let { return it }
         return newPlaylist(name, key)
     }
 

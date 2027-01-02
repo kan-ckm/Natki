@@ -9,8 +9,8 @@ mod desktop {
     use crate::webview_login::desktop::write_handoff;
     use natki_core::youtube::client::YouTubeClient;
     use natki_core::youtube::potoken::{
-        build_potoken_http_client, fetch_bg_challenge, generate_integrity_token, BgChallenge,
-        BuiltinPoTokenFn, PoTokenMintResult, PoTokenMintSpec,
+        build_potoken_http_client, fetch_bg_challenge, generate_integrity_token, mint_script,
+        snapshot_script, BuiltinPoTokenFn, PoTokenMintResult, PoTokenMintSpec, PROOF_PAGE,
     };
     use serde_json::{json, Value};
     use std::fs;
@@ -50,127 +50,6 @@ mod desktop {
 
     fn write_error(out_path: &str, msg: &str) {
         write_handoff(out_path, &json!({ "error": msg }));
-    }
-
-    fn phase1_js(challenge: &BgChallenge) -> Result<String, String> {
-        let interp_json = serde_json::to_string(&challenge.interpreter_js)
-            .map_err(|e| format!("Failed to encode interpreter JS: {e}"))?;
-        let program_json = serde_json::to_string(&challenge.program)
-            .map_err(|e| format!("Failed to encode BotGuard program: {e}"))?;
-        let global_json = serde_json::to_string(&challenge.global_name)
-            .map_err(|e| format!("Failed to encode BotGuard global name: {e}"))?;
-        let ytcfg_inject = match &challenge.yt_config_json {
-            Some(cfg) => {
-                let cfg_str = serde_json::to_string(cfg)
-                    .map_err(|e| format!("Failed to encode ytcfg JSON: {e}"))?;
-                format!("window.yt = {{ config_: JSON.parse({cfg_str}) }};\n")
-            }
-            None => String::new(),
-        };
-        Ok(format!(
-            r#"(async function() {{
-  function post(obj) {{
-    try {{
-      if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(obj));
-    }} catch (_) {{}}
-  }}
-  try {{
-    {ytcfg_inject}(new Function({interp_json}))();
-    var vm = window[{global_json}];
-    if (!vm || typeof vm.a !== 'function') {{
-      throw new Error('BotGuard VM unavailable');
-    }}
-    var asyncSnap = null;
-    var setupResolve = null;
-    var setupPromise = new Promise(function(resolve, reject) {{
-      setupResolve = resolve;
-      setTimeout(function() {{ reject(new Error('BotGuard setup timed out')); }}, 5000);
-    }});
-    var noop = function() {{}};
-    vm.a(
-      {program_json},
-      function(asyncSnapshotFn) {{
-        asyncSnap = asyncSnapshotFn;
-        if (setupResolve) setupResolve(asyncSnapshotFn);
-      }},
-      true,
-      undefined,
-      noop,
-      [[], []],
-      undefined,
-      false,
-      [noop, noop, noop, noop, noop]
-    );
-    var snapFn = await setupPromise;
-    if (typeof snapFn !== 'function') {{
-      throw new Error('BotGuard asyncSnapshot unavailable');
-    }}
-    window.__natkiWebPoSignalOutput = [];
-    var snapPromise = new Promise(function(resolve, reject) {{
-      setTimeout(function() {{ reject(new Error('BotGuard snapshot timed out')); }}, 5000);
-      snapFn(function(response) {{ resolve(response); }}, [
-        undefined,
-        undefined,
-        window.__natkiWebPoSignalOutput,
-        undefined
-      ]);
-    }});
-    var bgResponse = await snapPromise;
-    if (typeof bgResponse !== 'string' || !bgResponse) {{
-      throw new Error('BotGuard snapshot returned empty response');
-    }}
-    post({{ kind: 'snapshot', bgResponse: bgResponse }});
-  }} catch (e) {{
-    post({{ kind: 'error', message: String((e && e.message) || e) }});
-  }}
-}})();"#
-        ))
-    }
-
-    fn phase2_js(integrity_token: &str, content_binding: &str) -> Result<String, String> {
-        let it_json = serde_json::to_string(integrity_token)
-            .map_err(|e| format!("Failed to encode integrity token: {e}"))?;
-        let binding_json = serde_json::to_string(content_binding)
-            .map_err(|e| format!("Failed to encode content binding: {e}"))?;
-        Ok(format!(
-            r#"(async function() {{
-  function post(obj) {{
-    try {{
-      if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(obj));
-    }} catch (_) {{}}
-  }}
-  function b64ToU8(raw) {{
-    var s = String(raw || '').replace(/-/g, '+').replace(/_/g, '/').replace(/\./g, '=');
-    while (s.length % 4 !== 0) s += '=';
-    var bin = atob(s);
-    var out = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }}
-  function u8ToB64Url(bytes) {{
-    var bin = '';
-    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_');
-  }}
-  try {{
-    var getMinter = window.__natkiWebPoSignalOutput && window.__natkiWebPoSignalOutput[0];
-    if (typeof getMinter !== 'function') {{
-      throw new Error('webPoSignalOutput minter unavailable');
-    }}
-    var mintFn = await getMinter(b64ToU8({it_json}));
-    if (typeof mintFn !== 'function') {{
-      throw new Error('WebPO mint callback unavailable');
-    }}
-    var minted = await mintFn(new TextEncoder().encode({binding_json}));
-    if (!(minted instanceof Uint8Array) || minted.length === 0) {{
-      throw new Error('WebPO minter returned invalid bytes');
-    }}
-    post({{ kind: 'token', poToken: u8ToB64Url(minted) }});
-  }} catch (e) {{
-    post({{ kind: 'error', message: String((e && e.message) || e) }});
-  }}
-}})();"#
-        ))
     }
 
     pub fn run_cli(in_path: &str, out_path: &str) {
@@ -220,7 +99,7 @@ mod desktop {
                 return;
             }
         };
-        let js_phase1 = match phase1_js(&challenge) {
+        let js_phase1 = match snapshot_script(&challenge) {
             Ok(j) => j,
             Err(e) => {
                 write_error(out_path, &e);
@@ -253,7 +132,7 @@ mod desktop {
 
         let ipc_proxy = proxy.clone();
         let builder = WebViewBuilder::new_with_web_context(&mut web_context)
-            .with_url("https://www.youtube.com/robots.txt")
+            .with_url(PROOF_PAGE)
             .with_user_agent(YouTubeClient::WEB_USER_AGENT)
             .with_initialization_script(INIT_JS)
             .with_ipc_handler(move |req| {
@@ -390,7 +269,7 @@ mod desktop {
                 Event::UserEvent(WebEvent::IntegrityReady(res)) if !finished => match res {
                     Ok((it, ttl)) => {
                         ttl_secs = ttl;
-                        match phase2_js(&it, &binding) {
+                        match mint_script(&it, &binding) {
                             Ok(js) => {
                                 if let Err(e) = webview.evaluate_script(&js) {
                                     finished = true;

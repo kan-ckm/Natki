@@ -2,6 +2,7 @@
 // public link importer, Apple/iTunes XML plist & CSV/JSON importer, reusing Spotify's 5-tier TrackMatcher.
 
 use super::spotify::{self, MatchedTrack, SpotifyTrack, UndoBatch, UnmatchedTrack, BROWSER_UA};
+use crate::integrations::shared::{AccountCard, KnownList, LeftOut, Shares, SignedIn};
 use crate::secrets::SealedFile;
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::models::SongItem;
@@ -160,6 +161,12 @@ struct AppleMusicStoreData {
     unmatched: Vec<UnmatchedTrack>,
     #[serde(default)]
     cached_playlists: Vec<AppleMusicPlaylistMeta>,
+    #[serde(default)]
+    signed_in_at: i64,
+    #[serde(default)]
+    signed_out_at: i64,
+    #[serde(default)]
+    left_out_at: i64,
 }
 
 // token-free snapshot safe to send to the UI
@@ -189,6 +196,44 @@ pub enum AppleMusicLinkKind {
 pub struct AppleMusicStore {
     file: Arc<SealedFile>,
     data: Arc<Mutex<AppleMusicStoreData>>,
+}
+
+impl Shares for AppleMusicStore {
+    fn card(&self) -> AccountCard {
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        AccountCard {
+            signed_in: (Self::has_session(&data)).then(|| SignedIn {
+                at: data.signed_in_at,
+                name: data.display_name.clone(),
+                session: serde_json::to_value(AppleSessionCapture {
+                    music_user_token: data.music_user_token.clone(),
+                    developer_token: data.developer_token.clone(),
+                    storefront: data.storefront.clone(),
+                }).unwrap_or_default(),
+            }),
+            lists: data.playlist_map.values().cloned().map(KnownList::from).collect(),
+            left_out: LeftOut { at: data.left_out_at, songs: data.config.excluded_tracks.clone() },
+            signed_out_at: data.signed_out_at,
+        }
+    }
+
+    fn take(&self, news: AccountCard) {
+        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(theirs) = news.signed_in {
+            if let Ok(session) = serde_json::from_value(theirs.session) {
+                Self::drop_session(&mut data);
+                Self::keep_session(&mut data, session, theirs.name, theirs.at);
+            }
+        }
+        for list in news.lists {
+            data.playlist_map.insert(list.id.clone(), list.into());
+        }
+        if news.left_out != LeftOut::default() {
+            data.left_out_at = news.left_out.at;
+            data.config.excluded_tracks = news.left_out.songs;
+        }
+        self.save_locked(&data);
+    }
 }
 
 impl AppleMusicStore {
@@ -232,12 +277,20 @@ impl AppleMusicStore {
 
     pub fn save_config(&self, config: AppleMusicConfig) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if data.config.excluded_tracks != config.excluded_tracks {
+            data.left_out_at = Self::now_unix();
+        }
         data.config = config;
         self.save_locked(&data);
     }
 
     pub fn set_web_session(&self, cap: AppleSessionCapture, display_name: Option<String>) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        Self::keep_session(&mut data, cap, display_name, Self::now_unix());
+        self.save_locked(&data);
+    }
+
+    fn keep_session(data: &mut AppleMusicStoreData, cap: AppleSessionCapture, display_name: Option<String>, at: i64) {
         if let Some(tok) = cap.music_user_token.map(|s| s.trim().to_string()).filter(|s| s.len() >= 16) {
             data.music_user_token = Some(tok);
         }
@@ -253,7 +306,7 @@ impl AppleMusicStore {
             data.display_name = Some(name);
         }
         data.needs_reconnect = false;
-        self.save_locked(&data);
+        data.signed_in_at = at;
     }
 
     pub fn set_manual_token(&self, token: String) -> Result<(), String> {
@@ -264,6 +317,7 @@ impl AppleMusicStore {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         data.music_user_token = Some(trimmed);
         data.needs_reconnect = false;
+        data.signed_in_at = Self::now_unix();
         self.save_locked(&data);
         Ok(())
     }
@@ -313,12 +367,17 @@ impl AppleMusicStore {
 
     pub fn disconnect(&self) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        Self::drop_session(&mut data);
+        data.signed_out_at = Self::now_unix();
+        self.save_locked(&data);
+    }
+
+    fn drop_session(data: &mut AppleMusicStoreData) {
         data.music_user_token = None;
         data.storefront = None;
         data.display_name = None;
         data.needs_reconnect = false;
         data.cached_playlists.clear();
-        self.save_locked(&data);
     }
 
     pub fn mark_needs_reconnect(&self) {

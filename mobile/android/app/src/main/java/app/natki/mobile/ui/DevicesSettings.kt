@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import app.natki.mobile.R
+import app.natki.mobile.core.link.AccountSharing
 import app.natki.mobile.core.link.Brought
 import app.natki.mobile.core.link.ComputerLink
 import app.natki.mobile.core.link.LibrarySync
@@ -121,7 +122,7 @@ internal fun shortTime(atMs: Long): String {
 }
 
 @Composable
-fun DevicesSettings(link: ComputerLink, sync: LibrarySync, isAuto: Boolean, setAuto: (Boolean) -> Unit, justCame: @Composable (Brought) -> Unit) {
+fun DevicesSettings(link: ComputerLink, sync: LibrarySync, isAuto: Boolean, setAuto: (Boolean) -> Unit, sharesAccounts: Boolean, setSharesAccounts: (Boolean) -> Unit, justCame: @Composable (Brought) -> Unit) {
     val state by link.state.collectAsState()
     val syncing by sync.state.collectAsState()
     val strings = NatkiTheme.strings
@@ -159,6 +160,15 @@ fun DevicesSettings(link: ComputerLink, sync: LibrarySync, isAuto: Boolean, setA
                         }
                     },
                     { SettingToggleRow(R.drawable.ic_wifi, words.autoSync, null, isAuto, setAuto) },
+                    {
+                        // Both have to say yes, since a sign-in is as good as the account
+                        val waits = when (syncing.accounts.takeIf { sharesAccounts }) {
+                            AccountSharing.WAITING -> words.allowThere
+                            AccountSharing.TOO_OLD -> words.syncProblem(LinkProblem.TOO_OLD)
+                            else -> null
+                        }
+                        SettingToggleRow(R.drawable.ic_profile, words.shareAccounts, waits, sharesAccounts, setSharesAccounts)
+                    },
                 )
                 syncing.brought?.let { justCame(it) }
                 if (syncing.memory.undoUntilMs > System.currentTimeMillis()) {

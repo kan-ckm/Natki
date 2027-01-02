@@ -177,7 +177,8 @@
       window.fetch = function(input, init) {
         var url = '';
         try {
-          url = (typeof input === 'string') ? input : (input && input.url) || '';
+          // a request, or an address that isn't a string
+          url = (typeof input === 'string') ? input : (input && (input.url || input.href)) || '';
           if (input && typeof input === 'object' && input.headers) scanHeaders(input.headers, url);
           if (init && init.headers) scanHeaders(init.headers, url);
           if (init && typeof init.body === 'string') {

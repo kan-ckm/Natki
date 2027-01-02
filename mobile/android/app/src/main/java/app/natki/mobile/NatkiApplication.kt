@@ -77,17 +77,18 @@ class NatkiApplication : Application(), ImageLoaderFactory {
             personal = personal,
             ipFamily = saved.ipFamily,
             lyricSources = saved.lyrics.sources,
+            playsWithAccount = saved.playsWithAccount,
         )
     }
 
     val playback by lazy { PlaybackController(this, core, personal, SqliteQueueStore(NatkiDatabaseHelper.get(this)), storage) }
 
     private val linkFile by lazy { LinkFile(this) }
-    private val linkCalls by lazy { SharedLink({ linkFile.phoneId }, { phoneName(this) }) }
+    private val linkCalls by lazy { SharedLink({ linkFile.phoneId }, { phoneName(this) }, { core.accountsToShare }) }
 
     val computerLink by lazy { ComputerLink(linkFile, linkCalls, WifiFinder(this, { linkFile.phoneId }, { phoneName(this) }), appScope) }
 
-    val librarySync by lazy { LibrarySync(computerLink, linkCalls, library, ::listener, appScope) }
+    val librarySync by lazy { LibrarySync(computerLink, linkCalls, library, ::listener, appScope) { withContext(Dispatchers.IO) { prefsStore.load().shareAccounts } } }
 
     val autoSync: AutoSync by lazy { AutoSync(this, librarySync, { prefsStore.load().autoSync }, appScope) }
 

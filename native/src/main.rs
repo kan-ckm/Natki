@@ -16,6 +16,12 @@ fn main() {
                 return;
             }
         }
+        if arg == natki_native::spotify_player::RENEW_FLAG {
+            if let Some(out_path) = args.next() {
+                natki_native::spotify_player::run_cli(&out_path);
+                return;
+            }
+        }
         if arg == natki_native::potoken_webview::MINT_FLAG {
             if let (Some(in_path), Some(out_path)) = (args.next(), args.next()) {
                 natki_native::potoken_webview::run_cli(&in_path, &out_path);

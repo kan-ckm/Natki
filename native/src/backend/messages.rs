@@ -463,6 +463,8 @@ pub(super) enum Request {
     RemoveLocalFile(String),
     RescanLocal,
     LinkState,
+    // a paired phone brought sign-ins: {device, services}
+    AccountsArrived(Value),
     LinkOpenPairing,
     LinkClosePairing,
     LinkPair { peer_id: Option<String>, address: Option<String>, code: String },

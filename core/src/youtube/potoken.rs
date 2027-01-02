@@ -24,6 +24,8 @@ pub const YT_GENERATE_IT_URL: &str = "https://www.youtube.com/api/jnn/v1/Generat
 pub const WAA_GENERATE_IT_URL: &str =
     "https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/GenerateIT";
 pub const YT_HOMEPAGE_URL: &str = "https://www.youtube.com/";
+// the scripts below run on a page of youtube that has nothing on it
+pub const PROOF_PAGE: &str = "https://www.youtube.com/robots.txt";
 pub const BUILTIN_POTOKEN_FAIL_COOLDOWN_SECS: u64 = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,6 +504,129 @@ pub async fn generate_integrity_token(
         }
     }
     Err(last_err)
+}
+
+// runs the challenge and posts what it answers, which the integrity token is asked for with
+pub fn snapshot_script(challenge: &BgChallenge) -> Result<String, String> {
+    let interp_json = serde_json::to_string(&challenge.interpreter_js)
+        .map_err(|e| format!("Failed to encode interpreter JS: {e}"))?;
+    let program_json = serde_json::to_string(&challenge.program)
+        .map_err(|e| format!("Failed to encode BotGuard program: {e}"))?;
+    let global_json = serde_json::to_string(&challenge.global_name)
+        .map_err(|e| format!("Failed to encode BotGuard global name: {e}"))?;
+    let ytcfg_inject = match &challenge.yt_config_json {
+        Some(cfg) => {
+            let cfg_str = serde_json::to_string(cfg)
+                .map_err(|e| format!("Failed to encode ytcfg JSON: {e}"))?;
+            format!("window.yt = {{ config_: JSON.parse({cfg_str}) }};\n")
+        }
+        None => String::new(),
+    };
+    Ok(format!(
+        r#"(async function() {{
+  function post(obj) {{
+    try {{
+      if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(obj));
+    }} catch (_) {{}}
+  }}
+  try {{
+    {ytcfg_inject}(new Function({interp_json}))();
+    var vm = window[{global_json}];
+    if (!vm || typeof vm.a !== 'function') {{
+      throw new Error('BotGuard VM unavailable');
+    }}
+    var asyncSnap = null;
+    var setupResolve = null;
+    var setupPromise = new Promise(function(resolve, reject) {{
+      setupResolve = resolve;
+      setTimeout(function() {{ reject(new Error('BotGuard setup timed out')); }}, 5000);
+    }});
+    var noop = function() {{}};
+    vm.a(
+      {program_json},
+      function(asyncSnapshotFn) {{
+        asyncSnap = asyncSnapshotFn;
+        if (setupResolve) setupResolve(asyncSnapshotFn);
+      }},
+      true,
+      undefined,
+      noop,
+      [[], []],
+      undefined,
+      false,
+      [noop, noop, noop, noop, noop]
+    );
+    var snapFn = await setupPromise;
+    if (typeof snapFn !== 'function') {{
+      throw new Error('BotGuard asyncSnapshot unavailable');
+    }}
+    window.__natkiWebPoSignalOutput = [];
+    var snapPromise = new Promise(function(resolve, reject) {{
+      setTimeout(function() {{ reject(new Error('BotGuard snapshot timed out')); }}, 5000);
+      snapFn(function(response) {{ resolve(response); }}, [
+        undefined,
+        undefined,
+        window.__natkiWebPoSignalOutput,
+        undefined
+      ]);
+    }});
+    var bgResponse = await snapPromise;
+    if (typeof bgResponse !== 'string' || !bgResponse) {{
+      throw new Error('BotGuard snapshot returned empty response');
+    }}
+    post({{ kind: 'snapshot', bgResponse: bgResponse }});
+  }} catch (e) {{
+    post({{ kind: 'error', message: String((e && e.message) || e) }});
+  }}
+}})();"#
+    ))
+}
+
+// on the same page after that: posts the token for one binding
+pub fn mint_script(integrity_token: &str, content_binding: &str) -> Result<String, String> {
+    let it_json = serde_json::to_string(integrity_token)
+        .map_err(|e| format!("Failed to encode integrity token: {e}"))?;
+    let binding_json = serde_json::to_string(content_binding)
+        .map_err(|e| format!("Failed to encode content binding: {e}"))?;
+    Ok(format!(
+        r#"(async function() {{
+  function post(obj) {{
+    try {{
+      if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(obj));
+    }} catch (_) {{}}
+  }}
+  function b64ToU8(raw) {{
+    var s = String(raw || '').replace(/-/g, '+').replace(/_/g, '/').replace(/\./g, '=');
+    while (s.length % 4 !== 0) s += '=';
+    var bin = atob(s);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }}
+  function u8ToB64Url(bytes) {{
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_');
+  }}
+  try {{
+    var getMinter = window.__natkiWebPoSignalOutput && window.__natkiWebPoSignalOutput[0];
+    if (typeof getMinter !== 'function') {{
+      throw new Error('webPoSignalOutput minter unavailable');
+    }}
+    var mintFn = await getMinter(b64ToU8({it_json}));
+    if (typeof mintFn !== 'function') {{
+      throw new Error('WebPO mint callback unavailable');
+    }}
+    var minted = await mintFn(new TextEncoder().encode({binding_json}));
+    if (!(minted instanceof Uint8Array) || minted.length === 0) {{
+      throw new Error('WebPO minter returned invalid bytes');
+    }}
+    post({{ kind: 'token', poToken: u8ToB64Url(minted) }});
+  }} catch (e) {{
+    post({{ kind: 'error', message: String((e && e.message) || e) }});
+  }}
+}})();"#
+    ))
 }
 
 #[cfg(test)]

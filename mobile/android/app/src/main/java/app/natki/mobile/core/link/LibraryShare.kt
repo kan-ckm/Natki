@@ -1,5 +1,6 @@
 package app.natki.mobile.core.link
 
+import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.offline.PlayRecord
 
@@ -63,6 +64,8 @@ class LibraryChanges(
     /** What the computer knows of a listener who has no name or photo here. The photo is in base64. */
     val name: String = "",
     val photo: String = "",
+    /** Where this phone is signed in now because the computer is. */
+    val signedIn: List<MusicService> = emptyList(),
     /** The computer started over and needs another round. */
     val again: Boolean = false,
     /** Null when the two are strangers from now on. */

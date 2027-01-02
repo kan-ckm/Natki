@@ -27,6 +27,14 @@ pub enum Service {
 }
 
 impl Service {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Spotify => "Spotify",
+            Self::AppleMusic => "Apple Music",
+            Self::YouTubeMusic => "YouTube Music",
+        }
+    }
+
     pub fn start_url(self) -> &'static str {
         match self {
             Self::Spotify => SPOTIFY_START,
@@ -161,6 +169,64 @@ impl SignIn {
             Page::AppleMusic(page) => Capture::AppleMusic(page.capture.clone()),
             Page::YouTubeMusic(page) => Capture::YouTubeMusic(page.capture.clone()),
         }
+    }
+}
+
+// spotify only gives tokens to its own player, each good for an hour. so once one ran out the player is opened unseen, already signed in, and what it got is taken
+pub struct Renewal {
+    page: SpotifyPage,
+    opened_at: Instant,
+    token_at: Option<Instant>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Renewed {
+    Session(Box<WebSessionCapture>),
+    // spotify doesn't know the cookie any more
+    SignedOut,
+}
+
+impl Renewal {
+    pub const URL: &'static str = "https://open.spotify.com/";
+    const COOKIE: &'static str = "sp_dc";
+    // the second token is asked for right after the first
+    const SECOND_MAY_TAKE: Duration = Duration::from_secs(3);
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    // as a page's server would set it
+    pub fn cookie(sp_dc: &str) -> String {
+        format!("{}={sp_dc}; Domain=.spotify.com; Path=/; Secure; HttpOnly", Self::COOKIE)
+    }
+
+    // the same one, taken back
+    pub fn no_cookie() -> String {
+        format!("{}=; Domain=.spotify.com; Path=/; Secure; HttpOnly; Max-Age=0", Self::COOKIE)
+    }
+
+    pub fn heard(&mut self, message: &str) {
+        let Ok(said) = serde_json::from_str::<Value>(message) else { return };
+        self.page.heard(&said);
+        if self.page.verified_token {
+            self.token_at.get_or_insert_with(Instant::now);
+        }
+    }
+
+    // called about twice a second, none while there is still something to wait for
+    pub fn look(&self) -> Option<Result<Renewed, String>> {
+        if let Some(since) = self.token_at {
+            let is_all = self.page.capture.client_token.is_some() || since.elapsed() >= Self::SECOND_MAY_TAKE;
+            return is_all.then(|| Ok(Renewed::Session(Box::new(self.page.capture.clone()))));
+        }
+        if !self.page.anon_tokens.is_empty() {
+            return Some(Ok(Renewed::SignedOut));
+        }
+        (self.opened_at.elapsed() >= Self::PATIENCE).then(|| Err("Spotify's player took too long".to_string()))
+    }
+}
+
+impl Default for Renewal {
+    fn default() -> Self {
+        Self { page: SpotifyPage::default(), opened_at: Instant::now(), token_at: None }
     }
 }
 
@@ -385,6 +451,23 @@ mod tests {
         }
         sign_in.heard(r#"{"kind":"token","token":"a-token-that-is-long-enough","anonymous":false,"clientId":"id"}"#);
         sign_in.heard(r#"{"kind":"header","name":"client-token","value":"ct"}"#);
+    }
+
+    #[test]
+    fn a_renewal_takes_the_players_token_and_knows_a_dead_cookie() {
+        let mut page = Renewal::default();
+        page.heard(r#"{"kind":"page","url":"https://open.spotify.com/"}"#);
+        page.heard(r#"{"kind":"header","name":"authorization","value":"Bearer not-known-whose-token-it-is"}"#);
+        assert!(page.look().is_none(), "a token is only taken once the player said whose it is");
+        page.heard(r#"{"kind":"token","token":"a-token-of-the-listener","anonymous":false,"clientId":"c"}"#);
+        assert!(page.look().is_none(), "its second token is still on the way");
+        page.heard(r#"{"kind":"header","name":"client-token","value":"second"}"#);
+        let Some(Ok(Renewed::Session(session))) = page.look() else { panic!("no session") };
+        assert_eq!((session.access_token.as_deref(), session.client_token.as_deref()), (Some("a-token-of-the-listener"), Some("second")));
+
+        let mut nobody = Renewal::default();
+        nobody.heard(r#"{"kind":"token","token":"a-token-for-just-anyone","anonymous":true}"#);
+        assert!(matches!(nobody.look(), Some(Ok(Renewed::SignedOut))));
     }
 
     #[test]

@@ -14,6 +14,8 @@ use std::io::{Read, Write};
 pub const PATH: &str = "/sync";
 pub const UNDO_PATH: &str = "/sync/undo";
 pub const COVERS_PATH: &str = "/sync/covers";
+// accounts at other services, asked once the library is in step, since it is playlists of both that they speak of
+pub const ACCOUNTS_PATH: &str = "/sync/accounts";
 const LABEL: &[u8] = b"natki-sync-v1";
 // far more than any library, and a stop for something that only unpacks into more
 const MAX_PLAIN: u64 = 64 << 20;

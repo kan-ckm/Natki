@@ -593,6 +593,10 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
     if f_ml {
         shell.backend.link_update_device(dev.id.clone(), json!({ "mirrorLibrary": !dev.mirror_library }));
     }
+    let (r_sa, f_sa) = toggle_row(ui, id("devd-sa"), Some("profile"), "Share music accounts", dev.share_accounts);
+    if f_sa {
+        shell.backend.link_update_device(dev.id.clone(), json!({ "shareAccounts": !dev.share_accounts }));
+    }
     if f_sl {
         shell.backend.link_update_device(dev.id.clone(), json!({ "streamLocal": !dev.stream_local }));
     }
@@ -623,7 +627,7 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
     };
 
     let (actions, permissions) = if dev.only_calls() {
-        (None, card_group().child(r_ml))
+        (None, card_group().child(r_ml).child(row_divider()).child(r_sa))
     } else {
         let actions = row()
             .w_full()

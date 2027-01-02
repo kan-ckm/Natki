@@ -63,7 +63,7 @@ class NatkiStringsTest {
                 s.importLink.heldBack, s.importLink.allowBackground,
                 s.importLink.added(1), s.importLink.added(2), s.importLink.accountStopped(1), s.importLink.accountStopped(2),
                 s.accounts.signInTo("Spotify"), s.accounts.bring(1), s.accounts.bring(2), s.accounts.listOf(1, 2), s.accounts.unread(1), s.accounts.unread(2),
-                s.accounts.importedAt("12:45"), s.accounts.signOutTitle("Spotify"),
+                s.accounts.importedAt("12:45"), s.accounts.signOutTitle("Spotify"), s.accounts.chosenSongs(3, 5), s.accounts.signedInToo("Spotify"), s.importLink.followed(1), s.importLink.followed(2),
                 *s.people.run {
                     arrayOf(
                         goToArtist, goToAlbum, startRadio, radio, noRadio, songInfo, share, artist, artists, album, chooseArtist, noArtist, noAlbum, about, showAll, showMore,
@@ -73,7 +73,7 @@ class NatkiStringsTest {
                 s.devices.title, s.devices.none, s.devices.pair, s.devices.pairAgain, s.devices.howTo, s.devices.typeAddress, s.devices.addressExample,
                 s.devices.code, s.devices.connected, s.devices.looking, s.devices.notThere, s.devices.blocked, s.devices.scan, s.devices.typeCode, s.devices.showCode, s.devices.cameraOn, s.devices.cameraSettings, s.devices.forgotten, s.devices.sync, s.devices.syncNow, s.devices.syncWhat, s.devices.syncing, s.devices.allSame,
                 s.devices.undo, s.devices.undoFirst, s.devices.undoTitle, s.devices.undoNote, s.devices.onlyHere, s.devices.everywhere, s.devices.syncedAt("12:45"), s.devices.brought(1, 2), s.devices.brought(0, 1),
-                s.devices.autoSync, s.devices.holdTitle(true), s.devices.holdTitle(false), s.devices.holdWhat(Hold(true, 2, 3, 4)), s.devices.removeThem, s.devices.keepThem,
+                s.devices.autoSync, s.devices.shareAccounts, s.devices.allowThere, s.devices.holdTitle(true), s.devices.holdTitle(false), s.devices.holdWhat(Hold(true, 2, 3, 4)), s.devices.removeThem, s.devices.keepThem,
                 s.devices.unpair, s.devices.unpairTitle("Desk"), s.devices.unpairNote,
                 s.moreSongsError,
                 s.screens.edit, s.screens.done, s.screens.dragToReorder, s.screens.seekBar, s.screens.removeFromPlaylist,

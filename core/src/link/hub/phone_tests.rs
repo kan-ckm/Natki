@@ -576,6 +576,43 @@ async fn a_playlist_takes_its_picture_along() {
     assert_eq!(reply.covers, [super::sync::Cover { list: "p1".into(), ..Default::default() }]);
 }
 
+#[tokio::test]
+async fn accounts_wait_for_a_yes_on_the_computer_and_lists_do_not() {
+    use crate::integrations::shared::Accounts;
+    use crate::integrations::spotify::{SyncedPlaylist, WebSessionCapture};
+    let desk = desk().await;
+    let partner = desk.pair().await;
+    let (here, pocket) = (Accounts::open(&desk.dir), Accounts::open(&desk.dir.join("phone")));
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = told.clone();
+    let _ = desk.hub.events.set(Box::new(move |event: &str, payload: Value| heard.lock().unwrap().push((event.to_string(), payload))));
+    let playlists: HashSet<String> = ["rain".to_string()].into();
+    assert!(matches!(caller::accounts(&desk.hub.client, &partner, PHONE_ID, &pocket.tell(&playlists, true)).await, Err(Trouble::TooOld)), "one without accounts");
+    desk.hub.use_accounts(here.clone());
+    desk.library.create_playlist("rain".into(), "Rain".into(), None, None).await;
+    here.spotify.put_playlist(SyncedPlaylist { spotify_id: "s".into(), local_playlist_id: "rain".into(), last_synced_at: 5, ..Default::default() });
+    pocket.spotify.set_web_session(WebSessionCapture { sp_dc: Some("x".repeat(20)), ..Default::default() }, Some("Mai".into()));
+
+    for _ in 0..2 {
+        let reply = caller::accounts(&desk.hub.client, &partner, PHONE_ID, &pocket.tell(&playlists, true)).await.unwrap();
+        assert!(!reply.shares_sign_ins);
+        assert!(pocket.take(reply, &playlists, true).is_empty());
+    }
+    assert!(!here.spotify.snapshot().connected);
+    assert_eq!(pocket.spotify.playlist_entry("s").unwrap().local_playlist_id, "rain");
+    let said = |event: &str| told.lock().unwrap().iter().filter(|(e, _)| e == event).count();
+    assert_eq!((said("link://toast"), said("link://accounts")), (1, 0), "asked for once");
+
+    desk.hub.update_device(PHONE_ID, json!({ "shareAccounts": true })).await;
+    let reply = caller::accounts(&desk.hub.client, &partner, PHONE_ID, &pocket.tell(&playlists, true)).await.unwrap();
+    assert!(reply.shares_sign_ins);
+    assert_eq!(here.spotify.snapshot().display_name.as_deref(), Some("Mai"));
+    assert_eq!(said("link://accounts"), 1);
+    // a phone that doesn't share its own is not told ours
+    let reply = caller::accounts(&desk.hub.client, &partner, PHONE_ID, &pocket.tell(&playlists, false)).await.unwrap();
+    assert!(reply.spotify.signed_in.is_none());
+}
+
 // three playlists are too many to lose without a word
 const THREE: [(&str, &str, &[&str]); 3] = [("p", "Rain", &["a", "b"]), ("q", "Sun", &["b"]), ("r", "Snow", &["c"])];
 

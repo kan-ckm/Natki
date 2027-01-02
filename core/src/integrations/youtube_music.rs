@@ -1,6 +1,7 @@
 // YouTube Music account sync: atomic local store (YouTubeMusicSync.json), SAPISIDHASH auth,
 // authenticated InnerTube library/playlist fetching, public playlist URL import, and picker helpers.
 
+use crate::integrations::shared::{AccountCard, KnownList, LeftOut, Shares, SignedIn};
 use crate::integrations::spotify::{SpotifyTrack, UndoBatch};
 use crate::secrets::SealedFile;
 use crate::youtube::client::YouTubeClient;
@@ -48,6 +49,8 @@ pub struct YouTubeMusicConfig {
     // Track source IDs ("ytm:<video_id>") excluded from syncing
     #[serde(default)]
     pub excluded_tracks: Vec<String>,
+    #[serde(default)]
+    pub sync_artists: bool,
 }
 
 impl Default for YouTubeMusicConfig {
@@ -59,6 +62,7 @@ impl Default for YouTubeMusicConfig {
             auto_download_synced: false,
             selected_playlists: None,
             excluded_tracks: Vec::new(),
+            sync_artists: false,
         }
     }
 }
@@ -154,6 +158,12 @@ struct YouTubeMusicStoreData {
     last_undo: Option<UndoBatch>,
     #[serde(default)]
     cached_playlists: Vec<YtMusicPlaylistMeta>,
+    #[serde(default)]
+    signed_in_at: i64,
+    #[serde(default)]
+    signed_out_at: i64,
+    #[serde(default)]
+    left_out_at: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -172,6 +182,47 @@ pub struct YouTubeMusicSnapshot {
 pub struct YouTubeMusicStore {
     file: SealedFile,
     data: Mutex<YouTubeMusicStoreData>,
+}
+
+impl Shares for YouTubeMusicStore {
+    fn card(&self) -> AccountCard {
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        AccountCard {
+            signed_in: (Self::has_session(&data)).then(|| SignedIn {
+                at: data.signed_in_at,
+                name: data.display_name.clone(),
+                session: serde_json::to_value(YtMusicSessionCapture {
+                    cookie: data.cookie.clone(),
+                    auth_user: data.auth_user.clone(),
+                    visitor_data: data.visitor_data.clone(),
+                    data_sync_id: data.data_sync_id.clone(),
+                    page_id: data.page_id.clone(),
+                    display_name: None,
+                }).unwrap_or_default(),
+            }),
+            lists: data.playlist_map.values().cloned().map(KnownList::from).collect(),
+            left_out: LeftOut { at: data.left_out_at, songs: data.config.excluded_tracks.clone() },
+            signed_out_at: data.signed_out_at,
+        }
+    }
+
+    fn take(&self, news: AccountCard) {
+        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(theirs) = news.signed_in {
+            if let Ok(session) = serde_json::from_value(theirs.session) {
+                Self::drop_session(&mut data);
+                Self::keep_session(&mut data, session, theirs.name, theirs.at);
+            }
+        }
+        for list in news.lists {
+            data.playlist_map.insert(list.id.clone(), list.into());
+        }
+        if news.left_out != LeftOut::default() {
+            data.left_out_at = news.left_out.at;
+            data.config.excluded_tracks = news.left_out.songs;
+        }
+        self.save_locked(&data);
+    }
 }
 
 impl YouTubeMusicStore {
@@ -213,12 +264,20 @@ impl YouTubeMusicStore {
 
     pub fn save_config(&self, config: YouTubeMusicConfig) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if data.config.excluded_tracks != config.excluded_tracks {
+            data.left_out_at = Self::now_unix();
+        }
         data.config = config;
         self.save_locked(&data);
     }
 
     pub fn set_web_session(&self, cap: YtMusicSessionCapture, display_name: Option<String>) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        Self::keep_session(&mut data, cap, display_name, Self::now_unix());
+        self.save_locked(&data);
+    }
+
+    fn keep_session(data: &mut YouTubeMusicStoreData, cap: YtMusicSessionCapture, display_name: Option<String>, at: i64) {
         if let Some(raw_cookie) = cap.cookie.as_deref().map(clean_cookie_header) {
             if extract_sapisid(&raw_cookie).is_some() {
                 data.cookie = Some(raw_cookie);
@@ -240,7 +299,7 @@ impl YouTubeMusicStore {
             data.display_name = Some(name);
         }
         data.needs_reconnect = false;
-        self.save_locked(&data);
+        data.signed_in_at = at;
     }
 
     pub fn set_manual_cookie(&self, raw: String) -> Result<(), String> {
@@ -251,6 +310,7 @@ impl YouTubeMusicStore {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         data.cookie = Some(cleaned);
         data.needs_reconnect = false;
+        data.signed_in_at = Self::now_unix();
         self.save_locked(&data);
         Ok(())
     }
@@ -317,6 +377,12 @@ impl YouTubeMusicStore {
 
     pub fn disconnect(&self) {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        Self::drop_session(&mut data);
+        data.signed_out_at = Self::now_unix();
+        self.save_locked(&data);
+    }
+
+    fn drop_session(data: &mut YouTubeMusicStoreData) {
         data.cookie = None;
         data.auth_user = None;
         data.visitor_data = None;
@@ -325,7 +391,6 @@ impl YouTubeMusicStore {
         data.display_name = None;
         data.needs_reconnect = false;
         data.cached_playlists.clear();
-        self.save_locked(&data);
     }
 
     pub fn set_cached_playlists(&self, playlists: Vec<YtMusicPlaylistMeta>) {

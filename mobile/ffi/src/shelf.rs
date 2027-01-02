@@ -1,8 +1,11 @@
 // one library on the phone and the computer: the app hands in what it has, and gets back what to change. nothing is kept here
 
+use crate::accounts::MusicService;
 use crate::convert::Song;
 use crate::partner::{LinkCaller, LinkError, LinkPartner};
-use crate::{cancellable, to_the_end};
+use crate::{cancellable, sign_playback_in, to_the_end, NatkiCore};
+use natki_core::integrations::shared::AccountsTold;
+use natki_core::integrations::sign_in::Service;
 use natki_core::link::brake::Removals;
 use natki_core::link::caller;
 use natki_core::link::first::LyricsText;
@@ -11,6 +14,7 @@ use natki_core::link::pocket::{Belongings, Brought, Deed, Done, Hold, Pocket};
 use natki_core::link::sync::{Card, CoversAsk, Play};
 use natki_core::youtube::models::SongItem;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // liked since when, nothing for a song that isn't any more
@@ -237,6 +241,14 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AccountsNews {
+    // the computer lets sign-ins go both ways
+    pub is_allowed: bool,
+    // this phone is signed in to these because the computer is
+    pub signed_in: Vec<MusicService>,
+}
+
 #[uniffi::export]
 impl LinkCaller {
     // one call, and what to change here because of it. the memory that comes with it is only right together with those changes
@@ -263,6 +275,28 @@ impl LinkCaller {
         let reply = cancellable(async move { caller::covers(&client, &partner.into(), &me, &ask).await }).await??;
         let covers = reply.covers.iter().map(|c| SharedCover { list_id: c.list.clone(), tag: c.tag.clone(), picture: c.bytes() }).collect();
         Ok(SharedCovers { covers, more: reply.more })
+    }
+
+    // what is known about accounts at other services. playlists are all there are here now, after the sync
+    pub async fn share_accounts(&self, partner: LinkPartner, core: Arc<NatkiCore>, playlists: Vec<String>, shares_sign_ins: bool) -> Result<AccountsNews, LinkError> {
+        let (client, me) = self.who();
+        Ok(to_the_end(async move {
+            let here = playlists.into_iter().collect();
+            let partner = partner.into();
+            // no sign-in leaves the phone before the computer said yes to them
+            let question = AccountsTold { shares_sign_ins, ..core.accounts.tell(&here, false) };
+            let mut theirs = caller::accounts(&client, &partner, &me, &question).await?;
+            if shares_sign_ins && theirs.shares_sign_ins {
+                theirs = caller::accounts(&client, &partner, &me, &core.accounts.tell(&here, true)).await?;
+            }
+            let is_allowed = theirs.shares_sign_ins;
+            let signed_in = core.accounts.take(theirs, &here, shares_sign_ins);
+            if signed_in.contains(&Service::YouTubeMusic) {
+                sign_playback_in(&core.innertube, &core.accounts, &core.plays_signed_in).await;
+            }
+            Ok::<_, caller::Trouble>(AccountsNews { is_allowed, signed_in: signed_in.into_iter().map(MusicService::from).collect() })
+        })
+        .await??)
     }
 
     // takes the first sync back, on the computer before anything changes here

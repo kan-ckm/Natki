@@ -66,19 +66,14 @@ import app.natki.mobile.R
 import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.SignInNext
 import app.natki.mobile.core.SignInSession
+import app.natki.mobile.core.browserAgent
+import app.natki.mobile.core.desktopAgent
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import app.natki.mobile.ui.components.PlanetNote
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 import kotlinx.coroutines.delay
-
-/** How a browser on this phone names itself, without what marks an app's own web page: some services turn those away. */
-internal fun browserAgent(webViewAgent: String): String = webViewAgent.replace("; wv", "").replace(Regex("""\s?Version/\d+(\.\d+)*"""), "")
-
-/** The same browser on a computer, for sites that only ask phones to get their app. */
-internal fun desktopAgent(webViewAgent: String): String =
-    browserAgent(webViewAgent).replaceFirst(Regex("""\([^)]*\)"""), "(Windows NT 10.0; Win64; x64)").replace(" Mobile ", " ")
 
 private const val LOOK_EVERY_MS = 500L
 

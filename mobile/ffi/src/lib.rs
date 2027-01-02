@@ -7,15 +7,19 @@ mod http;
 mod links;
 mod partner;
 mod people;
+mod player;
+mod proof;
 mod shelf;
 mod taste;
 mod versions;
 
-use accounts::{Account, AccountSongs, Accounts, Brought, MusicService, SignInPage};
+use accounts::{Account, AccountArtist, AccountSong, AccountSongs, Accounts, Brought, MusicService, SignInPage};
 use convert::{CollectionPage, Found, HomeShelf, IpChoice, Item, LyricsSheet, MoodGroup, MoreSongs, SearchHints, SearchKind, Song, Stream, StreamError, Video};
 use http::HttpSender;
 use links::{LinkedList, LinkedTrack, MatchListener};
 use people::{ArtistPage, InfoListener, Mix, SongCredits};
+use player::PlayerPage;
+use proof::ProofPage;
 use natki_core::ai_filter::is_ai_generated_text;
 use natki_core::integrations::apple_music::AppleMusicStore;
 use natki_core::integrations::matcher::SharedMatchCache;
@@ -29,6 +33,7 @@ use natki_core::youtube::models::WatchEndpoint;
 use natki_core::youtube::session::{YouTubeLocale, YouTubeNetworkConfig};
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 use taste::{Habits, HomeFile, KeptHome};
 use tokio::runtime::Runtime;
@@ -91,6 +96,8 @@ pub struct NatkiCore {
     asked: RwLock<AskedSources>,
     apple: AppleMusicStore,
     accounts: Accounts,
+    // youtube is told who is listening, which not everyone signed in wants
+    plays_signed_in: Arc<AtomicBool>,
     matches: SharedMatchCache,
     recommender: Arc<Recommender>,
     last_home: Arc<HomeFile>,
@@ -111,14 +118,15 @@ impl NatkiCore {
         RUNTIME.block_on(innertube.attach_session_store(&dir));
         let lyrics = LyricsService::new(innertube.clone());
         let asked = RwLock::new(AskedSources { order: LyricsProvider::DEFAULT_ORDER.to_vec(), order_first: false });
-        let apple = AppleMusicStore::open(&dir);
+        let accounts = Accounts::open(&dir);
         Ok(Arc::new(Self {
-            accounts: Accounts::open(&dir, apple.clone()),
+            apple: accounts.apple.clone(),
+            accounts,
+            plays_signed_in: Arc::default(),
             recommender: Recommender::new(innertube.clone()),
             innertube,
             lyrics,
             asked,
-            apple,
             matches: SharedMatchCache::open(&dir),
             last_home: Arc::new(HomeFile::open(&dir)),
         }))
@@ -242,8 +250,38 @@ impl NatkiCore {
     }
 
     pub async fn stream(&self, video_id: String, high_quality: bool) -> Result<Stream, CoreError> {
-        let innertube = self.innertube.clone();
-        to_the_end(async move { Ok(innertube.stream(&video_id, high_quality).await?.into()) }).await?
+        let (innertube, accounts, plays_signed_in) = (self.innertube.clone(), self.accounts.clone(), self.plays_signed_in.clone());
+        to_the_end(async move {
+            let mut found = innertube.stream(&video_id, high_quality).await;
+            // the account was turned away, so the music goes on without it
+            if innertube.take_auth_expired() {
+                accounts.youtube.mark_needs_reconnect();
+                sign_playback_in(&innertube, &accounts, &plays_signed_in).await;
+                if found.is_err() {
+                    found = innertube.stream(&video_id, high_quality).await;
+                }
+            }
+            Ok(found?.into())
+        })
+        .await?
+    }
+
+    // where new spotify tokens come from, given once before anything else
+    pub fn lend_player_page(&self, page: Arc<dyn PlayerPage>) {
+        self.accounts.spotify.use_player(player::opener(page));
+    }
+
+    // songs are asked for as the youtube music account, which has its better sound and what it may hear
+    pub async fn play_with_account(&self, is_on: bool, page: Arc<dyn ProofPage>) -> Result<(), CoreError> {
+        let (innertube, accounts, plays_signed_in) = (self.innertube.clone(), self.accounts.clone(), self.plays_signed_in.clone());
+        to_the_end(async move {
+            if is_on {
+                innertube.set_builtin_potoken_provider(proof::maker(page));
+            }
+            plays_signed_in.store(is_on, Ordering::Release);
+            sign_playback_in(&innertube, &accounts, &plays_signed_in).await;
+        })
+        .await
     }
 
     // the same recording under other ids, without the ones that are gone
@@ -388,8 +426,18 @@ impl NatkiCore {
         self.accounts.account(service)
     }
 
-    pub fn sign_out(&self, service: MusicService) {
-        self.accounts.sign_out(service);
+    pub async fn sign_out(&self, service: MusicService) -> Result<(), CoreError> {
+        let (innertube, accounts, plays_signed_in) = (self.innertube.clone(), self.accounts.clone(), self.plays_signed_in.clone());
+        to_the_end(async move {
+            accounts.sign_out(service);
+            sign_playback_in(&innertube, &accounts, &plays_signed_in).await;
+        })
+        .await
+    }
+
+    // from now on these songs of the list are not brought over, and those are again
+    pub fn leave_out(&self, service: MusicService, list: String, out: Vec<String>, back: Vec<String>) {
+        self.accounts.leave_out(service, &list, out, back);
     }
 
     pub fn choose_lists(&self, service: MusicService, ids: Vec<String>) {
@@ -419,8 +467,13 @@ impl NatkiCore {
 
     // once the page says it is done. the old session is gone by then, so it isn't left halfway
     pub async fn sign_in(&self, page: Arc<SignInPage>) -> Result<Account, CoreError> {
-        let (innertube, accounts) = (self.innertube.clone(), self.accounts.clone());
-        Ok(to_the_end(async move { accounts.sign_in(&innertube, &page).await }).await??)
+        let (innertube, accounts, plays_signed_in) = (self.innertube.clone(), self.accounts.clone(), self.plays_signed_in.clone());
+        Ok(to_the_end(async move {
+            let account = accounts.sign_in(&innertube, &page).await;
+            sign_playback_in(&innertube, &accounts, &plays_signed_in).await;
+            account
+        })
+        .await??)
     }
 
     pub async fn refresh_account(&self, service: MusicService) -> Result<Account, CoreError> {
@@ -433,11 +486,46 @@ impl NatkiCore {
         Ok(cancellable(async move { accounts.songs(&innertube, &known, service, &list).await }).await??)
     }
 
+    pub async fn list_songs(&self, service: MusicService, list: String) -> Result<Vec<AccountSong>, CoreError> {
+        let (innertube, accounts) = (self.innertube.clone(), self.accounts.clone());
+        Ok(cancellable(async move { accounts.list_songs(&innertube, service, &list).await }).await??)
+    }
+
+    // whoever is followed there, still to be found on youtube when they have no id
+    pub async fn account_artists(&self, service: MusicService) -> Result<Vec<AccountArtist>, CoreError> {
+        let (innertube, accounts) = (self.innertube.clone(), self.accounts.clone());
+        Ok(cancellable(async move { accounts.artists(&innertube, service).await }).await??)
+    }
+
+    // step counts those looked for before this one. fails only when there is no use in going on
+    pub async fn find_artist(&self, artist: AccountArtist, step: u32) -> Result<Option<AccountArtist>, CoreError> {
+        let innertube = self.innertube.clone();
+        Ok(cancellable(async move { accounts::find_artist(&innertube, artist, step).await }).await??)
+    }
+
+    // the picture a list has at its service
+    pub async fn account_cover(&self, url: String) -> Result<Vec<u8>, CoreError> {
+        let innertube = self.innertube.clone();
+        Ok(cancellable(async move { accounts::cover(&innertube, &url).await }).await??)
+    }
+
     // lyrics someone pasted or opened from a file
     pub fn parse_lyrics(&self, raw: String) -> Option<LyricsSheet> {
         let mut lyrics = LyricsParser::parse(&raw, LyricsProvider::Module)?;
         lyrics.provider_name = IMPORTED_LYRICS_NAME.to_string();
         Some(lyrics.into())
+    }
+}
+
+// whether and as whom songs are asked for, after anything that changes it
+pub(crate) async fn sign_playback_in(innertube: &Arc<InnerTube>, accounts: &Accounts, plays_signed_in: &AtomicBool) {
+    let auth = accounts.youtube.to_session_auth(plays_signed_in.load(Ordering::Acquire), false);
+    let is_on = auth.use_for_playback && auth.has_cookie();
+    innertube.set_session_auth(auth).await;
+    if is_on {
+        // ready before the next song asks for it
+        let innertube = innertube.clone();
+        tokio::spawn(async move { innertube.warm_builtin_potoken().await });
     }
 }
 

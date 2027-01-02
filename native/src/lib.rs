@@ -31,6 +31,7 @@ mod shell;
 #[cfg(target_os = "windows")]
 mod smtc;
 pub mod potoken_webview;
+pub mod spotify_player;
 pub mod webview_login;
 mod system;
 mod theme;

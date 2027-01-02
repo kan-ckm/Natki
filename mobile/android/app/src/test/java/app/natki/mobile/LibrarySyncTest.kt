@@ -1,5 +1,6 @@
 package app.natki.mobile
 
+import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.link.Brought
 import app.natki.mobile.core.link.CodeNews
@@ -25,6 +26,8 @@ import app.natki.mobile.core.link.SharedCover
 import app.natki.mobile.core.link.SharedLibrary
 import app.natki.mobile.core.link.SharedLike
 import app.natki.mobile.core.link.SharedPlaylist
+import app.natki.mobile.core.link.AccountSharing
+import app.natki.mobile.core.link.AccountsNews
 import app.natki.mobile.core.link.SyncCalls
 import app.natki.mobile.core.link.SyncMemory
 import app.natki.mobile.core.link.SyncStore
@@ -90,6 +93,13 @@ class LibrarySyncTest {
         override suspend fun covers(computer: Computer, have: Map<String, String>): CoverNews =
             if (hasPictures) pictures.removeFirstOrNull() ?: CoverNews() else throw LinkFailure(LinkProblem.REFUSED)
 
+        var accounts: () -> AccountsNews = { throw LinkFailure(LinkProblem.TOO_OLD) }
+        val told = mutableListOf<Pair<List<String>, Boolean>>()
+        override suspend fun accounts(computer: Computer, playlists: List<String>, sharesSignIns: Boolean): AccountsNews {
+            told += playlists to sharesSignIns
+            return accounts()
+        }
+
         override fun read(memory: String, partnerId: String) = SyncMemory(memory.toLong(), memory.toLong() + 10)
     }
 
@@ -125,6 +135,30 @@ class LibrarySyncTest {
 
     private fun TestScope.sync(shelf: Shelf, link: ComputerLink) =
         LibrarySync(link, desk, shelf, { Listener() }, backgroundScope, StandardTestDispatcher(testScheduler)).also { settle() }
+
+    @Test
+    fun accountsAreSharedAfterTheLibraryAndAnOlderComputerIsNoTrouble() = runTest {
+        val shelf = Shelf(listOf(SharedPlaylist("p", "Rain", 1, emptyList())))
+        val sync = LibrarySync(link(this), desk, shelf, { Listener() }, backgroundScope, StandardTestDispatcher(testScheduler)) { true }.also { settle() }
+        suspend fun again() {
+            desk.answers += LibraryChanges(memory = "1")
+            sync.sync()
+            settle()
+        }
+        again()
+        assertEquals(AccountSharing.TOO_OLD, sync.state.value.accounts)
+        assertEquals(null, sync.state.value.problem)
+        desk.accounts = { AccountsNews() }
+        again()
+        assertEquals(AccountSharing.WAITING, sync.state.value.accounts)
+        val changes = mutableListOf<LibraryChanges>()
+        backgroundScope.launch { sync.changes.collect { changes += it } }
+        desk.accounts = { AccountsNews(isAllowed = true, signedIn = listOf(MusicService.SPOTIFY)) }
+        again()
+        assertEquals(AccountSharing.ALLOWED, sync.state.value.accounts)
+        assertEquals(listOf(emptyList(), listOf(MusicService.SPOTIFY)), changes.map { it.signedIn })
+        assertEquals(List(3) { listOf("p") to true }, desk.told)
+    }
 
     private fun song(id: String) = Track(id = id, title = id, artist = "A")
 

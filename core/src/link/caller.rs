@@ -1,5 +1,6 @@
 // the side that calls: pairing with the device that shows a code, and a phone keeping in step with its computer
 
+use crate::integrations::shared::AccountsTold;
 use super::auth;
 use super::sync::{self, CoversAsk, CoversReply, SyncAsk, SyncReply};
 use super::{base_url, PAIR_PORT, PROTOCOL};
@@ -128,6 +129,11 @@ pub async fn sync(client: &Client, partner: &Partner, my_id: &str, ask: &SyncAsk
 // pictures for the playlists the two share
 pub async fn covers(client: &Client, partner: &Partner, my_id: &str, ask: &CoversAsk) -> Result<CoversReply, Trouble> {
     sealed(client, partner, my_id, sync::COVERS_PATH, ask).await
+}
+
+// what is known about accounts at other services, both ways
+pub async fn accounts(client: &Client, partner: &Partner, my_id: &str, told: &AccountsTold) -> Result<AccountsTold, Trouble> {
+    sealed(client, partner, my_id, sync::ACCOUNTS_PATH, told).await
 }
 
 async fn sealed<T: DeserializeOwned>(client: &Client, partner: &Partner, my_id: &str, path: &str, ask: &impl Serialize) -> Result<T, Trouble> {

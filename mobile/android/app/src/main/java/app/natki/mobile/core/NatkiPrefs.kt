@@ -18,6 +18,10 @@ data class AppPreferences(
     val downloadWifiOnly: Boolean = true,
     /** With the paired computer, whenever there is Wi-Fi. */
     val autoSync: Boolean = true,
+    /** Sign-ins to other services go to the paired computer and come from it, once it says yes too. */
+    val shareAccounts: Boolean = false,
+    /** Songs are asked for as the YouTube Music account. */
+    val playsWithAccount: Boolean = false,
     val smartDownloads: SmartConfig = SmartConfig(),
     val profile: Profile = Profile(),
     val libraryAsGrid: Boolean = true,
@@ -59,6 +63,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             ipFamily = ipMode,
             downloadWifiOnly = prefs.getBoolean(KEY_DOWNLOAD_WIFI_ONLY, true),
             autoSync = prefs.getBoolean(KEY_AUTO_SYNC, true),
+            shareAccounts = prefs.getBoolean(KEY_SHARE_ACCOUNTS, false),
+            playsWithAccount = prefs.getBoolean(KEY_PLAYS_WITH_ACCOUNT, false),
             smartDownloads = SmartConfig(
                 enabled = prefs.getBoolean(KEY_SMART_ENABLED, false),
                 source = prefs.getString(KEY_SMART_SOURCE, null)
@@ -139,6 +145,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putString(KEY_IP_FAMILY, prefs.ipFamily.name)
             .putBoolean(KEY_DOWNLOAD_WIFI_ONLY, prefs.downloadWifiOnly)
             .putBoolean(KEY_AUTO_SYNC, prefs.autoSync)
+            .putBoolean(KEY_SHARE_ACCOUNTS, prefs.shareAccounts)
+            .putBoolean(KEY_PLAYS_WITH_ACCOUNT, prefs.playsWithAccount)
             .putBoolean(KEY_SMART_ENABLED, prefs.smartDownloads.enabled)
             .putString(KEY_SMART_SOURCE, prefs.smartDownloads.source.name)
             .putInt(KEY_SMART_MAX_MB, prefs.smartDownloads.maxMb)
@@ -185,6 +193,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_IP_FAMILY = "ip_family_mode"
         const val KEY_DOWNLOAD_WIFI_ONLY = "download_wifi_only"
         const val KEY_AUTO_SYNC = "auto_sync"
+        const val KEY_SHARE_ACCOUNTS = "share_accounts"
+        const val KEY_PLAYS_WITH_ACCOUNT = "plays_with_account"
         const val KEY_SMART_ENABLED = "smart_downloads_enabled"
         const val KEY_SMART_SOURCE = "smart_downloads_source"
         const val KEY_SMART_MAX_MB = "smart_downloads_max_mb"

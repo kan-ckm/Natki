@@ -10,11 +10,7 @@ pub(super) const SPOTIFY_PROGRESS_INTERVAL: Duration = Duration::from_millis(150
 
 // opens a service's own sign-in page in a window of its own and hands back the session it caught
 async fn sign_in_window(service: Service) -> Result<String, String> {
-    let name = match service {
-        Service::Spotify => "Spotify",
-        Service::AppleMusic => "Apple Music",
-        Service::YouTubeMusic => "YouTube Music",
-    };
+    let name = service.name();
     let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Natki executable ({e})."))?;
     let handoff = std::env::temp_dir().join(format!("natki-login-{}.json", spotify::new_playlist_id()));
     let _ = tokio::fs::remove_file(&handoff).await;
@@ -1184,16 +1180,6 @@ pub(super) async fn run_ytmusic_account_sync(full: bool, silent_if_empty: bool, 
     (svc.wake)();
 }
 
-
-// upgrades Apple Music's picker thumbnail URL to match the 720px square cover target
-pub(super) fn upgrade_sync_cover_url(url: &str) -> String {
-    if url.contains("mzstatic.com/") && url.contains("/256x256cc.jpg") {
-        url.replace("/256x256cc.jpg", "/720x720cc.jpg")
-    } else {
-        url.to_string()
-    }
-}
-
 // applies a synced cover only when the playlist has none yet or already uses a managed sync.* cover
 pub(super) fn should_apply_synced_cover(
     covers_dir: &Path,
@@ -1217,8 +1203,6 @@ pub(super) fn should_apply_synced_cover(
     previous_synced_url.map(str::trim) != Some(trimmed) || !path.exists()
 }
 
-pub(super) const MAX_SYNC_COVER_BYTES: usize = 10 * 1024 * 1024;
-
 pub(super) async fn sync_playlist_cover(
     http: &reqwest::Client,
     library: &Library,
@@ -1234,27 +1218,13 @@ pub(super) async fn sync_playlist_cover(
     if !should_apply_synced_cover(&covers_dir, existing_local_cover, previous_synced_url, raw_url) {
         return previous_synced_url.map(str::to_string);
     }
-    let fetch_url = upgrade_sync_cover_url(raw_url);
-    let resp = match http.get(&fetch_url).timeout(Duration::from_secs(15)).send().await {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) => {
-            crate::diag::log(&format!("playlist cover download failed ({}) for {local_id}", r.status().as_u16()));
-            return previous_synced_url.map(str::to_string);
-        }
+    let bytes = match natki_core::integrations::covers::fetch(http, raw_url).await {
+        Ok(bytes) => bytes,
         Err(e) => {
-            crate::diag::log(&format!("playlist cover download error for {local_id}: {e}"));
+            crate::diag::log(&format!("playlist cover download failed for {local_id}: {e}"));
             return previous_synced_url.map(str::to_string);
         }
     };
-    if resp.content_length().is_some_and(|len| len > MAX_SYNC_COVER_BYTES as u64) {
-        return previous_synced_url.map(str::to_string);
-    }
-    let Ok(bytes) = resp.bytes().await else {
-        return previous_synced_url.map(str::to_string);
-    };
-    if bytes.is_empty() || bytes.len() > MAX_SYNC_COVER_BYTES {
-        return previous_synced_url.map(str::to_string);
-    }
     let pid = local_id.to_string();
     let dir_for_save = covers_dir.clone();
     let saved = tokio::task::spawn_blocking(move || save_cover_bytes(&dir_for_save, &pid, "sync", &bytes))
@@ -1415,42 +1385,6 @@ pub(super) async fn run_ytmusic_artist_import(store: &YouTubeMusicStore, svc: &S
     (svc.wake)();
 }
 
-fn pick_best_yt_artist(
-    items: &[YTItem],
-    target_name: &str,
-    fallback_cover: Option<&str>,
-) -> Option<(String, String, Option<String>, Option<String>)> {
-    let target_folded = natki_core::youtube::search::fold_phrase(target_name);
-    let mut best: Option<(i32, &natki_core::youtube::models::ArtistItem)> = None;
-    for item in items {
-        let YTItem::Artist(a) = item else { continue };
-        if !a.id.starts_with("UC") {
-            continue;
-        }
-        let cand_folded = natki_core::youtube::search::fold_phrase(&a.title);
-        let score = if !target_folded.is_empty() && cand_folded == target_folded {
-            3
-        } else if !target_folded.is_empty()
-            && (cand_folded.contains(&target_folded) || target_folded.contains(&cand_folded))
-        {
-            2
-        } else {
-            1
-        };
-        if best.is_none_or(|(bs, _)| score > bs) {
-            best = Some((score, a));
-        }
-    }
-    best.map(|(_, a)| {
-        let thumb = a
-            .thumbnail
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| fallback_cover.map(str::to_string));
-        (a.id.clone(), a.title.clone(), thumb, a.subtitle.clone())
-    })
-}
-
 pub(super) async fn run_spotify_artist_import(store: &SpotifyStore, svc: &SyncServices) {
     let _ = svc.outgoing.send(Reply::Spotify(SpotifyNews::ImportingArtists(true)));
     (svc.wake)();
@@ -1479,32 +1413,14 @@ pub(super) async fn run_spotify_artist_import(store: &SpotifyStore, svc: &SyncSe
                 if !folded.is_empty() && existing_names.contains(&folded) {
                     continue;
                 }
-                if step > 0 {
-                    tokio::time::sleep(pacing_delay(step)).await;
+                match natki_core::integrations::artists::find(&svc.innertube, &sp_artist.name, sp_artist.cover_url.as_deref(), step).await {
+                    Ok(found) => batch.extend(found.map(|a| (a.id, a.title, a.thumbnail, a.subtitle))),
+                    Err(err) => {
+                        crate::diag::log(&format!("[spotify-artists] stopped early: {err}"));
+                        break;
+                    }
                 }
                 step += 1;
-                if svc.innertube.bot_cooldown_remaining().is_some() {
-                    crate::diag::log("[spotify-artists] stopped early on bot cooldown");
-                    break;
-                }
-                match svc.innertube.search(&sp_artist.name, "artists").await {
-                    Ok(found) => {
-                        if let Some(matched) = pick_best_yt_artist(
-                            &found.items,
-                            &sp_artist.name,
-                            sp_artist.cover_url.as_deref(),
-                        ) {
-                            batch.push(matched);
-                        }
-                    }
-                    Err(err) => {
-                        if InnerTube::is_bot_check_error(&err) {
-                            crate::diag::log("[spotify-artists] stopped early on bot check");
-                            break;
-                        }
-                        crate::diag::log(&format!("[spotify-artists] search failed for {}: {err}", sp_artist.name));
-                    }
-                }
             }
             let added = svc.library.follow_artists_batch(batch).await;
             if added > 0 {

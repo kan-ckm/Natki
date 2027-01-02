@@ -23,6 +23,19 @@ impl Ctx {
         self.send(store.snapshot());
     }
 
+    // signed in here because someone did so on a paired phone
+    pub(in crate::backend) async fn accounts_arrived(self, news: Value) -> Option<Reply> {
+        sync_ytmusic_auth(&self.innertube, &self.ytmusic, &self.library.get_settings().await).await;
+        self.send(Reply::Spotify(SpotifyNews::Snapshot(self.spotify.snapshot())));
+        self.send(Reply::AppleMusic(AppleMusicNews::Snapshot(self.apple.snapshot())));
+        self.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(self.ytmusic.snapshot())));
+        let device = news.get("device").and_then(Value::as_str).unwrap_or_default();
+        for service in news.get("services").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            self.toast(format!("Signed in to {service} from {device}."));
+        }
+        None
+    }
+
     async fn account_disconnect(&self, store: &SyncStore) -> Option<Reply> {
         self.account_tasks(store).cancel().await;
         store.disconnect();

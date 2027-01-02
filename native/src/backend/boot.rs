@@ -1,6 +1,7 @@
 // starts the backend thread, says what's saved already and then answers requests until the app closes
 
 use super::*;
+use natki_core::integrations::shared::Accounts;
 
 impl Backend {
     // wake is called whenever an answer lands, so an idle window knows to draw it
@@ -65,6 +66,9 @@ impl Channels {
         let local = LocalMusic::new(&data_dir);
         let mods = Arc::new(tokio::sync::RwLock::new(modules::load(&data_dir)));
         let link = LinkHub::new(library.clone(), local.clone());
+        let accounts = Accounts::open(&data_dir);
+        accounts.spotify.use_player(crate::spotify_player::opener());
+        link.use_accounts(accounts.clone());
 
         // start Natki Link in the background so pairing, mDNS, remote control and library sync stay live
         let events = LinkEvents {
@@ -103,11 +107,11 @@ impl Channels {
             smart_failures: Arc::default(),
             smart_tasks: TaskSlot::default(),
             shared_matches: natki_core::integrations::matcher::SharedMatchCache::open(&data_dir),
-            spotify: SpotifyStore::open(&data_dir),
+            spotify: accounts.spotify,
             spotify_tasks: TaskSlot::default(),
-            apple: AppleMusicStore::open(&data_dir),
+            apple: accounts.apple,
             apple_tasks: TaskSlot::default(),
-            ytmusic: YouTubeMusicStore::open(&data_dir),
+            ytmusic: accounts.youtube,
             ytmusic_tasks: TaskSlot::default(),
             innertube,
             lyrics,
@@ -164,6 +168,9 @@ impl LinkEvents {
                         wake();
                     }
                 }
+            }
+            "link://accounts" => {
+                let _ = requests.send(Request::AccountsArrived(payload));
             }
             "library://changed" => {
                 let _ = requests.send(Request::Library);
@@ -486,6 +493,7 @@ impl Ctx {
             Request::RemoveLocalFile(file) => self.remove_local_file(file).await,
             Request::RescanLocal => self.rescan_local().await,
             Request::LinkState => self.link_state().await,
+            Request::AccountsArrived(news) => self.accounts_arrived(news).await,
             Request::LinkOpenPairing => self.link_open_pairing().await,
             Request::LinkClosePairing => self.link_close_pairing().await,
             Request::LinkPair { peer_id, address, code } => self.link_pair(peer_id, address, code).await,
