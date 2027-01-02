@@ -119,8 +119,6 @@ import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 import app.natki.mobile.ui.theme.formatDurationMs
-import app.natki.mobile.ui.theme.largeCover
-import coil.compose.AsyncImage
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sign
@@ -631,12 +629,7 @@ fun SharpCover(track: Track, side: Dp, corner: Dp) {
     val cover = track.shown().thumbnail
     Box {
         ArtworkBox(url = cover, size = side, cornerRadius = corner)
-        AsyncImage(
-            model = largeCover(cover),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(side).clip(RoundedCornerShape(corner)),
-        )
+        LargePicture(cover, with(LocalDensity.current) { side.roundToPx() }, Modifier.size(side).clip(RoundedCornerShape(corner)))
     }
 }
 

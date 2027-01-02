@@ -60,7 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -78,8 +78,6 @@ import app.natki.mobile.ui.components.SoftCover
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
-import app.natki.mobile.ui.theme.largeCover
-import coil.compose.AsyncImage
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -317,10 +315,9 @@ private fun BannerArt(cover: String, soft: Boolean, wide: Boolean, shown: () -> 
             }
         }
     Box(modifier = Modifier.fillMaxSize()) {
-        AsyncImage(
-            model = largeCover(cover),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
+        LargePicture(
+            cover,
+            LocalContext.current.resources.displayMetrics.widthPixels,
             // From the top, or a portrait loses its head
             alignment = Alignment.TopCenter,
             modifier = if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(420.dp).then(beside) else Modifier.fillMaxSize().then(fade),

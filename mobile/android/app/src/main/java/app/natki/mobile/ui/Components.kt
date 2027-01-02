@@ -99,6 +99,7 @@ import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 import app.natki.mobile.ui.theme.formatDurationMs
+import app.natki.mobile.ui.theme.largeCover
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.util.Locale
@@ -471,6 +472,13 @@ private fun CoverPicture(url: String, modifier: Modifier) {
             .build()
     }
     AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
+}
+
+/** A cover as sharp as a place [pixels] wide can show it, or as it is when there is no larger one. */
+@Composable
+fun LargePicture(url: String, pixels: Int, modifier: Modifier, alignment: Alignment = Alignment.Center) {
+    var shown by remember(url, pixels) { mutableStateOf(largeCover(url, pixels)) }
+    AsyncImage(shown, null, modifier, contentScale = ContentScale.Crop, alignment = alignment, onError = { shown = url })
 }
 
 /** An album has its own cover, a playlist without one is known by what is in it. */

@@ -43,7 +43,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -56,13 +55,11 @@ import app.natki.mobile.core.PlaybackPrefs
 import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.Track
 import app.natki.mobile.ui.components.SoftCover
-import app.natki.mobile.ui.theme.largeCover
 import app.natki.mobile.ui.components.backdropSource
 import app.natki.mobile.ui.components.rememberBackdrop
 import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
-import coil.compose.AsyncImage
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -131,7 +128,7 @@ fun LookPicture(song: Track?) {
     }
     Box(Modifier.fillMaxWidth().height(168.dp)) {
         Box(Modifier.fillMaxSize().backdropSource(behind, colors.surface)) {
-            AsyncImage(song?.let { largeCover(it.thumbnail) }, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (song != null) LargePicture(song.thumbnail, 1000, Modifier.fillMaxSize())
         }
         GlassSurface(
             modifier = Modifier.align(Alignment.BottomCenter).padding(14.dp).graphicsLayer { translationY = rise.value * 90.dp.toPx() },

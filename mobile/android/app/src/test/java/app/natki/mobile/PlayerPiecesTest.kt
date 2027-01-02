@@ -27,6 +27,10 @@ class PlayerPiecesTest {
     @Test
     fun onlyResizableCoversAreAskedForLarger() {
         assertEquals("https://lh3.googleusercontent.com/x=w1000-h1000-l90-rj", largeCover("https://lh3.googleusercontent.com/x=w120-h120-l90-rj"))
-        assertEquals("https://i.ytimg.com/vi/a/hqdefault.jpg", largeCover("https://i.ytimg.com/vi/a/hqdefault.jpg"))
+        assertEquals("https://lh3.googleusercontent.com/x=w1400-h1400-l90-rj", largeCover("https://lh3.googleusercontent.com/x=w120-h120-l90-rj", 1264))
+        assertEquals("https://lh3.googleusercontent.com/x=w1800-h1800", largeCover("https://lh3.googleusercontent.com/x=w544-h544", 4000))
+        assertEquals("https://i.ytimg.com/vi/a-_1/maxresdefault.jpg", largeCover("https://i.ytimg.com/vi/a-_1/hq720.jpg?sqp=-oaymwE&rs=AMz"))
+        assertEquals("https://i.ytimg.com/vi/a/maxresdefault.jpg", largeCover("https://i.ytimg.com/vi_webp/a/hqdefault.webp"))
+        assertEquals("/data/covers/own.jpg", largeCover("/data/covers/own.jpg", 1264))
     }
 }

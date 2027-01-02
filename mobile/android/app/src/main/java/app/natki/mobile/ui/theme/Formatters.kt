@@ -2,8 +2,20 @@ package app.natki.mobile.ui.theme
 
 private val COVER_SIZE = Regex("=w\\d+-h\\d+")
 
-/** YouTube Music draws covers at whatever size the link asks for; other links come back unchanged. */
-fun largeCover(url: String): String = url.replace(COVER_SIZE, "=w1000-h1000")
+private val VIDEO_STILL = Regex("""^(https://i\.ytimg\.com/vi)(?:_webp)?/([^/]+)/.*""")
+
+/** Few sizes, so that a cover seen in one place is already here for the next. */
+private val COVER_PIXELS = listOf(1000, 1400, 1800)
+
+/**
+ * The same cover for a place that is [pixels] wide. YouTube Music draws covers at whatever size the link asks for. A video
+ * has one large still, or none, and then there is nothing at this link. Other links come back unchanged.
+ */
+fun largeCover(url: String, pixels: Int = 1000): String {
+    VIDEO_STILL.find(url)?.destructured?.let { (site, video) -> return "$site/$video/maxresdefault.jpg" }
+    val side = COVER_PIXELS.firstOrNull { it >= pixels } ?: COVER_PIXELS.last()
+    return url.replace(COVER_SIZE, "=w$side-h$side")
+}
 
 fun formatDurationMs(durationMs: Long): String {
     if (durationMs <= 0L) return "0:00"
