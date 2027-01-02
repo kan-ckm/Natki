@@ -505,20 +505,8 @@ impl InnerTube {
                 }
             }
 
-            let lyrics_browse_id = tabs
-                .at(1)
-                .get("tabRenderer")
-                .get("endpoint")
-                .get("browseEndpoint")
-                .get("browseId")
-                .string();
-            let related_browse_id = tabs
-                .at(2)
-                .get("tabRenderer")
-                .get("endpoint")
-                .get("browseEndpoint")
-                .get("browseId")
-                .string();
+            let lyrics_browse_id = tab_page(&tabs, "MUSIC_PAGE_TYPE_TRACK_LYRICS");
+            let related_browse_id = tab_page(&tabs, "MUSIC_PAGE_TYPE_TRACK_RELATED");
 
             let automix = panel
                 .get("contents")
@@ -603,5 +591,40 @@ impl InnerTube {
             .get("musicDescriptionShelfRenderer")
             .get("description")
             .text())
+    }
+}
+
+// the page behind one of the tabs under a song, found by its kind as youtube puts new tabs in between
+fn tab_page(tabs: &Json, kind: &str) -> Option<String> {
+    tabs.array().iter().find_map(|tab| {
+        let page = tab.get("tabRenderer").get("endpoint").get("browseEndpoint");
+        let found = page.get("browseEndpointContextSupportedConfigs").get("browseEndpointContextMusicConfig").get("pageType").str();
+        (found == Some(kind)).then(|| page.get("browseId").string()).flatten()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_tab_in_between_does_not_hide_the_related_page() {
+        let tab = |title: &str, page: Option<(&str, &str)>| match page {
+            None => json!({ "tabRenderer": { "title": title } }),
+            Some((kind, id)) => json!({ "tabRenderer": { "title": title, "endpoint": { "browseEndpoint": {
+                "browseId": id,
+                "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": kind } },
+            } } } }),
+        };
+        let tabs = json!([
+            tab("Up next", None),
+            tab("Lyrics", Some(("MUSIC_PAGE_TYPE_TRACK_LYRICS", "MPLYt_a"))),
+            tab("Comments", None),
+            tab("Related", Some(("MUSIC_PAGE_TYPE_TRACK_RELATED", "MPTRt_a"))),
+        ]);
+        let tabs = Json::from_str(&tabs.to_string()).unwrap();
+        assert_eq!(tab_page(&tabs, "MUSIC_PAGE_TYPE_TRACK_RELATED").as_deref(), Some("MPTRt_a"));
+        assert_eq!(tab_page(&tabs, "MUSIC_PAGE_TYPE_TRACK_LYRICS").as_deref(), Some("MPLYt_a"));
+        assert_eq!(tab_page(&tabs, "MUSIC_PAGE_TYPE_ARTIST"), None);
     }
 }

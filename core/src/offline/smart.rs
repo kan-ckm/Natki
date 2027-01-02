@@ -339,6 +339,7 @@ mod tests {
             liked: vec![song("like1", "Liked One", "E"), song("blk", "Blocked", "F")],
             skips: vec![Skip { song_id: "skp".into(), artists: vec![], at: now - 5_000 }],
             top_artists: vec![],
+            ..Listening::default()
         };
         let local_keys: HashSet<(String, String)> = [(fold_phrase("Local Song"), fold_phrase("B"))].into();
         let existing: HashSet<String> = ["have".into()].into();
@@ -378,6 +379,7 @@ mod tests {
             liked: vec![],
             skips: vec![Skip { song_id: "s_skip".into(), artists: vec![], at: fresh }],
             top_artists: vec![],
+            ..Listening::default()
         };
         let protected: HashSet<String> = ["s_prot".into()].into();
 

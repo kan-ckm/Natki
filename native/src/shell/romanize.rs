@@ -4,73 +4,14 @@ use lindera::dictionary::load_dictionary;
 use lindera::mode::Mode;
 use lindera::segmenter::Segmenter;
 use natki_core::lyrics::models::{Lyrics, Ruby};
-use natki_core::romanize::{romanize_cyrillic, romanize_hangul, romanize_kana};
+use natki_core::romanize::{detect_script, is_han, pinyin_ruby, reading_line, romanize_kana, romanize_offline, Script};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Script {
-    Latin,
-    Japanese,
-    Korean,
-    Chinese,
-    Cyrillic,
-}
-
-// detects the dominant non-latin script across the whole song so a kanji-only line in a japanese song isn't read as chinese
-pub fn detect_script(lines: &[String]) -> Script {
-    let (mut kana, mut hangul, mut han, mut cyrillic) = (0usize, 0usize, 0usize, 0usize);
-    for line in lines {
-        for c in line.chars() {
-            let u = c as u32;
-            if (0x3040..=0x30FF).contains(&u) {
-                kana += 1;
-            } else if (0xAC00..=0xD7A3).contains(&u) {
-                hangul += 1;
-            } else if (0x4E00..=0x9FFF).contains(&u) || (0x3400..=0x4DBF).contains(&u) {
-                han += 1;
-            } else if (0x0400..=0x04FF).contains(&u) {
-                cyrillic += 1;
-            }
-        }
-    }
-    if kana >= 3 {
-        Script::Japanese
-    } else if hangul >= 3 {
-        Script::Korean
-    } else if han >= 3 {
-        Script::Chinese
-    } else if cyrillic >= 3 {
-        Script::Cyrillic
-    } else {
-        Script::Latin
-    }
-}
-
 fn is_kana(c: char) -> bool {
     matches!(c as u32, 0x3040..=0x30FF | 0x31F0..=0x31FF)
-}
-
-fn is_han(c: char) -> bool {
-    matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
-}
-
-// fast offline romanisation for hangul, kana and cyrillic, none if the line is already latin or comes out unchanged
-pub fn romanize_offline(text: &str, script: Script) -> Option<String> {
-    let out = match script {
-        Script::Korean => romanize_hangul(text),
-        Script::Japanese => romanize_kana(text),
-        Script::Cyrillic => romanize_cyrillic(text),
-        _ => return None,
-    };
-    let trimmed = out.trim();
-    if trimmed.is_empty() || trimmed == text.trim() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
 }
 
 // japanese and chinese readings in hangul, set by the shell from its settings so a lyrics load never reads a setting that hasn't reached the disk yet
@@ -142,35 +83,9 @@ pub fn ruby_for(text: &str, script: Script) -> Vec<Ruby> {
 pub fn ruby_with(text: &str, script: Script, spoken: bool) -> Vec<Ruby> {
     match script {
         Script::Japanese => japanese_ruby(text, spoken),
-        Script::Chinese => {
-            use pinyin::ToPinyin;
-            text.char_indices()
-                .filter(|(_, c)| is_han(*c))
-                .filter_map(|(at, c)| c.to_pinyin().map(|p| Ruby { start: at, end: at + c.len_utf8(), text: p.plain().to_string() }))
-                .collect()
-        }
+        Script::Chinese => pinyin_ruby(text),
         _ => Vec::new(),
     }
-}
-
-// the line read out, each word with a reading swapped for it and anything else (latin words) kept as it is
-pub fn reading_line(text: &str, ruby: &[Ruby]) -> String {
-    let mut out = String::new();
-    let mut at = 0;
-    for token in ruby {
-        if token.start > at {
-            out.push_str(&text[at..token.start.min(text.len())]);
-        }
-        if !out.is_empty() && !out.ends_with(char::is_whitespace) {
-            out.push(' ');
-        }
-        out.push_str(&token.text);
-        at = at.max(token.end);
-    }
-    if at < text.len() {
-        out.push_str(&text[at..]);
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // the ipadic dictionary (~35-50mb) is kept only while recently used so idle sessions and background windows release its memory

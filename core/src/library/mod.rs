@@ -6,6 +6,7 @@ mod follows;
 mod playlists;
 mod shared;
 mod shared_covers;
+pub use crate::recommend::{Listening, Skip};
 pub use shared::PhoneSynced;
 mod sign_ins;
 mod stats;
@@ -130,25 +131,6 @@ pub struct PendingListen {
     pub song: SongItem,
     pub started_at: i64,
     pub listened_ms: i64,
-}
-
-// a song dropped in its first seconds, so it and an artist skipped again and again stay out of recommendations for a while (ListeningSignals.kt)
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Skip {
-    pub song_id: String,
-    pub artists: Vec<String>,
-    pub at: i64,
-}
-
-// what home's recommendations grow from, the last three months of plays, the newest likes, recent skips and this month's artists
-#[derive(Clone, Debug, Default)]
-pub struct Listening {
-    pub plays: Vec<(SongItem, i64)>,
-    pub liked: Vec<SongItem>,
-    pub skips: Vec<Skip>,
-    // youtube artists by plays in the last 30 days, id, name and plays, most first
-    pub top_artists: Vec<(String, String, usize)>,
 }
 
 // one change made here that the paired devices haven't heard about yet, a like, an unlike or a play
@@ -1228,7 +1210,7 @@ impl Library {
         top_artists.sort_by(|a, b| b.2.cmp(&a.2));
         top_artists.truncate(14);
 
-        Listening { plays, liked, skips, top_artists }
+        Listening { plays, liked, skips, top_artists, ..Listening::default() }
     }
 
     // the playlists made on this computer with their songs, for a device to keep a copy of

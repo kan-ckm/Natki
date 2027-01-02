@@ -201,6 +201,18 @@ impl FeedSection {
         format!("{}{}", self.title, first_id)
     }
 
+    // the same row with other cards in it
+    pub fn with_items(&self, items: Vec<YTItem>) -> Self {
+        Self {
+            title: self.title.clone(),
+            label: self.label.clone(),
+            thumbnail: self.thumbnail.clone(),
+            more_browse_id: self.more_browse_id.clone(),
+            more_params: self.more_params.clone(),
+            items,
+        }
+    }
+
     pub fn is_all_songs(&self) -> bool {
         !self.items.is_empty() && self.items.iter().all(|i| i.song().is_some())
     }

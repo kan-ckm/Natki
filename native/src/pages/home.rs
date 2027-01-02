@@ -13,7 +13,7 @@ use crate::ui::{col, div, icon, id, id_at, id_pair, image, row, text, text_raw, 
 use crate::widgets::{bounce, hover};
 use natki_core::library::{LibrarySnapshot, PlaylistSummary, SavedCollectionKind};
 use natki_core::local::LocalTrack;
-use natki_core::recommend::RowKind;
+use natki_core::recommend::{self, RowKind};
 use natki_core::youtube::models::{FeedSection, HomePage, PlaylistItem, SongItem, YTItem};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -151,7 +151,7 @@ impl Home {
         let r = &mut self.recommended;
         r.by_kind.insert(kind, rows);
         let of = |kind| r.by_kind.get(&kind).map_or(&[][..], Vec::as_slice);
-        r.categories = sections::categories(of(RowKind::BecauseYouLike), of(RowKind::MoreLike), of(RowKind::YourGenre), of(RowKind::NewFromArtists), of(RowKind::NewGenre));
+        r.categories = recommend::arrange(of(RowKind::BecauseYouLike), of(RowKind::MoreLike), of(RowKind::YourGenre), of(RowKind::NewFromArtists), of(RowKind::NewGenre));
         let order = [RowKind::NewFromArtists, RowKind::BecauseYouLike, RowKind::YourGenre, RowKind::MoreLike, RowKind::NewGenre];
         r.picks = order.iter().flat_map(|&k| of(k).iter().cloned()).collect();
         self.rebuild_rows();

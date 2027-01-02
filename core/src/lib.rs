@@ -25,7 +25,6 @@ pub mod offline;
 pub mod palette;
 #[cfg(feature = "desktop")]
 pub mod profiles;
-#[cfg(feature = "desktop")]
 pub mod recommend;
 #[cfg(feature = "desktop")]
 pub mod replaygain;

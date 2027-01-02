@@ -2,12 +2,12 @@
 
 mod genres;
 
-use crate::library::Listening;
 use crate::youtube::innertube::InnerTube;
 use crate::youtube::models::{AlbumItem, ArtistPage, FeedSection, MoodItem, SongItem, WatchEndpoint, YTItem};
 use chrono::Datelike;
 use futures_util::future::join_all;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,6 +26,31 @@ const ARTIST_ROWS: usize = 3;
 const GENRE_ROWS: usize = 5;
 const VIDEO_ROW_MAX: usize = 12;
 
+// a row left with fewer cards than this, once repeats are taken out, isn't worth a row
+const CARDS_MIN: usize = 4;
+
+// a song dropped in its first seconds, so it and an artist skipped again and again stay out of recommendations for a while (ListeningSignals.kt)
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skip {
+    pub song_id: String,
+    pub artists: Vec<String>,
+    pub at: i64,
+}
+
+// what home's recommendations grow from, the last three months of plays, the newest likes, recent skips and this month's artists
+#[derive(Clone, Debug, Default)]
+pub struct Listening {
+    pub plays: Vec<(SongItem, i64)>,
+    pub liked: Vec<SongItem>,
+    pub skips: Vec<Skip>,
+    // youtube artists by plays in the last 30 days, id, name and plays, most first
+    pub top_artists: Vec<(String, String, usize)>,
+    // songs by id and artists by name that someone asked not to be offered again
+    pub unwanted_songs: Vec<String>,
+    pub unwanted_artists: Vec<String>,
+}
+
 // which recommendation row this is, home deals them in turn
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowKind {
@@ -34,6 +59,26 @@ pub enum RowKind {
     YourGenre,
     NewGenre,
     NewFromArtists,
+}
+
+impl RowKind {
+    // what stands over the row's own title, new releases have only that one line
+    const LABELLED: [(Self, &'static str); 4] = [
+        (Self::BecauseYouLike, "Because you like"),
+        (Self::MoreLike, "More like"),
+        (Self::YourGenre, "Because you listen to"),
+        (Self::NewGenre, "Try something new"),
+    ];
+
+    fn label(self) -> Option<&'static str> {
+        Self::LABELLED.iter().find(|(kind, _)| *kind == self).map(|(_, label)| *label)
+    }
+
+    // which kind a row was made as, for an app that words the labels itself
+    pub fn of(section: &FeedSection) -> Self {
+        let label = section.label.as_deref();
+        Self::LABELLED.iter().find(|(_, l)| Some(*l) == label).map_or(Self::NewFromArtists, |(kind, _)| *kind)
+    }
 }
 
 // what you've been listening to, worked out once per load and shared by every row
@@ -63,12 +108,13 @@ impl Taste {
             songs.entry(song.id.clone()).or_insert(song);
         }
 
-        let avoid_songs: HashSet<String> = listening.skips.iter().map(|s| s.song_id.clone()).collect();
+        let avoid_songs: HashSet<String> = listening.skips.iter().map(|s| &s.song_id).chain(&listening.unwanted_songs).cloned().collect();
         let mut skipped: HashMap<String, usize> = HashMap::new();
         for name in listening.skips.iter().flat_map(|s| &s.artists) {
             *skipped.entry(name.to_lowercase()).or_default() += 1;
         }
-        let avoid_artists: HashSet<String> = skipped.into_iter().filter(|(_, n)| *n >= 3).map(|(name, _)| name).collect();
+        let unwanted = listening.unwanted_artists.iter().map(|name| name.to_lowercase());
+        let avoid_artists: HashSet<String> = skipped.into_iter().filter(|(_, n)| *n >= 3).map(|(name, _)| name).chain(unwanted).collect();
         let avoided = |song: &SongItem| avoid_songs.contains(&song.id) || song.artists.iter().any(|a| avoid_artists.contains(&a.name.to_lowercase()));
 
         let mut ranked: Vec<(&SongItem, f64)> = scores.iter().filter_map(|(id, score)| Some((*songs.get(id)?, *score))).collect();
@@ -85,6 +131,11 @@ impl Taste {
         let top_artists = listening.top_artists.iter().filter(|(_, name, _)| !avoid_artists.contains(&name.to_lowercase())).cloned().collect();
         Self { heard: scores.into_keys().collect(), avoid_songs, avoid_artists, song_seeds, top_artists }
     }
+
+    // nothing was played or liked yet, so there is nothing to grow a row from
+    pub fn is_empty(&self) -> bool {
+        self.song_seeds.is_empty() && self.top_artists.is_empty()
+    }
 }
 
 pub struct Recommender {
@@ -97,6 +148,35 @@ pub struct Recommender {
 impl Recommender {
     pub fn new(innertube: Arc<InnerTube>) -> Arc<Self> {
         Arc::new(Self { innertube, gate: Semaphore::new(4), genres: genres::ArtistGenres::default() })
+    }
+
+    // the youtube ids of artists only known by name, as the phone keeps them, leaving out the ones it has no page for
+    pub async fn find_artists(&self, names: Vec<(String, usize)>) -> Vec<(String, String, usize)> {
+        let found = names.into_iter().take(ARTIST_PAGES).map(|(name, plays)| async move {
+            let _turn = self.gate.acquire().await.ok()?;
+            let items = self.innertube.search(&name, "artists").await.ok()?.items;
+            let wanted = name.to_lowercase();
+            let id = items.into_iter().find_map(|item| match item {
+                YTItem::Artist(a) if a.title.trim().to_lowercase() == wanted && a.id.starts_with("UC") => Some(a.id),
+                _ => None,
+            })?;
+            Some((id, name, plays))
+        });
+        join_all(found).await.into_iter().flatten().collect()
+    }
+
+    // every row at once in the order they are shown, for an app that doesn't take them one by one
+    pub async fn rows(&self, taste: &Taste, hide_explicit: bool) -> Vec<FeedSection> {
+        if taste.is_empty() {
+            return Vec::new();
+        }
+        let artists = async {
+            let pages = self.artist_pages(taste).await;
+            let fresh: Vec<FeedSection> = new_from_artists(&pages, hide_explicit).into_iter().collect();
+            (self.more_like(taste, &pages, hide_explicit).await, fresh)
+        };
+        let (because, (yours, new), (more_like, fresh)) = tokio::join!(self.because_you_like(taste, hide_explicit), self.genres(taste, hide_explicit), artists);
+        arrange(&because, &more_like, &yours, &fresh, &new)
     }
 
     // the pages of the artists you play most, shared by the artist rows, new releases and the video rows
@@ -119,7 +199,7 @@ impl Recommender {
             let songs = songs_of(items.iter().copied()).filter(|s| s.id != seed.id);
             let songs = pick(songs, taste, hide_explicit, 10, 2, &mut Rng::new(10 + i as u64));
             let playlists = items.iter().filter(|i| matches!(i, YTItem::Playlist(_))).take(3).map(|i| (*i).clone()).collect();
-            row(&seed.title, Some("Because you like"), Some(seed.thumbnail.clone()), None, mix(songs, playlists))
+            row(&seed.title, RowKind::BecauseYouLike.label(), Some(seed.thumbnail.clone()), None, mix(songs, playlists))
         });
         join_all(rows).await.into_iter().flatten().collect()
     }
@@ -141,7 +221,7 @@ impl Recommender {
             // featured on comes before playlists by, and both are all playlists
             let playlists = page.sections.iter().find(|s| all_of(s, |i| matches!(i, YTItem::Playlist(_)))).map(|s| s.items.iter().take(2).cloned().collect()).unwrap_or_default();
             let more = Some((id.clone(), None));
-            row(&page.artist.title, Some("More like"), page.artist.thumbnail.clone(), more, mix(songs, playlists))
+            row(&page.artist.title, RowKind::MoreLike.label(), page.artist.thumbnail.clone(), more, mix(songs, playlists))
         });
         join_all(rows).await.into_iter().flatten().collect()
     }
@@ -172,13 +252,13 @@ impl Recommender {
         Rng::new(40).shuffle(&mut fresh);
         fresh.truncate(GENRE_ROWS - yours.len());
 
-        let yours_rows = join_all(yours.iter().map(|&t| self.genre_row(&tiles[t], "Because you listen to", taste, hide_explicit, t)));
-        let fresh_rows = join_all(fresh.iter().map(|&t| self.genre_row(&tiles[t], "Try something new", taste, hide_explicit, t)));
+        let yours_rows = join_all(yours.iter().map(|&t| self.genre_row(&tiles[t], RowKind::YourGenre, taste, hide_explicit, t)));
+        let fresh_rows = join_all(fresh.iter().map(|&t| self.genre_row(&tiles[t], RowKind::NewGenre, taste, hide_explicit, t)));
         let (yours_rows, fresh_rows) = tokio::join!(yours_rows, fresh_rows);
         (yours_rows.into_iter().flatten().collect(), fresh_rows.into_iter().flatten().collect())
     }
 
-    async fn genre_row(&self, tile: &MoodItem, label: &str, taste: &Taste, hide_explicit: bool, salt: usize) -> Option<FeedSection> {
+    async fn genre_row(&self, tile: &MoodItem, kind: RowKind, taste: &Taste, hide_explicit: bool, salt: usize) -> Option<FeedSection> {
         let items = {
             let _turn = self.gate.acquire().await.ok()?;
             self.innertube.browse_section(&tile.browse_id, tile.params.as_deref()).await.ok()?
@@ -191,8 +271,33 @@ impl Recommender {
         rng.shuffle(&mut playlists);
         playlists.truncate(3);
         let more = Some((tile.browse_id.clone(), tile.params.clone()));
-        row(&tile.title, Some(label), None, more, mix(songs, playlists))
+        row(&tile.title, kind.label(), None, more, mix(songs, playlists))
     }
+}
+
+// the recommendation rows in the phone's order (HomeRecommender.arrange), because you like, more like and your genre in turn, new releases after the first round, new genres last
+pub fn arrange(because: &[FeedSection], more_like: &[FeedSection], genre: &[FeedSection], new_releases: &[FeedSection], new_genres: &[FeedSection]) -> Vec<FeedSection> {
+    let rounds = because.len().max(more_like.len()).max(genre.len());
+    let mut ordered: Vec<&FeedSection> = Vec::new();
+    for i in 0..rounds {
+        ordered.extend([because.get(i), more_like.get(i), genre.get(i)].into_iter().flatten());
+        if i == 0 {
+            ordered.extend(new_releases);
+        }
+    }
+    if rounds == 0 {
+        ordered.extend(new_releases);
+    }
+    ordered.extend(new_genres);
+    // a card only shows in the first row that has it, which can leave a later row too thin to keep
+    let mut seen = HashSet::new();
+    ordered
+        .into_iter()
+        .filter_map(|section| {
+            let items: Vec<YTItem> = section.items.iter().filter(|i| seen.insert(i.id())).cloned().collect();
+            (items.len() >= CARDS_MIN).then(|| section.with_items(items))
+        })
+        .collect()
 }
 
 // the newest singles and albums of the artists you play most, this year and last
@@ -440,5 +545,30 @@ mod tests {
         assert_eq!(ids[3], "playlist-p1");
         assert_eq!(ids[7], "playlist-p2");
         assert_eq!(ids.last().map(String::as_str), Some("playlist-p3"));
+    }
+
+    fn labelled(kind: RowKind, title: &str, ids: &[&str]) -> FeedSection {
+        row(title, kind.label(), None, None, ids.iter().map(|id| YTItem::Song(song(id, "A"))).collect()).unwrap()
+    }
+
+    #[test]
+    fn rows_take_turns_and_thin_ones_are_dropped() {
+        let because = [labelled(RowKind::BecauseYouLike, "b0", &["1", "2", "3", "4"]), labelled(RowKind::BecauseYouLike, "b1", &["5", "6", "7", "8"])];
+        let more_like = [labelled(RowKind::MoreLike, "m0", &["1", "9", "10", "11", "12"])];
+        let fresh = [labelled(RowKind::NewFromArtists, "n0", &["20", "21", "22", "23"])];
+        let genres = [labelled(RowKind::NewGenre, "g0", &["2", "3", "4", "30"])];
+        let rows = arrange(&because, &more_like, &[], &fresh, &genres);
+        assert_eq!(rows.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["b0", "m0", "n0", "b1"]);
+        let kinds: Vec<RowKind> = rows.iter().map(RowKind::of).collect();
+        assert_eq!(kinds, [RowKind::BecauseYouLike, RowKind::MoreLike, RowKind::NewFromArtists, RowKind::BecauseYouLike]);
+    }
+
+    #[test]
+    fn someone_new_has_no_taste_yet_and_one_play_is_enough() {
+        assert!(Taste::new(&Listening::default()).is_empty());
+        let played = Listening { plays: vec![(song("a", "A"), now_ms())], ..Listening::default() };
+        assert!(!Taste::new(&played).is_empty());
+        let unwanted = Listening { unwanted_artists: vec!["a".into()], ..played };
+        assert!(Taste::new(&unwanted).is_empty());
     }
 }

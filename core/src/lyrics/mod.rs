@@ -5,3 +5,4 @@ pub mod parser;
 pub mod providers;
 pub mod service;
 pub mod ttml;
+pub mod voices;

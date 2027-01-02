@@ -45,9 +45,8 @@ rubato = "5"
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 # the svg icons, drawn into the glyph atlas, so no text or bitmap support is needed
 resvg = { version = "0.50", default-features = false }
-# offline lyric readings, japanese with the same ipadic dictionary the phone's kuromoji uses, and chinese pinyin
+# offline lyric readings for japanese, with the same ipadic dictionary the phone's kuromoji uses
 lindera = { version = "7.2", default-features = false, features = ["embed-ipadic"] }
-pinyin = "0.11"
 # the system language, so the app speaks korean on a korean computer (already in the tree through cosmic-text)
 sys-locale = "0.3"
 # lyrics sometimes use look-alike radical characters (⼆⼈ for 二人), and nfkc turns them back into the kanji the dictionary knows

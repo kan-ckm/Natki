@@ -29,6 +29,7 @@ const TENTATIVE_ISRC_CONFIDENCE: f32 = 0.65;
 // below this the same artist and length may well be another song
 const SURE_TITLE_SIM: f32 = 0.65;
 const TIER_FALLBACK_PACING: Duration = Duration::from_millis(220);
+const STAND_IN_LENGTH_OFF_MS: i64 = 8_000;
 const VERSION_PENALTY: f32 = 0.46;
 const ARTIST_MISMATCH_PENALTY: f32 = 0.45;
 
@@ -1114,6 +1115,24 @@ pub async fn match_track_uncached(innertube: &InnerTube, track: &SpotifyTrack) -
     Ok(match_track_detailed(innertube, track).await?.map(|o| o.matched))
 }
 
+// other uploads of a song that can't be played any more, best first. nobody is asked before one of them plays in its
+// place, so only what is surely the same recording counts
+pub async fn find_stand_ins(innertube: &InnerTube, track: &SpotifyTrack, gone: &[String]) -> Result<Vec<SongItem>, String> {
+    let Some(found) = match_track_detailed(innertube, track).await? else { return Ok(Vec::new()) };
+    Ok(stand_ins(track, std::iter::once(found.matched.song).chain(found.alternatives), gone))
+}
+
+fn stand_ins(track: &SpotifyTrack, found: impl Iterator<Item = SongItem>, gone: &[String]) -> Vec<SongItem> {
+    found
+        .filter(|song| !gone.contains(&song.id))
+        .filter(|song| {
+            let bd = evaluate_candidate(track, song);
+            let same_length = bd.duration_diff_ms.is_none_or(|off| off.abs() <= STAND_IN_LENGTH_OFF_MS);
+            same_length && bd.score >= LOW_CONFIDENCE_THRESHOLD && bd.version_conflicts.is_empty() && !has_weak_title(&bd)
+        })
+        .collect()
+}
+
 pub async fn find_candidates(innertube: &InnerTube, track: &UnmatchedTrack) -> Vec<SongItem> {
     let probe = SpotifyTrack {
         source_id: track.source_id.clone(),
@@ -1168,4 +1187,30 @@ pub async fn find_candidates(innertube: &InnerTube, track: &UnmatchedTrack) -> V
     }
 
     pool.ranked().into_iter().take(5).map(|(s, _)| s).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::youtube::models::ArtistRef;
+
+    fn upload(id: &str, title: &str, artist: &str, secs: i64) -> SongItem {
+        let artists = vec![ArtistRef { name: artist.into(), id: None }];
+        SongItem { id: id.into(), title: title.into(), artists, duration: Some(secs), ..Default::default() }
+    }
+
+    #[test]
+    fn only_the_same_recording_stands_in_for_a_song_that_is_gone() {
+        let track = SpotifyTrack { title: "Numb".into(), artist: "Linkin Park".into(), duration_ms: 187_000, ..Default::default() };
+        let found = [
+            upload("gone", "Numb", "Linkin Park", 187),
+            upload("same", "Numb", "Linkin Park", 186),
+            upload("live", "Numb (Live)", "Linkin Park", 190),
+            upload("other", "Faint", "Linkin Park", 162),
+            upload("mashup", "Numb / Encore", "Jay-Z, Linkin Park", 206),
+            upload("cover", "Numb", "Someone Else", 240),
+        ];
+        let ids: Vec<String> = stand_ins(&track, found.into_iter(), &["gone".to_string()]).into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["same"]);
+    }
 }

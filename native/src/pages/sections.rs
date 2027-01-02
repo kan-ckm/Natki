@@ -15,9 +15,6 @@ const HISTORY_MAX: usize = 15;
 const FORGOTTEN_MAX: usize = 20;
 const VIDEO_ROW_MAX: usize = 16;
 
-// a recommendation row left with fewer cards than this, once repeats are taken out, isn't worth a row
-const CATEGORY_MIN: usize = 4;
-
 // youtube's music video kinds, the same three shelves.rs draws as videos, and plain audio tracks are atv
 const VIDEO_TYPES: [&str; 3] = ["MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC", "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"];
 
@@ -78,7 +75,7 @@ pub struct Own<'a> {
     pub most_played: &'a [SongItem],
     pub history: &'a [SongItem],
     pub community: &'a [YTItem],
-    // the recommendation rows, already put in order by categories
+    // the recommendation rows, already put in order by recommend::arrange
     pub categories: &'a [FeedSection],
     pub your_playlists: &'a [YTItem],
     pub forgotten: &'a [SongItem],
@@ -148,31 +145,6 @@ pub fn arrange(feed: &[FeedSection], own: &Own<'_>) -> Vec<Row> {
     rows
 }
 
-// the recommendation rows in the phone's order (HomeRecommender.arrange), because you like, more like and your genre in turn, new releases after the first round, new genres last
-pub fn categories(because: &[FeedSection], more_like: &[FeedSection], genre: &[FeedSection], new_releases: &[FeedSection], new_genres: &[FeedSection]) -> Vec<FeedSection> {
-    let rounds = because.len().max(more_like.len()).max(genre.len());
-    let mut ordered: Vec<&FeedSection> = Vec::new();
-    for i in 0..rounds {
-        ordered.extend([because.get(i), more_like.get(i), genre.get(i)].into_iter().flatten());
-        if i == 0 {
-            ordered.extend(new_releases);
-        }
-    }
-    if rounds == 0 {
-        ordered.extend(new_releases);
-    }
-    ordered.extend(new_genres);
-    // a card only shows in the first row that has it, which can leave a later row too thin to keep
-    let mut seen = HashSet::new();
-    ordered
-        .into_iter()
-        .filter_map(|section| {
-            let items: Vec<YTItem> = section.items.iter().filter(|i| seen.insert(i.id())).cloned().collect();
-            (items.len() >= CATEGORY_MIN).then(|| with_items(section, items))
-        })
-        .collect()
-}
-
 // songs, albums and playlists dealt in turn, liked songs leading when they were played this week (loadRecentlyPlayed)
 fn recently_played(own: &Own<'_>) -> Vec<YTItem> {
     let songs = &own.recent_songs[..own.recent_songs.len().min(RECENT_SONGS)];
@@ -208,7 +180,7 @@ fn deal<'s>(rows: &mut Vec<Row>, recommended: &mut impl Iterator<Item = (usize, 
     for _ in 0..count {
         let next = recommended.find_map(|(index, section)| {
             let items = tidy(section.items.iter().cloned(), hide, usize::MAX);
-            (!items.is_empty()).then(|| Row { kind: Kind::Category(index), look: Look::Covers, section: with_items(section, items) })
+            (!items.is_empty()).then(|| Row { kind: Kind::Category(index), look: Look::Covers, section: section.with_items(items) })
         });
         let Some(row) = next else { return };
         rows.push(row);
@@ -230,7 +202,7 @@ fn cleaned(section: &FeedSection, hide: bool) -> Option<FeedSection> {
         return None;
     }
     let items = tidy(section.items.iter().cloned(), hide, usize::MAX);
-    (!items.is_empty()).then(|| with_items(section, items))
+    (!items.is_empty()).then(|| section.with_items(items))
 }
 
 // repeats always go and explicit things go when asked, keeping at most max
@@ -244,17 +216,6 @@ fn explicit(item: &YTItem) -> bool {
         YTItem::Song(s) => s.explicit,
         YTItem::Album(a) => a.explicit,
         _ => false,
-    }
-}
-
-fn with_items(section: &FeedSection, items: Vec<YTItem>) -> FeedSection {
-    FeedSection {
-        title: section.title.clone(),
-        label: section.label.clone(),
-        thumbnail: section.thumbnail.clone(),
-        more_browse_id: section.more_browse_id.clone(),
-        more_params: section.more_params.clone(),
-        items,
     }
 }
 
@@ -419,16 +380,5 @@ mod tests {
         assert_eq!(kind("Delivery favourites"), Some(VideoShelf::Other));
         let mostly_songs = shelf("Live", [named("v", 2, video), named("s", 2, song)].concat());
         assert_eq!(video_shelf(&mostly_songs), None);
-    }
-
-    #[test]
-    fn categories_take_turns_and_drop_thin_rows() {
-        let row = |title: &str, ids: &[&str]| shelf(title, ids.iter().map(|id| song(id)).collect());
-        let because = [row("b0", &["1", "2", "3", "4"]), row("b1", &["5", "6", "7", "8"])];
-        let more_like = [row("m0", &["1", "9", "10", "11", "12"])];
-        let fresh = [row("n0", &["20", "21", "22", "23"])];
-        let genres = [row("g0", &["2", "3", "4", "30"])];
-        let titles: Vec<String> = categories(&because, &more_like, &[], &fresh, &genres).into_iter().map(|s| s.title).collect();
-        assert_eq!(titles, ["b0", "m0", "n0", "b1"]);
     }
 }

@@ -1,5 +1,7 @@
 // Shared zero-dependency offline romanization and script folding for lyrics display and cross-script track matching.
 
+use crate::lyrics::models::Ruby;
+
 // Revised romanization of Korean via Unicode Hangul syllable decomposition.
 pub fn romanize_hangul(text: &str) -> String {
     const INITIAL: [&str; 19] = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
@@ -217,6 +219,106 @@ pub fn transliterate_for_matching(text: &str) -> String {
     fold_cjk_variants(&cyr)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Script {
+    Latin,
+    Japanese,
+    Korean,
+    Chinese,
+    Cyrillic,
+}
+
+// detects the dominant non-latin script across the whole song so a kanji-only line in a japanese song isn't read as chinese
+pub fn detect_script(lines: &[String]) -> Script {
+    let (mut kana, mut hangul, mut han, mut cyrillic) = (0usize, 0usize, 0usize, 0usize);
+    for line in lines {
+        for c in line.chars() {
+            let u = c as u32;
+            if (0x3040..=0x30FF).contains(&u) {
+                kana += 1;
+            } else if (0xAC00..=0xD7A3).contains(&u) {
+                hangul += 1;
+            } else if (0x4E00..=0x9FFF).contains(&u) || (0x3400..=0x4DBF).contains(&u) {
+                han += 1;
+            } else if (0x0400..=0x04FF).contains(&u) {
+                cyrillic += 1;
+            }
+        }
+    }
+    if kana >= 3 {
+        Script::Japanese
+    } else if hangul >= 3 {
+        Script::Korean
+    } else if han >= 3 {
+        Script::Chinese
+    } else if cyrillic >= 3 {
+        Script::Cyrillic
+    } else {
+        Script::Latin
+    }
+}
+
+pub fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
+}
+
+// fast offline romanisation for hangul, kana and cyrillic, none if the line is already latin or comes out unchanged
+pub fn romanize_offline(text: &str, script: Script) -> Option<String> {
+    let out = match script {
+        Script::Korean => romanize_hangul(text),
+        Script::Japanese => romanize_kana(text),
+        Script::Cyrillic => romanize_cyrillic(text),
+        _ => return None,
+    };
+    let trimmed = out.trim();
+    if trimmed.is_empty() || trimmed == text.trim() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+// every chinese character of a line as pinyin, without its tone
+pub fn pinyin_ruby(text: &str) -> Vec<Ruby> {
+    use pinyin::ToPinyin;
+    text.char_indices()
+        .filter(|(_, c)| is_han(*c))
+        .filter_map(|(at, c)| c.to_pinyin().map(|p| Ruby { start: at, end: at + c.len_utf8(), text: p.plain().to_string() }))
+        .collect()
+}
+
+// the line read out, each word with a reading swapped for it and anything else (latin words) kept as it is
+pub fn reading_line(text: &str, ruby: &[Ruby]) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for token in ruby {
+        if token.start > at {
+            out.push_str(&text[at..token.start.min(text.len())]);
+        }
+        if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+            out.push(' ');
+        }
+        out.push_str(&token.text);
+        at = at.max(token.end);
+    }
+    if at < text.len() {
+        out.push_str(&text[at..]);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// how a line sounds in latin letters, without a dictionary. japanese kanji can't be read without one, so a line with any gets none
+pub fn read_line(text: &str, script: Script) -> Option<String> {
+    match script {
+        Script::Chinese => {
+            let ruby = pinyin_ruby(text);
+            (!ruby.is_empty()).then(|| reading_line(text, &ruby))
+        }
+        Script::Japanese if text.chars().any(is_han) => None,
+        _ => romanize_offline(text, script),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +335,14 @@ mod tests {
         assert!(has_non_latin_script("Кино"));
         assert!(!has_non_latin_script("Nơi Này Có Anh"));
         assert_eq!(transliterate_for_matching("ヨアソビ"), "yoasobi");
+    }
+
+    #[test]
+    fn a_line_is_read_only_as_far_as_it_can_be() {
+        assert_eq!(read_line("我 love 你", Script::Chinese).as_deref(), Some("wo love ni"));
+        assert_eq!(read_line("사랑해", Script::Korean).as_deref(), Some("saranghae"));
+        assert_eq!(read_line("もう", Script::Japanese).as_deref(), Some("mou"));
+        assert_eq!(read_line("夜に駆ける", Script::Japanese), None);
+        assert_eq!(read_line("Hello", Script::Korean), None);
     }
 }
