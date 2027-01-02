@@ -12,10 +12,9 @@ use natki_core::library::AppSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TourStage {
-    Phone,
-    Library,
-    Deleted,
-    Details,
+    SignedIn,
+    DoubleSpeed,
+    Settled,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -29,32 +28,25 @@ pub(crate) struct TourSlideSpec {
 
 pub(crate) const TOUR_SLIDES: &[TourSlideSpec] = &[
     TourSlideSpec {
-        id: "natki_on_android",
-        badge: "Beta",
-        title: "Natki Is on Your Phone",
-        body: "Get Natki for Android at tomatodev.me/natki, then open Settings, Device integration and scan the code to pair it with this computer.",
-        stage: TourStage::Phone,
+        id: "spotify_stays",
+        badge: "Music Sync",
+        title: "Spotify Stays Signed In",
+        body: "Natki no longer asks you to sign in to Spotify again every hour when you bring your music over.",
+        stage: TourStage::SignedIn,
     },
     TourSlideSpec {
-        id: "one_library",
-        badge: "Beta",
-        title: "One Library on Both",
-        body: "On the same Wi-Fi, likes, playlists, history and your own lyrics go both ways, encrypted. If a sync would remove a lot at once, Natki asks first.",
-        stage: TourStage::Library,
+        id: "double_speed",
+        badge: "Player",
+        title: "Double Speed in the Player",
+        body: "Open the three dots in the full player and turn on Double speed. The next song plays as usual.",
+        stage: TourStage::DoubleSpeed,
     },
     TourSlideSpec {
-        id: "recently_deleted",
-        badge: "Library",
-        title: "Deleted Is Not Gone",
-        body: "A playlist you delete waits at the end of your playlists for 30 days. One click brings it back.",
-        stage: TourStage::Deleted,
-    },
-    TourSlideSpec {
-        id: "songs_with_guests",
-        badge: "Songs",
-        title: "More Songs Tell Their Story",
-        body: "Songs that feature someone now find their details and moving covers in any language, and words in the lyrics no longer come apart.",
-        stage: TourStage::Details,
+        id: "smart_downloads_settle",
+        badge: "Downloads",
+        title: "Smart Downloads Settle Down",
+        body: "Smart Downloads no longer fetches the same songs over and over, and a song you remove stays away for 30 days.",
+        stage: TourStage::Settled,
     },
 ];
 
@@ -366,47 +358,41 @@ fn draw_stage<'a>(stage: TourStage, time: f32, anim: bool) -> El<'a> {
     let t = if anim { time } else { 4.0 };
     let stage_row = row().w_full().h_full().p(12.0).gap(12.0).align_center();
     let inner = match stage {
-        TourStage::Phone => {
-            // the sound runs from one to the other and back, the way the phone's own page draws it
-            let device = |glyph: &'static str| row().size(84.0, 84.0).radius(26.0).center().no_shrink().bg(accent().with_alpha(0.16)).child(icon(glyph, 36.0, accent()));
-            let mut between = row().grow(1.0).h(84.0).px(18.0).justify_between().align_center();
-            for i in 0..15 {
-                let beat = (t * 3.2 - i as f32 * 0.55).sin() * 0.5 + 0.5;
-                between = between.child(div().w(5.0).h(8.0 + 46.0 * beat * beat).no_shrink().radius(2.5).bg(accent().with_alpha(0.35 + 0.65 * beat)));
+        TourStage::SignedIn => {
+            // the hours go by and the songs keep coming
+            let step = if anim { t % 6.0 } else { 5.0 };
+            let service = row().size(84.0, 84.0).radius(26.0).center().no_shrink().bg(accent().with_alpha(0.16)).child(icon("spotify", 40.0, accent()));
+            let mut hours = row().gap(10.0).justify_center();
+            for i in 0..4 {
+                let passed = step > 1.0 + i as f32;
+                let (glyph, color) = if passed { ("check", accent()) } else { ("clock", text_tertiary()) };
+                hours = hours.child(row().size(28.0, 28.0).radius(14.0).center().no_shrink().bg(pill_active()).child(icon(glyph, 13.0, color)));
             }
-            stage_row.child(stage_card(1.0, true).px(54.0).child(row().w_full().align_center().child(device("computer")).child(between).child(device("phone"))))
+            let songs = stage_card(1.3, false).px(20.0).child(stage_song("Midnight Echoes", "Nova Lane")).child(stage_song("Paper Lanterns", "Iris Vale")).child(stage_song("Slow Tide", "Harbor Kids"));
+            stage_row.child(stage_card(1.0, true).align_center().gap(20.0).child(service).child(hours)).child(songs)
         }
-        TourStage::Library => {
-            // a song liked on one side turns up on the other a moment later
-            let step = if anim { t % 5.0 } else { 4.0 };
-            let side = |glyph: &'static str, liked: bool| {
-                let heart = if liked { icon("heartFilled", 17.0, accent()) } else { icon("heart", 17.0, text_tertiary()) };
-                stage_card(1.0, liked)
-                    .px(20.0)
-                    .gap(18.0)
-                    .child(row().w_full().justify_between().align_center().child(icon(glyph, 20.0, text_secondary())).child(heart))
-                    .child(stage_song("Midnight Echoes", "Nova Lane"))
-            };
-            stage_row.child(side("phone", step > 1.0)).child(icon("swap", 20.0, text_secondary())).child(side("computer", step > 2.2))
+        TourStage::DoubleSpeed => {
+            let on = !anim || t % 4.0 > 1.4;
+            // at its own pace first, then twice as fast
+            let at = if anim { t % 4.0 } else { 3.0 };
+            let done = 0.2 + 0.1 * at + 0.1 * (at - 1.4).max(0.0);
+            let dots = row().size(36.0, 36.0).radius(18.0).center().no_shrink().bg(pill_active()).child(icon("more", 15.0, text_color()));
+            let player = stage_card(1.3, false).px(22.0).gap(20.0).child(row().w_full().gap(12.0).align_center().child(row().grow(1.0).child(stage_song("Midnight Echoes", "Nova Lane"))).child(dots)).child(stage_bar(done));
+            let switch = row().px(9.0).py(4.0).radius(999.0).no_shrink().bg(if on { accent() } else { surface_hover() }).child(text(if on { "On" } else { "Off" }, bold(11.0, if on { accent_ink() } else { text_secondary() })));
+            let menu_row = row().w_full().gap(12.0).align_center().child(icon("speed", 18.0, text_color())).child(text("Double speed", bold(13.0, text_color())).grow(1.0).min_w(0.0)).child(switch);
+            stage_row.child(player).child(stage_card(1.0, on).px(20.0).child(menu_row))
         }
-        TourStage::Deleted => {
-            let back = !anim || t % 5.0 > 2.4;
-            let covers = |lit: bool| {
-                let mut line = row().w_full().gap(12.0).justify_center();
-                for (i, glyph) in ["music", "headphones", "moon"].into_iter().enumerate() {
-                    let here = i != 1 || lit;
-                    line = line.child(row().size(74.0, 74.0).radius(14.0).center().no_shrink().opacity(if here { 1.0 } else { 0.22 }).bg(pill_active()).stroke(1.0, if i == 1 && lit { accent() } else { border_glass() }).child(icon(glyph, 24.0, if i == 1 { accent() } else { text_secondary() })));
-                }
-                line
-            };
-            let big = row().size(64.0, 64.0).radius(32.0).center().no_shrink().bg(accent().with_alpha(0.16)).child(icon(if back { "undo" } else { "trash" }, 26.0, accent()));
-            stage_row.child(stage_card(1.8, back).child(covers(back))).child(stage_card(1.0, false).align_center().child(big))
-        }
-        TourStage::Details => {
-            let fact = |glyph: &'static str, wide: f32| row().w_full().gap(12.0).align_center().child(icon(glyph, 15.0, accent())).child(row().grow(1.0).child(div().w_pct(wide).h(7.0).radius(3.5).bg(text_secondary().with_alpha(0.55))));
-            let facts = stage_card(1.4, false).px(24.0).gap(20.0).child(fact("calendar", 0.48)).child(fact("album", 0.72)).child(fact("artist", 0.60)).child(fact("edit", 0.36));
-            let song = stage_card(1.2, true).gap(16.0).child(stage_song("Midnight Echoes", "Nova Lane feat. Iris")).child(stage_bar(if anim { 0.2 + 0.7 * ((t * 0.06) % 1.0) } else { 0.4 }));
-            stage_row.child(song).child(facts)
+        TourStage::Settled => {
+            let gone = !anim || t % 5.0 > 1.6;
+            let mut covers = row().w_full().gap(14.0).justify_center();
+            for (i, glyph) in ["music", "headphones", "moon", "heart"].into_iter().enumerate() {
+                let out = i == 2 && gone;
+                let badge = if out { "minusCircle" } else { "check" };
+                let color = if out { text_tertiary() } else { accent() };
+                let cover = row().size(78.0, 78.0).radius(16.0).center().no_shrink().opacity(if out { 0.3 } else { 1.0 }).bg(pill_active()).stroke(1.0, border_glass()).child(icon(glyph, 26.0, text_secondary()));
+                covers = covers.child(col().gap(12.0).align_center().no_shrink().child(cover).child(icon(badge, 16.0, color)));
+            }
+            stage_row.child(stage_card(1.0, true).child(covers))
         }
     };
     stage_frame(236.0, true, inner)
