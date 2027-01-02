@@ -113,9 +113,16 @@ fun ArtistScreen(page: OpenArtist, own: List<Track>, isCovered: Boolean, topInse
                 drawRect(Brush.verticalGradient(0.75f to colors.canvas, 1f to colors.canvas.copy(alpha = 0f)), alpha = gone)
             }.padding(top = topInset, bottom = 16.dp),
         ) {
-            PageTop(page.name, list, actions.back) {
-                if (page.id != null) GlassDisc(R.drawable.ic_share, strings.people.share, { actions.share(page) })
-            }
+            val play = playPart(page.id) { actions.shuffle(page) }
+            PageTop(
+                title = page.name,
+                list = list,
+                back = actions.back,
+                cover = { ArtistPhoto(page.detail?.photo?.ifBlank { null } ?: page.photo, it) },
+                play = if (page.detail == null || page.isStarting) null else ({ PlayPartDisc(play, strings.shuffle, R.drawable.ic_shuffle) }),
+                rest = { if (page.id != null) GlassDisc(R.drawable.ic_share, strings.people.share, { actions.share(page) }) },
+                hides = topInset + 64.dp,
+            )
         }
     }
 }

@@ -32,6 +32,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val LYRICS_STEP_MS = 250L
+
 /**
  * What can be done about the lyrics of one song: another source, one's own text, another timing. Stays around after
  * [open] is null again, a file is still being picked then, and is for the song it was opened with.
@@ -75,9 +77,9 @@ fun LyricsOptions(open: Track?, ui: LyricsUi, actions: LyricsActions, onClose: (
             if (lyrics?.isSynced == true) {
                 SheetGroup {
                     SettingRow(icon = null, title = strings.screens.lyricsTiming, note = strings.lyricsOffsetLabel(lyrics.offsetMs)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            NatkiPill(onClick = { actions.adjustOffset(song, -250L) }, label = "-0.25s")
-                            NatkiPill(onClick = { actions.adjustOffset(song, 250L) }, label = "+0.25s")
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CircleAction(R.drawable.ic_minus, strings.lyricsOffsetLabel(-LYRICS_STEP_MS), { actions.adjustOffset(song, -LYRICS_STEP_MS) })
+                            CircleAction(R.drawable.ic_plus, strings.lyricsOffsetLabel(LYRICS_STEP_MS), { actions.adjustOffset(song, LYRICS_STEP_MS) })
                         }
                     }
                 }

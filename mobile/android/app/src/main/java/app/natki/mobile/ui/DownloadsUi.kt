@@ -234,6 +234,12 @@ fun DownloadsPage(songs: List<OfflineSong>, wifiOnly: Boolean, isCovered: Boolea
     // The last song may come in while the question is still open
     LaunchedEffect(pending.isEmpty()) { if (pending.isEmpty()) cancelling = false }
     BackHandler(enabled = picked != null && !isCovered) { picked = null }
+    EditsInDock(
+        chosen?.takeIf { !isCovered }?.let { those ->
+            val remove = ChosenTool(R.drawable.ic_trash, words.removeCount(those.size), enabled = those.isNotEmpty(), isDanger = true) { removing = those }
+            Editing(those.size, listOf(remove)) { picked = null }
+        },
+    )
 
     SongList(rememberLazyListState()) {
         item(key = "storage") { StorageBar(ready) }
@@ -252,12 +258,9 @@ fun DownloadsPage(songs: List<OfflineSong>, wifiOnly: Boolean, isCovered: Boolea
                             Spacer(Modifier.weight(1f))
                             ToolChip(R.drawable.ic_select, strings.screens.edit) { picked = emptySet() }
                         } else {
-                            val those = chosen.orEmpty()
-                            val all = those.size == ready.size
-                            NatkiPill({ picked = if (all) emptySet() else playable.mapTo(HashSet()) { it.id } }, label = if (all) words.selectNone else words.selectAll)
-                            NatkiPill({ removing = those }, label = words.removeCount(those.size), icon = R.drawable.ic_trash, tone = PillTone.DANGER, enabled = those.isNotEmpty())
+                            val all = chosen?.size == ready.size
                             Spacer(Modifier.weight(1f))
-                            NatkiPill({ picked = null }, label = strings.screens.done, tone = PillTone.MAIN)
+                            ToolChip(R.drawable.ic_select, if (all) words.selectNone else words.selectAll) { picked = if (all) emptySet() else playable.mapTo(HashSet()) { it.id } }
                         }
                     }
                 }

@@ -1,12 +1,7 @@
 package app.natki.mobile.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -33,6 +28,7 @@ import app.natki.mobile.playback.SleepTimerOption
 import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiSheet
 import app.natki.mobile.ui.components.SheetCard
+import app.natki.mobile.ui.components.SheetCards
 import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.theme.NatkiTheme
@@ -86,24 +82,12 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
         CoverRow(title = shown.title, detail = shown.artist.ifBlank { strings.unknownArtist }, trailing = heart.takeIf { !menu.fromPlayer }) {
             ArtworkBox(url = shown.thumbnail, size = 52.dp, cornerRadius = 10.dp)
         }
-        val ways = actions.ways
-        if (menu.fromPlayer && ways != null) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DownloadCard(track, close)
+        SheetCards {
+            DownloadCard(track, close)
+            if (menu.fromPlayer) {
                 SheetCard(R.drawable.ic_playlist_add, strings.addToPlaylist) { close { actions.addToPlaylist(track) } }
-            }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SheetCard(R.drawable.ic_radio, strings.people.startRadio) { close { ways.startRadio(track) } }
-                SheetCard(R.drawable.ic_share, strings.people.share) { close { ways.share(track) } }
-            }
-        } else {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DownloadCard(track, close)
-                if (menu.fromPlayer) {
-                    SheetCard(R.drawable.ic_playlist_add, strings.addToPlaylist) { close { actions.addToPlaylist(track) } }
-                } else {
-                    SheetCard(R.drawable.ic_playlist_play, strings.playNext) { close { actions.playNext(track) } }
-                }
+            } else {
+                SheetCard(R.drawable.ic_playlist_play, strings.playNext) { close { actions.playNext(track) } }
             }
         }
         // The song in the player is already in the queue
@@ -133,12 +117,12 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
         actions.ways?.let { ways ->
             val words = strings.people
             SheetGroup {
-                if (!menu.fromPlayer) SheetRow(R.drawable.ic_radio, words.startRadio, { close { ways.startRadio(track) } })
+                SheetRow(R.drawable.ic_radio, words.startRadio, { close { ways.startRadio(track) } })
                 SheetRow(R.drawable.ic_artist, words.goToArtist, { close { ways.openArtist(track) } })
                 // Without a name there is no album either, as with most videos
                 if (track.album.isNotBlank()) SheetRow(R.drawable.ic_album, words.goToAlbum, { close { ways.openAlbum(track) } })
                 SheetRow(R.drawable.ic_info, words.songInfo, { close { ways.openInfo(track) } })
-                if (!menu.fromPlayer) SheetRow(R.drawable.ic_share, words.share, { close { ways.share(track) } })
+                SheetRow(R.drawable.ic_share, words.share, { close { ways.share(track) } })
             }
             SheetGroup {
                 val sound = strings.screens.settings.sound

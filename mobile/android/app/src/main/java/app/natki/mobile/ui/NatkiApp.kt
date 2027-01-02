@@ -40,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -49,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.StreamErrorKindUi
-import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.Track
@@ -125,7 +123,8 @@ fun NatkiApp(
         val behind = rememberBackdrop()
         val overlays = remember(behind) { Overlays(behind) }
         val picks = remember { SongPicks() }
-        CompositionLocalProvider(LocalPersonal provides ui.personal, LocalSongPicks provides picks, LocalOfflineUi provides offlineUi, LocalSongClock provides clock, LocalOverlays provides overlays) {
+        val dockPlace = remember { DockPlace() }
+        CompositionLocalProvider(LocalPersonal provides ui.personal, LocalSongPicks provides picks, LocalDockPlace provides dockPlace, LocalOfflineUi provides offlineUi, LocalSongClock provides clock, LocalOverlays provides overlays) {
             // A screen reader stays with what lies on top
             val app = Modifier.fillMaxSize().backdropSource(behind, NatkiTheme.colors.canvas) { !overlays.isEmpty }
             Box(modifier = if (overlays.isBusy) app.clearAndSetSemantics {} else app) {
@@ -347,17 +346,28 @@ private fun NatkiAppContent(
             ),
         )
     }
-    val songRows = remember(playback.currentTrack?.id, ui.likedIds) {
-        SongRowsUi(playback.currentTrack?.id, ui.likedIds, openMenu = { songMenu = it }, openCard = { cardMenu = it })
+    val songRows = remember(playback.currentTrack?.id, ui.likedIds, songActions) {
+        SongRowsUi(
+            currentId = playback.currentTrack?.id,
+            likedIds = ui.likedIds,
+            openMenu = { songMenu = it },
+            openCard = { cardMenu = it },
+            playNext = songActions.playNext,
+            toggleLike = songActions.toggleLike,
+        )
     }
+    // On its way to the next song it is still playing
+    val isHeard = playback.isPlaying || playback.isResolving || playback.isBuffering
+    val heard = remember(playback.source, isHeard) { Heard(playback.source, isHeard, playbackController::togglePlayPause) }
     // Made once: a page that gets new ones with every toast is composed all over with every toast
     val playQueue: (List<Track>, Int) -> Unit = remember(playbackController) { { songs, index -> playbackController.playFromQueue(songs, index) } }
-    val playFrom: (List<Track>, Int, Boolean?, String?) -> Unit = remember(playbackController) {
-        { songs, start, shuffle, source ->
+    val playPart: (List<Track>, Int, Boolean?, String?, Boolean) -> Unit = remember(playbackController) {
+        { songs, start, shuffle, source, isWhole ->
             if (shuffle != null && shuffle != playbackController.state.value.shuffleEnabled) playbackController.toggleShuffle()
-            playbackController.playFromQueue(songs, start, source)
+            playbackController.playFromQueue(songs, start, source, isWhole)
         }
     }
+    val playFrom: (List<Track>, Int, Boolean?, String?) -> Unit = remember(playPart) { { songs, start, shuffle, source -> playPart(songs, start, shuffle, source, true) } }
     val playlistActions = remember(viewModel, playFrom, sync) {
         PlaylistActions(
             play = { playlist, shuffle ->
@@ -409,7 +419,7 @@ private fun NatkiAppContent(
                 val mix = artist.detail?.shuffle
                 val songs = artist.detail?.shelves?.firstOrNull { it.songs.isNotEmpty() }?.songs.orEmpty()
                 // YouTube has shuffled its own list already
-                if (mix != null) viewModel.pages.startMix(artist, mix, { playFrom(it, 0, null, null) }, noRadio) else if (songs.isNotEmpty()) playFrom(songs, songs.indices.random(), true, null)
+                if (mix != null) viewModel.pages.startMix(artist, mix, { playFrom(it, 0, null, artist.id) }, noRadio) else if (songs.isNotEmpty()) playFrom(songs, songs.indices.random(), true, artist.id)
             },
             startMix = { artist, mix -> viewModel.pages.startMix(artist, mix, { playFrom(it, 0, null, null) }, noRadio) },
             openShelf = viewModel.pages::openShelf,
@@ -487,7 +497,7 @@ private fun NatkiAppContent(
             val topInset = padding.calculateTopPadding()
             val pile = remember { PagePile() }
             Box(modifier = Modifier.fillMaxSize().backdropSource(backdrop, colors.canvas)) {
-                CompositionLocalProvider(LocalSongRows provides songRows) {
+                CompositionLocalProvider(LocalSongRows provides songRows, LocalHeard provides heard) {
                     // Stays where it was scrolled to while a playlist lies over it
                     Box(
                         modifier = (if (hasPage) Modifier.clearAndSetSemantics {} else Modifier)
@@ -592,7 +602,7 @@ private fun NatkiAppContent(
                                         retryMore = viewModel.pages::retryRest,
                                         play = { songs, start, shuffle ->
                                             // A filtered or sorted list is the user's own pick, later songs don't belong in it
-                                            playFrom(songs, start, shuffle, detail.id.takeIf { songs == detail.songs })
+                                            playPart(songs, start, shuffle, detail.id, songs == detail.songs)
                                             if (ui.playlists.any { it.id == detail.id }) viewModel.playlistPlayed(detail.id)
                                         },
                                         playlist = playlistActions,
@@ -718,6 +728,7 @@ private fun NatkiAppContent(
                             next = playbackController::skipNext,
                             cycleRepeat = playbackController::cycleRepeatMode,
                             toggleShuffle = playbackController::toggleShuffle,
+                            hurry = playbackController::hurry,
                             jumpTo = playbackController::jumpToQueueIndex,
                             moveInQueue = playbackController::moveQueueItem,
                             removeFromQueue = playbackController::removeFromQueue,

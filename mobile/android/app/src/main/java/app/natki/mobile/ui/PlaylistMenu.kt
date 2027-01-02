@@ -1,7 +1,5 @@
 package app.natki.mobile.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -20,6 +18,7 @@ import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.NatkiMenu
 import app.natki.mobile.ui.components.NatkiSheet
 import app.natki.mobile.ui.components.SheetCard
+import app.natki.mobile.ui.components.SheetCards
 import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.theme.NatkiTheme
@@ -56,7 +55,7 @@ fun PlaylistMenu(playlist: UserPlaylist, actions: PlaylistActions, onPage: Boole
         } else {
             NatkiSheet({ if (step == MenuStep.MENU) onDismiss() }) { close ->
                 CoverRow(playlist.name, playlist.detail(), pinned = playlist.isPinned) { PlaylistCover(playlist, 52.dp, 10.dp) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SheetCards {
                     val hasSongs = playlist.songs.isNotEmpty()
                     SheetCard(R.drawable.ic_play, strings.play, hasSongs) { close { actions.play(playlist, false) } }
                     SheetCard(R.drawable.ic_shuffle, strings.shuffle, hasSongs) { close { actions.play(playlist, true) } }

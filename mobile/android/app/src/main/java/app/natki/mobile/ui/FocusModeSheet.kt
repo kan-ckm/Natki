@@ -50,15 +50,14 @@ fun FocusModeSheet(
                 }
             },
         )
-        Row(modifier = Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NatkiPill(
-                onClick = onToggleTimer,
-                modifier = Modifier.weight(1f),
+        Row(modifier = Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            HeroPill(
                 label = if (timer.isRunning) strings.focusPause else strings.focusStart,
                 icon = if (timer.isRunning) R.drawable.ic_pause else R.drawable.ic_play,
-                tone = PillTone.MAIN,
+                onClick = onToggleTimer,
+                modifier = Modifier.weight(1f),
             )
-            NatkiPill(onClick = onResetTimer, label = strings.focusReset)
+            CircleAction(R.drawable.ic_undo, strings.focusReset, onResetTimer)
         }
         SheetGroup {
             SettingToggleRow(null, strings.focusAutoPause, strings.focusAutoPauseDesc, timer.autoPauseOnEnd, onAutoPauseChange)

@@ -82,6 +82,8 @@ data class PlaybackUiState(
     val speed: Float = 1f,
     /** For how long a song runs into the next one. Zero when it doesn't, as when it is repeated or the last one tonight. */
     val crossfadeSecs: Int = 0,
+    /** The album, playlist or artist the queue was started from. */
+    val source: String? = null,
 )
 
 /** A song that is ready to be played, as it is meant to sound. */
@@ -138,8 +140,10 @@ class PlaybackController(
     private var failures = 0
     private var appInForeground = true
     private var unshuffledQueue: List<Track> = emptyList()
-    /** The collection the queue was started from, whose songs may still be loading. */
-    private var queueSource: String? = null
+    /** The collection all of which is in the queue, and whose songs may still be loading. */
+    private var growsWith: String? = null
+    /** For as long as a finger stays on the button for the next song. */
+    private var isHurrying = false
     private var savedSongs: List<Track>? = null
     /** One write at a time and in order, so an older place never lands on top of a newer one. */
     private val saveOrder = Dispatchers.IO.limitedParallelism(1)
@@ -219,7 +223,14 @@ class PlaybackController(
     }
 
     private fun parametersOf(songId: String): PlaybackParameters =
-        personal.state.value.tuning(songId).let { PlaybackParameters(it.speed, 2f.pow(it.semitones / 12f)) }
+        personal.state.value.tuning(songId).let { PlaybackParameters(if (isHurrying) maxOf(it.speed, HURRY_SPEED) else it.speed, 2f.pow(it.semitones / 12f)) }
+
+    /** Goes through the song twice as fast while [isOn], and on as before after that. */
+    fun hurry(isOn: Boolean) {
+        if (isHurrying == isOn) return
+        isHurrying = isOn
+        applyTuning()
+    }
 
     private fun applyTuning() {
         val songId = _state.value.currentTrack?.id ?: return
@@ -470,9 +481,9 @@ class PlaybackController(
     fun startRadio(track: Track, onNothing: () -> Unit) {
         moreJob?.cancel()
         if (_state.value.currentTrack?.id == track.id) {
-            queueSource = null
+            growsWith = null
             unshuffledQueue = if (_state.value.shuffleEnabled) listOf(track) else emptyList()
-            _state.update { it.copy(queue = listOf(track), currentIndex = 0) }
+            _state.update { it.copy(queue = listOf(track), currentIndex = 0, source = null) }
             if (!_state.value.isPlaying) togglePlayPause()
         } else {
             playFromQueue(listOf(track), 0)
@@ -514,9 +525,10 @@ class PlaybackController(
         }
     }
 
-    fun playFromQueue(queue: List<Track>, startIndex: Int, source: String? = null) {
+    /** [isWhole] is false for songs picked out of their [source], what it still loads doesn't belong to them. */
+    fun playFromQueue(queue: List<Track>, startIndex: Int, source: String? = null, isWhole: Boolean = true) {
         if (queue.isEmpty()) return
-        queueSource = source
+        growsWith = source.takeIf { isWhole }
         val index = startIndex.coerceIn(queue.indices)
         val selectedTrack = queue[index]
         val finalQueue: List<Track>
@@ -538,6 +550,7 @@ class PlaybackController(
                 currentTrack = selectedTrack,
                 positionMs = 0L,
                 durationMs = (selectedTrack.durationSecs ?: 0L) * 1000L,
+                source = source,
                 error = null,
                 streamError = null,
             )
@@ -547,7 +560,7 @@ class PlaybackController(
 
     /** A long playlist can be played before all of it has loaded; the rest joins the queue as it arrives. */
     fun addLateSongs(source: String, whole: List<Track>) {
-        if (source != queueSource) return
+        if (source != growsWith) return
         val snapshot = _state.value
         val late = QueueLogic.lateSongs(if (snapshot.shuffleEnabled) unshuffledQueue else snapshot.queue, whole) ?: return
         if (snapshot.shuffleEnabled) unshuffledQueue = whole
@@ -1053,6 +1066,7 @@ class PlaybackController(
         const val SAVE_DELAY_MS = 500L
         const val PLACE_EVERY_MS = 20_000L
         const val MOST_FAILURES = 3
+        const val HURRY_SPEED = 2f
         val THIS_SONG_ONLY = setOf(StreamErrorKindUi.GEO_OR_UNAVAILABLE, StreamErrorKindUi.PREMIUM_OR_AGE_RESTRICTED, StreamErrorKindUi.CDN_FORBIDDEN, StreamErrorKindUi.OTHER)
         val NO_CONNECTION = setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
     }

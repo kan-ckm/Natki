@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -79,6 +83,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** What the page is doing, one further in than the other. */
@@ -157,6 +162,11 @@ fun CollectionDetailScreen(
     // Opened after the player was put together it would be asked before it, even when the player lies on top
     BackHandler(enabled = !isCovered) { if (query != null) query = null else actions.back() }
 
+    // Autoplay goes on from a playlist with songs that aren't on it
+    val playingId = LocalSongRows.current.currentId
+    val isOnPage = remember(detail.songs, playingId) { detail.songs.any { it.id == playingId } }
+    val play = playPart(detail.id.takeIf { isOnPage }) { actions.play(songs, 0, false) }
+
     val step = if (editing) CollectionStep.EDIT else if (query != null) CollectionStep.FIND else CollectionStep.BROWSE
     Swap(step, Modifier.fillMaxSize(), comes = RisesIn) { now ->
         when (now) {
@@ -166,10 +176,16 @@ fun CollectionDetailScreen(
             CollectionStep.BROWSE -> Box(modifier = Modifier.fillMaxSize()) {
                 if (detail.kind != CollectionKind.LIKED_SONGS) CoverWash(cover, list)
                 Column(modifier = Modifier.fillMaxSize()) {
-                    PageTop(detail.title, list, actions.back) {
-                        if (detail.songs.size > 1) GlassDisc(R.drawable.ic_search, strings.filterTracksPlaceholder, { query = "" })
-                        if (detail.kind != CollectionKind.LIKED_SONGS && detail.id.isNotEmpty()) GlassDisc(R.drawable.ic_more, strings.moreOptions, { showMenu = true })
-                    }
+                    PageTop(
+                        title = detail.title,
+                        list = list,
+                        back = actions.back,
+                        cover = { CollectionCover(detail, it, 7.dp) },
+                        play = if (songs.isEmpty()) null else ({ PlayPartDisc(play, strings.playAll, R.drawable.ic_play) }),
+                        rest = {
+                            if (detail.kind != CollectionKind.LIKED_SONGS && detail.id.isNotEmpty()) GlassDisc(R.drawable.ic_more, strings.moreOptions, { showMenu = true })
+                        },
+                    ) { if (detail.songs.size > 1) GlassDisc(R.drawable.ic_search, strings.filterTracksPlaceholder, { query = "" }) }
                     LazyColumn(
                         state = list,
                         modifier = Modifier.fillMaxSize(),
@@ -181,7 +197,7 @@ fun CollectionDetailScreen(
                                 detail = detail,
                                 // Counted once every song is here, a number that grows says nothing
                                 isWhole = !isLoading && !isLoadingMore && detail.more == null,
-                            ) { if (isLoading || songs.isNotEmpty()) HeaderButtons(detail, songs, isSaved, actions) }
+                            ) { if (isLoading || songs.isNotEmpty()) HeaderButtons(detail, songs, play, isSaved, actions) }
                         }
                         if (isLoading) {
                             item { PlanetLoading() }
@@ -309,26 +325,82 @@ private fun rememberFilling(list: LazyListState, count: Int): IntState {
 private const val ROWS_AT_ONCE = 2
 private const val ROWS_ON_SCREEN = 12
 
-/** Its name comes up here once the large one has gone off the top. */
+/** What starts the songs of a page, and stops them once they are what is being heard. */
+class PlayPart(val isHeard: Boolean, val isPlaying: Boolean, val press: () -> Unit)
+
+/**
+ * Its name and its [cover] come up here once the large ones have gone off the top, and lead back to them. Then [play] is
+ * here as well, where [rest] was: two buttons are all there is room for.
+ */
 @Composable
-fun PageTop(title: String, list: LazyListState, back: () -> Unit, buttons: @Composable () -> Unit) {
-    val isPast by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
-    val shown by animateFloatAsState(if (isPast) 1f else 0f, tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS), label = "title")
+fun PageTop(
+    title: String,
+    list: LazyListState,
+    back: () -> Unit,
+    cover: @Composable (Dp) -> Unit,
+    play: (@Composable () -> Unit)?,
+    rest: @Composable () -> Unit,
+    /** How much of the list lies under this, where it stands over the list. */
+    hides: Dp = 0.dp,
+    buttons: @Composable () -> Unit = {},
+) {
+    val hidden = with(LocalDensity.current) { hides.toPx() }
+    val isPast by remember(list, hidden) {
+        derivedStateOf { list.firstVisibleItemIndex > 0 || hidden > 0f && list.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.offset + it.size < hidden } == true }
+    }
+    val calm = NatkiTheme.reduceMotion
+    val scope = rememberCoroutineScope()
+    val shown by animateFloatAsState(if (isPast) 1f else 0f, tween(if (calm) 0 else NatkiMotion.TOGGLE_MS), label = "title")
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlassDisc(R.drawable.ic_arrow_left, NatkiTheme.strings.back, back)
-        Text(
-            text = title,
-            style = NatkiTypography.display(17f, NatkiTheme.colors.textPrimary),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            // The same words are right below while it can't be seen
-            modifier = Modifier.weight(1f).padding(horizontal = 4.dp).graphicsLayer { alpha = shown }.clearAndSetSemantics {},
-        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .padding(horizontal = 4.dp)
+                .graphicsLayer { alpha = shown }
+                .clickable(remember { MutableInteractionSource() }, indication = null, enabled = isPast) {
+                    scope.launch { if (calm) list.scrollToItem(0) else list.animateScrollToItem(0) }
+                }
+                // The same words are right below while it can't be seen
+                .clearAndSetSemantics {},
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            cover(34.dp)
+            Text(
+                text = title,
+                style = NatkiTypography.display(17f, NatkiTheme.colors.textPrimary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         buttons()
+        Swap(isPast && play != null, align = Alignment.Center) { plays -> if (plays) play?.invoke() else rest() }
     }
+}
+
+/** [start] is only asked for while the songs of [source] aren't the ones being heard, from there on it is a pause button. */
+@Composable
+fun playPart(source: String?, start: () -> Unit): PlayPart {
+    val heard = LocalHeard.current
+    val isHeard = source != null && heard.source == source
+    return PlayPart(isHeard, isHeard && heard.isPlaying, if (isHeard) heard.toggle else start)
+}
+
+/** [icon] and [label] are for what it does while nothing of the page is being heard. */
+@Composable
+fun PlayPartDisc(play: PlayPart, label: String, @DrawableRes icon: Int) {
+    val strings = NatkiTheme.strings
+    GlassDisc(
+        icon = if (play.isPlaying) R.drawable.ic_pause else if (play.isHeard) R.drawable.ic_play else icon,
+        label = if (play.isPlaying) strings.pause else if (play.isHeard) strings.play else label,
+        onClick = play.press,
+        tint = NatkiTheme.colors.accent,
+    )
 }
 
 /** Large, but a screen on its side is hardly higher than that. */
@@ -339,8 +411,7 @@ fun headerCoverSize(): Dp {
 }
 
 @Composable
-fun CollectionCover(detail: CollectionDetail, size: Dp) {
-    val corner = size * 0.085f
+fun CollectionCover(detail: CollectionDetail, size: Dp, corner: Dp = size * 0.085f) {
     when (detail.kind) {
         CollectionKind.LIKED_SONGS -> LikedCover(detail.songs, size, corner)
         CollectionKind.USER_PLAYLIST -> if (detail.cover.isEmpty()) PlaylistCover(detail.songs, size, corner) else ArtworkBox(detail.cover, size, corner)
@@ -398,7 +469,7 @@ private fun CollectionHeader(detail: CollectionDetail, isWhole: Boolean, buttons
 }
 
 @Composable
-private fun HeaderButtons(detail: CollectionDetail, songs: List<Track>, isSaved: Boolean, actions: CollectionActions) {
+private fun HeaderButtons(detail: CollectionDetail, songs: List<Track>, play: PlayPart, isSaved: Boolean, actions: CollectionActions) {
     val strings = NatkiTheme.strings
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -406,9 +477,9 @@ private fun HeaderButtons(detail: CollectionDetail, songs: List<Track>, isSaved:
     ) {
         val canPlay = songs.isNotEmpty()
         HeroPill(
-            label = strings.playAll,
-            icon = R.drawable.ic_play,
-            onClick = { actions.play(songs, 0, false) },
+            label = if (play.isPlaying) strings.pause else strings.playAll,
+            icon = if (play.isPlaying) R.drawable.ic_pause else R.drawable.ic_play,
+            onClick = play.press,
             enabled = canPlay,
             modifier = Modifier.widthIn(min = 148.dp),
         )
@@ -442,16 +513,13 @@ private fun EditSongs(songs: List<Track>, isCovered: Boolean, actions: Collectio
         done = done,
         move = actions.moveSong,
         tools = { chosen ->
-            NatkiPill(
-                onClick = {
+            listOf(
+                ChosenTool(R.drawable.ic_download, strings.downloads.download, enabled = chosen.isNotEmpty()) {
                     actions.download(chosen)
                     done()
                 },
-                icon = R.drawable.ic_download,
-                iconLabel = strings.downloads.download,
-                enabled = chosen.isNotEmpty(),
+                ChosenTool(R.drawable.ic_trash, strings.delete, enabled = chosen.isNotEmpty(), isDanger = true) { removing = chosen },
             )
-            NatkiPill({ removing = chosen }, label = strings.delete, icon = R.drawable.ic_trash, tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
         },
     ) { own, modifier, pick, trailing ->
         val track = own.shown()

@@ -1,10 +1,8 @@
 package app.natki.mobile.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -36,7 +34,7 @@ fun <T> EditPage(
     isCovered: Boolean,
     done: () -> Unit,
     move: (from: Int, to: Int) -> Unit,
-    tools: @Composable (chosen: List<T>) -> Unit,
+    tools: (chosen: List<T>) -> List<ChosenTool>,
     row: @Composable (item: T, modifier: Modifier, pick: () -> Unit, trailing: @Composable () -> Unit) -> Unit,
 ) {
     val strings = NatkiTheme.strings
@@ -46,22 +44,16 @@ fun <T> EditPage(
     val chosen = order.rows.filter { it.key in picked }.map { it.item }
     val arrival = rememberArrival()
     BackHandler(enabled = !isCovered, onBack = done)
+    EditsInDock(if (isCovered) null else Editing(chosen.size, tools(chosen), done))
     LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) done() }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = TEXT_EDGE, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            PageTitle(if (chosen.isEmpty()) strings.screens.edit else strings.screens.chosen(chosen.size), Modifier.weight(1f))
-            NatkiPill(done, label = strings.screens.done, tone = PillTone.MAIN)
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = TEXT_EDGE).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = TEXT_EDGE, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            PageTitle(strings.screens.edit, Modifier.weight(1f))
             val isAll = chosen.size == items.size
-            NatkiPill(
-                onClick = { picked = if (isAll) emptySet() else order.rows.mapTo(HashSet()) { it.key } },
-                label = if (isAll) strings.downloads.selectNone else strings.downloads.selectAll,
-                icon = R.drawable.ic_select,
-            )
-            Spacer(Modifier.weight(1f))
-            tools(chosen)
+            ToolChip(R.drawable.ic_select, if (isAll) strings.downloads.selectNone else strings.downloads.selectAll) {
+                picked = if (isAll) emptySet() else order.rows.mapTo(HashSet()) { it.key }
+            }
         }
         SongList(list) {
             items(order.rows, key = { it.key }) { (key, item) ->

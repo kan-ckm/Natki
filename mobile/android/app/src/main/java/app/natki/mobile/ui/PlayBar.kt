@@ -114,26 +114,33 @@ fun FloatingDock(
         Column(modifier = Modifier.fillMaxWidth()) {
             NatkiToastHost(toast = toast, onDismiss = actions.dismissToast)
             val track = playback.currentTrack
-            if (picks.isOn) {
-                PickBar(picks, pickActions)
-                Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().height(1.dp).background(NatkiTheme.colors.borderSubtle))
-                DockTabs(selectedTab, actions.selectTab)
-            } else if (track != null && LocalConfiguration.current.screenHeightDp < SHORT_SCREEN.value) {
+            val editing = LocalDockPlace.current.editing
+            val top: (@Composable (Modifier) -> Unit)? = when {
+                editing != null -> ({ ChosenBar(editing.count, editing.tools, isEditing = true, it, editing.done) })
+                picks.isOn -> ({ PickBar(picks, pickActions, it) })
+                track != null -> ({ PlayBar(island, playback, track, isLiked, actions, it) })
+                else -> null
+            }
+            if (top != null && LocalConfiguration.current.screenHeightDp < SHORT_SCREEN.value) {
                 // Held sideways there is width to spare and hardly any height
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    PlayBar(island, playback, track, isLiked, actions, Modifier.weight(1f))
+                    top(Modifier.weight(1f))
                     DockTabs(selectedTab, actions.selectTab, Modifier.width(340.dp))
                 }
             } else {
-                if (track != null) {
-                    PlayBar(island, playback, track, isLiked, actions)
-                    Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().height(1.dp).background(NatkiTheme.colors.borderSubtle))
+                if (top != null) {
+                    top(Modifier)
+                    DockLine()
                 }
                 DockTabs(selectedTab, actions.selectTab)
             }
         }
     }
 }
+
+/** Between what is on top in the dock and the tabs. */
+@Composable
+private fun DockLine() = Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().height(1.dp).background(NatkiTheme.colors.borderSubtle))
 
 /** The dock swells for a moment when the song changes, stops or starts, and when the player folds back into it. */
 @Composable

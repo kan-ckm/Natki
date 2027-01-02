@@ -67,6 +67,19 @@ internal class SampleApp(val songs: List<Track>) {
 
     fun skip(by: Int) = play(playback.currentIndex + by)
 
+    /** Right behind the one that plays, wherever it was. */
+    fun playNext(song: Track) {
+        val now = playback.currentTrack
+        if (song == now) return
+        val others = playback.queue - song
+        val at = others.indexOf(now)
+        playback = playback.copy(queue = others.toMutableList().apply { add(at + 1, song) }, currentIndex = at)
+    }
+
+    fun hurry(isOn: Boolean) {
+        playback = playback.copy(speed = if (isOn) 2f else 1f)
+    }
+
     fun togglePlaying() {
         playback = playback.copy(isPlaying = !playback.isPlaying)
     }
@@ -100,7 +113,7 @@ internal class SampleApp(val songs: List<Track>) {
 
     /** What time does to it: the song goes on, and so do the downloads. */
     fun passes(ms: Long) {
-        if (playback.isPlaying) placeMs = (placeMs + ms) % playback.durationMs
+        if (playback.isPlaying) placeMs = (placeMs + (ms * playback.speed).toLong()) % playback.durationMs
         downloads.values.filter { it.status == OfflineStatus.DOWNLOADING }.forEach { song ->
             val share = (downloaded[song.track.id] ?: 0f) + ms / DOWNLOAD_MS
             downloaded = downloaded + (song.track.id to share)

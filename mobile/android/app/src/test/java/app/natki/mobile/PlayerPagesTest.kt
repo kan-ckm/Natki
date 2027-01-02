@@ -29,12 +29,4 @@ class PlayerPagesTest {
         assertFalse("A twitch", turns(-5f, -900f))
         assertFalse("Thrown back again", turns(-90f, 900f))
     }
-
-    @Test
-    fun togglingAPanelFoldsBackToTheCover() {
-        assertEquals(PlayerPanel.LYRICS, PlayerPanel.COVER.toggle(PlayerPanel.LYRICS))
-        assertEquals(PlayerPanel.COVER, PlayerPanel.LYRICS.toggle(PlayerPanel.LYRICS))
-        assertEquals(PlayerPanel.QUEUE, PlayerPanel.LYRICS.toggle(PlayerPanel.QUEUE))
-        assertEquals(PlayerPanel.COVER, PlayerPanel.QUEUE.toggle(PlayerPanel.QUEUE))
-    }
 }

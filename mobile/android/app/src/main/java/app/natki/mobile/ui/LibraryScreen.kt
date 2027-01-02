@@ -41,7 +41,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
-import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.FollowedArtist
 import app.natki.mobile.core.HistoryDay
 import app.natki.mobile.core.HomeItem
@@ -59,7 +58,6 @@ import app.natki.mobile.core.orderWith
 import app.natki.mobile.ui.components.Keyed
 import app.natki.mobile.ui.components.LikedCover
 import app.natki.mobile.ui.components.MenuDivider
-import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiDropletSegmentedBar
 import app.natki.mobile.ui.components.NatkiMenu
 import app.natki.mobile.ui.components.PlanetNote
@@ -544,25 +542,17 @@ private fun EditPlaylists(all: List<UserPlaylist>, shown: List<UserPlaylist>, is
         },
         tools = { chosen ->
             val allPinned = chosen.isNotEmpty() && chosen.all { it.isPinned }
-            NatkiPill(
-                onClick = {
+            listOf(
+                ChosenTool(R.drawable.ic_pin, if (allPinned) strings.unpinFromHome else words.pinChosen, enabled = chosen.isNotEmpty()) {
                     actions.playlist.pinAll(chosen, !allPinned)
                     done()
                 },
-                icon = R.drawable.ic_pin,
-                iconLabel = if (allPinned) strings.unpinFromHome else words.pinChosen,
-                enabled = chosen.isNotEmpty(),
-            )
-            NatkiPill(
-                onClick = {
+                ChosenTool(R.drawable.ic_download, strings.downloads.download, enabled = chosen.any { it.songs.isNotEmpty() }) {
                     actions.download(chosen.flatMap { it.songs }.distinctBy { it.id })
                     done()
                 },
-                icon = R.drawable.ic_download,
-                iconLabel = strings.downloads.download,
-                enabled = chosen.any { it.songs.isNotEmpty() },
+                ChosenTool(R.drawable.ic_trash, strings.delete, enabled = chosen.isNotEmpty(), isDanger = true) { removing = chosen },
             )
-            NatkiPill({ removing = chosen }, label = strings.delete, icon = R.drawable.ic_trash, tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
         },
     ) { playlist, modifier, pick, trailing ->
         CoverRow(playlist.name, playlist.detail(), modifier, playlist.isPinned, onClick = pick, trailing = trailing) { PlaylistCover(playlist, 54.dp, 10.dp) }

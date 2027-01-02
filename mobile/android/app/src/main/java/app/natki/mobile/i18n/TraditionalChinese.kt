@@ -154,11 +154,13 @@ private val ChineseGuideStrings = GuideStrings(
             Task.SHOW_LYRICS -> "點一下封面，查看歌詞"
             Task.BACK_TO_COVER -> "點一下小封面，回到上一頁"
             Task.NEXT_SONG -> "將封面向左滑，播放下一首"
+            Task.HURRY -> "按住下一首按鈕，以兩倍速聆聽"
             Task.SHOW_QUEUE -> "向上滑，看看接下來播什麼"
             Task.CLOSE_PLAYER -> "向下拉，直到播放器收合"
             Task.HOLD_SONG -> "長按歌曲，開啟選單"
             Task.DOWNLOAD -> "選擇「下載」，沒有網路也能聽"
             Task.ADD_TO_PLAYLIST -> "選擇「加入播放清單」"
+            Task.PULL_SONG -> "將歌曲向右拉，接著播放"
             Task.MOVE_SONG -> "點一下「編輯」，再拖曳歌曲旁的把手"
         }
     },

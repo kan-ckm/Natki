@@ -18,6 +18,7 @@ class LessonsTest {
         listOf(Place.LIST, Place.COVER, Place.LYRICS, Place.COVER).forEach(practice::wentTo)
         assertEquals(Task.NEXT_SONG, practice.ask)
         practice.did(Task.NEXT_SONG)
+        practice.did(Task.HURRY)
         practice.wentTo(Place.QUEUE)
         // Straight from the queue is fine too
         assertEquals(Task.CLOSE_PLAYER, practice.ask)
@@ -49,6 +50,7 @@ class LessonsTest {
         practice.wentTo(Place.MENU)
         assertEquals(Task.ADD_TO_PLAYLIST, practice.ask)
         practice.did(Task.ADD_TO_PLAYLIST)
+        practice.did(Task.PULL_SONG)
         assertTrue(practice.isDone)
     }
 

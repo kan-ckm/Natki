@@ -157,7 +157,16 @@ internal fun PracticeApp(practice: Practice, look: PlayerLook, learn: (PlayerHin
             )
         },
     )
-    val rows = SongRowsUi(app.playback.currentTrack?.id, app.liked, openMenu = { menu = it })
+    val rows = SongRowsUi(
+        currentId = app.playback.currentTrack?.id,
+        likedIds = app.liked,
+        openMenu = { menu = it },
+        playNext = {
+            app.playNext(it)
+            practice.did(Task.PULL_SONG)
+        },
+        toggleLike = app::toggleLike,
+    )
 
     CompositionLocalProvider(
         LocalOfflineUi provides offline,
@@ -253,6 +262,10 @@ private fun Player(
             next = { turned { app.skip(1) } },
             cycleRepeat = app::cycleRepeat,
             toggleShuffle = app::toggleShuffle,
+            hurry = { isOn ->
+                app.hurry(isOn)
+                if (!isOn) practice.did(Task.HURRY)
+            },
             jumpTo = { turned { app.play(it) } },
             moveInQueue = { from, to ->
                 app.move(from, to)
@@ -286,6 +299,7 @@ private fun aim(ask: Task, island: IslandState, heldRow: Rect, size: IntSize): M
         Task.SHOW_QUEUE -> Move(Offset(wide / 2, high * 0.58f), Offset(wide / 2, high * 0.24f))
         Task.CLOSE_PLAYER -> Move(Offset(wide / 2, high * 0.22f), Offset(wide / 2, high * 0.62f))
         Task.HOLD_SONG -> Move(Offset(heldRow.left + heldRow.width * 0.4f, heldRow.center.y), stays = true)
-        Task.DOWNLOAD, Task.ADD_TO_PLAYLIST, Task.MOVE_SONG -> null
+        Task.PULL_SONG -> Move(Offset(heldRow.left + heldRow.width * 0.25f, heldRow.center.y), Offset(heldRow.left + heldRow.width * 0.6f, heldRow.center.y))
+        Task.HURRY, Task.DOWNLOAD, Task.ADD_TO_PLAYLIST, Task.MOVE_SONG -> null
     }
 }

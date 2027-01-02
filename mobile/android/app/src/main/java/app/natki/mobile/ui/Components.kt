@@ -87,6 +87,8 @@ import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.ui.components.Backdrop
 import app.natki.mobile.ui.components.LivelyGlyph
+import app.natki.mobile.ui.components.PulledRow
+import app.natki.mobile.ui.components.RowPull
 import app.natki.mobile.ui.components.Swap
 import app.natki.mobile.ui.components.glassButton
 import app.natki.mobile.ui.components.glassOver
@@ -609,9 +611,18 @@ data class SongRowsUi(
     val openMenu: (SongMenu) -> Unit = {},
     /** The same for an album, a playlist or an artist. */
     val openCard: (HomeItem) -> Unit = {},
+    /** What a row does when it is pulled to the right, and to the left. */
+    val playNext: ((Track) -> Unit)? = null,
+    val toggleLike: ((Track) -> Unit)? = null,
 )
 
 val LocalSongRows = compositionLocalOf { SongRowsUi() }
+
+/** Where the songs being heard came from, so that what would start them can also stop them. */
+@Immutable
+data class Heard(val source: String? = null, val isPlaying: Boolean = false, val toggle: () -> Unit = {})
+
+val LocalHeard = compositionLocalOf { Heard() }
 
 /** Songs that can be chosen: while [isOn], the whole row is the box to tick, and [detail] is what there is to know about it then. */
 class Picking(val isOn: Boolean, val isPicked: Boolean, val detail: String, val toggle: () -> Unit)
@@ -635,75 +646,79 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
         animationSpec = tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS, easing = NatkiMotion.IosEasing),
         label = "trackRow",
     )
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(fill)
-            .combinedClickable(
-                onClick = picks?.toggle ?: onPlay,
-                onLongClickLabel = strings.moreOptions.takeIf { picks == null },
-                onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    openMenu()
-                }.takeIf { picks == null },
-            )
-            .then(if (picks != null) Modifier.picks(picks.isPicked) else Modifier)
-            .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (number == null) {
-                ArtworkBox(url = song.thumbnail, size = 46.dp, cornerRadius = 8.dp)
-            } else {
-                Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
-                    if (!isCurrent) Text("$number", style = NatkiTypography.mono(13f, colors.textTertiary))
+    val willPlayNext = rows.playNext?.takeIf { picks == null }?.let { RowPull(R.drawable.ic_playlist_play) { it(track) } }
+    val willLike = rows.toggleLike?.takeIf { picks == null }?.let { RowPull(if (track.id in rows.likedIds) R.drawable.ic_heart else R.drawable.ic_heart_filled) { it(track) } }
+    PulledRow(right = willPlayNext, left = willLike, modifier) { pulled ->
+        Row(
+            modifier = pulled
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(fill)
+                .combinedClickable(
+                    onClick = picks?.toggle ?: onPlay,
+                    onLongClickLabel = strings.moreOptions.takeIf { picks == null },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        openMenu()
+                    }.takeIf { picks == null },
+                )
+                .then(if (picks != null) Modifier.picks(picks.isPicked) else Modifier)
+                .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (number == null) {
+                    ArtworkBox(url = song.thumbnail, size = 46.dp, cornerRadius = 8.dp)
+                } else {
+                    Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                        if (!isCurrent) Text("$number", style = NatkiTypography.mono(13f, colors.textTertiary))
+                    }
+                }
+                if (isCurrent) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.artworkScrim.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Glyph(R.drawable.ic_volume, null, colors.textPrimary, 17.dp)
+                    }
                 }
             }
-            if (isCurrent) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.artworkScrim.copy(alpha = 0.55f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Glyph(R.drawable.ic_volume, null, colors.textPrimary, 17.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = song.title,
+                    color = if (isCurrent) colors.accent else colors.textPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (number == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        OfflineBadge(track.id)
+                        Text(
+                            text = song.artist.ifBlank { strings.unknownArtist },
+                            color = colors.textSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = song.title,
-                color = if (isCurrent) colors.accent else colors.textPrimary,
-                fontSize = 14.5.sp,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (number == null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    OfflineBadge(track.id)
-                    Text(
-                        text = song.artist.ifBlank { strings.unknownArtist },
-                        color = colors.textSecondary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            if (number != null) OfflineBadge(track.id)
+            Swap(picking, key = { it.isOn }, align = Alignment.CenterEnd, comes = { slideInHorizontally(NatkiMotion.close()) { it / 3 } }) {
+                if (it.isOn) {
+                    Row(Modifier.heightIn(min = 48.dp).padding(start = 10.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (it.detail.isNotEmpty()) Text(it.detail, style = NatkiTypography.mono(11.5f, colors.textTertiary))
+                        PickMark(it.isPicked)
+                    }
+                } else {
+                    TrackEnd(track, openMenu)
                 }
-            }
-        }
-        if (number != null) OfflineBadge(track.id)
-        Swap(picking, key = { it.isOn }, align = Alignment.CenterEnd, comes = { slideInHorizontally(NatkiMotion.close()) { it / 3 } }) {
-            if (it.isOn) {
-                Row(Modifier.heightIn(min = 48.dp).padding(start = 10.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (it.detail.isNotEmpty()) Text(it.detail, style = NatkiTypography.mono(11.5f, colors.textTertiary))
-                    PickMark(it.isPicked)
-                }
-            } else {
-                TrackEnd(track, openMenu)
             }
         }
     }

@@ -158,11 +158,13 @@ private val GermanGuideStrings = GuideStrings(
             Task.SHOW_LYRICS -> "Tippe auf das Cover, um den Songtext zu sehen"
             Task.BACK_TO_COVER -> "Tippe auf das kleine Cover, um zurückzugehen"
             Task.NEXT_SONG -> "Wische das Cover nach links für den nächsten Song"
+            Task.HURRY -> "Halte die Weiter-Taste, um doppelt so schnell zu hören"
             Task.SHOW_QUEUE -> "Wische nach oben, um zu sehen, was als Nächstes kommt"
             Task.CLOSE_PLAYER -> "Ziehe nach unten, bis sich der Player einklappt"
             Task.HOLD_SONG -> "Halte einen Song gedrückt, um sein Menü zu öffnen"
             Task.DOWNLOAD -> "Wähle Herunterladen, um ihn ohne Internet zu hören"
             Task.ADD_TO_PLAYLIST -> "Wähle Zur Playlist"
+            Task.PULL_SONG -> "Ziehe einen Song nach rechts, um ihn als Nächstes zu spielen"
             Task.MOVE_SONG -> "Tippe auf Bearbeiten und ziehe einen Song am Griff"
         }
     },

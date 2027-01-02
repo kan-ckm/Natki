@@ -18,17 +18,19 @@ enum class Task(val at: Place, val goal: Place? = null) {
     SHOW_LYRICS(Place.COVER, Place.LYRICS),
     BACK_TO_COVER(Place.LYRICS, Place.COVER),
     NEXT_SONG(Place.COVER),
+    HURRY(Place.COVER),
     SHOW_QUEUE(Place.COVER, Place.QUEUE),
     CLOSE_PLAYER(Place.COVER, Place.LIST),
     HOLD_SONG(Place.LIST, Place.MENU),
     DOWNLOAD(Place.MENU),
     ADD_TO_PLAYLIST(Place.MENU),
+    PULL_SONG(Place.LIST),
     MOVE_SONG(Place.QUEUE),
 }
 
 enum class Lesson(vararg val tasks: Task) {
-    PLAYER(Task.OPEN_PLAYER, Task.SHOW_LYRICS, Task.BACK_TO_COVER, Task.NEXT_SONG, Task.SHOW_QUEUE, Task.CLOSE_PLAYER),
-    SONGS(Task.HOLD_SONG, Task.DOWNLOAD, Task.ADD_TO_PLAYLIST),
+    PLAYER(Task.OPEN_PLAYER, Task.SHOW_LYRICS, Task.BACK_TO_COVER, Task.NEXT_SONG, Task.HURRY, Task.SHOW_QUEUE, Task.CLOSE_PLAYER),
+    SONGS(Task.HOLD_SONG, Task.DOWNLOAD, Task.ADD_TO_PLAYLIST, Task.PULL_SONG),
     QUEUE(Task.OPEN_PLAYER, Task.SHOW_QUEUE, Task.MOVE_SONG),
 }
 

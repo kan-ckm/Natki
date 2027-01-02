@@ -67,11 +67,13 @@ internal val EnglishGuideStrings = GuideStrings(
             Task.SHOW_LYRICS -> "Tap the cover to see the lyrics"
             Task.BACK_TO_COVER -> "Tap the small cover to go back"
             Task.NEXT_SONG -> "Swipe the cover left for the next song"
+            Task.HURRY -> "Hold the next button to listen twice as fast"
             Task.SHOW_QUEUE -> "Swipe up to see what plays next"
             Task.CLOSE_PLAYER -> "Pull down until the player folds away"
             Task.HOLD_SONG -> "Press and hold a song to open its menu"
             Task.DOWNLOAD -> "Choose Download to hear it without internet"
             Task.ADD_TO_PLAYLIST -> "Choose Add to playlist"
+            Task.PULL_SONG -> "Pull a song to the right to play it next"
             Task.MOVE_SONG -> "Tap Edit, then drag a song by its handle"
         }
     },
@@ -121,11 +123,13 @@ internal val VietnameseGuideStrings = GuideStrings(
             Task.SHOW_LYRICS -> "Chạm vào bìa để xem lời"
             Task.BACK_TO_COVER -> "Chạm vào bìa nhỏ để quay lại"
             Task.NEXT_SONG -> "Vuốt bìa sang trái để qua bài kế tiếp"
+            Task.HURRY -> "Giữ nút bài kế tiếp để nghe nhanh gấp đôi"
             Task.SHOW_QUEUE -> "Vuốt lên để xem các bài sắp phát"
             Task.CLOSE_PLAYER -> "Kéo xuống đến khi trình phát thu lại"
             Task.HOLD_SONG -> "Nhấn giữ một bài để mở menu"
             Task.DOWNLOAD -> "Chọn Tải xuống để nghe khi không có mạng"
             Task.ADD_TO_PLAYLIST -> "Chọn Thêm vào playlist"
+            Task.PULL_SONG -> "Kéo một bài sang phải để phát tiếp theo"
             Task.MOVE_SONG -> "Chạm Sửa, rồi kéo tay nắm để đổi chỗ một bài"
         }
     },

@@ -1,7 +1,5 @@
 package app.natki.mobile.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,6 +18,7 @@ import app.natki.mobile.core.FollowedArtist
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.ui.components.NatkiSheet
 import app.natki.mobile.ui.components.SheetCard
+import app.natki.mobile.ui.components.SheetCards
 import app.natki.mobile.ui.components.SheetGroup
 import app.natki.mobile.ui.components.SheetRow
 import app.natki.mobile.ui.theme.NatkiTheme
@@ -58,7 +57,7 @@ private fun CollectionMenu(card: HomeItem.Collection, isSaved: Boolean, actions:
     NatkiSheet(onDismiss) { close ->
         val with = { act: (CollectionDetail) -> Unit -> found?.let { close { act(it) } } ?: Unit }
         CoverRow(card.title, card.subtitle) { ArtworkBox(card.thumbnail, 52.dp, 10.dp) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SheetCards {
             SheetCard(R.drawable.ic_play, strings.play, isReady) { with { actions.play(it, false) } }
             SheetCard(R.drawable.ic_shuffle, strings.shuffle, isReady) { with { actions.play(it, true) } }
         }
@@ -90,7 +89,7 @@ private fun ArtistMenu(card: HomeItem.Artist, actions: CardActions, onDismiss: (
     val page = OpenArtist(NO_PAGE, card.name, card.photo, card.id, detail = found)
     NatkiSheet(onDismiss) { close ->
         CoverRow(card.name, card.detail.ifBlank { strings.people.artist }) { ArtistPhoto(card.photo, 52.dp) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SheetCards {
             SheetCard(R.drawable.ic_shuffle, strings.shuffle, found != null) { close { actions.artist.shuffle(page) } }
             val radio = found?.radio
             SheetCard(R.drawable.ic_radio, strings.people.radio, radio != null) { radio?.let { close { actions.artist.startMix(page, it) } } }

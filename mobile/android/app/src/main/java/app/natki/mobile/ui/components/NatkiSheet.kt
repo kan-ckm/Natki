@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -154,7 +155,12 @@ private fun Badge(text: String, isOn: Boolean) {
     )
 }
 
-/** The headline actions a menu leads with. */
+/** Cards beside each other, all as high as the one with the most words. */
+@Composable
+fun SheetCards(cards: @Composable RowScope.() -> Unit) =
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp), content = cards)
+
+/** One of the headline actions a menu leads with, in [SheetCards]. */
 @Composable
 fun RowScope.SheetCard(
     @DrawableRes icon: Int,
@@ -192,7 +198,7 @@ fun RowScope.SheetCard(
         } else {
             Glyph(icon, null, if (isActive) colors.accent else colors.textPrimary, 20.dp)
         }
-        Text(label, color = colors.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = colors.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
