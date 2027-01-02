@@ -10,21 +10,9 @@ fn main() {
     }
     let mut args = raw_args.into_iter();
     while let Some(arg) = args.next() {
-        if arg == natki_native::spotify_webview::LOGIN_FLAG {
+        if let Some(service) = natki_native::webview_login::service_for(&arg) {
             if let Some(out_path) = args.next() {
-                natki_native::spotify_webview::run_cli(&out_path);
-                return;
-            }
-        }
-        if arg == natki_native::apple_music_webview::LOGIN_FLAG {
-            if let Some(out_path) = args.next() {
-                natki_native::apple_music_webview::run_cli(&out_path);
-                return;
-            }
-        }
-        if arg == natki_native::ytmusic_webview::LOGIN_FLAG {
-            if let Some(out_path) = args.next() {
-                natki_native::ytmusic_webview::run_cli(&out_path);
+                natki_native::webview_login::run_cli(service, &out_path);
                 return;
             }
         }

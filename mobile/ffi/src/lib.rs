@@ -1,6 +1,7 @@
 // the phone's way into natki-core: youtube, lyrics, and songs from other services
 // the library, downloads, playback and everything on screen stay in the app itself
 
+mod accounts;
 mod convert;
 mod http;
 mod links;
@@ -10,6 +11,7 @@ mod shelf;
 mod taste;
 mod versions;
 
+use accounts::{Account, AccountSongs, Accounts, Brought, MusicService, SignInPage};
 use convert::{CollectionPage, Found, HomeShelf, IpChoice, Item, LyricsSheet, MoodGroup, MoreSongs, SearchHints, SearchKind, Song, Stream, StreamError, Video};
 use http::HttpSender;
 use links::{LinkedList, LinkedTrack, MatchListener};
@@ -88,6 +90,7 @@ pub struct NatkiCore {
     lyrics: Arc<LyricsService>,
     asked: RwLock<AskedSources>,
     apple: AppleMusicStore,
+    accounts: Accounts,
     matches: SharedMatchCache,
     recommender: Arc<Recommender>,
     last_home: Arc<HomeFile>,
@@ -96,8 +99,10 @@ pub struct NatkiCore {
 #[uniffi::export]
 impl NatkiCore {
     // locale like vi_VN, android has no LANG for the core to read it from
+    // seal is the 32 bytes sign-ins are kept with, empty when the phone has no safe place for them
     #[uniffi::constructor]
-    pub fn new(data_dir: String, locale: String, utc_offset_minutes: i32, sender: Arc<dyn HttpSender>) -> Result<Arc<Self>, CoreError> {
+    pub fn new(data_dir: String, locale: String, utc_offset_minutes: i32, seal: Vec<u8>, sender: Arc<dyn HttpSender>) -> Result<Arc<Self>, CoreError> {
+        accounts::seal_with(&seal);
         let dir = PathBuf::from(data_dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let _inside = RUNTIME.enter();
@@ -106,12 +111,14 @@ impl NatkiCore {
         RUNTIME.block_on(innertube.attach_session_store(&dir));
         let lyrics = LyricsService::new(innertube.clone());
         let asked = RwLock::new(AskedSources { order: LyricsProvider::DEFAULT_ORDER.to_vec(), order_first: false });
+        let apple = AppleMusicStore::open(&dir);
         Ok(Arc::new(Self {
+            accounts: Accounts::open(&dir, apple.clone()),
             recommender: Recommender::new(innertube.clone()),
             innertube,
             lyrics,
             asked,
-            apple: AppleMusicStore::open(&dir),
+            apple,
             matches: SharedMatchCache::open(&dir),
             last_home: Arc::new(HomeFile::open(&dir)),
         }))
@@ -375,6 +382,57 @@ impl NatkiCore {
         cancellable(links::find_all(self.innertube.clone(), self.matches.clone(), tracks, listener)).await
     }
 
+    // all of these read and write small files
+
+    pub fn account(&self, service: MusicService) -> Account {
+        self.accounts.account(service)
+    }
+
+    pub fn sign_out(&self, service: MusicService) {
+        self.accounts.sign_out(service);
+    }
+
+    pub fn choose_lists(&self, service: MusicService, ids: Vec<String>) {
+        self.accounts.choose(service, ids);
+    }
+
+    pub fn set_auto_import(&self, service: MusicService, is_on: bool) {
+        self.accounts.set_auto_import(service, is_on);
+    }
+
+    pub fn is_import_due(&self, service: MusicService) -> bool {
+        self.accounts.is_due(service)
+    }
+
+    pub fn brought_list(&self, service: MusicService, list: String, playlist_id: String) {
+        self.accounts.brought_list(service, &list, playlist_id);
+    }
+
+    pub fn import_ended(&self, service: MusicService, brought: Brought) {
+        self.accounts.import_ended(service, brought);
+    }
+
+    // what the last import brought, which is then forgotten
+    pub fn take_back(&self, service: MusicService) -> Option<Brought> {
+        self.accounts.take_back(service)
+    }
+
+    // once the page says it is done. the old session is gone by then, so it isn't left halfway
+    pub async fn sign_in(&self, page: Arc<SignInPage>) -> Result<Account, CoreError> {
+        let (innertube, accounts) = (self.innertube.clone(), self.accounts.clone());
+        Ok(to_the_end(async move { accounts.sign_in(&innertube, &page).await }).await??)
+    }
+
+    pub async fn refresh_account(&self, service: MusicService) -> Result<Account, CoreError> {
+        let (innertube, accounts) = (self.innertube.clone(), self.accounts.clone());
+        Ok(cancellable(async move { accounts.refresh(&innertube, service).await }).await??)
+    }
+
+    pub async fn account_songs(&self, service: MusicService, list: String) -> Result<AccountSongs, CoreError> {
+        let (innertube, accounts, known) = (self.innertube.clone(), self.accounts.clone(), self.matches.clone());
+        Ok(cancellable(async move { accounts.songs(&innertube, &known, service, &list).await }).await??)
+    }
+
     // lyrics someone pasted or opened from a file
     pub fn parse_lyrics(&self, raw: String) -> Option<LyricsSheet> {
         let mut lyrics = LyricsParser::parse(&raw, LyricsProvider::Module)?;
@@ -390,7 +448,7 @@ mod tests {
 
     fn core(tag: &str) -> Arc<NatkiCore> {
         let dir = std::env::temp_dir().join(format!("natki-ffi-{tag}-{}", std::process::id()));
-        NatkiCore::new(dir.to_string_lossy().into_owned(), "vi_VN".into(), 420, Arc::new(http::tests::Reqwest::default())).unwrap()
+        NatkiCore::new(dir.to_string_lossy().into_owned(), "vi_VN".into(), 420, Vec::new(), Arc::new(http::tests::Reqwest::default())).unwrap()
     }
 
     #[test]

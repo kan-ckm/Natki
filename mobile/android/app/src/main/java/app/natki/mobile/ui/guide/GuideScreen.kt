@@ -49,7 +49,7 @@ class GuideActions(
     val setLanguage: (AppLanguage) -> Unit,
     val setLook: (PlayerLook) -> Unit,
     val profile: ProfileActions,
-    val importLink: (String) -> Unit,
+    val importMusic: () -> Unit,
     val link: ComputerLink,
     val sync: LibrarySync,
 )

@@ -35,6 +35,9 @@ interface LibraryStore {
     /** Counts up with everything that is written to the library, by the listener or by a sync. */
     val edits: StateFlow<Int>
     fun toggleLike(track: Track): Boolean
+    /** See [app.natki.mobile.core.NatkiCoreClient.likeSongs]. */
+    fun likeSongs(tracks: List<Track>, newestAtMs: Long): List<String>
+    fun unlikeSongs(ids: List<String>)
     fun isLiked(songId: String): Boolean
     fun likedSongs(): List<Track>
     /** Returns the start time that identifies this play in [recordListen]. */
@@ -365,6 +368,26 @@ class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) 
             db.noteDone(if (isLiked) Deed.LIKED else Deed.UNLIKED, songId = track.id)
         }
         return isLiked
+    }
+
+    override fun likeSongs(tracks: List<Track>, newestAtMs: Long): List<String> {
+        val known = likedSongs().mapTo(HashSet()) { it.id }
+        val fresh = tracks.withIndex().filter { known.add(it.value.id) }
+        if (fresh.isEmpty()) return emptyList()
+        does { db ->
+            fresh.forEach { (at, track) ->
+                db.putLike(track, newestAtMs - at)
+                db.noteDone(Deed.LIKED, songId = track.id)
+            }
+        }
+        return fresh.map { it.value.id }
+    }
+
+    override fun unlikeSongs(ids: List<String>) {
+        if (ids.isEmpty()) return
+        does { db ->
+            ids.forEach { id -> if (db.delete("liked_songs", "id = ?", arrayOf(id)) > 0) db.noteDone(Deed.UNLIKED, songId = id) }
+        }
     }
 
     override fun isLiked(songId: String): Boolean {

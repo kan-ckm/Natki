@@ -289,6 +289,9 @@ interface NatkiCoreClient {
     suspend fun updateLyricsOffset(songId: String, offsetMs: Long)
     suspend fun clearCustomLyrics(songId: String)
     suspend fun toggleLike(track: Track): Boolean
+    /** Those that weren't liked yet, the first one on top, as if it was liked at [newestAtMs]. Returns their ids. */
+    suspend fun likeSongs(tracks: List<Track>, newestAtMs: Long): List<String>
+    suspend fun unlikeSongs(ids: List<String>)
     suspend fun isLiked(songId: String): Boolean
     /** Follows the heart of one song, wherever it is pressed. */
     fun likes(songId: String): Flow<Boolean>

@@ -130,14 +130,17 @@ fun NatkiApp(
             Box(modifier = if (overlays.isBusy) app.clearAndSetSemantics {} else app) {
                 val covering = rememberGuideCover(ui.guide)
                 // Under the guide the app gets ready, and nobody sees or reaches it yet
-                val under = if (ui.guide != null) Modifier.clearAndSetSemantics {} else Modifier
+                val accounts by viewModel.accounts.state.collectAsState()
+                val isAway = ui.guide != null || accounts.open != null || accounts.signingIn != null
+                val under = if (isAway) Modifier.clearAndSetSemantics {} else Modifier
                 Box(under.drawWithContent { if (!covering.isWhole) drawContent() }) {
                     NatkiAppContent(ui, playback, viewModel, playbackController, link, sync, autoSync)
                 }
                 GuideScreen(covering, ui, rememberGuideActions(viewModel, link, sync))
+                AccountsHost(viewModel.accounts, accounts, ui.importLink.state, ui.playlists, viewModel::showImportLink)
             }
             OverlayHost(overlays)
-            NotificationAsk(isWanted = ui.importLink.state.isRunning || ui.offlineSongs.any { it.status == OfflineStatus.QUEUED || it.status == OfflineStatus.DOWNLOADING })
+            NotificationAsk(isWanted = ui.importLink.state.run { isRunning && account?.isQuiet != true } || ui.offlineSongs.any { it.status == OfflineStatus.QUEUED || it.status == OfflineStatus.DOWNLOADING })
             OpeningScene(isReady = ui.isGuideDecided)
         }
     }
@@ -153,7 +156,7 @@ private fun rememberGuideActions(viewModel: NatkiViewModel, link: ComputerLink, 
         setLanguage = viewModel::setLanguage,
         setLook = viewModel::setPlayerLook,
         profile = ProfileActions(viewModel::setProfileName, viewModel::setProfilePhoto, listens = { emptyList() }, play = { _, _ -> }),
-        importLink = viewModel::showImportLink,
+        importMusic = viewModel.accounts::openSources,
         link = link,
         sync = sync,
     )
@@ -396,7 +399,7 @@ private fun NatkiAppContent(
             openPlaylist = viewModel.pages::openPlaylist,
             open = openItem,
             createPlaylist = { viewModel.createPlaylist(it) },
-            importLink = { viewModel.showImportLink() },
+            importMusic = viewModel.accounts::openSources,
             openSearch = { viewModel.selectTab(AppTab.SEARCH) },
             searchOnline = {
                 viewModel.selectTab(AppTab.SEARCH)
@@ -575,6 +578,7 @@ private fun NatkiAppContent(
                                             openLiked = viewModel.pages::openLiked,
                                             openPlaylist = viewModel.pages::openPlaylist,
                                             openGuide = viewModel::goInGuide,
+                                            accounts = viewModel.accounts,
                                             importLink = viewModel::showImportLink,
                                         ),
                                     )

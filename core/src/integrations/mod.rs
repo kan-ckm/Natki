@@ -4,6 +4,7 @@ pub mod apple_music;
 pub mod discord;
 pub mod matcher;
 pub mod scrobble;
+pub mod sign_in;
 pub mod spotify;
 pub mod youtube_music;
 

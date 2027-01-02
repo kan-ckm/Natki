@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Build
 import androidx.compose.runtime.getValue
+import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.FileAvatarStore
 import app.natki.mobile.core.MobileCoreClient
 import app.natki.mobile.core.SharedLink
@@ -24,6 +25,7 @@ import app.natki.mobile.core.link.phoneName
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiCrashHandler
 import app.natki.mobile.diag.NatkiLog
+import app.natki.mobile.importer.ImportSource
 import app.natki.mobile.importer.ImportWorker
 import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.offline.OfflineCache
@@ -36,6 +38,7 @@ import coil.memory.MemoryCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -93,7 +96,17 @@ class NatkiApplication : Application(), ImageLoaderFactory {
         Listener(profile.name, avatars.packed(profile.photo))
     }
 
-    val linkImporter by lazy { LinkImporter(core, appScope) { url -> ImportWorker.keepRunning(this, url) } }
+    val linkImporter by lazy { LinkImporter(core, appScope, core) { source -> ImportWorker.keepRunning(this, source) } }
+
+    /** What accounts have that is new, for those that bring it by themselves. Not more than every few hours. */
+    fun importFromAccounts() {
+        appScope.launch {
+            MusicService.entries.forEach { service ->
+                linkImporter.state.first { !it.isRunning }
+                if (core.isImportDue(service)) linkImporter.start(ImportSource.Account(service, isQuiet = true))
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()

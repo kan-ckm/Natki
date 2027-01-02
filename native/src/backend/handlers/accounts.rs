@@ -26,7 +26,7 @@ impl Ctx {
     async fn account_disconnect(&self, store: &SyncStore) -> Option<Reply> {
         self.account_tasks(store).cancel().await;
         store.disconnect();
-        crate::webview_login::desktop::clear_webview_session(&self.library.data_dir(), store.session_key());
+        crate::webview_login::desktop::clear_webview_session(&self.library.data_dir(), store.service());
         self.account_connecting(store, false);
         Some(Reply::Toast(format!("Disconnected {}.", store.name())))
     }

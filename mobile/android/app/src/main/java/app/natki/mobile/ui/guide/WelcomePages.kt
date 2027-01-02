@@ -182,7 +182,8 @@ private fun MusicPage(ui: NatkiUiState, actions: GuideActions) {
                 title = words.links,
                 note = if (import.isRunning) import.progressText(strings.importLink) else words.linksNote,
                 isReady = import.phase == ImportPhase.DONE && import.found > 0,
-            ) { actions.importLink("") }
+                onClick = actions.importMusic,
+            )
         },
     )
     linked.pairing?.let { PairingSheet(it, actions.link) }

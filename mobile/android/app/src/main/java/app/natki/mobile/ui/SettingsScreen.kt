@@ -35,6 +35,7 @@ import app.natki.mobile.R
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.LyricSize
 import app.natki.mobile.core.LyricsPrefs
+import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.PlaybackPrefs
 import app.natki.mobile.core.SettingEntry
 import app.natki.mobile.core.SettingSearch
@@ -99,6 +100,7 @@ class SettingsActions(
     val openLiked: () -> Unit,
     val openPlaylist: (UserPlaylist) -> Unit,
     val openGuide: (Guide) -> Unit,
+    val accounts: AccountsModel,
     val importLink: () -> Unit,
 )
 
@@ -109,6 +111,7 @@ enum class SettingsPage(@DrawableRes val icon: Int) {
     SOUND(R.drawable.ic_equalizer),
     LOOK(R.drawable.ic_palette),
     HOME(R.drawable.ic_home),
+    ACCOUNTS(R.drawable.ic_import),
     DOWNLOADS(R.drawable.ic_download),
     DEVICES(R.drawable.ic_phone),
     CONNECTION(R.drawable.ic_link),
@@ -122,7 +125,7 @@ private class SettingsSection(val title: (SettingStrings) -> String, vararg val 
 private val SECTIONS = listOf(
     SettingsSection({ it.listening }, SettingsPage.PLAYBACK, SettingsPage.LYRICS, SettingsPage.SOUND),
     SettingsSection({ it.look }, SettingsPage.LOOK, SettingsPage.HOME),
-    SettingsSection({ it.library }, SettingsPage.DOWNLOADS, SettingsPage.DEVICES),
+    SettingsSection({ it.library }, SettingsPage.ACCOUNTS, SettingsPage.DOWNLOADS, SettingsPage.DEVICES),
     SettingsSection({ it.system }, SettingsPage.GUIDE, SettingsPage.CONNECTION, SettingsPage.ABOUT),
 )
 
@@ -133,6 +136,7 @@ private fun title(page: SettingsPage, strings: NatkiStrings): String = when (pag
     SettingsPage.SOUND -> strings.screens.settings.sound.lab
     SettingsPage.LOOK -> strings.settingsAppearanceSection
     SettingsPage.HOME -> strings.navHome
+    SettingsPage.ACCOUNTS -> strings.accounts.title
     SettingsPage.DOWNLOADS -> strings.downloads.settingsDownloadsSection
     SettingsPage.DEVICES -> strings.devices.title
     SettingsPage.CONNECTION -> strings.settingsNetworkSection
@@ -141,7 +145,7 @@ private fun title(page: SettingsPage, strings: NatkiStrings): String = when (pag
 }
 
 /** How it is set now, so the page needn't be opened to know. */
-private fun summary(page: SettingsPage, state: NatkiUiState, link: LinkState, strings: NatkiStrings): String {
+private fun summary(page: SettingsPage, state: NatkiUiState, link: LinkState, accounts: AccountsUi, strings: NatkiStrings): String {
     val words = strings.screens.settings
     return when (page) {
         SettingsPage.PROFILE -> state.profile.name
@@ -150,6 +154,7 @@ private fun summary(page: SettingsPage, state: NatkiUiState, link: LinkState, st
         SettingsPage.SOUND -> state.playbackPrefs.sound.heard.label(words.sound) ?: words.sound.off
         SettingsPage.LOOK -> state.language.nativeLabel
         SettingsPage.HOME -> if (state.homeZenMode) words.ownMusic else words.withSuggestions
+        SettingsPage.ACCOUNTS -> accounts.all.values.filter { it.isConnected || it.hasExpired }.sortedBy { it.service }.joinToString { it.service.label }.ifEmpty { strings.accounts.signedOut }
         SettingsPage.DOWNLOADS -> {
             val ready = state.offlineSongs.filter { it.status == OfflineStatus.READY }
             strings.downloads.downloadsSummary(ready.size, formatStorage(ready.sumOf { it.bytes }))
@@ -177,6 +182,7 @@ private fun settingNames(strings: NatkiStrings): List<Pair<SettingsPage, String>
         if (canBlur) on(SettingsPage.LOOK, words.glass)
         on(SettingsPage.LOOK, strings.reduceMotionLabel, strings.languageLabel)
         on(SettingsPage.HOME, strings.screens.ownMusicOnly, words.bannerTurns, words.hideExplicit, words.hideAi, strings.own.hidden)
+        on(SettingsPage.ACCOUNTS, *MusicService.entries.map { it.label }.toTypedArray(), strings.importLink.action)
         on(SettingsPage.DOWNLOADS, strings.downloads.downloadWifiOnlyLabel, strings.downloads.smartDownloadsLabel)
         on(SettingsPage.DEVICES, strings.devices.pair, strings.devices.sync)
         on(SettingsPage.CONNECTION, strings.ipFamilyLabel, strings.resetSessionTitle)
@@ -236,7 +242,7 @@ fun SettingsScreen(state: NatkiUiState, sound: LabSound, isCovered: Boolean, act
                 )
             }
             Swap(query.isNotBlank(), Modifier.weight(1f), keeps = { !it }) { searching ->
-                if (searching) FoundSettings(query) { open(it.page, it.title) } else SettingCards(state, actions.link, playing) { open(it, null) }
+                if (searching) FoundSettings(query) { open(it.page, it.title) } else SettingCards(state, actions.link, actions.accounts, playing) { open(it, null) }
             }
         }
         UnfoldingPage(page, rememberUnfoldState(isOpen = page != null)) { shown ->
@@ -248,9 +254,10 @@ fun SettingsScreen(state: NatkiUiState, sound: LabSound, isCovered: Boolean, act
 }
 
 @Composable
-private fun SettingCards(state: NatkiUiState, link: ComputerLink, playing: Track?, open: (SettingsPage) -> Unit) {
+private fun SettingCards(state: NatkiUiState, link: ComputerLink, model: AccountsModel, playing: Track?, open: (SettingsPage) -> Unit) {
     val strings = NatkiTheme.strings
     val linked by link.state.collectAsState()
+    val accounts by model.state.collectAsState()
     val crash by NatkiLog.lastCrash.collectAsState()
     LazyColumn(modifier = Modifier.fillMaxSize().fadeEdges(10.dp), contentPadding = PaddingValues(start = PAGE_EDGE, end = PAGE_EDGE, bottom = DOCK_ROOM)) {
         SECTIONS.forEachIndexed { index, section ->
@@ -264,11 +271,11 @@ private fun SettingCards(state: NatkiUiState, link: ComputerLink, playing: Track
                                 SettingCard(
                                     icon = page.icon,
                                     title = title(page, strings),
-                                    note = summary(page, state, linked, strings),
+                                    note = summary(page, state, linked, accounts, strings),
                                     noteColor = if (crashed) NatkiTheme.colors.errorText else NatkiTheme.colors.textSecondary,
                                     modifier = Modifier.weight(1f),
                                     onClick = { open(page) },
-                                ) { CardPicture(page, state, linked, playing) }
+                                ) { CardPicture(page, state, linked, accounts, playing) }
                             }
                         }
                     }
@@ -327,10 +334,14 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, sound: LabSound
             SettingsPage.LYRICS -> Unit
             SettingsPage.LOOK -> item { LookSettings(state, playing, actions) }
             SettingsPage.HOME -> item { HomeSettings(state, actions) }
+            SettingsPage.ACCOUNTS -> item {
+                val accounts by actions.accounts.state.collectAsState()
+                SettingsGroup(*musicSources(accounts, actions.accounts::open, actions.importLink).toTypedArray())
+            }
             SettingsPage.DOWNLOADS -> item { DownloadSettings(state, actions.setWifiOnly, actions.setSmartDownloads, actions.clearSmartDownloads) }
             SettingsPage.DEVICES -> item { DevicesSettings(actions.link, actions.sync, state.autoSync, actions.setAutoSync) { JustCame(it, state.playlists, actions.openLiked, actions.openPlaylist) } }
             SettingsPage.CONNECTION -> item { ConnectionSettings(state.ipFamily, actions) }
-            SettingsPage.GUIDE -> item { GuideSettings(state.lessonsDone, actions.openGuide, actions.importLink, goTo) }
+            SettingsPage.GUIDE -> item { GuideSettings(state.lessonsDone, actions.openGuide, goTo) }
             SettingsPage.ABOUT -> item { AboutSettings(state, actions) }
         }
     }

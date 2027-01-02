@@ -85,7 +85,7 @@ class LibraryActions(
     val openPlaylist: (UserPlaylist) -> Unit,
     val open: OpenItem,
     val createPlaylist: (String) -> Unit,
-    val importLink: () -> Unit,
+    val importMusic: () -> Unit,
     val openSearch: () -> Unit,
     val searchOnline: (String) -> Unit,
     val download: (List<Track>) -> Unit,
@@ -204,7 +204,7 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
     if (showAdd) {
         NatkiMenu({ showAdd = false }, title = strings.screens.addMusic) { close ->
             SheetRow(R.drawable.ic_plus, strings.newPlaylist, { close { naming = true } })
-            SheetRow(R.drawable.ic_link, strings.importLink.action, { close(actions.importLink) })
+            SheetRow(R.drawable.ic_import, strings.accounts.title, { close(actions.importMusic) })
         }
     }
     if (showSort) {
@@ -463,7 +463,7 @@ private fun Playlists(
                         PlanetNote(title = strings.emptyPlaylistsTitle) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 NatkiPill(onClick = create, label = strings.newPlaylist, icon = R.drawable.ic_plus, tone = PillTone.MAIN)
-                                NatkiPill(onClick = actions.importLink, label = strings.importLink.action, icon = R.drawable.ic_link)
+                                NatkiPill(onClick = actions.importMusic, label = strings.accounts.title, icon = R.drawable.ic_import)
                             }
                         }
                         Suggestions(state.suggested<HomeItem.Collection>(), actions)

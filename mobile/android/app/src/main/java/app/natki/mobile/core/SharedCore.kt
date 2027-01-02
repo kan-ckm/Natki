@@ -40,7 +40,11 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import uniffi.natki_ffi.Account as BridgeAccount
+import uniffi.natki_ffi.AccountSongs as BridgeSongs
+import uniffi.natki_ffi.AddedSongs
 import uniffi.natki_ffi.ArtistPage
+import uniffi.natki_ffi.Brought as BridgeBrought
 import uniffi.natki_ffi.Collection
 import uniffi.natki_ffi.CollectionPage
 import uniffi.natki_ffi.CoreException
@@ -65,6 +69,7 @@ import uniffi.natki_ffi.LinkedTrack as BridgeTrack
 import uniffi.natki_ffi.LyricsSheet
 import uniffi.natki_ffi.MatchListener
 import uniffi.natki_ffi.MatchStep as FoundStep
+import uniffi.natki_ffi.MusicService as BridgeService
 import uniffi.natki_ffi.Mix as BridgeMix
 import uniffi.natki_ffi.NatkiCore
 import uniffi.natki_ffi.Played
@@ -85,6 +90,8 @@ import uniffi.natki_ffi.ShelfReason as BridgeReason
 import uniffi.natki_ffi.Skipped
 import uniffi.natki_ffi.Song
 import uniffi.natki_ffi.SongInfo as BridgeInfo
+import uniffi.natki_ffi.SignInPage
+import uniffi.natki_ffi.SignInStep
 import uniffi.natki_ffi.readLinkInvite
 import uniffi.natki_ffi.readSharedMemory
 
@@ -92,12 +99,13 @@ import uniffi.natki_ffi.readSharedMemory
  * natki-core, the Rust the desktop app runs on, seen in this app's own types.
  * Nothing outside this file touches the generated bindings.
  */
-class SharedCore(dataDir: File) {
+class SharedCore(dataDir: File, accountKey: ByteArray) {
     private val core: NatkiCore = Locale.getDefault().let { locale ->
         NatkiCore(
             dataDir = dataDir.absolutePath,
             locale = "${locale.language}_${locale.country}",
             utcOffsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000,
+            seal = accountKey,
             sender = OkHttpSender,
         )
     }
@@ -279,6 +287,37 @@ class SharedCore(dataDir: File) {
 
     fun parseLyrics(raw: String): LyricsData? = core.parseLyrics(raw)?.toData()
 
+    fun beginSignIn(service: MusicService): SignInSession = PageSession(service, SignInPage(service.toBridge()))
+
+    suspend fun signIn(session: SignInSession): MusicAccount = readable { core.signIn((session as PageSession).page).toAccount() }
+
+    fun signOut(service: MusicService) = core.signOut(service.toBridge())
+
+    fun account(service: MusicService): MusicAccount = core.account(service.toBridge()).toAccount()
+
+    suspend fun refreshAccount(service: MusicService): MusicAccount = readable { core.refreshAccount(service.toBridge()).toAccount() }
+
+    fun chooseLists(service: MusicService, ids: Set<String>) = core.chooseLists(service.toBridge(), ids.toList())
+
+    fun setAutoImport(service: MusicService, isOn: Boolean) = core.setAutoImport(service.toBridge(), isOn)
+
+    fun isImportDue(service: MusicService): Boolean = core.isImportDue(service.toBridge())
+
+    suspend fun accountSongs(service: MusicService, list: String): AccountSongs = readable {
+        when (val songs = core.accountSongs(service.toBridge(), list)) {
+            is BridgeSongs.ToFind -> AccountSongs.ToFind(songs.tracks.map { it.toLinked() })
+            is BridgeSongs.Found -> AccountSongs.Found(songs.songs.map { it.toTrack() })
+        }
+    }
+
+    fun listBrought(service: MusicService, list: String, playlistId: String) = core.broughtList(service.toBridge(), list, playlistId)
+
+    fun importEnded(service: MusicService, brought: BroughtOver) =
+        core.importEnded(service.toBridge(), BridgeBrought(brought.liked, brought.created, brought.added.map { (id, songs) -> AddedSongs(id, songs) }))
+
+    fun takeBack(service: MusicService): BroughtOver? =
+        core.takeBack(service.toBridge())?.let { brought -> BroughtOver(brought.liked, brought.created, brought.added.associate { it.playlistId to it.songs }) }
+
     /** The generated exception's message is a dump of its fields, the app shows and sorts by the text alone. */
     private inline fun <T> readable(block: () -> T): T = try {
         block()
@@ -286,6 +325,43 @@ class SharedCore(dataDir: File) {
         throw IOException(e.detail, e)
     }
 }
+
+private class PageSession(override val service: MusicService, val page: SignInPage) : SignInSession {
+    override val startUrl: String = page.startUrl()
+    override val script: String = page.script()
+    override val playerOrigin: String = page.playerOrigin()
+
+    override fun heard(message: String) = page.heard(message)
+
+    override fun cookiesWanted(): List<String> = page.cookiesWanted()
+
+    override fun look(url: String, cookies: List<String>, open: (String) -> Unit): SignInNext = when (val step = page.look(url, cookies)) {
+        is SignInStep.Wait -> SignInNext.WAIT
+        is SignInStep.Open -> SignInNext.WAIT.also { open(step.url) }
+        is SignInStep.Done -> SignInNext.DONE
+    }
+}
+
+private fun MusicService.toBridge(): BridgeService = when (this) {
+    MusicService.SPOTIFY -> BridgeService.SPOTIFY
+    MusicService.APPLE_MUSIC -> BridgeService.APPLE_MUSIC
+    MusicService.YOUTUBE_MUSIC -> BridgeService.YOU_TUBE_MUSIC
+}
+
+private fun BridgeAccount.toAccount() = MusicAccount(
+    service = when (service) {
+        BridgeService.SPOTIFY -> MusicService.SPOTIFY
+        BridgeService.APPLE_MUSIC -> MusicService.APPLE_MUSIC
+        BridgeService.YOU_TUBE_MUSIC -> MusicService.YOUTUBE_MUSIC
+    },
+    isConnected = isConnected,
+    hasExpired = hasExpired,
+    name = name.orEmpty(),
+    importedAtMs = importedAtSecs?.let { it * 1000 },
+    autoImport = autoImport,
+    canUndo = canUndo,
+    lists = lists.map { AccountList(it.id, it.key, it.title, it.cover.orEmpty(), it.songs.toInt(), it.isLiked, it.isChosen, it.playlistId, it.isNew) },
+)
 
 private object OkHttpSender : HttpSender {
     override fun send(request: HttpRequest): HttpAnswer = try {

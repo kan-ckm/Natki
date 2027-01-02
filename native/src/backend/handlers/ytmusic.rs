@@ -12,7 +12,7 @@ impl Ctx {
     pub(in crate::backend) async fn yt_music_disconnect(self) -> Option<Reply> {
         self.ytmusic_tasks.cancel().await;
         self.ytmusic.disconnect();
-        crate::webview_login::desktop::clear_webview_session(&self.library.data_dir(), "ytmusic");
+        crate::webview_login::desktop::clear_webview_session(&self.library.data_dir(), natki_core::integrations::sign_in::Service::YouTubeMusic);
         sync_ytmusic_auth(&self.innertube, &self.ytmusic, &self.library.get_settings().await).await;
         self.yt_music_connecting(false);
         Some(Reply::Toast("Disconnected YouTube Music.".into()))
@@ -52,7 +52,7 @@ impl Ctx {
         let ctx = self.clone();
         self.ytmusic_tasks
             .replace(async move {
-                let result = ytmusic_webview_connect(&ctx.innertube.yt_http(), &ctx.ytmusic, &ctx.outgoing, &ctx.wake).await;
+                let result = ytmusic_webview_connect(&ctx.innertube, &ctx.ytmusic, &ctx.outgoing, &ctx.wake).await;
                 ctx.yt_music_signed_in(result).await;
             })
             .await;
@@ -67,10 +67,9 @@ impl Ctx {
         let ctx = self.clone();
         self.ytmusic_tasks
             .replace(async move {
-                let http = ctx.innertube.yt_http();
-                let result = youtube_music::verify_session(&http, &ctx.ytmusic).await;
+                let result = youtube_music::verify_session(&ctx.innertube, &ctx.ytmusic).await;
                 if result.is_ok() {
-                    let playlists = youtube_music::fetch_playlists_session(&http, &ctx.ytmusic).await;
+                    let playlists = youtube_music::fetch_playlists_session(&ctx.innertube, &ctx.ytmusic).await;
                     if let Ok(list) = &playlists {
                         ctx.ytmusic.set_cached_playlists(list.clone());
                     }
@@ -114,7 +113,7 @@ impl Ctx {
 
     pub(in crate::backend) async fn yt_music_fetch_remote_playlists(self) -> Option<Reply> {
         let Ctx { innertube, ytmusic, outgoing, .. } = self;
-        let res = youtube_music::fetch_playlists_session(&innertube.yt_http(), &ytmusic).await;
+        let res = youtube_music::fetch_playlists_session(&innertube, &ytmusic).await;
         if let Ok(ref list) = res {
             ytmusic.set_cached_playlists(list.clone());
         }
@@ -124,11 +123,10 @@ impl Ctx {
 
     pub(in crate::backend) async fn yt_music_fetch_remote_tracks(self, collection_id: String) -> Option<Reply> {
         let Ctx { innertube, ytmusic, outgoing, .. } = self;
-        let yt_http = innertube.yt_http();
         let res = if collection_id == youtube_music::LIKED_COLLECTION_ID {
-            youtube_music::fetch_liked_songs_session(&yt_http, &ytmusic).await
+            youtube_music::fetch_liked_songs_session(&innertube, &ytmusic).await
         } else {
-            youtube_music::fetch_playlist_tracks_session(&yt_http, &ytmusic, &collection_id).await
+            youtube_music::fetch_playlist_tracks_session(&innertube, &ytmusic, &collection_id).await
         };
         let result = res.map(|songs| {
             if collection_id != youtube_music::LIKED_COLLECTION_ID {

@@ -26,6 +26,7 @@ import app.natki.mobile.core.attempt
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import app.natki.mobile.i18n.ImportStrings
+import app.natki.mobile.i18n.NatkiStrings
 import app.natki.mobile.i18n.stringsFor
 import java.util.UUID
 import kotlinx.coroutines.coroutineScope
@@ -36,18 +37,19 @@ import kotlinx.coroutines.launch
 
 /**
  * Keeps Android from ending a running import once the app is out of sight. If the app is ended anyway, the system starts
- * this again and the same link goes on from where it was.
+ * this again and the same import goes on from where it was.
  */
 class ImportWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val app = NatkiApplication.from(context)
     private val notifications = context.getSystemService(NotificationManager::class.java)
-    private val text: ImportStrings get() = stringsFor(app.prefsStore.load().language).importLink
+    private val strings: NatkiStrings get() = stringsFor(app.prefsStore.load().language)
+    private val text: ImportStrings get() = strings.importLink
 
     override suspend fun doWork(): Result {
-        val url = inputData.getString(URL) ?: return Result.failure()
+        val source = ImportSource.read(inputData.getString(SOURCE) ?: return Result.failure())
         val importer = app.linkImporter
         val startedHere = inputData.getString(PROCESS) != thisProcess && !importer.state.value.isRunning
-        if (startedHere) importer.start(url)
+        if (startedHere) importer.start(source)
         if (!importer.state.value.isRunning) return Result.success()
 
         // Not allowed when the system restarts this in the background, it then runs without the notification
@@ -61,7 +63,7 @@ class ImportWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 .also { watch?.cancel() }
         }
         if (startedHere && end.phase == ImportPhase.FAILED && runAttemptCount < MAX_RETRIES) return Result.retry()
-        if (isOutOfSight()) notifications.notify(RESULT_ID, result(end))
+        if (isOutOfSight() && !end.isNotWorthTelling) notifications.notify(RESULT_ID, result(end))
         return Result.success()
     }
 
@@ -109,7 +111,7 @@ class ImportWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         )
         return NotificationCompat.Builder(applicationContext, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(state.title.ifBlank { text.title })
+            .setContentTitle(state.account?.service?.label ?: state.title.ifBlank { text.title })
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
     }
@@ -122,7 +124,7 @@ class ImportWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     companion object {
         private const val WORK = "natki-import"
-        private const val URL = "url"
+        private const val SOURCE = "url"
         private const val PROCESS = "process"
         private const val CHANNEL = "import"
         private const val PROGRESS_ID = 4101
@@ -134,9 +136,9 @@ class ImportWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         // Tells an import this process began from one that a process before it left unfinished
         private val thisProcess = UUID.randomUUID().toString()
 
-        fun keepRunning(context: Context, url: String) {
+        fun keepRunning(context: Context, source: String) {
             val request = OneTimeWorkRequestBuilder<ImportWorker>()
-                .setInputData(workDataOf(URL to url, PROCESS to thisProcess))
+                .setInputData(workDataOf(SOURCE to source, PROCESS to thisProcess))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, request)
         }

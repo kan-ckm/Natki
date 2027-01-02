@@ -115,7 +115,7 @@ internal fun syncNote(sync: SyncState, problem: LinkProblem?, strings: NatkiStri
     }
 }
 
-private fun shortTime(atMs: Long): String {
+internal fun shortTime(atMs: Long): String {
     val at = Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault())
     return at.format(DateTimeFormatter.ofPattern(if (at.toLocalDate() == LocalDate.now()) "HH:mm" else "d/M HH:mm"))
 }

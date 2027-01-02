@@ -25,7 +25,7 @@ import app.natki.mobile.ui.theme.NatkiTheme
 
 /** Every lesson to do again, and the way to what people look for the most. */
 @Composable
-fun GuideSettings(lessonsDone: Set<String>, open: (Guide) -> Unit, importLink: () -> Unit, goTo: (SettingsPage) -> Unit) {
+fun GuideSettings(lessonsDone: Set<String>, open: (Guide) -> Unit, goTo: (SettingsPage) -> Unit) {
     val words = NatkiTheme.strings.guide
     val context = LocalContext.current
     var isStopped by remember { mutableStateOf(!BackgroundPermission.isGranted(context)) }
@@ -41,7 +41,7 @@ fun GuideSettings(lessonsDone: Set<String>, open: (Guide) -> Unit, importLink: (
         Column {
             ListHeading(words.whereIs, isFirst = false)
             val places = buildList<@Composable () -> Unit> {
-                add { Leads(R.drawable.ic_link, words.fromLinks, onClick = importLink) }
+                add { Leads(R.drawable.ic_import, words.fromLinks) { goTo(SettingsPage.ACCOUNTS) } }
                 add { Leads(R.drawable.ic_computer, words.withComputer) { goTo(SettingsPage.DEVICES) } }
                 add { Leads(R.drawable.ic_download, words.offline) { goTo(SettingsPage.DOWNLOADS) } }
                 add { Leads(R.drawable.ic_lyrics, words.wrongLyrics) { goTo(SettingsPage.LYRICS) } }

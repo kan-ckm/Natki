@@ -178,6 +178,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // a sign-in page may be listened to on the service's own site only, the system's WebView by itself can't limit that
+    implementation("androidx.webkit:webkit:1.12.1")
     // how the generated bindings reach the shared core
     implementation("net.java.dev.jna:jna:5.14.0@aar")
     implementation("io.coil-kt:coil-compose:2.7.0")

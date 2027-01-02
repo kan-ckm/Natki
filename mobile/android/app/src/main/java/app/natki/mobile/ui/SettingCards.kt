@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
+import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.LyricSize
 import app.natki.mobile.core.Track
@@ -91,7 +92,7 @@ fun SettingCard(
 
 /** Small, but of what is really chosen. */
 @Composable
-fun CardPicture(page: SettingsPage, state: NatkiUiState, link: LinkState, playing: Track?) {
+fun CardPicture(page: SettingsPage, state: NatkiUiState, link: LinkState, accounts: AccountsUi, playing: Track?) {
     when (page) {
         SettingsPage.PLAYBACK -> PlaybackBars(state.playbackPrefs, Modifier.size(92.dp, 34.dp), bars = 4)
         SettingsPage.LYRICS -> LyricBars(state.lyricsPrefs.size)
@@ -100,6 +101,10 @@ fun CardPicture(page: SettingsPage, state: NatkiUiState, link: LinkState, playin
         SettingsPage.HOME -> {
             val covers = remember(state.recentSongs, state.likedSongs) { coversOf(state.recentSongs + state.likedSongs, 2) }
             Covers(covers)
+        }
+        SettingsPage.ACCOUNTS -> Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+            val colors = NatkiTheme.colors
+            MusicService.entries.forEach { Glyph(it.icon, null, if (accounts.account(it).isConnected) colors.textPrimary else colors.textTertiary, 20.dp) }
         }
         SettingsPage.DOWNLOADS -> {
             val covers = remember(state.offlineSongs) { coversOf(state.offlineSongs.filter { it.status == OfflineStatus.READY }.map { it.track }, 5) }

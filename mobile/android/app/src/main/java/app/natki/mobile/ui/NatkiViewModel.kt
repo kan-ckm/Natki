@@ -3,6 +3,7 @@ package app.natki.mobile.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import app.natki.mobile.core.AccountCalls
 import app.natki.mobile.core.AppPreferences
 import app.natki.mobile.core.AvatarStore
 import app.natki.mobile.core.CollectionDetail
@@ -33,6 +34,7 @@ import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.importer.ImportPhase
+import app.natki.mobile.importer.ImportSource
 import app.natki.mobile.importer.ImportState
 import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.ui.components.ToastEvent
@@ -154,6 +156,7 @@ class NatkiViewModel(
     songCovers: AvatarStore? = null,
     private val background: CoroutineDispatcher = Dispatchers.Default,
     private val storage: StorageTrouble = StorageTrouble(),
+    accountCalls: AccountCalls? = null,
 ) : ViewModel(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + storage.asked)) {
 
     private val initialPrefs = prefsStore?.load() ?: AppPreferences()
@@ -194,6 +197,8 @@ class NatkiViewModel(
     val taste = TasteModel(core, personal, songCovers, offline, viewModelScope, ::currentStrings, ::postToast)
 
     val pages = PagesModel(core, viewModelScope, ::currentStrings, ::savedCollection, ::refreshLibrary)
+
+    val accounts = AccountsModel(core, accountCalls, importer, viewModelScope, ::refreshLibrary)
 
     private var lyricsJob: Job? = null
     private var lyricsTrack: Track? = null
@@ -528,7 +533,7 @@ class NatkiViewModel(
         val link = _state.value.importLink.link.trim()
         if (link.isEmpty()) return
         if (core.isOtherServiceLink(link)) {
-            importer?.start(link)
+            importer?.start(ImportSource.Link(link))
         } else {
             _state.update { it.copy(importLink = it.importLink.copy(notALink = true)) }
         }
@@ -555,17 +560,19 @@ class NatkiViewModel(
         val before = _state.value.importLink
         _state.update { it.copy(importLink = it.importLink.copy(state = next)) }
         if (next.saves != before.state.saves) refreshLibrary()
-        if (next.heldBack && !before.state.heldBack && !before.visible) {
-            val text = currentStrings().importLink
-            postToast(text.heldBack, tone = ToastTone.WARN, actionLabel = text.view, onAction = ::reopenImportLink)
+        val service = next.account?.service
+        val isSeen = if (service != null) accounts.isShowing(service) else before.visible
+        val text = currentStrings().importLink
+        val view = { if (service != null) accounts.open(service) else reopenImportLink() }
+        if (next.heldBack && !before.state.heldBack && !isSeen) {
+            postToast(text.heldBack, tone = ToastTone.WARN, actionLabel = text.view, onAction = view)
         }
-        if (before.state.isRunning && !next.isRunning && !before.visible) {
-            val text = currentStrings().importLink
+        if (before.state.isRunning && !next.isRunning && !isSeen && !next.isNotWorthTelling) {
             postToast(
                 next.resultText(text),
                 tone = if (next.phase == ImportPhase.DONE) ToastTone.INFO else ToastTone.WARN,
                 actionLabel = text.view,
-                onAction = ::reopenImportLink,
+                onAction = view,
             )
         }
     }
@@ -1095,9 +1102,10 @@ class NatkiViewModel(
         private val personal: PersonalStore? = null,
         private val songCovers: AvatarStore? = null,
         private val storage: StorageTrouble = StorageTrouble(),
+        private val accountCalls: AccountCalls? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer, avatars, synced, personal, songCovers, storage = storage) as T
+            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer, avatars, synced, personal, songCovers, storage = storage, accountCalls = accountCalls) as T
     }
 }

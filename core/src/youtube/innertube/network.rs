@@ -67,7 +67,7 @@ impl InnerTube {
             .and_then(|n| n.effective_proxy().cloned())
     }
 
-    pub(super) fn active_ip_family(&self) -> IpFamily {
+    pub(crate) fn active_ip_family(&self) -> IpFamily {
         self.ip_family
             .lock()
             .map(|g| {
@@ -245,7 +245,7 @@ impl InnerTube {
     }
 
     // sends a request over our own client, or hands it to the phone app
-    pub(super) async fn exchange(&self, request: reqwest::RequestBuilder, family: IpFamily) -> Result<ApiAnswer, String> {
+    pub(crate) async fn exchange(&self, request: reqwest::RequestBuilder, family: IpFamily) -> Result<ApiAnswer, String> {
         let failed = |e: reqwest::Error| describe_reqwest_error(&e);
         if let Player::Phone(send) = &self.player {
             let request = request.build().map_err(failed)?;

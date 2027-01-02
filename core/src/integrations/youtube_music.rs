@@ -407,7 +407,7 @@ fn clean_cookie_header(raw: &str) -> String {
 }
 
 async fn ytm_post(
-    http: &reqwest::Client,
+    innertube: &InnerTube,
     store: &YouTubeMusicStore,
     endpoint: &str,
     mut body: Value,
@@ -432,7 +432,8 @@ async fn ytm_post(
         obj.insert("context".to_string(), YouTubeClient::WEB_REMIX.context(visitor.as_deref()));
     }
 
-    let mut req = http
+    let mut req = innertube
+        .yt_http()
         .post(&url)
         .timeout(REQUEST_TIMEOUT)
         .header("Content-Type", "application/json")
@@ -455,13 +456,12 @@ async fn ytm_post(
         req = req.header("X-Goog-PageId", pid);
     }
 
-    let resp = req
-        .json(&body)
-        .send()
+    let answer = innertube
+        .exchange(req.json(&body), innertube.active_ip_family())
         .await
         .map_err(|e| format!("Couldn't reach YouTube Music ({e})."))?;
 
-    let status = resp.status().as_u16();
+    let status = answer.status;
     if status == 401 {
         store.mark_needs_reconnect();
         return Err("YouTube Music session expired — please sign in again.".to_string());
@@ -474,7 +474,7 @@ async fn ytm_post(
         return Err(format!("YouTube Music returned an error ({status})."));
     }
 
-    resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
+    Ok(answer.body)
 }
 
 fn parse_account_name(bytes: &[u8]) -> Option<String> {
@@ -494,8 +494,8 @@ fn response_looks_signed_out(bytes: &[u8]) -> bool {
     text.contains("FEmusic_signed_out") || text.contains("\"loggedOut\":true")
 }
 
-pub async fn verify_session(http: &reqwest::Client, store: &YouTubeMusicStore) -> Result<String, String> {
-    let menu_bytes = ytm_post(http, store, "account/account_menu", json!({}), &[]).await;
+pub async fn verify_session(innertube: &InnerTube, store: &YouTubeMusicStore) -> Result<String, String> {
+    let menu_bytes = ytm_post(innertube, store, "account/account_menu", json!({}), &[]).await;
     if let Ok(ref bytes) = menu_bytes {
         if let Some(name) = parse_account_name(bytes) {
             store.set_display_name(name.clone());
@@ -503,7 +503,7 @@ pub async fn verify_session(http: &reqwest::Client, store: &YouTubeMusicStore) -
         }
     }
 
-    let check = ytm_post(http, store, "browse", json!({ "browseId": "FEmusic_liked_playlists" }), &[]).await?;
+    let check = ytm_post(innertube, store, "browse", json!({ "browseId": "FEmusic_liked_playlists" }), &[]).await?;
     if response_looks_signed_out(&check) {
         store.mark_needs_reconnect();
         return Err("YouTube Music session is signed out — please sign in again.".to_string());
@@ -636,10 +636,10 @@ fn parse_playlists_from_json(json: &Json) -> (Vec<YtMusicPlaylistMeta>, Option<S
 }
 
 pub async fn fetch_playlists_session(
-    http: &reqwest::Client,
+    innertube: &InnerTube,
     store: &YouTubeMusicStore,
 ) -> Result<Vec<YtMusicPlaylistMeta>, String> {
-    let bytes = ytm_post(http, store, "browse", json!({ "browseId": "FEmusic_liked_playlists" }), &[]).await?;
+    let bytes = ytm_post(innertube, store, "browse", json!({ "browseId": "FEmusic_liked_playlists" }), &[]).await?;
     let parsed = Json::from_slice(&bytes)?;
     let (mut playlists, mut next) = parse_playlists_from_json(&parsed);
 
@@ -650,7 +650,7 @@ pub async fn fetch_playlists_session(
             break;
         }
         pages += 1;
-        let Ok(page_bytes) = ytm_post(http, store, "browse", json!({}), &[("continuation", &token), ("ctoken", &token)]).await else {
+        let Ok(page_bytes) = ytm_post(innertube, store, "browse", json!({}), &[("continuation", &token), ("ctoken", &token)]).await else {
             break;
         };
         let Ok(page_json) = Json::from_slice(&page_bytes) else { break };
@@ -780,11 +780,11 @@ fn parse_artists_from_json(json: &Json) -> (Vec<ArtistItem>, Option<String>) {
 }
 
 pub async fn fetch_subscribed_artists_session(
-    http: &reqwest::Client,
+    innertube: &InnerTube,
     store: &YouTubeMusicStore,
 ) -> Result<Vec<ArtistItem>, String> {
     let bytes = ytm_post(
-        http,
+        innertube,
         store,
         "browse",
         json!({ "browseId": "FEmusic_library_corpus_artists" }),
@@ -801,7 +801,7 @@ pub async fn fetch_subscribed_artists_session(
         }
         pages += 1;
         let Ok(page_bytes) =
-            ytm_post(http, store, "browse", json!({}), &[("continuation", &token), ("ctoken", &token)]).await
+            ytm_post(innertube, store, "browse", json!({}), &[("continuation", &token), ("ctoken", &token)]).await
         else {
             break;
         };
@@ -896,11 +896,11 @@ fn parse_songs_from_playlist_json(json: &Json) -> (Vec<SongItem>, Option<String>
 }
 
 async fn fetch_browse_songs_session(
-    http: &reqwest::Client,
+    innertube: &InnerTube,
     store: &YouTubeMusicStore,
     browse_id: &str,
 ) -> Result<Vec<SongItem>, String> {
-    let bytes = ytm_post(http, store, "browse", json!({ "browseId": browse_id }), &[]).await?;
+    let bytes = ytm_post(innertube, store, "browse", json!({ "browseId": browse_id }), &[]).await?;
     let parsed = Json::from_slice(&bytes)?;
     let (mut songs, mut next) = parse_songs_from_playlist_json(&parsed);
 
@@ -911,7 +911,7 @@ async fn fetch_browse_songs_session(
             break;
         }
         pages += 1;
-        let Ok(page_bytes) = ytm_post(http, store, "browse", json!({}), &[("continuation", &token), ("ctoken", &token)]).await else {
+        let Ok(page_bytes) = ytm_post(innertube, store, "browse", json!({}), &[("continuation", &token), ("ctoken", &token)]).await else {
             break;
         };
         let Ok(page_json) = Json::from_slice(&page_bytes) else { break };
@@ -928,14 +928,14 @@ async fn fetch_browse_songs_session(
 }
 
 pub async fn fetch_liked_songs_session(
-    http: &reqwest::Client,
+    innertube: &InnerTube,
     store: &YouTubeMusicStore,
 ) -> Result<Vec<SongItem>, String> {
-    fetch_browse_songs_session(http, store, "FEmusic_liked_videos").await
+    fetch_browse_songs_session(innertube, store, "FEmusic_liked_videos").await
 }
 
 pub async fn fetch_playlist_tracks_session(
-    http: &reqwest::Client,
+    innertube: &InnerTube,
     store: &YouTubeMusicStore,
     playlist_id: &str,
 ) -> Result<Vec<SongItem>, String> {
@@ -945,7 +945,7 @@ pub async fn fetch_playlist_tracks_session(
     } else {
         format!("VL{trimmed}")
     };
-    fetch_browse_songs_session(http, store, &vl_id).await
+    fetch_browse_songs_session(innertube, store, &vl_id).await
 }
 
 pub fn song_to_picker_track(song: &SongItem) -> SpotifyTrack {

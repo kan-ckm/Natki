@@ -1,8 +1,12 @@
 package app.natki.mobile
 
+import app.natki.mobile.core.AccountCalls
+import app.natki.mobile.core.AccountList
+import app.natki.mobile.core.AccountSongs
 import app.natki.mobile.core.AppPreferences
 import app.natki.mobile.core.ArtistDetail
 import app.natki.mobile.core.AvatarStore
+import app.natki.mobile.core.BroughtOver
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.CoverPalette
@@ -26,6 +30,8 @@ import app.natki.mobile.core.Mood
 import app.natki.mobile.core.MoodCovers
 import app.natki.mobile.core.MoodGroup
 import app.natki.mobile.core.MoreSongs
+import app.natki.mobile.core.MusicAccount
+import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
 import app.natki.mobile.core.PlaylistSort
@@ -35,6 +41,8 @@ import app.natki.mobile.core.SavedCollection
 import app.natki.mobile.core.SearchHints
 import app.natki.mobile.core.SearchScope
 import app.natki.mobile.core.ShelfReason
+import app.natki.mobile.core.SignInNext
+import app.natki.mobile.core.SignInSession
 import app.natki.mobile.core.SongCredits
 import app.natki.mobile.core.SongEdit
 import app.natki.mobile.core.SongInfo
@@ -60,13 +68,16 @@ import app.natki.mobile.core.songsBy
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.importer.ImportPhase
+import app.natki.mobile.importer.ImportSource
 import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.ui.NatkiViewModel
 import app.natki.mobile.ui.OpenArtist
 import app.natki.mobile.ui.PlayerHint
 import app.natki.mobile.ui.SearchPage
 import app.natki.mobile.ui.SongPicks
+import app.natki.mobile.ui.browserAgent
 import app.natki.mobile.ui.collageCovers
+import app.natki.mobile.ui.desktopAgent
 import app.natki.mobile.ui.guide.Guide
 import app.natki.mobile.ui.guide.GuideProgress
 import app.natki.mobile.ui.guide.GuideStep
@@ -717,6 +728,113 @@ class NatkiViewModelTest {
         assertTrue(vm.state.value.importLink.notALink)
     }
 
+    private fun song(id: String) = Track(id, "Song $id", "Artist")
+
+    @Test
+    fun anAccountBringsTheChosenListsAndTakesThemOutAgain() = runTest {
+        val fake = FakeNatkiCoreClient().apply {
+            toggleLike(song("a"))
+            steps = flowOf(MatchStep.Found(song("c"), true), MatchStep.Finished(true))
+        }
+        val service = FakeAccounts().apply {
+            now = now.copy(lists = listOf(list("liked", isLiked = true), list("road"), list("unwanted")))
+            songs["liked"] = Result.success(AccountSongs.Found(listOf(song("a"), song("b"))))
+            songs["road"] = Result.success(AccountSongs.ToFind(listOf(LinkedTrack("w1", "Song c", "Artist"))))
+        }
+        val held = mutableListOf<String>()
+        val vm = NatkiViewModel(fake, importer = LinkImporter(fake, this, service) { held += it }, background = testDispatcher, accountCalls = service)
+        advanceUntilIdle()
+
+        vm.accounts.open(MusicService.SPOTIFY)
+        val session = vm.accounts.state.value.signingIn!!
+        vm.accounts.signedIn(session)
+        advanceUntilIdle()
+        assertEquals(setOf("liked", "road", "unwanted"), vm.accounts.state.value.chosen)
+        vm.accounts.choose("unwanted")
+        vm.accounts.bring()
+        advanceUntilIdle()
+
+        assertEquals(listOf("account:SPOTIFY"), held)
+        assertEquals(ImportPhase.DONE, vm.state.value.importLink.state.phase)
+        assertEquals(2, vm.state.value.importLink.state.added)
+        assertEquals(listOf("a", "b"), fake.likedSongs().map { it.id })
+        assertEquals(listOf("List road"), vm.state.value.playlists.map { it.name })
+        assertEquals(listOf("road"), service.known)
+        assertEquals(null, vm.state.value.toast)
+
+        // Nothing new there, so nothing is fetched and nothing is said
+        vm.accounts.bring()
+        advanceUntilIdle()
+        assertEquals(0, vm.state.value.importLink.state.added)
+
+        service.last = BroughtOver(liked = listOf("b"), created = vm.state.value.playlists.map { it.id })
+        vm.accounts.undo()
+        advanceUntilIdle()
+        assertEquals(listOf("a"), fake.likedSongs().map { it.id })
+        assertTrue(vm.state.value.playlists.isEmpty())
+        assertTrue(vm.accounts.state.value.wasUndone)
+    }
+
+    @Test
+    fun aQuietImportLeavesWhatWasThrownAwayAndOnlySpeaksOfNews() = runTest {
+        val fake = FakeNatkiCoreClient().apply { steps = flowOf(MatchStep.Found(song("c"), true), MatchStep.Finished(true)) }
+        val service = FakeAccounts().apply {
+            now = now.copy(isConnected = true, lists = listOf(list("gone").copy(playlistId = "pl-thrown-away")))
+            songs["gone"] = Result.success(AccountSongs.ToFind(listOf(LinkedTrack("w1", "Song c", "Artist"))))
+        }
+        val held = mutableListOf<String>()
+        val importer = LinkImporter(fake, this, service) { held += it }
+        val vm = NatkiViewModel(fake, importer = importer, background = testDispatcher, accountCalls = service)
+        advanceUntilIdle()
+
+        importer.start(ImportSource.Account(MusicService.SPOTIFY, isQuiet = true))
+        advanceUntilIdle()
+        assertTrue(fake.playlists().isEmpty())
+        assertTrue(held.isEmpty())
+        assertEquals(null, vm.state.value.toast)
+
+        // Asked for, it does come back, and one that is offline says so
+        importer.start(ImportSource.Account(MusicService.SPOTIFY))
+        advanceUntilIdle()
+        assertEquals(1, fake.playlists().size)
+        vm.state.value.toast!!.onAction!!.invoke()
+        assertEquals(MusicService.SPOTIFY, vm.accounts.state.value.open)
+        service.online = false
+        importer.start(ImportSource.Account(MusicService.SPOTIFY))
+        advanceUntilIdle()
+        assertEquals(ImportPhase.FAILED, importer.state.value.phase)
+    }
+
+    @Test
+    fun aListThatDoesNotLoadIsCountedAndTheRestStillComes() = runTest {
+        val fake = FakeNatkiCoreClient()
+        val service = FakeAccounts().apply {
+            now = now.copy(isConnected = true, lists = listOf(list("broken"), list("fine")))
+            songs["broken"] = Result.failure(IOException("HTTP 500"))
+            songs["fine"] = Result.success(AccountSongs.Found(listOf(song("a"))))
+        }
+        val importer = LinkImporter(fake, this, service)
+        importer.start(ImportSource.Account(MusicService.SPOTIFY))
+        advanceUntilIdle()
+        assertEquals(ImportPhase.DONE, importer.state.value.phase)
+        assertEquals(1 to 1, importer.state.value.run { unread to added })
+        assertEquals(listOf("fine"), service.known)
+    }
+
+    @Test
+    fun anImportStartsAgainFromWhatWasWrittenDown() {
+        listOf(ImportSource.Link("https://open.spotify.com/playlist/1"), ImportSource.Account(MusicService.YOUTUBE_MUSIC)).forEach {
+            assertEquals(it, ImportSource.read(it.written()))
+        }
+    }
+
+    @Test
+    fun aSignInPageSeesABrowserAndNotAnApp() {
+        val phone = "Mozilla/5.0 (Linux; Android 15; Phone Build/AP3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36"
+        assertEquals("Mozilla/5.0 (Linux; Android 15; Phone Build/AP3A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36", browserAgent(phone))
+        assertEquals("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36", desktopAgent(phone))
+    }
+
     @Test
     fun aHiddenImportThatWasFrozenSaysSoOnce() = runTest {
         val fake = FakeNatkiCoreClient()
@@ -967,6 +1085,59 @@ class NatkiViewModelTest {
         }
     }
 
+    /** A service with two lists: what is liked, whose songs it names itself, and a playlist that has to be looked for. */
+    private class FakeAccounts : AccountCalls {
+        var now = MusicAccount(MusicService.SPOTIFY)
+        var online = true
+        val songs = mutableMapOf<String, Result<AccountSongs>>()
+        val known = mutableListOf<String>()
+        var last: BroughtOver? = null
+
+        fun list(id: String, isLiked: Boolean = false) =
+            AccountList(id, "spotify:$id", if (isLiked) "" else "List $id", "", 2, isLiked, isChosen = true, playlistId = null, isNew = true)
+
+        fun session() = object : SignInSession {
+            override val service = MusicService.SPOTIFY
+            override val startUrl = "https://accounts.spotify.com/login"
+            override val script = ""
+            override val playerOrigin = "https://open.spotify.com"
+            override fun heard(message: String) = Unit
+            override fun cookiesWanted() = emptyList<String>()
+            override fun look(url: String, cookies: List<String>, open: (String) -> Unit) = SignInNext.WAIT
+        }
+
+        override fun beginSignIn(service: MusicService): SignInSession = session()
+        override suspend fun signIn(session: SignInSession): Result<MusicAccount> {
+            now = now.copy(isConnected = true, name = "Listener")
+            return Result.success(now)
+        }
+        override suspend fun signOut(service: MusicService) {
+            now = MusicAccount(service)
+        }
+        override suspend fun account(service: MusicService) = if (service == now.service) now else MusicAccount(service)
+        override suspend fun refreshAccount(service: MusicService) = if (online) Result.success(now) else Result.failure(IOException("offline"))
+        override suspend fun chooseLists(service: MusicService, ids: Set<String>) {
+            now = now.copy(lists = now.lists.map { it.copy(isChosen = it.id in ids) })
+        }
+        override suspend fun setAutoImport(service: MusicService, isOn: Boolean) {
+            now = now.copy(autoImport = isOn)
+        }
+        override suspend fun isImportDue(service: MusicService) = false
+        override suspend fun accountSongs(service: MusicService, list: String) = songs.getValue(list)
+        override suspend fun listBrought(service: MusicService, list: String, playlistId: String) {
+            known += list
+            now = now.copy(lists = now.lists.map { if (it.id == list) it.copy(playlistId = playlistId, isNew = false) else it })
+        }
+        override suspend fun importEnded(service: MusicService, brought: BroughtOver) {
+            last = brought
+            now = now.copy(canUndo = brought != BroughtOver())
+        }
+        override suspend fun takeBack(service: MusicService): BroughtOver? = last.also {
+            last = null
+            now = now.copy(canUndo = false)
+        }
+    }
+
     private class FakeNatkiCoreClient(
         private val searchPool: List<Track> = emptyList(),
     ) : NatkiCoreClient {
@@ -1103,6 +1274,11 @@ class NatkiViewModelTest {
                 true
             }
         }
+
+        override suspend fun likeSongs(tracks: List<Track>, newestAtMs: Long): List<String> =
+            tracks.filter { it.id !in liked }.onEach { liked[it.id] = it }.map { it.id }
+
+        override suspend fun unlikeSongs(ids: List<String>) = ids.forEach(liked::remove)
 
         override suspend fun isLiked(songId: String): Boolean = liked.containsKey(songId)
         override fun likes(songId: String): Flow<Boolean> = flowOf(liked.containsKey(songId))

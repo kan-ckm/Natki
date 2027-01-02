@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
                     Lifecycle.Event.ON_START -> {
                         playbackController.setAppInForeground(true)
                         app.autoSync.appOpened()
+                        app.importFromAccounts()
                     }
                     Lifecycle.Event.ON_STOP -> playbackController.setAppInForeground(false)
                     else -> Unit
@@ -59,6 +60,7 @@ class MainActivity : ComponentActivity() {
                 personal = app.personal,
                 songCovers = app.songCovers,
                 storage = app.storage,
+                accountCalls = core,
             ),
         )[NatkiViewModel::class.java]
 

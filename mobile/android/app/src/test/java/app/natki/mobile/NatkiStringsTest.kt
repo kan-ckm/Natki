@@ -61,6 +61,9 @@ class NatkiStringsTest {
                 s.importLink.nothingFound, s.importLink.stopped(1), s.importLink.cutShort, s.importLink.doubtful(1),
                 s.importLink.doubtful(2), s.importLink.missing(1), s.importLink.missing(2), s.importLink.openPlaylist, s.importLink.view,
                 s.importLink.heldBack, s.importLink.allowBackground,
+                s.importLink.added(1), s.importLink.added(2), s.importLink.accountStopped(1), s.importLink.accountStopped(2),
+                s.accounts.signInTo("Spotify"), s.accounts.bring(1), s.accounts.bring(2), s.accounts.listOf(1, 2), s.accounts.unread(1), s.accounts.unread(2),
+                s.accounts.importedAt("12:45"), s.accounts.signOutTitle("Spotify"),
                 *s.people.run {
                     arrayOf(
                         goToArtist, goToAlbum, startRadio, radio, noRadio, songInfo, share, artist, artists, album, chooseArtist, noArtist, noAlbum, about, showAll, showMore,

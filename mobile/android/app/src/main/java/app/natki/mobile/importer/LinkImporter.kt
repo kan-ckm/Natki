@@ -1,7 +1,12 @@
 package app.natki.mobile.importer
 
+import app.natki.mobile.core.AccountCalls
+import app.natki.mobile.core.AccountList
+import app.natki.mobile.core.AccountSongs
+import app.natki.mobile.core.BroughtOver
 import app.natki.mobile.core.LinkedTrack
 import app.natki.mobile.core.MatchStep
+import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.attempt
@@ -31,8 +36,29 @@ enum class ImportPhase {
 /** A song that was found, but may be another version of the one in the link. */
 data class DoubtfulMatch(val wanted: LinkedTrack, val found: Track)
 
+/** Where songs are brought from. */
+sealed interface ImportSource {
+    data class Link(val url: String) : ImportSource
+
+    /** The lists chosen in an account. Nobody asked for one that is [isQuiet] just now, so it only speaks up when it brought something. */
+    data class Account(val service: MusicService, val isQuiet: Boolean = false) : ImportSource
+
+    /** For Android to start the same again after it ended the app. */
+    fun written(): String = when (this) {
+        is Link -> url
+        is Account -> ACCOUNT + service.name
+    }
+
+    companion object {
+        private const val ACCOUNT = "account:"
+
+        fun read(text: String): ImportSource = MusicService.entries.firstOrNull { text == ACCOUNT + it.name }?.let { Account(it) } ?: Link(text)
+    }
+}
+
 data class ImportState(
     val phase: ImportPhase = ImportPhase.IDLE,
+    val source: ImportSource? = null,
     val key: String? = null,
     val title: String = "",
     val total: Int = 0,
@@ -43,20 +69,33 @@ data class ImportState(
     val waitingSecs: Long? = null,
     val cutShort: Boolean = false,
     val oneSong: Boolean = false,
+    /** Of an account: which of its [lists] is on now, and how much of them is new here. [total] and [done] are of that list. */
+    val list: Int = 0,
+    val lists: Int = 0,
+    val added: Int = 0,
+    val unread: Int = 0,
     /** The phone froze the app while it was hidden, so nothing moved until it was opened again. */
     val heldBack: Boolean = false,
     /** Goes up every time songs reach the library, so screens know when to read it again. */
     val saves: Int = 0,
 ) {
     val isRunning: Boolean get() = phase == ImportPhase.READING || phase == ImportPhase.MATCHING
+    val account: ImportSource.Account? get() = source as? ImportSource.Account
+    /** Nobody asked for it and it changed nothing. */
+    val isNotWorthTelling: Boolean get() = account?.isQuiet == true && added == 0
 
     fun progressText(text: ImportStrings): String = when {
-        phase == ImportPhase.READING -> text.reading
+        phase == ImportPhase.READING || total == 0 -> text.reading
         waitingSecs != null -> text.waiting(waitingSecs)
         else -> text.progress(done, total)
     }
 
     fun resultText(text: ImportStrings): String = when {
+        account != null -> when (phase) {
+            ImportPhase.FAILED -> text.accountFailed
+            ImportPhase.STOPPED -> text.accountStopped(added)
+            else -> if (added == 0) text.nothingNew else text.added(added)
+        }
         phase == ImportPhase.FAILED -> text.failed
         phase == ImportPhase.STOPPED -> text.stopped(found)
         found == 0 -> text.nothingFound
@@ -65,82 +104,149 @@ data class ImportState(
     }
 }
 
-/** Turns a Spotify or Apple Music link into a playlist. Outlives the screen, a long list takes minutes. */
+/** Turns links and the lists of an account into playlists. Outlives the screen, a long list takes minutes. */
 class LinkImporter(
     private val core: NatkiCoreClient,
     private val scope: CoroutineScope,
-    /** Asks the system to leave the app running until this link is done. */
+    private val accounts: AccountCalls? = null,
+    /** Asks the system to leave the app running until this is done. */
     private val keepRunning: (String) -> Unit = {},
 ) {
     private val _state = MutableStateFlow(ImportState())
     val state: StateFlow<ImportState> = _state.asStateFlow()
     private var job: Job? = null
 
-    fun start(url: String) {
+    fun start(source: ImportSource) {
         if (_state.value.isRunning) return
-        _state.value = ImportState(phase = ImportPhase.READING, saves = _state.value.saves)
-        keepRunning(url)
+        _state.value = ImportState(phase = ImportPhase.READING, source = source, saves = _state.value.saves)
+        // The next time the app opens does as well for one nobody waits for
+        if (_state.value.account?.isQuiet != true) keepRunning(source.written())
         job = scope.launch {
-            val list = core.openLink(url).getOrElse {
-                _state.update { it.copy(phase = ImportPhase.FAILED) }
-                return@launch
-            }
-            _state.update {
-                it.copy(
-                    phase = ImportPhase.MATCHING,
-                    key = list.key,
-                    title = list.title,
-                    total = list.tracks.size,
-                    cutShort = list.cutShort,
-                    oneSong = list.oneSong,
-                )
-            }
-            val unsaved = mutableListOf<Track>()
-            val save: suspend () -> Unit = {
-                if (unsaved.isNotEmpty()) {
-                    if (list.oneSong) {
-                        unsaved.forEach { if (!core.isLiked(it.id)) core.toggleLike(it) }
-                    } else {
-                        core.addSongsToPlaylist(core.importedPlaylist(list.key, list.title).id, unsaved.toList())
-                    }
-                    unsaved.clear()
-                    _state.update { it.copy(saves = it.saves + 1) }
-                }
-            }
-            var complete = false
-            try {
-                attempt {
-                    core.findLinkedSongs(list.tracks).collect { step ->
-                        apply(step, list.tracks)
-                        when (step) {
-                            is MatchStep.Found -> {
-                                unsaved += step.song
-                                if (unsaved.size >= SAVE_EVERY) save()
-                            }
-                            is MatchStep.Finished -> complete = step.complete
-                            else -> Unit
-                        }
-                    }
-                }.onFailure { NatkiLog.warn(LogCategory.CORE, "Import stopped", throwable = it) }
-            } finally {
-                withContext(NonCancellable) {
-                    attempt { save() }
-                        .onFailure { NatkiLog.error(LogCategory.CORE, "Imported songs could not be saved", throwable = it) }
-                    _state.update {
-                        it.copy(
-                            phase = if (complete) ImportPhase.DONE else ImportPhase.STOPPED,
-                            waitingSecs = null,
-                        )
-                    }
-                    val end = _state.value
-                    NatkiLog.info(
-                        LogCategory.CORE,
-                        "Import ${end.phase}",
-                        "total=${end.total}, found=${end.found}, doubtful=${end.doubtful.size}, missing=${end.missing.size}",
-                    )
-                }
+            when (source) {
+                is ImportSource.Link -> bringLink(source.url)
+                is ImportSource.Account -> if (accounts != null) bringAccount(accounts, source) else end(ImportPhase.FAILED)
             }
         }
+    }
+
+    private suspend fun bringLink(url: String) {
+        val list = core.openLink(url).getOrElse { return end(ImportPhase.FAILED) }
+        _state.update {
+            it.copy(
+                phase = ImportPhase.MATCHING,
+                key = list.key,
+                title = list.title,
+                total = list.tracks.size,
+                cutShort = list.cutShort,
+                oneSong = list.oneSong,
+            )
+        }
+        var complete = false
+        try {
+            complete = find(list.tracks) { songs ->
+                if (list.oneSong) {
+                    songs.forEach { if (!core.isLiked(it.id)) core.toggleLike(it) }
+                } else {
+                    core.addSongsToPlaylist(core.importedPlaylist(list.key, list.title).id, songs)
+                }
+            }
+        } finally {
+            end(if (complete) ImportPhase.DONE else ImportPhase.STOPPED)
+        }
+    }
+
+    private suspend fun bringAccount(calls: AccountCalls, source: ImportSource.Account) {
+        val service = source.service
+        val account = calls.refreshAccount(service).getOrElse { return end(ImportPhase.FAILED) }
+        val haul = Haul(core)
+        val here = core.playlists().mapTo(HashSet()) { it.id }
+        val lists = account.lists.filter { it.isChosen && isWanted(it, here, source.isQuiet) }
+        _state.update { it.copy(phase = ImportPhase.MATCHING, lists = lists.size) }
+        var complete = false
+        try {
+            complete = lists.withIndex().all { (at, list) ->
+                _state.update { it.copy(title = list.title, list = at + 1, total = 0, done = 0) }
+                bringList(calls, service, list, haul)
+            }
+        } finally {
+            withContext(NonCancellable) { calls.importEnded(service, haul.brought()) }
+            val nothingOpened = lists.isNotEmpty() && _state.value.unread == lists.size
+            end(if (nothingOpened) ImportPhase.FAILED else if (complete) ImportPhase.DONE else ImportPhase.STOPPED)
+        }
+    }
+
+    /** One that was thrown away here only comes back when it is asked for. */
+    private fun isWanted(list: AccountList, here: Set<String>, isQuiet: Boolean): Boolean = when {
+        list.isLiked || list.playlistId == null -> true
+        list.playlistId in here -> list.isNew
+        else -> !isQuiet
+    }
+
+    /** False when there is no use in going on with the next one. */
+    private suspend fun bringList(calls: AccountCalls, service: MusicService, list: AccountList, haul: Haul): Boolean {
+        val songs = calls.accountSongs(service, list.id).getOrElse {
+            _state.update { it.copy(unread = it.unread + 1) }
+            return !calls.account(service).hasExpired
+        }
+        val save: suspend (List<Track>) -> Unit = { some ->
+            val added = haul.put(list, some)
+            _state.update { it.copy(added = it.added + added) }
+        }
+        when (songs) {
+            is AccountSongs.ToFind -> {
+                _state.update { it.copy(total = songs.tracks.size) }
+                if (!find(songs.tracks, save)) return false
+            }
+            is AccountSongs.Found -> {
+                save(songs.songs)
+                _state.update { it.copy(total = songs.songs.size, done = songs.songs.size, found = it.found + songs.songs.size, saves = it.saves + 1) }
+            }
+        }
+        haul.playlistOf(list)?.let { calls.listBrought(service, list.id, it) }
+        return true
+    }
+
+    /** Looks for the songs one after another and hands them to [save] a few at a time, the last ones also when it is stopped. False when it didn't get to all of them. */
+    private suspend fun find(tracks: List<LinkedTrack>, save: suspend (List<Track>) -> Unit): Boolean {
+        val unsaved = mutableListOf<Track>()
+        val flush: suspend () -> Unit = {
+            if (unsaved.isNotEmpty()) {
+                save(unsaved.toList())
+                unsaved.clear()
+                _state.update { it.copy(saves = it.saves + 1) }
+            }
+        }
+        var complete = false
+        try {
+            attempt {
+                core.findLinkedSongs(tracks).collect { step ->
+                    apply(step, tracks)
+                    when (step) {
+                        is MatchStep.Found -> {
+                            unsaved += step.song
+                            if (unsaved.size >= SAVE_EVERY) flush()
+                        }
+                        is MatchStep.Finished -> complete = step.complete
+                        else -> Unit
+                    }
+                }
+            }.onFailure { NatkiLog.warn(LogCategory.CORE, "Import stopped", throwable = it) }
+        } finally {
+            withContext(NonCancellable) {
+                attempt { flush() }.onFailure { NatkiLog.error(LogCategory.CORE, "Imported songs could not be saved", throwable = it) }
+            }
+        }
+        return complete
+    }
+
+    private fun end(phase: ImportPhase) {
+        _state.update { it.copy(phase = phase, waitingSecs = null) }
+        val end = _state.value
+        NatkiLog.info(
+            LogCategory.CORE,
+            "Import ${end.phase}",
+            "lists=${end.lists}, unread=${end.unread}, total=${end.total}, found=${end.found}, added=${end.added}, doubtful=${end.doubtful.size}, missing=${end.missing.size}",
+        )
     }
 
     private fun apply(step: MatchStep, tracks: List<LinkedTrack>) = _state.update { s ->
@@ -170,5 +276,53 @@ class LinkImporter(
 
     private companion object {
         const val SAVE_EVERY = 10
+    }
+}
+
+/** Takes what an import brought out of the library again. Playlists that were there before only lose the new songs. */
+suspend fun NatkiCoreClient.takeOut(brought: BroughtOver) {
+    unlikeSongs(brought.liked)
+    brought.created.forEach { deletePlaylist(it) }
+    brought.added.forEach { (playlist, songs) -> songs.forEach { removeSongFromPlaylist(playlist, it) } }
+}
+
+/** Puts an account's songs into the library and remembers what was not there before, so that it can be taken out again. */
+private class Haul(private val core: NatkiCoreClient) {
+    private val liked = mutableListOf<String>()
+    private val created = mutableListOf<String>()
+    private val added = linkedMapOf<String, List<String>>()
+    private val playlists = HashMap<String, String>()
+    private val inThem = HashMap<String, MutableSet<String>>()
+    /** Liked songs keep the order they have there, the newest on top. */
+    private var nextLikeAtMs = System.currentTimeMillis()
+
+    fun brought() = BroughtOver(liked.toList(), created.toList(), added.toMap())
+
+    fun playlistOf(list: AccountList): String? = playlists[list.id]
+
+    /** Returns how many of them are new here. */
+    suspend fun put(list: AccountList, songs: List<Track>): Int {
+        if (songs.isEmpty()) return 0
+        if (list.isLiked) {
+            val fresh = core.likeSongs(songs, nextLikeAtMs)
+            nextLikeAtMs -= songs.size
+            liked += fresh
+            return fresh.size
+        }
+        val id = playlists[list.id] ?: open(list)
+        val before = inThem.getValue(id)
+        val fresh = songs.map { it.id }.filter { before.add(it) }
+        val count = core.addSongsToPlaylist(id, songs)
+        if (id !in created && fresh.isNotEmpty()) added[id] = added[id].orEmpty() + fresh
+        return count
+    }
+
+    private suspend fun open(list: AccountList): String {
+        val before = core.playlists().mapTo(HashSet()) { it.id }
+        val playlist = core.importedPlaylist(list.key, list.title)
+        if (playlist.id !in before) created += playlist.id
+        playlists[list.id] = playlist.id
+        inThem[playlist.id] = playlist.songs.mapTo(HashSet()) { it.id }
+        return playlist.id
     }
 }

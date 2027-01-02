@@ -95,7 +95,7 @@ fun ImportLinkDialog(
 }
 
 @Composable
-private fun AllowBackground() {
+internal fun AllowBackground() {
     val context = LocalContext.current
     val colors = NatkiTheme.colors
     val text = NatkiTheme.strings.importLink
@@ -111,7 +111,7 @@ private fun AllowBackground() {
 }
 
 @Composable
-private fun ImportResult(state: ImportState) {
+internal fun ImportResult(state: ImportState) {
     val colors = NatkiTheme.colors
     val text = NatkiTheme.strings.importLink
     Text(

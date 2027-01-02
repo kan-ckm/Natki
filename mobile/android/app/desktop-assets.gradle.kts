@@ -8,10 +8,10 @@ val fonts = listOf("inter_semibold", "inter_bold")
 val icons = listOf(
     "album", "arrowLeft", "artist", "calendar", "chart", "check", "chevron", "clock", "close", "computer", "copy", "download", "downloadDone",
     "droplet", "edit", "evenVolume", "explicit", "flask", "folder", "globe", "graphicEq", "grid", "headphones", "heart", "heartFilled",
-    "home", "homeFilled", "hourglass", "image", "info", "jumpOver", "library", "libraryFilled", "link", "list", "lyrics", "minus", "minusCircle",
+    "home", "homeFilled", "hourglass", "image", "import", "info", "jumpOver", "library", "libraryFilled", "link", "list", "lyrics", "minus", "minusCircle",
     "moon", "more", "motion", "music", "next", "palette", "pause", "phone", "pin", "play", "playlistAdd", "playlistPlay", "plus", "prev", "profile", "pulse",
     "queue", "queueMusic", "radio", "repeat", "repeatOff", "repeatOne", "robot", "search", "searchFilled", "select", "settings", "share", "shuffle",
-    "silence", "slides", "softLines", "sortAz", "swap", "textSize", "touch", "trash", "undo", "update", "volume", "wifi", "spotify", "youtubeMusic",
+    "signOut", "silence", "slides", "softLines", "sortAz", "swap", "textSize", "touch", "trash", "undo", "update", "volume", "wifi", "appleMusic", "spotify", "youtubeMusic",
     "block", "crossfade", "dislike", "equalizer", "follow", "following", "orbit", "reverb", "speaker", "speed", "translate", "versions",
 )
 

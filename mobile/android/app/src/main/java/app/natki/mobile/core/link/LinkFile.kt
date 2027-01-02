@@ -3,18 +3,13 @@ package app.natki.mobile.core.link
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import app.natki.mobile.core.SealedBox
 import app.natki.mobile.core.attempt
+import app.natki.mobile.core.replaceWith
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import java.io.File
-import java.security.KeyStore
 import java.util.UUID
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -30,11 +25,12 @@ fun phoneName(context: Context): String =
 class LinkFile(context: Context) : LinkStore {
     private val folder = File(context.noBackupFilesDir, "link")
     private val sealed = File(folder, "computer")
+    private val box = SealedBox("natki-link")
 
     /** Made once. Reads a file, so not from the main thread. */
     val phoneId: String by lazy {
         val file = File(folder, "phone")
-        attempt { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString().also { put(file, it.toByteArray()) }
+        attempt { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString().also { file.replaceWith(it.toByteArray()) }
     }
 
     override suspend fun load(): Computer? = withContext(Dispatchers.IO) {
@@ -46,7 +42,7 @@ class LinkFile(context: Context) : LinkStore {
 
     override suspend fun save(computer: Computer?): Boolean = withContext(Dispatchers.IO) {
         if (computer == null) return@withContext sealed.delete() || !sealed.exists()
-        attempt { put(sealed, seal(computer)) }
+        attempt { sealed.replaceWith(seal(computer)) }
             .onFailure { NatkiLog.warn(LogCategory.APP, "The paired computer can't be kept", it.javaClass.simpleName) }
             .isSuccess
     }
@@ -56,13 +52,11 @@ class LinkFile(context: Context) : LinkStore {
             .put("id", computer.id).put("name", computer.name).put("kind", computer.kind)
             .put("host", computer.host).put("port", computer.port).put("key", computer.key)
             .toString()
-        val cipher = Cipher.getInstance(CIPHER).apply { init(Cipher.ENCRYPT_MODE, hardwareKey()) }
-        return cipher.iv + cipher.doFinal(text.toByteArray())
+        return box.seal(text.toByteArray())
     }
 
     private fun unseal(bytes: ByteArray): Computer {
-        val cipher = Cipher.getInstance(CIPHER).apply { init(Cipher.DECRYPT_MODE, hardwareKey(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES)) }
-        val saved = JSONObject(String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)))
+        val saved = JSONObject(String(box.open(bytes)))
         return Computer(
             id = saved.getString("id"),
             name = saved.getString("name"),
@@ -71,30 +65,5 @@ class LinkFile(context: Context) : LinkStore {
             port = saved.getInt("port"),
             key = saved.getString("key"),
         )
-    }
-
-    private fun hardwareKey(): SecretKey {
-        val keys = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (keys.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .build()
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply { init(spec) }.generateKey()
-    }
-
-    private fun put(file: File, bytes: ByteArray) {
-        folder.mkdirs()
-        val half = File(folder, "${file.name}.part")
-        half.writeBytes(bytes)
-        check(half.renameTo(file)) { "can't replace ${file.name}" }
-    }
-
-    private companion object {
-        const val KEYSTORE = "AndroidKeyStore"
-        const val ALIAS = "natki-link"
-        const val CIPHER = "AES/GCM/NoPadding"
-        const val IV_BYTES = 12
-        const val TAG_BITS = 128
     }
 }

@@ -23,6 +23,10 @@ data class ImportStrings(
     val openPlaylist: String,
     /** On the message that a hidden import has ended, opens the result. */
     val view: String,
+    val added: (Int) -> String,
+    val nothingNew: String,
+    val accountStopped: (Int) -> String,
+    val accountFailed: String,
     val heldBack: String,
     val allowBackground: String,
 )
@@ -49,6 +53,10 @@ internal val EnglishImportStrings = ImportStrings(
     missing = { n -> if (n == 1) "1 song not found" else "$n songs not found" },
     openPlaylist = "Open",
     view = "View",
+    added = { n -> if (n == 1) "Added 1 song." else "Added $n songs." },
+    nothingNew = "Everything is already here.",
+    accountStopped = { n -> if (n == 1) "Stopped, 1 song added so far." else "Stopped, $n songs added so far." },
+    accountFailed = "The lists did not load. Check that you are online.",
     heldBack = "Your phone paused the import while Natki was hidden.",
     allowBackground = "Allow in background",
 )
@@ -75,6 +83,10 @@ internal val VietnameseImportStrings = ImportStrings(
     missing = { n -> "$n bài không tìm thấy" },
     openPlaylist = "Mở",
     view = "Xem",
+    added = { n -> "Đã thêm $n bài." },
+    nothingNew = "Mọi bài đều đã có ở đây.",
+    accountStopped = { n -> "Đã dừng, mới thêm $n bài." },
+    accountFailed = "Chưa đọc được danh sách. Kiểm tra lại mạng.",
     heldBack = "Điện thoại đã tạm dừng việc nhập khi Natki bị ẩn.",
     allowBackground = "Cho phép chạy nền",
 )

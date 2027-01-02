@@ -38,10 +38,10 @@ class MobileCoreClient(
     private val personal: PersonalStore,
     ipFamily: IpFamilyMode,
     lyricSources: LyricSources,
-) : NatkiCoreClient {
+) : NatkiCoreClient, AccountCalls {
 
     private val appContext = context.applicationContext
-    private val shared = SharedCore(appContext.noBackupFilesDir.resolve("core"))
+    private val shared = SharedCore(appContext.noBackupFilesDir.resolve("core"), accountKey(appContext.noBackupFilesDir.resolve("accounts-key")))
     private val lyricsLoader = LyricsLoader(store, shared, offline)
     private val moodCovers = MoodCovers(appContext.cacheDir.resolve("mood-covers"))
     private val paletteCache = object : LruCache<String, CoverPalette>(64) {}
@@ -210,6 +210,46 @@ class MobileCoreClient(
     override suspend fun importedPlaylist(key: String, name: String): UserPlaylist = withContext(Dispatchers.IO) {
         store.importedPlaylist(key, name)
     }
+
+    override fun beginSignIn(service: MusicService): SignInSession = shared.beginSignIn(service)
+
+    override suspend fun signIn(session: SignInSession): Result<MusicAccount> = withContext(Dispatchers.IO) {
+        attempt { shared.signIn(session) }
+            .onSuccess { NatkiLog.info(LogCategory.CORE, "Signed in to ${session.service.label}") }
+            .onFailure { NatkiLog.warn(LogCategory.CORE, "Signing in to ${session.service.label} failed", throwable = it) }
+    }
+
+    override suspend fun signOut(service: MusicService) = withContext(Dispatchers.IO) { shared.signOut(service) }
+
+    override suspend fun account(service: MusicService): MusicAccount = withContext(Dispatchers.IO) { shared.account(service) }
+
+    override suspend fun refreshAccount(service: MusicService): Result<MusicAccount> = withContext(Dispatchers.IO) {
+        attempt { shared.refreshAccount(service) }
+            .onSuccess { NatkiLog.info(LogCategory.CORE, "${service.label} lists read", "lists=${it.lists.size}") }
+            .onFailure { NatkiLog.warn(LogCategory.CORE, "${service.label} lists failed to load", throwable = it) }
+    }
+
+    override suspend fun chooseLists(service: MusicService, ids: Set<String>) = withContext(Dispatchers.IO) { shared.chooseLists(service, ids) }
+
+    override suspend fun setAutoImport(service: MusicService, isOn: Boolean) = withContext(Dispatchers.IO) { shared.setAutoImport(service, isOn) }
+
+    override suspend fun isImportDue(service: MusicService): Boolean = withContext(Dispatchers.IO) { shared.isImportDue(service) }
+
+    override suspend fun accountSongs(service: MusicService, list: String): Result<AccountSongs> = withContext(Dispatchers.IO) {
+        attempt { shared.accountSongs(service, list) }
+            .onFailure { NatkiLog.warn(LogCategory.CORE, "A ${service.label} list failed to load", throwable = it) }
+    }
+
+    override suspend fun listBrought(service: MusicService, list: String, playlistId: String) =
+        withContext(Dispatchers.IO) { shared.listBrought(service, list, playlistId) }
+
+    override suspend fun importEnded(service: MusicService, brought: BroughtOver) = withContext(Dispatchers.IO) { shared.importEnded(service, brought) }
+
+    override suspend fun takeBack(service: MusicService): BroughtOver? = withContext(Dispatchers.IO) { shared.takeBack(service) }
+
+    override suspend fun likeSongs(tracks: List<Track>, newestAtMs: Long): List<String> = withContext(Dispatchers.IO) { store.likeSongs(tracks, newestAtMs) }
+
+    override suspend fun unlikeSongs(ids: List<String>) = withContext(Dispatchers.IO) { store.unlikeSongs(ids) }
 
     override suspend fun resolveStream(track: Track, highQuality: Boolean): Result<ResolvedStream> = withContext(Dispatchers.IO) {
         offline.streamFor(track.id)?.let { return@withContext Result.success(it) }

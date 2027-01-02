@@ -1,35 +1,42 @@
 // Third-party music sync workers (Spotify, Apple Music, YouTube Music), shared pacing/matching, and playlist cover sync.
 
 use super::*;
+use crate::webview_login;
 use natki_core::integrations::matcher::pace::{match_patiently, pacing_delay, MatchFailure, ERROR_LIMIT};
+use natki_core::integrations::sign_in::Service;
 
 pub(super) const SYNC_FLUSH_EVERY: usize = 12;
 pub(super) const SPOTIFY_PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
 
 // opens a service's own sign-in page in a window of its own and hands back the session it caught
-async fn sign_in_window(service: &str, flag: &str, session_key: &str) -> Result<String, String> {
+async fn sign_in_window(service: Service) -> Result<String, String> {
+    let name = match service {
+        Service::Spotify => "Spotify",
+        Service::AppleMusic => "Apple Music",
+        Service::YouTubeMusic => "YouTube Music",
+    };
     let exe = std::env::current_exe().map_err(|e| format!("Couldn't locate Natki executable ({e})."))?;
     let handoff = std::env::temp_dir().join(format!("natki-login-{}.json", spotify::new_playlist_id()));
     let _ = tokio::fs::remove_file(&handoff).await;
 
     // kill_on_drop ensures cancelling the sign-in task closes the child WebView window immediately
     let mut child = tokio::process::Command::new(exe)
-        .arg(flag)
+        .arg(webview_login::flag(service))
         .arg(&handoff)
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("Couldn't open {service} sign-in window ({e})."))?;
-    let status = child.wait().await.map_err(|e| format!("{service} sign-in window failed ({e})."))?;
+        .map_err(|e| format!("Couldn't open {name} sign-in window ({e})."))?;
+    let status = child.wait().await.map_err(|e| format!("{name} sign-in window failed ({e})."))?;
 
-    crate::webview_login::desktop::clear_webview_session(&natki_core::profiles::active_data_dir(), session_key);
+    webview_login::desktop::clear_webview_session(&natki_core::profiles::active_data_dir(), service);
 
     let raw = tokio::fs::read_to_string(&handoff).await.ok();
     let _ = tokio::fs::remove_file(&handoff).await;
     raw.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
         if status.success() {
-            format!("{service} sign-in closed before finishing.")
+            format!("{name} sign-in closed before finishing.")
         } else {
-            format!("{service} sign-in window exited unexpectedly.")
+            format!("{name} sign-in window exited unexpectedly.")
         }
     })
 }
@@ -40,7 +47,7 @@ pub(super) async fn spotify_webview_connect(
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let json = sign_in_window("Spotify", crate::spotify_webview::LOGIN_FLAG, "spotify").await?;
+    let json = sign_in_window(Service::Spotify).await?;
     let capture: spotify::WebSessionCapture = serde_json::from_str(&json).map_err(|_| "Couldn't read captured Spotify session.".to_string())?;
     if capture.sp_dc.is_none() && capture.access_token.is_none() {
         return Err("No Spotify session was captured. Please try signing in again.".into());
@@ -94,11 +101,10 @@ impl SyncStore {
         }
     }
 
-    // the folder its sign-in window keeps cookies in
-    pub(super) fn session_key(&self) -> &'static str {
+    pub(super) fn service(&self) -> Service {
         match self {
-            Self::Spotify(_) => "spotify",
-            Self::AppleMusic(_) => "apple_music",
+            Self::Spotify(_) => Service::Spotify,
+            Self::AppleMusic(_) => Service::AppleMusic,
         }
     }
 
@@ -768,7 +774,7 @@ pub(super) async fn apple_webview_connect(
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let json = sign_in_window("Apple Music", crate::apple_music_webview::LOGIN_FLAG, "apple_music").await?;
+    let json = sign_in_window(Service::AppleMusic).await?;
     let capture: apple_music::AppleSessionCapture = serde_json::from_str(&json).map_err(|_| "Couldn't read captured Apple Music session.".to_string())?;
     if capture.music_user_token.as_deref().is_none_or(|t| t.trim().len() < 16) {
         return Err("No Apple Music session was captured. Please try signing in again.".into());
@@ -958,12 +964,12 @@ pub(super) async fn run_apple_account_sync(full: bool, silent_if_empty: bool, st
 }
 
 pub(super) async fn ytmusic_webview_connect(
-    http: &reqwest::Client,
+    innertube: &InnerTube,
     store: &YouTubeMusicStore,
     outgoing: &mpsc::Sender<Reply>,
     wake: &Wake,
 ) -> Result<String, String> {
-    let json = sign_in_window("YouTube Music", crate::ytmusic_webview::LOGIN_FLAG, "ytmusic").await?;
+    let json = sign_in_window(Service::YouTubeMusic).await?;
     let capture: youtube_music::YtMusicSessionCapture = serde_json::from_str(&json).map_err(|_| "Couldn't read captured YouTube Music session.".to_string())?;
     if capture.cookie.as_deref().is_none_or(|c| youtube_music::extract_sapisid(c).is_none()) {
         return Err("No YouTube Music session was captured. Please try signing in again.".into());
@@ -973,8 +979,8 @@ pub(super) async fn ytmusic_webview_connect(
     let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(store.snapshot())));
     wake();
 
-    let name = youtube_music::verify_session(http, store).await?;
-    let playlists = youtube_music::fetch_playlists_session(http, store).await;
+    let name = youtube_music::verify_session(innertube, store).await?;
+    let playlists = youtube_music::fetch_playlists_session(innertube, store).await;
     if let Ok(ref list) = playlists {
         store.set_cached_playlists(list.clone());
         let _ = outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(store.snapshot())));
@@ -1010,7 +1016,7 @@ pub(super) async fn run_ytmusic_account_sync(full: bool, silent_if_empty: bool, 
         if !silent_if_empty {
             emit_prog("Syncing liked songs...".into(), 0, 0, total_checked);
         }
-        match youtube_music::fetch_liked_songs_session(&svc.innertube.http, store).await {
+        match youtube_music::fetch_liked_songs_session(&svc.innertube, store).await {
             Ok(songs) => {
                 let songs: Vec<SongItem> = songs
                     .into_iter()
@@ -1042,7 +1048,7 @@ pub(super) async fn run_ytmusic_account_sync(full: bool, silent_if_empty: bool, 
     }
 
     if cfg.sync_playlists {
-        match youtube_music::fetch_playlists_session(&svc.innertube.http, store).await {
+        match youtube_music::fetch_playlists_session(&svc.innertube, store).await {
             Ok(playlists) => {
                 store.set_cached_playlists(playlists.clone());
                 let _ = svc.outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::Snapshot(store.snapshot())));
@@ -1082,7 +1088,7 @@ pub(super) async fn run_ytmusic_account_sync(full: bool, silent_if_empty: bool, 
                         continue;
                     }
                     emit_prog(format!("Syncing {}...", pl.name), idx, pl_total, total_checked);
-                    let Ok(songs) = youtube_music::fetch_playlist_tracks_session(&svc.innertube.http, store, &pl.id).await else {
+                    let Ok(songs) = youtube_music::fetch_playlist_tracks_session(&svc.innertube, store, &pl.id).await else {
                         continue;
                     };
                     let songs: Vec<SongItem> = songs
@@ -1378,7 +1384,7 @@ pub(super) async fn run_release_radar_pass(manual: bool, ctx: &Ctx) {
 pub(super) async fn run_ytmusic_artist_import(store: &YouTubeMusicStore, svc: &SyncServices) {
     let _ = svc.outgoing.send(Reply::YouTubeMusic(YouTubeMusicNews::ImportingArtists(true)));
     (svc.wake)();
-    let res = youtube_music::fetch_subscribed_artists_session(&svc.innertube.yt_http(), store).await;
+    let res = youtube_music::fetch_subscribed_artists_session(&svc.innertube, store).await;
     match res {
         Ok(list) => {
             let total = list.len();
