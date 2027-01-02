@@ -242,7 +242,9 @@ impl Gacha {
 }
 
 pub struct Hero {
-    greeting: String,
+    // who is greeted, nobody by name when empty
+    name: String,
+    day: DayPart,
     cards: Vec<HeroCard>,
     pool: Vec<SongItem>,
     liked_pool: Vec<SongItem>,
@@ -276,9 +278,10 @@ struct HeroPlayback<'s> {
 }
 
 impl Hero {
-    pub fn new(greeting: String) -> Self {
+    pub fn new() -> Self {
         Self {
-            greeting,
+            name: String::new(),
+            day: DayPart::now(),
             cards: Vec::new(),
             pool: Vec::new(),
             liked_pool: Vec::new(),
@@ -314,13 +317,21 @@ impl Hero {
     }
 
     #[cfg(test)]
-    pub fn greeting(&self) -> &str {
-        &self.greeting
+    pub fn greeting(&self) -> String {
+        self.day.hello_to(&self.name)
     }
 
-    pub fn set_greeting(&mut self, greeting: String) {
-        if self.greeting != greeting {
-            self.greeting = greeting;
+    pub fn set_name(&mut self, name: &str) {
+        if self.name != name {
+            self.name = name.into();
+            self.built_signature = 0;
+        }
+    }
+
+    // the app can stay open from the morning into the night
+    fn set_day(&mut self, day: DayPart) {
+        if self.day != day {
+            self.day = day;
             self.built_signature = 0;
         }
     }
@@ -331,6 +342,7 @@ impl Hero {
 
     // rebuilds the carousel cards whenever the home feed, your listening or the currently playing song changes
     pub fn sync(&mut self, page: Option<&HomePage>, current: Option<&SongItem>, personal: Personal<'_>, now: f32) {
+        self.set_day(DayPart::now());
         let sig = signature(page, current, personal, self.dismissed_ids.len());
         if sig == self.built_signature && !self.cards.is_empty() {
             return;
@@ -350,7 +362,7 @@ impl Hero {
             let active = self.active_gacha_pool().to_vec();
             self.gacha.ensure_candidates(&active);
         }
-        self.cards = build_cards(&self.greeting, page, current, personal, &self.pool, &self.dismissed_ids);
+        self.cards = build_cards(self.day, &self.name, page, current, personal, &self.pool, &self.dismissed_ids);
         if let Some(id) = &self.shown_id {
             if let Some(pos) = self.cards.iter().position(|c| &c.id == id) {
                 self.index = pos;
@@ -1450,12 +1462,52 @@ pub struct Personal<'a> {
 // the most personal rows go first and get at most this many cards, so youtube's home still has a say
 const PERSONAL_CARDS: usize = 4;
 
-fn time_of_day_label(hour: u32) -> &'static str {
-    match hour {
-        5..=11 => "Morning mix",
-        12..=17 => "Afternoon focus",
-        18..=21 => "Evening unwind",
-        _ => "Late night",
+// the time of day, which the greeting and the mix for right now go by, with the phone's hours (HomeBanner.kt)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DayPart {
+    Morning,
+    Afternoon,
+    Evening,
+    Night,
+}
+
+impl DayPart {
+    pub fn now() -> Self {
+        Self::at(local_clock_now().0)
+    }
+
+    fn at(hour: u32) -> Self {
+        match hour {
+            5..=11 => Self::Morning,
+            12..=17 => Self::Afternoon,
+            18..=22 => Self::Evening,
+            _ => Self::Night,
+        }
+    }
+
+    pub fn hello(self) -> &'static str {
+        match self {
+            Self::Morning => "Good morning",
+            Self::Afternoon => "Good afternoon",
+            Self::Evening => "Good evening",
+            Self::Night => "It's late",
+        }
+    }
+
+    fn hello_to(self, name: &str) -> String {
+        if name.is_empty() {
+            return self.hello().into();
+        }
+        format!("{}, {name}", self.hello())
+    }
+
+    fn mix(self) -> &'static str {
+        match self {
+            Self::Morning => "Morning mix",
+            Self::Afternoon => "Afternoon focus",
+            Self::Evening => "Evening unwind",
+            Self::Night => "Late night",
+        }
     }
 }
 
@@ -1467,13 +1519,15 @@ fn first_artist(item: &YTItem) -> Option<String> {
 }
 
 fn build_cards(
-    greeting: &str,
+    day: DayPart,
+    name: &str,
     page: Option<&HomePage>,
     current: Option<&SongItem>,
     personal: Personal<'_>,
     pool: &[SongItem],
     dismissed: &HashSet<String>,
 ) -> Vec<HeroCard> {
+    let greeting = day.hello_to(name);
     let mut cards = Vec::new();
     let mut shown = HashSet::new();
     let mut artists = HashSet::new();
@@ -1485,7 +1539,7 @@ fn build_cards(
         cards.push(HeroCard {
             id: format!("greeting-{}", song.id),
             kind: CardKind::Greeting,
-            title: greeting.to_string(),
+            title: greeting.clone(),
             reason: if current.is_some() { "Continue listening".to_string() } else { "Continue".to_string() },
             subject: Some(song.title.clone()),
             label_cover: None,
@@ -1503,7 +1557,7 @@ fn build_cards(
         cards.push(HeroCard {
             id: format!("greeting-saved-{}", saved.id),
             kind: CardKind::Greeting,
-            title: greeting.to_string(),
+            title: greeting.clone(),
             reason: "Continue listening".to_string(),
             subject: Some(saved.title.clone()),
             label_cover: cover.clone(),
@@ -1517,7 +1571,7 @@ fn build_cards(
         cards.push(HeroCard {
             id: format!("greeting-pl-{}", pl.id),
             kind: CardKind::Greeting,
-            title: greeting.to_string(),
+            title: greeting.clone(),
             reason: "Continue listening".to_string(),
             subject: Some(pl.name.clone()),
             label_cover: None,
@@ -1531,7 +1585,7 @@ fn build_cards(
         cards.push(HeroCard {
             id: format!("greeting-{}", item.id()),
             kind: CardKind::Greeting,
-            title: greeting.to_string(),
+            title: greeting.clone(),
             reason: "Featured".to_string(),
             subject: Some(item.title().to_string()),
             label_cover: None,
@@ -1544,7 +1598,7 @@ fn build_cards(
         cards.push(HeroCard {
             id: "greeting-empty".to_string(),
             kind: CardKind::Greeting,
-            title: greeting.to_string(),
+            title: greeting.clone(),
             reason: "Welcome".to_string(),
             subject: None,
             label_cover: None,
@@ -1628,8 +1682,7 @@ fn build_cards(
     // contextual card: time-of-day mix when there is listening history
     let has_history = personal.hourly.iter().any(|&c| c > 0) || !personal.liked.is_empty();
     if has_history {
-        let (hour, _, _, _) = local_clock_now();
-        let label = time_of_day_label(hour);
+        let label = day.mix();
         if let Some(song) = personal
             .liked
             .iter()
@@ -1806,6 +1859,22 @@ mod tests {
     }
 
     #[test]
+    fn the_greeting_goes_by_the_time_of_day() {
+        for (hour, hello) in [(4, "It's late"), (5, "Good morning"), (12, "Good afternoon"), (18, "Good evening"), (22, "Good evening"), (23, "It's late"), (0, "It's late")] {
+            assert_eq!(DayPart::at(hour).hello_to(""), hello, "{hour}");
+        }
+        let mut hero = Hero::new();
+        hero.set_name("Kan");
+        hero.set_day(DayPart::Evening);
+        assert_eq!(hero.greeting(), "Good evening, Kan");
+        hero.built_signature = 7;
+        hero.set_day(DayPart::Evening);
+        assert_eq!(hero.built_signature, 7, "the same evening builds nothing anew");
+        hero.set_day(DayPart::Night);
+        assert_eq!(hero.built_signature, 0);
+    }
+
+    #[test]
     fn builds_greeting_gacha_and_spotlights() {
         let page = HomePage {
             chips: vec![],
@@ -1820,9 +1889,10 @@ mod tests {
             continuation: None,
         };
         let pool = extract_pool(Some(&page));
-        let cards = build_cards("Hello, Roo", Some(&page), None, Personal::default(), &pool, &HashSet::new());
+        let cards = build_cards(DayPart::Morning, "Roo", Some(&page), None, Personal::default(), &pool, &HashSet::new());
         assert!(cards.len() >= 3);
         assert_eq!(cards[0].kind, CardKind::Greeting);
+        assert_eq!(cards[0].title, "Good morning, Roo");
         assert_eq!(cards[1].kind, CardKind::Gacha);
         assert_eq!(cards[2].reason, "Listen again");
     }
@@ -1851,7 +1921,7 @@ mod tests {
 
     #[test]
     fn single_swipe_with_long_momentum_only_turns_once() {
-        let mut hero = Hero::new("Hello".into());
+        let mut hero = Hero::new();
         let page = HomePage {
             chips: vec![],
             sections: vec![FeedSection {
@@ -1914,7 +1984,7 @@ mod tests {
 
     #[test]
     fn hero_step_and_go_to_wrap_cleanly() {
-        let mut hero = Hero::new("Hello".into());
+        let mut hero = Hero::new();
         hero.cards = (0..3)
             .map(|i| HeroCard {
                 id: format!("c{i}"),

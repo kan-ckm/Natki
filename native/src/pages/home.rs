@@ -95,7 +95,7 @@ impl Home {
     pub fn new() -> Self {
         Self {
             feed: Feed::Loading,
-            hero: Hero::new("Welcome back".into()),
+            hero: Hero::new(),
             library: None,
             recommended: Recommended::default(),
             offline_songs: Vec::new(),
@@ -169,9 +169,7 @@ impl Home {
 
     // updates the hero greeting when the user sets a profile name in onboarding
     pub fn set_greeting_name(&mut self, name: &str) {
-        let trimmed = name.trim();
-        let next = if trimmed.is_empty() { "Welcome back".into() } else { format!("Hello, {trimmed}") };
-        self.hero.set_greeting(next);
+        self.hero.set_name(name.trim());
     }
 
     // stores a new feed state and rebuilds the ordered rows once
@@ -590,7 +588,7 @@ impl Home {
 
     #[cfg(test)]
     fn hero_greeting(&self) -> String {
-        self.hero.greeting().to_string()
+        self.hero.greeting()
     }
 }
 
@@ -1017,10 +1015,10 @@ mod tests {
     #[test]
     fn hero_greeting_follows_profile_name_instead_of_os_user() {
         let mut home = Home::new();
-        assert_eq!(home.hero_greeting(), "Welcome back");
-        home.set_greeting_name("Kan");
-        assert_eq!(home.hero_greeting(), "Hello, Kan");
+        let nameless = home.hero_greeting();
+        home.set_greeting_name(" Kan ");
+        assert_eq!(home.hero_greeting(), format!("{nameless}, Kan"));
         home.set_greeting_name("");
-        assert_eq!(home.hero_greeting(), "Welcome back");
+        assert_eq!(home.hero_greeting(), nameless);
     }
 }

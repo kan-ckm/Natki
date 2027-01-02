@@ -2,6 +2,7 @@
 // out like the real window at about half its size: the same buttons in the same places, so what's learned here is true there
 
 use crate::gfx::{Color, Fill, Rect, Weight};
+use crate::pages::hero::DayPart;
 use crate::shell::player::{seek_wave, WaveLook};
 use crate::theme::{display, drawn, Palette};
 use crate::ui::{col, div, icon, id, paint, row, text, text_raw, El, Id};
@@ -215,7 +216,7 @@ fn hero<'a>(pal: &Palette, v: &View, now: usize, k: f32) -> El<'a> {
                 .w_full()
                 .h_full()
                 .pad(18.0 * k, 14.0 * k, 26.0 * k, 14.0 * k)
-                .child(text("Welcome back", display(17.0 * k, pal.text)).no_shrink())
+                .child(text(DayPart::now().hello(), display(17.0 * k, pal.text)).no_shrink())
                 .child(
                     row()
                         .margin(3.0 * k, 0.0, 0.0, 0.0)

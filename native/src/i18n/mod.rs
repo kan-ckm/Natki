@@ -208,6 +208,20 @@ mod tests {
     }
 
     #[test]
+    fn a_greeting_keeps_the_name_it_is_for() {
+        for (t, said) in [
+            (&VI, ["Chào buổi sáng, Kan", "Chào buổi chiều, Kan", "Chào buổi tối, Kan", "Đêm rồi, Kan"]),
+            (&DE, ["Guten Morgen, Kan", "Guten Tag, Kan", "Guten Abend, Kan", "Schon spät, Kan"]),
+            (&ZH_HANT, ["早安，Kan", "午安，Kan", "晚安，Kan", "夜深了，Kan"]),
+        ] {
+            for (hello, said) in ["Good morning", "Good afternoon", "Good evening", "It's late"].into_iter().zip(said) {
+                assert_eq!(t.line(&format!("{hello}, Kan")).as_deref(), Some(said));
+                assert_eq!(t.word(hello), said.strip_suffix(", Kan").or(said.strip_suffix("，Kan")));
+            }
+        }
+    }
+
+    #[test]
     fn a_song_named_like_a_ui_word_keeps_its_name() {
         assert!(VI.word("Home").is_some());
         assert_eq!(VI.line("Downloaded \u{201c}Home\u{201d}.").as_deref(), Some("Đã tải xuống “Home”."));
