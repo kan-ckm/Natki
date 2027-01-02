@@ -71,6 +71,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -138,10 +139,10 @@ fun GlyphButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boo
     ) { glyph() }
 }
 
-private val DISC = 40.dp
+private val DISC = 38.dp
 
 /** A finger needs more room than the disc shows. */
-val DISC_AIR = 4.dp
+val DISC_AIR = 5.dp
 
 /** A round button on a disc of glass: what a page or the player offers at its top or beside a title. Rows use the bare [GlyphButton]. */
 @Composable
@@ -178,6 +179,103 @@ fun GlassDisc(
             }
             LivelyGlyph(icon, label, tint, size, if (turned == 0f) Modifier else Modifier.rotate(turned))
         }
+    }
+}
+
+/** A uniform round secondary action beside a [HeroPill], lighting up when [isActive]. */
+@Composable
+fun CircleAction(
+    @DrawableRes icon: Int,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isActive: Boolean = false,
+    enabled: Boolean = true,
+    progress: Float? = null,
+) {
+    val colors = NatkiTheme.colors
+    val press = rememberPress(0.88f)
+    val fill by animateColorAsState(
+        targetValue = if (isActive) colors.pillActive else colors.pillActive.copy(alpha = 0f),
+        animationSpec = tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS, easing = NatkiMotion.IosEasing),
+        label = "circleFill",
+    )
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .alpha(if (enabled) 1f else 0.42f)
+            .clickable(press.source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { if (isActive) selected = true },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = press.modifier
+                .size(44.dp)
+                .then(
+                    if (isActive) {
+                        Modifier.clip(CircleShape).background(fill).border(1.dp, colors.accent.copy(alpha = 0.28f), CircleShape)
+                    } else {
+                        Modifier.glassButton(CircleShape)
+                    },
+                )
+                .indication(press.source, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (progress != null) {
+                CircularProgressIndicator(
+                    progress = { progress },
+                    color = colors.accent,
+                    trackColor = colors.borderSubtle,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            LivelyGlyph(icon, label, if (isActive) colors.accent else colors.textPrimary, 18.dp)
+        }
+    }
+}
+
+/** The prominent action button of a page header or banner; keep at most one solid [PillTone.MAIN] per view. */
+@Composable
+fun HeroPill(
+    label: String,
+    @DrawableRes icon: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tone: PillTone = PillTone.MAIN,
+    isActive: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val colors = NatkiTheme.colors
+    val press = rememberPress(0.94f)
+    val isMain = tone == PillTone.MAIN
+    val contentColor = if (isMain) colors.accentInk else colors.textPrimary
+    val iconColor = if (isMain) colors.accentInk else if (isActive) colors.accent else colors.textPrimary
+    val activeFill by animateColorAsState(
+        targetValue = if (isActive) colors.pillActive else colors.pillActive.copy(alpha = 0f),
+        animationSpec = tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS, easing = NatkiMotion.IosEasing),
+        label = "heroPillFill",
+    )
+    val chrome = when {
+        isMain -> Modifier.clip(CircleShape).background(colors.accent)
+        isActive -> Modifier.clip(CircleShape).background(activeFill).border(1.dp, colors.accent.copy(alpha = 0.24f), CircleShape)
+        else -> Modifier.glassButton(CircleShape)
+    }
+    Row(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .then(press.modifier)
+            .alpha(if (enabled) 1f else 0.45f)
+            .height(44.dp)
+            .then(chrome)
+            .clickable(press.source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
+            .growsWithText()
+            .padding(horizontal = if (isMain) 22.dp else 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        LivelyGlyph(icon, null, iconColor, 16.dp)
+        Text(label, color = contentColor, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -813,15 +911,18 @@ fun ToolChip(@DrawableRes icon: Int, label: String, does: String? = null, onClic
     ) {
         Row(
             modifier = press.modifier
-                .height(34.dp)
-                .glassButton(CircleShape)
+                .height(32.dp)
+                .clip(CircleShape)
+                .background(colors.surface)
+                .border(1.dp, colors.borderSubtle, CircleShape)
+                .indication(press.source, LocalIndication.current)
                 .growsWithText()
                 .padding(start = 11.dp, end = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Glyph(icon, null, colors.textSecondary, 14.dp)
-            Text(label, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Glyph(icon, null, colors.textSecondary, 13.dp)
+            Text(label, color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 }

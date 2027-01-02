@@ -1,8 +1,10 @@
 package app.natki.mobile.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -13,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,6 +38,7 @@ import app.natki.mobile.core.link.Removals
 import app.natki.mobile.ui.components.LikedCover
 import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.glassButton
+import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiTheme
 
 /** Syncs from the library itself, and is a wave for as long as that takes. Only there with a computer to sync with. */
@@ -48,20 +50,27 @@ internal fun SyncButton(link: ComputerLink, sync: LibrarySync) {
     val colors = NatkiTheme.colors
     val words = NatkiTheme.strings.devices
     val label = if (state.isRunning) words.syncing else words.syncNow
+    val press = rememberPress(0.88f)
     Box(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .size(40.dp)
-            .glassButton(CircleShape)
-            .clickable(enabled = !state.isRunning, role = Role.Button, onClick = sync::sync)
+            .size(48.dp)
+            .clickable(press.source, indication = null, enabled = !state.isRunning, role = Role.Button, onClick = sync::sync)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        if (state.isRunning) {
-            val turn = waveTurn(isMoving = true)
-            Canvas(Modifier.size(width = 20.dp, height = 38.dp)) { drawWave(0f, size.width, colors.accent, 5, turn) }
-        } else {
-            Glyph(R.drawable.ic_update, null, colors.textPrimary, 16.dp)
+        Box(
+            modifier = press.modifier
+                .size(38.dp)
+                .glassButton(CircleShape)
+                .indication(press.source, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (state.isRunning) {
+                val turn = waveTurn(isMoving = true)
+                Canvas(Modifier.size(width = 20.dp, height = 38.dp)) { drawWave(0f, size.width, colors.accent, 5, turn) }
+            } else {
+                Glyph(R.drawable.ic_update, null, colors.textPrimary, 16.dp)
+            }
         }
     }
 }

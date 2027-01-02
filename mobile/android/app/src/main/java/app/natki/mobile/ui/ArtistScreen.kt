@@ -6,8 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -141,7 +140,6 @@ private fun LazyListScope.artistShelf(at: Int, shelf: ArtistShelf, isTopSongs: B
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ArtistHeader(page: OpenArtist, list: LazyListState, topInset: Dp, actions: ArtistActions) {
     val strings = NatkiTheme.strings
@@ -177,18 +175,24 @@ private fun ArtistHeader(page: OpenArtist, list: LazyListState, topInset: Dp, ac
             )
             // Always takes its line, or the buttons would move from under the finger
             Text(page.detail?.audience.orEmpty(), style = NatkiTypography.mono(12f, colors.textPrimary.copy(alpha = 0.72f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val isReady = page.detail != null && !page.isStarting
-                NatkiPill({ actions.shuffle(page) }, label = strings.shuffle, icon = R.drawable.ic_shuffle, tone = PillTone.MAIN, enabled = isReady)
+                HeroPill(strings.shuffle, R.drawable.ic_shuffle, { actions.shuffle(page) }, enabled = isReady)
                 val radio = page.detail?.radio
                 if (page.detail == null || radio != null) {
-                    NatkiPill({ radio?.let { actions.startMix(page, it) } }, label = strings.people.radio, icon = R.drawable.ic_radio, enabled = isReady)
+                    CircleAction(R.drawable.ic_radio, strings.people.radio, { radio?.let { actions.startMix(page, it) } }, enabled = isReady)
                 }
                 val isFollowed = LocalPersonal.current.isFollowing(page.id)
-                NatkiPill(
-                    onClick = { page.id?.let { actions.setFollowing(FollowedArtist(it, page.name, photo), !isFollowed) } },
+                HeroPill(
                     label = if (isFollowed) strings.own.following else strings.own.follow,
                     icon = if (isFollowed) R.drawable.ic_following else R.drawable.ic_follow,
+                    onClick = { page.id?.let { actions.setFollowing(FollowedArtist(it, page.name, photo), !isFollowed) } },
+                    tone = PillTone.QUIET,
+                    isActive = isFollowed,
                     enabled = page.id != null,
                 )
             }

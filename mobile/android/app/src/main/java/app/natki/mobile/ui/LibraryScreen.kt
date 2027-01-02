@@ -147,14 +147,14 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
                 LibraryStep.FIND -> FindInLibrary(query.orEmpty(), { query = it }, { query = null }, state, actions) { menuOf = it }
                 LibraryStep.BROWSE -> Column(modifier = Modifier.fillMaxSize()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = TEXT_EDGE).padding(top = 12.dp, bottom = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = TEXT_EDGE, end = TEXT_EDGE - DISC_AIR, top = 12.dp, bottom = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         PageTitle(title = strings.libraryTitle, modifier = Modifier.weight(1f))
                         actions.syncButton()
-                        NatkiPill(onClick = { query = "" }, icon = R.drawable.ic_search, iconLabel = strings.screens.findInLibrary)
-                        NatkiPill(onClick = { showAdd = true }, icon = R.drawable.ic_plus, iconLabel = strings.screens.addMusic)
+                        GlassDisc(R.drawable.ic_search, strings.screens.findInLibrary, onClick = { query = "" })
+                        GlassDisc(R.drawable.ic_plus, strings.screens.addMusic, onClick = { showAdd = true })
                     }
                     Playlists(
                         state = state,

@@ -51,6 +51,9 @@ enum class PlayerPanel {
         LYRICS -> if (y > 0f) COVER else QUEUE.takeIf { x < 0f }
         QUEUE -> if (y > 0f) COVER else LYRICS.takeIf { x > 0f }
     }
+
+    /** Pressing the open panel's button folds back to the cover; pressing the other opens it. */
+    fun toggle(target: PlayerPanel): PlayerPanel = if (this == target) COVER else target
 }
 
 /** What takes the cover's place in the player, and how far a finger has pulled it along. */

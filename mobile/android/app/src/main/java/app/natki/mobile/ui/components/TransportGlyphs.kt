@@ -5,8 +5,10 @@ import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -17,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -83,10 +86,18 @@ private const val TRIANGLE_STEP = 21.05f
 
 /** The front triangle runs off and shrinks away, the back one takes its place and a new one grows in behind. */
 @Composable
-fun SkipButton(backwards: Boolean, label: String, size: Dp, onClick: () -> Unit) {
+fun SkipButton(
+    backwards: Boolean,
+    label: String,
+    size: Dp,
+    disc: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val haptics = LocalHapticFeedback.current
     val calm = NatkiTheme.reduceMotion
-    val tint = NatkiTheme.colors.textPrimary
+    val colors = NatkiTheme.colors
+    val tint = colors.textPrimary
     val triangle = remember { PathParser().parsePathString(TRIANGLE).toPath() }
     var presses by remember { mutableIntStateOf(0) }
     // One spring for all presses, so quick ones run together
@@ -100,26 +111,34 @@ fun SkipButton(backwards: Boolean, label: String, size: Dp, onClick: () -> Unit)
             presses++
             onClick()
         },
+        modifier = modifier,
     ) {
-        Canvas(Modifier.size(size).semantics { contentDescription = label }) {
-            // How far into the newest step it is. Far behind, it plays the steps it is catching up on
-            val behind = run.value - (presses - 1)
-            val step = (if (behind >= 0f) behind else run.value - floor(run.value)).coerceAtLeast(0f)
-            val gone = step.coerceAtMost(1f)
-            val unit = minOf(this.size.width / ICON_WIDTH, this.size.height / ICON_HEIGHT)
-            fun draw(shift: Float, scale: Float, alpha: Float) {
-                if (scale <= 0.001f || alpha <= 0.001f) return
-                withTransform({
-                    translate((this@Canvas.size.width - ICON_WIDTH * unit) / 2f, (this@Canvas.size.height - ICON_HEIGHT * unit) / 2f)
-                    scale(unit, unit, Offset.Zero)
-                    if (backwards) scale(-1f, 1f, Offset(ICON_WIDTH / 2f, 0f))
-                    translate(shift, 1f)
-                    scale(scale, scale, TRIANGLE_CENTER)
-                }) { drawPath(triangle, tint, alpha) }
+        val glyph = @Composable {
+            Canvas(Modifier.size(size).semantics { contentDescription = label }) {
+                // How far into the newest step it is. Far behind, it plays the steps it is catching up on
+                val behind = run.value - (presses - 1)
+                val step = (if (behind >= 0f) behind else run.value - floor(run.value)).coerceAtLeast(0f)
+                val gone = step.coerceAtMost(1f)
+                val unit = minOf(this.size.width / ICON_WIDTH, this.size.height / ICON_HEIGHT)
+                fun draw(shift: Float, scale: Float, alpha: Float) {
+                    if (scale <= 0.001f || alpha <= 0.001f) return
+                    withTransform({
+                        translate((this@Canvas.size.width - ICON_WIDTH * unit) / 2f, (this@Canvas.size.height - ICON_HEIGHT * unit) / 2f)
+                        scale(unit, unit, Offset.Zero)
+                        if (backwards) scale(-1f, 1f, Offset(ICON_WIDTH / 2f, 0f))
+                        translate(shift, 1f)
+                        scale(scale, scale, TRIANGLE_CENTER)
+                    }) { drawPath(triangle, tint, alpha) }
+                }
+                draw(0f, step, (step * 2.5f).coerceAtMost(1f))
+                draw(TRIANGLE_STEP * step, 1f, 1f)
+                draw(TRIANGLE_STEP + TRIANGLE_STEP * 0.8f * gone, 1f - gone, 1f - gone)
             }
-            draw(0f, step, (step * 2.5f).coerceAtMost(1f))
-            draw(TRIANGLE_STEP * step, 1f, 1f)
-            draw(TRIANGLE_STEP + TRIANGLE_STEP * 0.8f * gone, 1f - gone, 1f - gone)
+        }
+        if (disc) {
+            Box(Modifier.size(48.dp).clip(CircleShape).background(colors.onGlass), contentAlignment = Alignment.Center) { glyph() }
+        } else {
+            glyph()
         }
     }
 }

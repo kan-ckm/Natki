@@ -116,6 +116,7 @@ fun FloatingDock(
             val track = playback.currentTrack
             if (picks.isOn) {
                 PickBar(picks, pickActions)
+                Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().height(1.dp).background(NatkiTheme.colors.borderSubtle))
                 DockTabs(selectedTab, actions.selectTab)
             } else if (track != null && LocalConfiguration.current.screenHeightDp < SHORT_SCREEN.value) {
                 // Held sideways there is width to spare and hardly any height
@@ -124,7 +125,10 @@ fun FloatingDock(
                     DockTabs(selectedTab, actions.selectTab, Modifier.width(340.dp))
                 }
             } else {
-                if (track != null) PlayBar(island, playback, track, isLiked, actions)
+                if (track != null) {
+                    PlayBar(island, playback, track, isLiked, actions)
+                    Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().height(1.dp).background(NatkiTheme.colors.borderSubtle))
+                }
                 DockTabs(selectedTab, actions.selectTab)
             }
         }
@@ -189,6 +193,7 @@ private fun PlayBar(island: IslandState, playback: PlaybackUiState, track: Track
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     actions.toggleLike(track)
                 },
+                modifier = Modifier.width(42.dp),
             ) {
                 LivelyGlyph(
                     icon = if (isLiked) R.drawable.ic_heart_filled else R.drawable.ic_heart,
@@ -201,7 +206,7 @@ private fun PlayBar(island: IslandState, playback: PlaybackUiState, track: Track
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 actions.togglePlayPause()
             }
-            SkipButton(backwards = false, strings.next, size = 21.dp, onClick = actions.next)
+            SkipButton(backwards = false, strings.next, size = 21.dp, modifier = Modifier.width(42.dp), onClick = actions.next)
         }
         BarSeek(playback, track, actions.seek)
     }
@@ -212,11 +217,11 @@ private fun PlayDisc(playback: PlaybackUiState, onToggle: () -> Unit) {
     val colors = NatkiTheme.colors
     val press = rememberPress(0.88f)
     Box(
-        modifier = Modifier.size(48.dp).clickable(press.source, indication = null, role = Role.Button, onClick = onToggle),
+        modifier = Modifier.size(width = 44.dp, height = 48.dp).clickable(press.source, indication = null, role = Role.Button, onClick = onToggle),
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            modifier = press.modifier.size(38.dp).clip(CircleShape).background(colors.accent),
+            modifier = press.modifier.size(36.dp).clip(CircleShape).background(colors.accent),
             contentAlignment = Alignment.Center,
         ) { PlayGlyph(playback.isPlaying, playback.isResolving || playback.isBuffering, colors.accentInk, 15.dp) }
     }

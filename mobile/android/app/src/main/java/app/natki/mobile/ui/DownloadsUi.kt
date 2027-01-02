@@ -120,15 +120,14 @@ fun RowScope.DownloadCard(track: Track, close: (() -> Unit) -> Unit) {
     val offline = LocalOfflineUi.current ?: return
     val strings = NatkiTheme.strings.downloads
     val status = offline.songs[track.id]?.status
-    val (icon, label) = when (status) {
-        null -> R.drawable.ic_download to strings.download
-        OfflineStatus.FAILED -> R.drawable.ic_download to strings.retryDownload
-        OfflineStatus.READY -> R.drawable.ic_download_done to strings.statusDownloaded
-        OfflineStatus.QUEUED -> R.drawable.ic_clock to strings.statusQueued
-        OfflineStatus.DOWNLOADING -> R.drawable.ic_clock to strings.statusDownloading
-    }
-    SheetCard(icon, label, enabled = status == null || status == OfflineStatus.FAILED) {
-        close { offline.actions.onDownload(listOf(track)) }
+    when (status) {
+        null -> SheetCard(R.drawable.ic_download, strings.download) { close { offline.actions.onDownload(listOf(track)) } }
+        OfflineStatus.FAILED -> SheetCard(R.drawable.ic_download, strings.retryDownload) { close { offline.actions.onDownload(listOf(track)) } }
+        OfflineStatus.READY -> SheetCard(R.drawable.ic_download_done, strings.statusDownloaded, enabled = false, isActive = true) {}
+        OfflineStatus.QUEUED, OfflineStatus.DOWNLOADING ->
+            SheetCard(R.drawable.ic_close, strings.cancelDownload, isActive = true, progress = offline.progress.value[track.id] ?: 0f) {
+                close { offline.actions.onRemove(setOf(track.id)) }
+            }
     }
 }
 
@@ -173,14 +172,12 @@ fun DownloadAllButton(tracks: List<Track>) {
     val strings = NatkiTheme.strings.downloads
     var confirm by remember { mutableStateOf(false) }
     when (offline.stepOf(tracks)) {
-        DownloadStep.NONE -> NatkiPill({ offline.actions.onDownload(tracks) }, icon = R.drawable.ic_download, iconLabel = strings.download, enabled = tracks.isNotEmpty())
-        DownloadStep.RUNNING -> NatkiPill(
-            onClick = { offline.actions.onRemove(offline.onTheWay(tracks)) },
-            label = "${tracks.count { offline.songs[it.id]?.status == OfflineStatus.READY }}/${tracks.size}",
-            icon = R.drawable.ic_close,
-            iconLabel = strings.cancelDownload,
-        )
-        DownloadStep.DONE -> NatkiPill({ confirm = true }, icon = R.drawable.ic_download_done, iconLabel = strings.removeDownload)
+        DownloadStep.NONE -> CircleAction(R.drawable.ic_download, strings.download, { offline.actions.onDownload(tracks) }, enabled = tracks.isNotEmpty())
+        DownloadStep.RUNNING -> {
+            val done = tracks.count { offline.songs[it.id]?.status == OfflineStatus.READY } / tracks.size.coerceAtLeast(1).toFloat()
+            CircleAction(R.drawable.ic_close, strings.cancelDownload, { offline.actions.onRemove(offline.onTheWay(tracks)) }, progress = done)
+        }
+        DownloadStep.DONE -> CircleAction(R.drawable.ic_download_done, strings.removeDownload, { confirm = true }, isActive = true)
     }
     if (confirm) RemoveDialog(tracks.mapNotNull { offline.songs[it.id] }, offline.actions.onRemove) { confirm = false }
 }
@@ -244,10 +241,14 @@ fun DownloadsPage(songs: List<OfflineSong>, wifiOnly: Boolean, isCovered: Boolea
             item(key = "tools") {
                 val strings = NatkiTheme.strings
                 Swap(chosen != null, Modifier.fillMaxWidth()) { isPicking ->
-                    Row(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         if (!isPicking) {
-                            NatkiPill({ play(playable, 0, false) }, label = strings.play, icon = R.drawable.ic_play, tone = PillTone.MAIN)
-                            NatkiPill({ play(playable, 0, true) }, label = strings.shuffle, icon = R.drawable.ic_shuffle)
+                            HeroPill(strings.play, R.drawable.ic_play, { play(playable, 0, false) })
+                            CircleAction(R.drawable.ic_shuffle, strings.shuffle, { play(playable, 0, true) })
                             Spacer(Modifier.weight(1f))
                             ToolChip(R.drawable.ic_select, strings.screens.edit) { picked = emptySet() }
                         } else {

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
+import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.Track
@@ -362,10 +363,12 @@ private fun CardWords(card: BannerCard, dice: Dice, pool: List<Track>, listening
         if (detail.isNotBlank()) {
             Text(detail, color = colors.textPrimary.copy(alpha = 0.72f), fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Row(modifier = Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             val album = card.collection
             when {
-                card.kind == BannerKind.RANDOM -> NatkiPill(
+                card.kind == BannerKind.RANDOM -> HeroPill(
+                    label = if (dice.isRolling) words.rolling else words.roll,
+                    icon = R.drawable.ic_shuffle,
                     onClick = {
                         scope.launch {
                             dice.roll(pool, calm) { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }?.let { first ->
@@ -373,24 +376,24 @@ private fun CardWords(card: BannerCard, dice: Dice, pool: List<Track>, listening
                             }
                         }
                     },
-                    label = if (dice.isRolling) words.rolling else words.roll,
-                    icon = R.drawable.ic_shuffle,
-                    tone = PillTone.MAIN,
                     enabled = !dice.isRolling,
                 )
-                album != null -> NatkiPill(
-                    onClick = { actions.open.collection(album) },
+                album != null -> HeroPill(
                     label = words.view,
-                    tone = PillTone.MAIN,
+                    icon = if (album.kind == CollectionKind.YT_ALBUM) R.drawable.ic_album else R.drawable.ic_playlist_play,
+                    onClick = { actions.open.collection(album) },
                 )
                 song != null -> {
-                    NatkiPill(
-                        onClick = { if (listening.song?.id == song.id) actions.togglePlay() else actions.playQueue(card.songs, card.at) },
+                    HeroPill(
                         label = if (isPlaying) strings.pause else strings.play,
                         icon = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play,
-                        tone = PillTone.MAIN,
+                        onClick = { if (listening.song?.id == song.id) actions.togglePlay() else actions.playQueue(card.songs, card.at) },
                     )
-                    NatkiPill(onClick = { openMenu(SongMenu(song)) }, icon = R.drawable.ic_more, iconLabel = strings.moreOptions)
+                    CircleAction(
+                        icon = R.drawable.ic_more,
+                        label = strings.moreOptions,
+                        onClick = { openMenu(SongMenu(song)) },
+                    )
                 }
             }
         }

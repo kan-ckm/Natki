@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -399,19 +400,32 @@ private fun CollectionHeader(detail: CollectionDetail, isWhole: Boolean, buttons
 @Composable
 private fun HeaderButtons(detail: CollectionDetail, songs: List<Track>, isSaved: Boolean, actions: CollectionActions) {
     val strings = NatkiTheme.strings
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+    ) {
         val canPlay = songs.isNotEmpty()
-        NatkiPill({ actions.play(songs, 0, false) }, label = strings.playAll, icon = R.drawable.ic_play, tone = PillTone.MAIN, enabled = canPlay)
-        NatkiPill({ actions.play(songs, 0, true) }, label = strings.shuffle, icon = R.drawable.ic_shuffle, enabled = canPlay)
+        HeroPill(
+            label = strings.playAll,
+            icon = R.drawable.ic_play,
+            onClick = { actions.play(songs, 0, false) },
+            enabled = canPlay,
+            modifier = Modifier.widthIn(min = 148.dp),
+        )
+        CircleAction(
+            icon = R.drawable.ic_shuffle,
+            label = strings.shuffle,
+            onClick = { actions.play(songs, 0, true) },
+            enabled = canPlay,
+        )
         DownloadAllButton(detail.songs)
         if (detail.kind == CollectionKind.YT_ALBUM || detail.kind == CollectionKind.YT_PLAYLIST) {
-            NatkiPill(
-                onClick = { actions.playlist.toggleSaved(detail) },
-                label = strings.screens.save.takeIf { !isSaved },
+            CircleAction(
                 icon = if (isSaved) R.drawable.ic_library_filled else R.drawable.ic_library,
-                iconLabel = if (isSaved) strings.screens.removeFromLibrary else null,
-                // Saved before they are all here it would stay short
-                enabled = isSaved || detail.songs.isNotEmpty() && detail.more == null,
+                label = if (isSaved) strings.screens.removeFromLibrary else strings.screens.save,
+                onClick = { actions.playlist.toggleSaved(detail) },
+                isActive = isSaved,
+                enabled = isSaved || (detail.songs.isNotEmpty() && detail.more == null),
             )
         }
     }

@@ -172,4 +172,6 @@ fun Modifier.glassRim(shape: Shape, strength: Float = 1f): Modifier =
 
 /** A button of glass. It is see-through instead of blurred: a page has many, and what is behind them is plain or soft already. */
 fun Modifier.glassButton(shape: Shape): Modifier =
-    clip(shape).background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.13f), Color.White.copy(alpha = 0.07f)))).glassRim(shape)
+    clip(shape)
+        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.08f))))
+        .glassRim(shape, strength = 0.45f)

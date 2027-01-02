@@ -1,9 +1,17 @@
 package app.natki.mobile.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -14,7 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -22,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
 import app.natki.mobile.core.Track
+import app.natki.mobile.ui.components.glassButton
+import app.natki.mobile.ui.components.rememberPress
 import app.natki.mobile.ui.theme.NatkiTheme
 
 /** Songs being chosen, in every list at once: one can go on choosing on another page. */
@@ -72,17 +84,30 @@ fun PickBar(picks: SongPicks, actions: PickActions) {
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
-            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.weight(1f).padding(end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
         )
-        val tool = @Composable { icon: Int, label: String, act: (List<Track>) -> Unit ->
-            GlyphButton(icon, label, {
-                act(songs)
-                picks.stop()
-            }, enabled = songs.isNotEmpty())
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            PickDisc(R.drawable.ic_heart, strings.like, songs.isNotEmpty()) { actions.like(songs); picks.stop() }
+            PickDisc(R.drawable.ic_playlist_add, strings.addToPlaylist, songs.isNotEmpty()) { actions.addToPlaylist(songs); picks.stop() }
+            PickDisc(R.drawable.ic_queue_music, strings.addToQueue, songs.isNotEmpty()) { actions.addToQueue(songs); picks.stop() }
+            PickDisc(R.drawable.ic_download, strings.downloads.download, songs.isNotEmpty()) { actions.download(songs); picks.stop() }
         }
-        tool(R.drawable.ic_heart, strings.like, actions.like)
-        tool(R.drawable.ic_playlist_add, strings.addToPlaylist, actions.addToPlaylist)
-        tool(R.drawable.ic_queue_music, strings.addToQueue, actions.addToQueue)
-        tool(R.drawable.ic_download, strings.downloads.download, actions.download)
+    }
+}
+
+@Composable
+private fun PickDisc(@DrawableRes icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val press = rememberPress(0.88f)
+    Box(
+        modifier = Modifier
+            .size(width = 44.dp, height = 48.dp)
+            .alpha(if (enabled) 1f else 0.38f)
+            .clickable(press.source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = press.modifier.size(36.dp).glassButton(CircleShape).indication(press.source, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) { Glyph(icon, label, NatkiTheme.colors.textPrimary, 16.dp) }
     }
 }

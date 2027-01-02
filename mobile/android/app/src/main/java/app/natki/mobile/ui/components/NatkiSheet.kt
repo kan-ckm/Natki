@@ -1,7 +1,9 @@
 package app.natki.mobile.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -18,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,7 +101,12 @@ fun MenuDivider() {
 /** Rows that belong together share one card. */
 @Composable
 fun SheetGroup(content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(NatkiTheme.colors.onGlass), content = content)
+    val colors = NatkiTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(shape).background(colors.onGlass).border(1.dp, colors.borderSubtle, shape),
+        content = content,
+    )
 }
 
 /** [isDown] belongs to an order that can be turned around: which way it runs now. */
@@ -144,22 +154,45 @@ private fun Badge(text: String, isOn: Boolean) {
     )
 }
 
-/** The two actions a menu leads with. */
+/** The headline actions a menu leads with. */
 @Composable
-fun RowScope.SheetCard(@DrawableRes icon: Int, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun RowScope.SheetCard(
+    @DrawableRes icon: Int,
+    label: String,
+    enabled: Boolean = true,
+    isActive: Boolean = false,
+    progress: Float? = null,
+    onClick: () -> Unit,
+) {
     val colors = NatkiTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    val press = rememberPress(0.96f)
     Column(
         modifier = Modifier
             .weight(1f)
-            .alpha(if (enabled) 1f else 0.45f)
-            .clip(RoundedCornerShape(18.dp))
-            .background(colors.onGlass)
-            .clickable(enabled = enabled, onClick = onClick)
+            .fillMaxHeight()
+            .heightIn(min = 84.dp)
+            .then(if (enabled) press.modifier else Modifier)
+            .alpha(if (enabled || isActive) 1f else 0.45f)
+            .clip(shape)
+            .background(if (isActive) colors.pillActive else colors.onGlass)
+            .border(1.dp, if (isActive) colors.accent.copy(alpha = 0.24f) else colors.borderSubtle, shape)
+            .clickable(press.source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Glyph(icon, null, colors.textPrimary, 19.dp)
-        Text(label, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (progress != null) {
+            CircularProgressIndicator(
+                progress = { progress },
+                color = colors.accent,
+                trackColor = colors.borderSubtle,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(20.dp),
+            )
+        } else {
+            Glyph(icon, null, if (isActive) colors.accent else colors.textPrimary, 20.dp)
+        }
+        Text(label, color = colors.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
