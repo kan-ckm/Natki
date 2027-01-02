@@ -2,7 +2,9 @@
 // with internal video_id mapping, cover cache paths, and 3-layer self-healing in data_dir
 
 pub mod smart;
+mod smart_memory;
 pub use smart::{smart_config_from_settings, SmartConfig, SmartSource, SMART_BATCH_CAP};
+use smart_memory::SmartMemory;
 
 use crate::local::is_audio_path;
 use crate::storage;
@@ -152,6 +154,7 @@ pub struct OfflineStore {
     index_path: PathBuf,
     covers_dir: PathBuf,
     smart_dir: PathBuf,
+    pub smart_memory: SmartMemory,
     state: RwLock<State>,
 }
 
@@ -635,6 +638,7 @@ impl OfflineStore {
             index_path,
             covers_dir,
             smart_dir,
+            smart_memory: SmartMemory::open(data_dir),
             state: RwLock::new(State { downloads_dir, entries, thumb_index }),
         })
     }
@@ -837,6 +841,7 @@ impl OfflineStore {
     }
 
     pub fn upsert(&self, mut entry: OfflineEntry, abs_path: &Path) -> Result<(), String> {
+        self.smart_memory.forget(&entry.song.id);
         let mut s = self.state.write().map_err(|_| "Offline store lock poisoned.".to_string())?;
         entry.file_path = store_path(&s.downloads_dir, abs_path);
         let id = entry.song.id.clone();

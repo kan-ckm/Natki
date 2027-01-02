@@ -30,7 +30,6 @@ pub(super) struct Ctx {
     pub(super) consecutive_dl_failures: Arc<AtomicUsize>,
     pub(super) stream_busy: Arc<AtomicBool>,
     pub(super) smart_protected: Arc<std::sync::RwLock<HashSet<String>>>,
-    pub(super) smart_failures: Arc<tokio::sync::Mutex<HashMap<String, (u8, Instant)>>>,
     pub(super) smart_tasks: TaskSlot,
 
     pub(super) shared_matches: natki_core::integrations::matcher::SharedMatchCache,
@@ -92,7 +91,6 @@ impl Ctx {
             manual_active: self.active_downloads.clone(),
             stream_busy: self.stream_busy.clone(),
             protected: self.smart_protected.clone(),
-            failures: self.smart_failures.clone(),
             outgoing: self.outgoing.clone(),
             wake: self.wake.clone(),
         }

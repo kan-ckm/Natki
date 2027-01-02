@@ -114,6 +114,9 @@ impl Ctx {
     pub(in crate::backend) async fn remove_offline(self, song_id: String, delete_file: bool) -> Option<Reply> {
         let Ctx { library, local, offline, outgoing, .. } = self;
         let removed = offline.remove(&song_id, delete_file);
+        if removed.is_some() {
+            offline.smart_memory.note_removed(&song_id, offline::now_ms());
+        }
         let _ = outgoing.send(Reply::Offline(OfflineNews::Snapshot(offline.snapshot())));
         let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local, &offline).await));
         if removed.is_some() {

@@ -104,7 +104,6 @@ impl Channels {
             consecutive_dl_failures: Arc::default(),
             stream_busy: Arc::default(),
             smart_protected: Arc::default(),
-            smart_failures: Arc::default(),
             smart_tasks: TaskSlot::default(),
             shared_matches: natki_core::integrations::matcher::SharedMatchCache::open(&data_dir),
             spotify: accounts.spotify,

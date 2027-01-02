@@ -6,7 +6,7 @@ pub(super) const SMART_PACING_BASE_MS: u64 = 8_000;
 pub(super) const SMART_PACING_JITTER_MS: u64 = 7_000;
 pub(super) const SMART_STARTUP_DELAY: Duration = Duration::from_secs(45);
 pub(super) const SMART_TICK_INTERVAL: Duration = Duration::from_secs(15 * 60);
-pub(super) const SMART_FAILURE_COOLDOWN: Duration = Duration::from_secs(24 * 3600);
+pub(super) const SMART_YIELDED: &str = "Smart download yielded to playback or manual download.";
 
 pub(super) fn smart_download_pacing() -> Duration {
     jittered_duration(SMART_PACING_BASE_MS, SMART_PACING_JITTER_MS)
@@ -50,7 +50,6 @@ pub(super) struct SmartContext {
     pub(super) manual_active: Arc<tokio::sync::Mutex<HashMap<String, AbortHandle>>>,
     pub(super) stream_busy: Arc<AtomicBool>,
     pub(super) protected: Arc<std::sync::RwLock<HashSet<String>>>,
-    pub(super) failures: Arc<tokio::sync::Mutex<HashMap<String, (u8, Instant)>>>,
     pub(super) outgoing: mpsc::Sender<Reply>,
     pub(super) wake: Wake,
 }
@@ -142,12 +141,7 @@ pub(super) async fn run_smart_download_cycle(ctx: SmartContext) {
         }
     }
 
-    // prune expired per-track failure cooldowns
-    let blocked_ids: HashSet<String> = {
-        let mut guard = ctx.failures.lock().await;
-        guard.retain(|_, (_, at)| at.elapsed() < SMART_FAILURE_COOLDOWN);
-        guard.iter().filter(|(_, (count, _))| *count >= 2).map(|(id, _)| id.clone()).collect()
-    };
+    let blocked_ids = ctx.offline.smart_memory.skipped(now);
     let existing_ids: HashSet<String> = ctx.offline.snapshot().entries.into_iter().map(|e| e.song.id).collect();
     let candidates = offline::smart::select_smart_candidates(
         &config,
@@ -163,6 +157,9 @@ pub(super) async fn run_smart_download_cycle(ctx: SmartContext) {
     }
 
     let yield_ctl = SmartYield { manual_active: &ctx.manual_active, stream_busy: &ctx.stream_busy };
+    // a dropped connection says something about the song only when another one came through
+    let mut dropped = Vec::new();
+    let mut any_arrived = false;
     for (idx, candidate) in candidates.into_iter().enumerate() {
         let live_cfg = offline::smart_config_from_settings(&ctx.library.get_settings().await);
         if !live_cfg.enabled || ctx.innertube.bot_cooldown_remaining().is_some() || yield_ctl.should_yield().await {
@@ -196,7 +193,7 @@ pub(super) async fn run_smart_download_cycle(ctx: SmartContext) {
         };
         match download_song_to_disk(spec, &ctx.innertube, &ctx.offline, &ctx.download_sem, &ctx.outgoing, &ctx.wake, Some(&yield_ctl)).await {
             Ok(()) => {
-                ctx.failures.lock().await.remove(&sid);
+                any_arrived = true;
                 // the old ones go only once their replacement is safely on disk
                 if !to_evict.is_empty() {
                     let off_work = ctx.offline.clone();
@@ -214,11 +211,20 @@ pub(super) async fn run_smart_download_cycle(ctx: SmartContext) {
                 if InnerTube::is_bot_check_error(&msg) || InnerTube::is_rate_limit_or_block_error(&msg) {
                     break;
                 }
-                let mut guard = ctx.failures.lock().await;
-                let entry = guard.entry(sid).or_insert((0, Instant::now()));
-                entry.0 = entry.0.saturating_add(1);
-                entry.1 = Instant::now();
+                if msg == SMART_YIELDED {
+                    break;
+                }
+                if classify_stream_error_kind(&msg) == StreamErrorKind::Network {
+                    dropped.push(sid);
+                } else {
+                    ctx.offline.smart_memory.note_failed(&sid, offline::now_ms());
+                }
             }
+        }
+    }
+    if any_arrived {
+        for sid in dropped {
+            ctx.offline.smart_memory.note_failed(&sid, offline::now_ms());
         }
     }
 }

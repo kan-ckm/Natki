@@ -327,7 +327,7 @@ pub(super) async fn download_song_to_disk(
     loop {
         if let Some(ctl) = yield_ctl {
             if ctl.should_yield().await {
-                return Err("Smart download yielded to playback or manual download.".into());
+                return Err(SMART_YIELDED.into());
             }
         }
         let mut response = match fetch_stream_chunk(innertube, &info, at, total).await {
