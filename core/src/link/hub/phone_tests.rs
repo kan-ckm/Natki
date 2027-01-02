@@ -672,3 +672,121 @@ async fn a_deleted_playlist_comes_back_on_both() {
     assert_eq!(phone.have.shelf.lists.iter().find(|l| l.id == "r").unwrap().songs, ["c", "a"]);
     assert_eq!(desk.playlist("r").await.unwrap(), ["c", "a"]);
 }
+
+const KEY: crate::secrets::Key = [7; crate::secrets::KEY_LEN];
+
+#[tokio::test]
+async fn an_older_link_file_is_sealed_and_a_shut_keyring_costs_no_pairing() {
+    let desk = desk().await;
+    let partner = desk.pair().await;
+    let path = desk.dir.join("Link.json");
+    let on_disk = || std::fs::read_to_string(&path).unwrap() + &std::fs::read_to_string(crate::storage::backup_path(&path)).unwrap();
+    assert!(on_disk().contains(&partner.key), "this desk has no keyring, like every version before");
+
+    let (_, store) = SealedFile::load_with_key::<LinkStore>(Some(KEY), path.clone(), &LINK_SECRETS);
+    assert_eq!(store.devices[0].key, partner.key);
+    assert!(!on_disk().contains(&partner.key));
+
+    let (file, store) = SealedFile::load_with_key::<LinkStore>(None, path.clone(), &LINK_SECRETS);
+    assert_eq!((store.devices[0].id.as_str(), store.devices[0].key.as_str()), (PHONE_ID, ""));
+    file.save(&store).unwrap();
+    assert_eq!(SealedFile::load_with_key::<LinkStore>(Some(KEY), path.clone(), &LINK_SECRETS).1.devices[0].key, partner.key);
+}
+
+#[tokio::test]
+async fn a_device_whose_key_is_locked_away_stays_and_lets_nobody_in() {
+    let desk = desk().await;
+    let partner = desk.pair().await;
+    // no keyring in this process, so a sealed key is one that can't be opened
+    let (file, store) = SealedFile::load_with_key::<LinkStore>(Some(KEY), desk.dir.join("Link.json"), &LINK_SECRETS);
+    file.save(&store).unwrap();
+    let hub = LinkHub::new(desk.library.clone(), LocalMusic::new(&desk.dir));
+    let to_hub = hub.clone();
+    let server = http::Server::start(0, Arc::new(move |req| Box::pin(to_hub.clone().route(req)))).await.unwrap();
+
+    let view = hub.state().await.devices.remove(0);
+    assert_eq!(view.id, PHONE_ID);
+    assert!(view.sync.unwrap().message.unwrap().contains("keyring"));
+    for key in [String::new(), partner.key.clone()] {
+        let caller = Partner { key, port: server.port, ..partner.clone() };
+        assert!(caller::hello(&hub.client, &caller, PHONE_ID).await.is_err());
+    }
+    assert_eq!(hub.store.read().await.devices.len(), 1);
+}
+
+#[test]
+fn a_cloud_sign_in_is_sealed() {
+    let dir = std::env::temp_dir().join(format!("natki-cloud-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Cloud.json");
+    let account = cloud::CloudAccount {
+        kind: "WebDav".into(),
+        password: "open sesame".into(),
+        access_token: "short lived".into(),
+        refresh_token: "long lived".into(),
+        ..Default::default()
+    };
+    let state = CloudState { account: Some(account), head: 5, ..CloudState::default() };
+    let (file, _) = SealedFile::load_with_key::<CloudState>(Some(KEY), path.clone(), &CLOUD_SECRETS);
+    file.save(&state).unwrap();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(!["open sesame", "short lived", "long lived"].iter().any(|secret| raw.contains(secret)));
+    let (_, shut) = SealedFile::load_with_key::<CloudState>(None, path.clone(), &CLOUD_SECRETS);
+    assert!(shut.head == 5 && !shut.account.unwrap().can_sign_in());
+    let (_, back) = SealedFile::load_with_key::<CloudState>(Some(KEY), path, &CLOUD_SECRETS);
+    assert_eq!(back.account.unwrap().refresh_token, "long lived");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_cloud_only_gets_what_it_cannot_read() {
+    let desk = desk().await;
+    let partner = desk.pair().await;
+    desk.library.toggle_like(song("a", &["Ann"])).await;
+    // a cloud that keeps whatever it's given and lists it
+    type Kept = Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>>;
+    let kept = Kept::default();
+    let (to_kept, stamp) = (kept.clone(), chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    let server = http::Server::start(0, Arc::new(move |req| {
+        let kept = to_kept.clone();
+        Box::pin(async move {
+            let name = req.path.rsplit('/').next().unwrap_or_default().to_string();
+            let mut kept = kept.lock().unwrap();
+            match req.method.as_str() {
+                "PUT" => {
+                    kept.insert(name, req.body.clone());
+                    Response::status(201, "")
+                }
+                "PROPFIND" => {
+                    let files: String = kept.keys().map(|n| format!("<d:response><d:href>/Natki%20Backups/{n}</d:href></d:response>")).collect();
+                    Response { status: 207, ..Response::bytes(format!("<d:multistatus xmlns:d=\"DAV:\">{files}</d:multistatus>").into_bytes(), "application/xml") }
+                }
+                "GET" => kept.get(&name).map_or_else(|| Response::status(404, ""), |body| Response::bytes(body.clone(), "application/octet-stream")),
+                _ => Response::status(201, ""),
+            }
+        })
+    })).await.unwrap();
+    let mut account = cloud::CloudAccount {
+        kind: "WebDav".into(),
+        server_url: format!("http://127.0.0.1:{}/", server.port),
+        password: "open sesame".into(),
+        auto: true,
+        phone: "pocket".into(),
+        from: PHONE_ID.into(),
+        ..Default::default()
+    };
+    desk.hub.cloud.lock().await.account = Some(account.clone());
+    desk.hub.cloud_tick().await;
+    let (name, body) = kept.lock().unwrap().iter().next().map(|(n, b)| (n.clone(), b.clone())).expect("an upload");
+    assert!(name.starts_with("natki-computer-") && name.ends_with(cloud::SEALED_FILE));
+    assert!(!String::from_utf8_lossy(&body).contains("Title a"));
+    let opened = cloud::open_file(&partner.key, &name, &body).unwrap();
+    assert!(String::from_utf8_lossy(&opened).contains("Title a"));
+
+    // a backup somebody else put there isn't taken in
+    kept.lock().unwrap().insert(format!("natki-backup-pocket-{stamp}.zip{}", cloud::SEALED_FILE), b"PK not from the phone".to_vec());
+    let device = desk.hub.store.read().await.devices[0].clone();
+    let mut cloud = cloud::Cloud { account: &mut account, client: &desk.hub.client };
+    let taken = desk.hub.catch_up_from_backup(&mut cloud, &device, "pocket", "").await;
+    assert_eq!(taken, Err("the backup wasn't locked by the phone".into()));
+}

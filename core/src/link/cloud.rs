@@ -12,6 +12,9 @@ const DROPBOX_CONTENT: &str = "https://content.dropboxapi.com/2";
 // a dropbox login is renewed a little before it runs out
 const RENEW_EARLY_MS: i64 = 5 * 60_000;
 const SEAL_LABEL: &[u8] = b"natki-seal-v1";
+const FILE_LABEL: &[u8] = b"natki-cloud-file-v1";
+// what every sealed file's name ends with
+pub const SEALED_FILE: &str = ".sealed";
 
 // the phone's backup cloud, as it sent it, and which phone that was
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -46,6 +49,11 @@ pub struct CloudAccount {
 }
 
 impl CloudAccount {
+    // without its password or token, as when the keyring that seals them stayed shut, there's nothing to ask the cloud with
+    pub fn can_sign_in(&self) -> bool {
+        !self.password.is_empty() || !self.access_token.is_empty()
+    }
+
     pub fn every_ms(&self) -> i64 {
         self.every_minutes.max(30) * 60_000
     }
@@ -62,6 +70,16 @@ pub struct CloudFile {
 pub fn open_sealed(key: &str, sealed: &str) -> Option<Value> {
     let raw = base64::engine::general_purpose::STANDARD.decode(sealed).ok()?;
     serde_json::from_slice(&super::seal::open(key, SEAL_LABEL, &[], &raw)?).ok()
+}
+
+// whoever runs the cloud only ever holds files locked with the key the two devices share, and the name is part of the lock,
+// so one file can't be passed off as another
+pub fn lock_file(key: &str, name: &str, plain: &[u8]) -> Option<Vec<u8>> {
+    super::seal::seal(key, FILE_LABEL, name.as_bytes(), plain)
+}
+
+pub fn open_file(key: &str, name: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    super::seal::open(key, FILE_LABEL, name.as_bytes(), sealed)
 }
 
 // what to do with the cloud, listing, fetching, putting and dropping files in Natki's folder there
@@ -106,7 +124,7 @@ impl Cloud<'_> {
             }
             _ => {
                 let token = self.dropbox_token().await?;
-                let arg = serde_json::json!({ "path": format!("/{name}"), "mode": "add", "autorename": true, "mute": true });
+                let arg = serde_json::json!({ "path": format!("/{name}"), "mode": "add", "autorename": false, "mute": true });
                 self.client
                     .post(format!("{DROPBOX_CONTENT}/files/upload"))
                     .bearer_auth(token)
@@ -137,9 +155,7 @@ impl Cloud<'_> {
     // webdav
 
     fn dav(&self, method: reqwest::Method, name: &str) -> Result<reqwest::RequestBuilder, String> {
-        let base = url::Url::parse(&self.account.server_url).map_err(|e| e.to_string())?;
-        let folder = base.join(FOLDER).map_err(|e| e.to_string())?;
-        let url = if name.is_empty() { folder } else { folder.join(name).map_err(|e| e.to_string())? };
+        let url = dav_url(&self.account.server_url, name)?;
         Ok(self.client.request(method, url).basic_auth(&self.account.username, Some(&self.account.password)).timeout(Duration::from_secs(30)))
     }
 
@@ -219,6 +235,19 @@ impl Cloud<'_> {
         self.account.expires_at = if lasts > 0 { now + lasts * 1000 } else { 0 };
         Ok(token)
     }
+}
+
+// the password goes along with every call, so outside the home network only over https. a name the server made up stays inside the folder
+fn dav_url(server: &str, name: &str) -> Result<url::Url, String> {
+    let base = url::Url::parse(server).map_err(|e| e.to_string())?;
+    if base.scheme() != "https" && !crate::sources::is_lan_or_loopback_url(server) {
+        return Err("the cloud's address has to start with https".into());
+    }
+    let mut url = base.join(FOLDER).map_err(|e| e.to_string())?;
+    if !name.is_empty() {
+        url.path_segments_mut().map_err(|()| "the cloud's address is no folder".to_string())?.pop_if_empty().push(name);
+    }
+    Ok(url)
 }
 
 pub(crate) fn percent_decode(text: &str) -> String {
@@ -336,6 +365,26 @@ mod tests {
     fn decodes_names_from_a_listing() {
         assert_eq!(percent_decode("natki-backup-redmi%20note-20261205-101010.zip"), "natki-backup-redmi note-20261205-101010.zip");
         assert_eq!(percent_decode("plain.json"), "plain.json");
+    }
+
+    #[test]
+    fn a_cloud_file_opens_only_under_its_own_name() {
+        let sealed = lock_file("key", "a.json.sealed", b"what I heard").unwrap();
+        assert!(!sealed.windows(5).any(|w| w == b"heard"));
+        assert_eq!(open_file("key", "a.json.sealed", &sealed).as_deref(), Some(&b"what I heard"[..]));
+        assert_eq!(open_file("key", "b.json.sealed", &sealed), None);
+        assert_eq!(open_file("other", "a.json.sealed", &sealed), None);
+        assert_eq!(open_file("key", "a.json.sealed", b"{}"), None);
+    }
+
+    #[test]
+    fn the_password_only_leaves_home_encrypted() {
+        let url = |server: &str, name: &str| dav_url(server, name).map(String::from);
+        assert_eq!(url("https://dav.example.com/me/", "").unwrap(), "https://dav.example.com/me/Natki%20Backups/");
+        assert_eq!(url("http://192.168.1.9:5005/", "a b.zip").unwrap(), "http://192.168.1.9:5005/Natki%20Backups/a%20b.zip");
+        assert!(url("http://dav.example.com/", "").is_err());
+        // a name that is an address of its own, or climbs out, stays a name
+        assert_eq!(url("https://dav.example.com/", "https://evil.example/x").unwrap(), "https://dav.example.com/Natki%20Backups/https:%2F%2Fevil.example%2Fx");
     }
 
     #[test]

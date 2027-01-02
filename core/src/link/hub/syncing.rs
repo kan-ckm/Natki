@@ -1,6 +1,7 @@
 // keeping the libraries, lyrics and profile of paired devices the same
 
 use super::*;
+use crate::storage::{self, WriteOptions};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 

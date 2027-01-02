@@ -89,7 +89,9 @@ fn each_object(value: &mut Value, place: &str, visit: &mut impl FnMut(&str, &mut
         }
         Value::Array(items) => {
             for (i, child) in items.iter_mut().enumerate() {
-                each_object(child, &format!("{place}/{i}"), visit);
+                // by its id where it has one, or a list that loses an entry while the keyring is shut would hand its secret to the next
+                let name = child.get("id").and_then(Value::as_str).map_or_else(|| i.to_string(), str::to_string);
+                each_object(child, &format!("{place}/{name}"), visit);
             }
         }
         _ => {}
@@ -238,6 +240,15 @@ mod tests {
         songs: u32,
         #[serde(default)]
         servers: HashMap<String, Server>,
+        #[serde(default)]
+        devices: Vec<Device>,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Device {
+        id: String,
+        #[serde(default)]
+        password: String,
     }
 
     #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -266,7 +277,7 @@ mod tests {
 
     fn signed_in() -> Store {
         let servers = HashMap::from([("a".to_string(), Server { password: "hunter2".into() })]);
-        Store { cookie: Some("SAPISID=abc".into()), songs: 3, servers }
+        Store { cookie: Some("SAPISID=abc".into()), songs: 3, servers, devices: Vec::new() }
     }
 
     fn on_disk(path: &std::path::Path) -> String {
@@ -328,6 +339,24 @@ mod tests {
 
         let (_, back) = SealedFile::load_with::<Store>(unlocked(), path.clone(), FIELDS);
         assert_eq!(back, Store { songs: 4, ..signed_in() });
+        tidy(&path);
+    }
+
+    #[test]
+    fn a_list_changed_while_shut_keeps_each_secret_with_its_owner() {
+        let path = file("list");
+        let device = |id: &str| Device { id: id.into(), password: format!("key of {id}") };
+        let three = Store { devices: vec![device("a"), device("b"), device("c")], ..Store::default() };
+        SealedFile::load_with::<Store>(unlocked(), path.clone(), FIELDS).0.save(&three).unwrap();
+
+        let (store, mut data) = SealedFile::load_with::<Store>(ring_with(Some(|_| None)), path.clone(), FIELDS);
+        assert!(data.devices.iter().all(|d| d.password.is_empty()));
+        data.devices.remove(0);
+        data.devices.reverse();
+        store.save(&data).unwrap();
+
+        let (_, back) = SealedFile::load_with::<Store>(unlocked(), path.clone(), FIELDS);
+        assert_eq!(back.devices, [device("c"), device("b")]);
         tidy(&path);
     }
 

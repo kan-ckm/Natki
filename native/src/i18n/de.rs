@@ -697,6 +697,7 @@ pub(super) const DE: &[(&str, &str)] = &[
     ("Not paired", "Nicht gekoppelt"),
     ("Not steering anything", "Steuert gerade nichts"),
     ("Already syncing", "Synchronisierung läuft bereits"),
+    ("Unlock the system keyring, then restart Natki", "Entsperre den Schlüsselbund und starte Natki neu"),
     ("Caught up through the cloud", "Über die Cloud auf aktuellem Stand"),
     ("Paired, but lost track of it", "Gekoppelt, aber gerade nicht zu finden"),
     ("Pick a device or type its address", "Wähl ein Gerät oder gib die Adresse ein"),

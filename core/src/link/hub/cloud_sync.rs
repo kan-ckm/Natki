@@ -1,6 +1,7 @@
 // catching up through the cloud when a device is not around
 
 use super::*;
+use crate::storage::{self, WriteOptions};
 
 impl LinkHub {
     // the phone's backup cloud, asked for now and then while it's around, so this computer can keep in step through it once they're apart
@@ -57,7 +58,7 @@ impl LinkHub {
     }
 
     pub(super) async fn save_cloud(&self, state: &CloudState) {
-        let _ = storage::write_json(&self.library.data_dir().join("Cloud.json"), state, WriteOptions::PRIVATE_BACKED_UP);
+        let _ = self.cloud_file.save(state);
         let label = cloud_label_of(state, &self.store.read().await.devices);
         if let Ok(mut slot) = self.cloud_label.write() {
             *slot = label;
@@ -68,7 +69,8 @@ impl LinkHub {
     // on the phone's backup timer this computer's changes go up to the cloud, and the phone is caught up from its newest backup while it isn't on this wi-fi
     pub(super) async fn cloud_tick(&self) {
         let mut state = self.cloud.lock().await;
-        let Some(mut account) = state.account.clone() else { return };
+        let Some(mut account) = state.account.clone().filter(|a| a.can_sign_in()) else { return };
+        let Some(key) = self.store.read().await.devices.iter().find(|d| d.id == account.from && !d.key.is_empty()).map(|d| d.key.clone()) else { return };
         let now = now_ms();
         let every = account.every_ms();
         let (auto, phone_id, phone_name) = (account.auto, account.from.clone(), account.phone.clone());
@@ -84,8 +86,13 @@ impl LinkHub {
                 let mut body = snapshot::changes_body(&entries, &songs, &[], &playlists, true);
                 body["from"] = json!(self.me);
                 body["head"] = json!(head);
-                let name = format!("natki-computer-{}-{}.json", self.me, chrono::Utc::now().format("%Y%m%d-%H%M%S"));
-                match cloud.upload(&name, serde_json::to_vec(&body).unwrap_or_default()).await {
+                let name = format!("natki-computer-{}-{}.json{}", self.me, chrono::Utc::now().format("%Y%m%d-%H%M%S"), cloud::SEALED_FILE);
+                let sealed = serde_json::to_vec(&body).ok().and_then(|plain| cloud::lock_file(&key, &name, &plain));
+                let sent = match sealed {
+                    Some(sealed) => cloud.upload(&name, sealed).await,
+                    None => Err("it couldn't be locked".into()),
+                };
+                match sent {
                     Ok(()) => {
                         state.head = head;
                         state.lists = lists;
@@ -122,7 +129,7 @@ impl LinkHub {
 
     // the phone's newest backup, when it's newer than the one taken last, and the name taken comes back
     pub(super) async fn catch_up_from_backup(&self, cloud: &mut cloud::Cloud<'_>, device: &PairedDevice, phone: &str, last: &str) -> Result<Option<String>, String> {
-        static STAMP: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"-\d{8}-\d{6}\.zip$").expect("backup stamp regex"));
+        static STAMP: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"-\d{8}-\d{6}\.zip\.sealed$").expect("backup stamp regex"));
         let prefix = format!("natki-backup-{phone}");
         let newest = cloud
             .list()
@@ -131,15 +138,17 @@ impl LinkHub {
             .filter(|f| STAMP.is_match(&f.name) && STAMP.replace(&f.name, "") == prefix && f.name.as_str() > last)
             .max_by(|a, b| a.name.cmp(&b.name));
         let Some(newest) = newest else { return Ok(None) };
-        let zip = cloud.download(&newest).await?;
+        // one the phone didn't lock itself is never taken in, whoever put it there
+        let zip = cloud::open_file(&device.key, &newest.name, &cloud.download(&newest).await?).ok_or("the backup wasn't locked by the phone")?;
         let device_id = device.id.clone();
         let events_since = device.events_mark.max(now_ms() - 120 * 86_400_000);
         let temp = self.library.data_dir().join(format!("cloud-{}.db", now_ms()));
         let read = tokio::task::spawn_blocking(move || {
             let db = cloud::zip_entry(&zip, "database/library.db").ok_or("the backup has no library in it")?;
-            std::fs::write(&temp, db).map_err(|e| e.to_string())?;
-            let mut out = snapshot::read(&temp, &device_id, events_since).map_err(|e| e.to_string())?;
+            storage::write_atomic(&temp, &db, WriteOptions::PRIVATE).map_err(|e| e.to_string())?;
+            let read = snapshot::read(&temp, &device_id, events_since);
             let _ = std::fs::remove_file(&temp);
+            let mut out = read.map_err(|e| e.to_string())?;
             // attach any playlist cover images bundled in the phone's backup zip
             if let Some(entries) = cloud::zip_entries(&zip) {
                 for pl in &mut out.playlists {

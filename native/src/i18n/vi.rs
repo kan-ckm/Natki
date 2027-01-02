@@ -734,6 +734,7 @@ pub(super) const VI: &[(&str, &str)] = &[
     ("Not paired", "Chưa ghép nối"),
     ("Not steering anything", "Không điều khiển thiết bị nào"),
     ("Already syncing", "Đang đồng bộ sẵn"),
+    ("Unlock the system keyring, then restart Natki", "Mở kho khóa của hệ thống rồi khởi động lại Natki"),
     ("Caught up through the cloud", "Đã cập nhật qua đám mây"),
     ("Paired, but lost track of it", "Đã ghép nối nhưng tạm mất dấu"),
     ("Pick a device or type its address", "Chọn thiết bị hoặc nhập địa chỉ IP"),

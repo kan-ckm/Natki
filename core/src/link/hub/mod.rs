@@ -16,7 +16,7 @@ use cloud_sync::*;
 
 use crate::library::{AppSettings, IncomingChanges, Library, LocalPlaylist, PhoneSynced, RemoteLibrary};
 use crate::local::LocalMusic;
-use crate::storage::{self, WriteOptions};
+use crate::secrets::SealedFile;
 use crate::youtube::models::{AlbumRef, ArtistRef, SongItem};
 use super::http::{Request, Response};
 use super::caller::Trouble;
@@ -37,6 +37,9 @@ pub const KIND: &str = "desktop";
 // android puts a closed app to sleep, so a phone does the calling and is never called
 const PHONE: &str = "phone";
 const MAX_DEVICES: usize = 10;
+// what is sealed in Link.json and in Cloud.json
+const LINK_SECRETS: [&str; 1] = ["key"];
+const CLOUD_SECRETS: [&str; 3] = ["password", "accessToken", "refreshToken"];
 // a device that hasn't said hello for this long is closed or gone
 const LIVE_FOR_MS: i64 = 70_000;
 const HEARTBEAT: Duration = Duration::from_secs(20);
@@ -110,6 +113,8 @@ fn yes() -> bool {
 pub struct PairedDevice {
     pub id: String,
     pub name: String,
+    // empty when the keyring that seals it stayed shut
+    #[serde(default)]
     pub key: String,
     pub kind: String,
     pub paired_at: i64,
@@ -221,6 +226,11 @@ pub struct SyncStatus {
 }
 
 impl SyncStatus {
+    // the key of a paired device is sealed, and the keyring didn't give up what opens it
+    fn locked() -> Self {
+        Self { phase: "failed".into(), at: now_ms(), message: Some("Unlock the system keyring, then restart Natki".into()) }
+    }
+
     // the time on this computer's clock, hours and minutes
     pub fn clock(&self) -> String {
         chrono::DateTime::from_timestamp_millis(self.at).unwrap_or_default().with_timezone(&chrono::Local).format("%H:%M").to_string()
@@ -349,7 +359,7 @@ pub struct LinkHub {
     me: String,
     library: Arc<Library>,
     local: Arc<LocalMusic>,
-    path: PathBuf,
+    file: SealedFile,
     store: RwLock<LinkStore>,
     live: RwLock<HashMap<String, LiveDevice>>,
     server: Mutex<Option<http::Server>>,
@@ -372,6 +382,7 @@ pub struct LinkHub {
     // the steered device and the settings of this computer it last took, so only changes go after the first time
     followed: Mutex<Option<(String, serde_json::Map<String, Value>)>>,
     cloud: Mutex<CloudState>,
+    cloud_file: SealedFile,
     // what the window says about the cloud, kept apart so drawing never waits on a slow upload
     cloud_label: std::sync::RwLock<Option<String>>,
     verifier: std::sync::Mutex<auth::Verifier>,
@@ -634,11 +645,10 @@ pub fn song_from_wire(value: &Value) -> Option<SongItem> {
 
 impl LinkHub {
     pub fn new(library: Arc<Library>, local: Arc<LocalMusic>) -> Arc<Self> {
-        let path = library.data_dir().join("Link.json");
-        let mut store: LinkStore = storage::load_json(&path, storage::salvage).0;
+        let (file, mut store) = SealedFile::load::<LinkStore>(library.data_dir().join("Link.json"), &LINK_SECRETS);
         if store.device_id.is_empty() {
             store.device_id = uuid::Uuid::new_v4().to_string();
-            let _ = storage::write_json(&path, &store, WriteOptions::PRIVATE_BACKED_UP);
+            let _ = file.save(&store);
         }
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(4))
@@ -647,13 +657,14 @@ impl LinkHub {
             .no_proxy()
             .build()
             .unwrap_or_default();
-        let cloud_state: CloudState = storage::load_json(&library.data_dir().join("Cloud.json"), storage::salvage).0;
+        let (cloud_file, cloud_state) = SealedFile::load::<CloudState>(library.data_dir().join("Cloud.json"), &CLOUD_SECRETS);
         let cloud_label = std::sync::RwLock::new(cloud_label_of(&cloud_state, &store.devices));
         Arc::new(Self {
             me: store.device_id.clone(),
             library,
             local,
-            path,
+            sync_status: RwLock::new(store.devices.iter().filter(|d| d.key.is_empty()).map(|d| (d.id.clone(), SyncStatus::locked())).collect()),
+            file,
             store: RwLock::new(store),
             live: RwLock::new(HashMap::new()),
             server: Mutex::new(None),
@@ -663,7 +674,6 @@ impl LinkHub {
             window_open: AtomicBool::new(false),
             remote: RwLock::new(None),
             watchers: AtomicI32::new(0),
-            sync_status: RwLock::new(HashMap::new()),
             syncing: Mutex::new(HashSet::new()),
             revision: AtomicI64::new(now_ms()),
             inbound: std::sync::Mutex::new(HashMap::new()),
@@ -672,6 +682,7 @@ impl LinkHub {
             controller: RwLock::new(None),
             followed: Mutex::new(None),
             cloud: Mutex::new(cloud_state),
+            cloud_file,
             cloud_label,
             verifier: std::sync::Mutex::new(auth::Verifier::default()),
             skews: std::sync::Mutex::new(HashMap::new()),
@@ -763,8 +774,7 @@ impl LinkHub {
 
     async fn save(&self) {
         let store = self.store.read().await;
-        // pairing keys live in here
-        let _ = storage::write_json(&self.path, &*store, WriteOptions::PRIVATE_BACKED_UP);
+        let _ = self.file.save(&*store);
     }
 
     async fn port(&self) -> u16 {
@@ -1172,7 +1182,7 @@ impl LinkHub {
 
     // true when the device answered, and if it moved to another address or never said where it was it's found by its id
     async fn hello(&self, id: &str) -> Option<Value> {
-        let device = self.store.read().await.devices.iter().find(|d| d.id == id).cloned()?;
+        let device = self.store.read().await.devices.iter().find(|d| d.id == id && !d.key.is_empty()).cloned()?;
         let my_port = self.port().await;
         let port_hint = if device.port > 0 { device.port } else { LINK_PORT };
         let mut targets: Vec<(String, u16)> = Vec::new();

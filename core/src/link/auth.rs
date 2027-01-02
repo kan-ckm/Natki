@@ -113,7 +113,7 @@ impl Verifier {
             return Err(Refusal::Unsigned);
         }
         let (id, nonce) = (parts[1], parts[3]);
-        let key = key_of(id).ok_or(Refusal::Unknown)?;
+        let key = known_key(key_of(id))?;
         let time: i64 = parts[2].parse().map_err(|_| Refusal::Unsigned)?;
         if (now_ms() - time).abs() > WINDOW_MS {
             return Err(Refusal::Clock);
@@ -137,10 +137,15 @@ impl Verifier {
     }
 }
 
+// a key that couldn't be opened this time is empty, and anyone could sign with that. not unknown either, or the caller would unpair
+fn known_key(key: Option<String>) -> Result<String, Refusal> {
+    key.ok_or(Refusal::Unknown).and_then(|key| if key.is_empty() { Err(Refusal::Signature) } else { Ok(key) })
+}
+
 fn verify_link(request: &Request, key_of: impl Fn(&str) -> Option<String>) -> Result<String, Refusal> {
     let id = request.query.get("d").ok_or(Refusal::Unsigned)?;
     let expires_at: i64 = request.query.get("e").and_then(|e| e.parse().ok()).ok_or(Refusal::Unsigned)?;
-    let key = key_of(id).ok_or(Refusal::Unknown)?;
+    let key = known_key(key_of(id))?;
     if expires_at < now_ms() {
         return Err(Refusal::Clock);
     }
@@ -222,6 +227,18 @@ mod tests {
         assert_eq!(Verifier::default().verify(&req, |_| Some("secret".into())), Err(Refusal::Clock));
         let bare = request("GET", "/hello", &[], &[], b"");
         assert_eq!(Verifier::default().verify(&bare, |_| Some("secret".into())), Err(Refusal::Unsigned));
+    }
+
+    #[test]
+    fn nobody_gets_in_with_an_empty_key() {
+        let auth = header("phone", "", "GET", "http://10.0.0.2:47801/hello", b"", 0);
+        let req = request("GET", "/hello", &[], &[(HEADER, &auth)], b"");
+        assert_eq!(Verifier::default().verify(&req, |_| Some(String::new())), Err(Refusal::Signature));
+        let query = signed_query("phone", "", "/art/pc1", now_ms() + 60_000);
+        let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+        let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let req = request("GET", "/art/pc1", &pairs, &[], b"");
+        assert_eq!(Verifier::default().verify(&req, |_| Some(String::new())), Err(Refusal::Signature));
     }
 
     #[test]

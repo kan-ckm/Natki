@@ -195,6 +195,7 @@ impl LinkHub {
 
     // pairing again keeps the switches set for it before
     pub(super) async fn save_paired(&self, fresh: PairedDevice) {
+        let paired = fresh.id.clone();
         {
             let mut store = self.store.write().await;
             let merged = match store.devices.iter().find(|d| d.id == fresh.id) {
@@ -213,6 +214,7 @@ impl LinkHub {
             store.devices.retain(|d| d.id != merged.id);
             store.devices.push(merged);
         }
+        self.sync_status.write().await.remove(&paired);
         self.save().await;
         self.refresh_advert().await;
         self.changed();

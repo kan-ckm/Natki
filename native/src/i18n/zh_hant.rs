@@ -697,6 +697,7 @@ pub(super) const ZH_HANT: &[(&str, &str)] = &[
     ("Not paired", "未配對"),
     ("Not steering anything", "目前沒有控制任何裝置"),
     ("Already syncing", "已在同步"),
+    ("Unlock the system keyring, then restart Natki", "請解鎖系統金鑰圈，然後重新啟動 Natki"),
     ("Caught up through the cloud", "已透過雲端同步完成"),
     ("Paired, but lost track of it", "已配對，但暫時找不到"),
     ("Pick a device or type its address", "選擇裝置或輸入其位址"),
