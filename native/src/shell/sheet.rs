@@ -63,6 +63,7 @@ enum Act {
     ToggleAiArtist,
     ToggleYtVideo,
     ToggleHqCovers,
+    DoubleSpeed,
     SleepTimer,
     Output,
     InMyPlaylists,
@@ -297,7 +298,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 .any(|a| natki_core::ai_filter::is_artist_marked(a.id.as_deref(), &a.name, &shell.notes.ai_artists));
             let ai_label = if ai_marked { "Unmark AI artist" } else { "Mark artist as AI" };
             if from_player {
-                groups.push(vec![
+                let mut tools = vec![
                     Item(Act::SongDetails, "info", "Song details"),
                     Item(Act::Tune, "volume", "Tune song"),
                     Item(Act::EditSong, "edit", "Edit song"),
@@ -306,7 +307,12 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                     Item(Act::ToggleHqCovers, "album", "High quality covers"),
                     Item(Act::SleepTimer, "clock", "Sleep timer"),
                     Item(Act::Output, "volume", "Device output"),
-                ]);
+                ];
+                // another device has no such speed to ask for
+                if shell.steered().is_none() {
+                    tools.insert(1, Item(Act::DoubleSpeed, "speed", "Double speed"));
+                }
+                groups.push(tools);
             } else {
                 groups.push(vec![
                     Item(Act::Tune, "volume", "Tune song"),
@@ -495,8 +501,9 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         return;
     }
     // these keep the sheet open while flipping a player toggle in place
-    if matches!(act, Act::ToggleYtVideo | Act::ToggleHqCovers) {
+    if matches!(act, Act::DoubleSpeed | Act::ToggleYtVideo | Act::ToggleHqCovers) {
         match act {
+            Act::DoubleSpeed => shell.toggle_double_speed(),
             Act::ToggleYtVideo => {
                 let was = pref_bool(&shell.settings, &["nowPlaying", "ytVideoBackground"], false);
                 set_pref(&mut shell.settings, &["nowPlaying", "ytVideoBackground"], json!(!was));
@@ -1128,6 +1135,10 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
         Act::ToggleHqCovers => {
             let hq = canvas_high_quality(&shell.settings);
             Some((if hq { "Best".into() } else { "Light".into() }, hq))
+        }
+        Act::DoubleSpeed => {
+            let on = shell.current.as_ref().is_some_and(|s| shell.play.is_fast(&s.id));
+            Some((if on { "On".into() } else { "Off".into() }, on))
         }
         Act::SleepTimer => shell.sleep_timer.badge().map(|b| (b, true)),
         _ => None,

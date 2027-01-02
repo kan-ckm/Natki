@@ -178,9 +178,38 @@ pub(crate) struct PlayQueue {
     // what was last written down for "Save last state": song, index, queue length and paused, and when
     pub saved: Option<(String, usize, usize, bool)>,
     pub saved_at: f32,
+    // the song played at double speed, only for as long as it's the one playing
+    fast_song: Option<String>,
+}
+
+const DOUBLE_SPEED: f32 = 2.0;
+
+impl PlayQueue {
+    pub(crate) fn is_fast(&self, song_id: &str) -> bool {
+        self.fast_song.as_deref() == Some(song_id)
+    }
+
+    fn toggle_fast(&mut self, song_id: &str) {
+        self.fast_song = (!self.is_fast(song_id)).then(|| song_id.to_string());
+    }
+
+    // how fast this song plays, and the one before it loses its double speed
+    pub(crate) fn speed_for(&mut self, song_id: Option<&str>, own: f32) -> f32 {
+        if self.fast_song.as_deref() != song_id {
+            self.fast_song = None;
+        }
+        if self.fast_song.is_some() { DOUBLE_SPEED } else { own }
+    }
 }
 
 impl Shell {
+    pub(crate) fn toggle_double_speed(&mut self) {
+        if let Some(song) = &self.current {
+            self.play.toggle_fast(&song.id);
+            self.apply_song_tuning();
+        }
+    }
+
     // plays a song on its own (or sends it to the remote device when steering one), and youtube's radio fills the queue behind it once it arrives
     pub fn pick(&mut self, song: SongItem) {
         if let Some(name) = self.steering_remote_name() {
@@ -1430,6 +1459,19 @@ fn should_auto_skip(failures: u8, disable_auto_skip: bool, message: &str) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_speed_ends_with_its_song() {
+        let mut play = PlayQueue::default();
+        play.toggle_fast("a");
+        assert_eq!(play.speed_for(Some("a"), 1.25), DOUBLE_SPEED);
+        assert_eq!(play.speed_for(Some("b"), 0.8), 0.8);
+        // coming back to it later is a fresh start
+        assert_eq!(play.speed_for(Some("a"), 1.25), 1.25);
+        play.toggle_fast("a");
+        play.toggle_fast("a");
+        assert_eq!(play.speed_for(Some("a"), 1.25), 1.25);
+    }
 
     #[test]
     fn should_auto_skip_stops_immediately_on_bot_check() {

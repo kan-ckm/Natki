@@ -504,7 +504,8 @@ impl Shell {
             .and_then(|s| self.notes.tuning(&s.id))
             .cloned()
             .unwrap_or_default();
-        self.player.set_tempo_pitch(tuning.speed, tuning.pitch_semitones);
+        let speed = self.play.speed_for(self.current.as_ref().map(|s| s.id.as_str()), tuning.speed);
+        self.player.set_tempo_pitch(speed, tuning.pitch_semitones);
         self.player.set_eq(settings_prefs::build_eq_settings_for(
             &self.settings,
             tuning.eq_preset_id.as_deref(),
