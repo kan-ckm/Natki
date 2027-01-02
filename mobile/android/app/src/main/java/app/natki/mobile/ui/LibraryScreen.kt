@@ -55,6 +55,7 @@ import app.natki.mobile.core.historyByDay
 import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.orderWith
+import app.natki.mobile.core.phone.PhoneLibrary
 import app.natki.mobile.ui.components.Keyed
 import app.natki.mobile.ui.components.LikedCover
 import app.natki.mobile.ui.components.MenuDivider
@@ -73,7 +74,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** What opens over the collection. */
-private enum class LibraryPage { HISTORY, DOWNLOADS, DELETED }
+private enum class LibraryPage { PHONE, HISTORY, DOWNLOADS, DELETED }
 
 private enum class LibraryFilter { ALL, PLAYLISTS, ALBUMS }
 
@@ -93,6 +94,7 @@ class LibraryActions(
     val sort: (PlaylistSort) -> Unit,
     val playlist: PlaylistActions,
     val restore: (UserPlaylist) -> Unit,
+    val phone: PhoneActions,
     val syncButton: @Composable () -> Unit,
 )
 
@@ -111,6 +113,7 @@ data class LibraryUi(
     val unopened: Set<String> = emptySet(),
     val deleted: List<UserPlaylist> = emptyList(),
     val followed: List<FollowedArtist> = emptyList(),
+    val phone: PhoneLibrary = PhoneLibrary(),
 )
 
 /** What the page itself is doing, one further in than the other. */
@@ -179,13 +182,19 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
         }
 
         UnfoldingPage(page, rememberUnfoldState(isOpen = page != null)) { open ->
+            if (open == LibraryPage.PHONE) {
+                PhonePage(state.phone, isCovered, actions.phone) { page = null }
+                return@UnfoldingPage
+            }
             val title = when (open) {
+                LibraryPage.PHONE -> strings.phone.title
                 LibraryPage.HISTORY -> strings.filterHistory
                 LibraryPage.DOWNLOADS -> strings.downloads.tab
                 LibraryPage.DELETED -> strings.screens.deletedLately
             }
             InnerPage(title, back = { page = null }) {
                 when (open) {
+                    LibraryPage.PHONE -> Unit
                     LibraryPage.HISTORY -> HistoryPage(state, actions)
                     LibraryPage.DOWNLOADS -> if (state.offlineSongs.isEmpty()) {
                         NoDownloads(state.likedSongs, actions)
@@ -231,6 +240,7 @@ private fun Shelves(state: LibraryUi, actions: LibraryActions, open: (LibraryPag
             QuickTile(strings.filterLiked, strings.songsCount(state.likedSongs.size), Modifier.weight(1f), actions.openLiked) { LikedCover(state.likedSongs, 44.dp, 9.dp) }
             DownloadsTile(state.offlineSongs, Modifier.weight(1f)) { open(LibraryPage.DOWNLOADS) }
         }
+        PhoneTile(state.phone) { open(LibraryPage.PHONE) }
         QuickTile(
             title = strings.filterHistory,
             detail = lately.firstOrNull()?.shown()?.title ?: strings.emptyHistoryTitle,
@@ -318,9 +328,9 @@ private fun FindInLibrary(
 ) {
     val strings = NatkiTheme.strings
     val keyboard = LocalFocusManager.current
-    val search by produceState<LibrarySearch?>(null, state.playlists, state.likedSongs, state.offlineSongs, state.history) {
+    val search by produceState<LibrarySearch?>(null, state.playlists, state.likedSongs, state.offlineSongs, state.history, state.phone) {
         value = withContext(Dispatchers.Default) {
-            LibrarySearch(state.playlists, state.likedSongs + state.offlineSongs.map { it.track } + state.history.map { it.track })
+            LibrarySearch(state.playlists, state.likedSongs + state.offlineSongs.map { it.track } + state.history.map { it.track } + state.phone.songs.map { it.track })
         }
     }
     val found by produceState<LibraryMatches?>(null, search, query) { value = search?.let { withContext(Dispatchers.Default) { it.find(query) } } }

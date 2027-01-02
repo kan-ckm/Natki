@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import app.natki.mobile.R
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.core.phone.isOnPhone
 import app.natki.mobile.playback.PlaybackUiState
 import app.natki.mobile.playback.SleepTimerOption
 import app.natki.mobile.ui.components.NatkiDialog
@@ -69,6 +70,7 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
     val track = menu.track
     val shown = track.shown()
     val strings = NatkiTheme.strings
+    val isFile = isOnPhone(track.id)
     NatkiSheet(onDismiss) { close ->
         // The player has its own heart
         val heart = @Composable {
@@ -83,7 +85,11 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
             ArtworkBox(url = shown.thumbnail, size = 52.dp, cornerRadius = 10.dp)
         }
         SheetCards {
-            DownloadCard(track, close)
+            if (isFile) {
+                SheetCard(R.drawable.ic_queue_music, strings.addToQueue) { close { actions.addToQueue(track) } }
+            } else {
+                DownloadCard(track, close)
+            }
             if (menu.fromPlayer) {
                 SheetCard(R.drawable.ic_playlist_add, strings.addToPlaylist) { close { actions.addToPlaylist(track) } }
             } else {
@@ -110,7 +116,7 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
         } else {
             SheetGroup {
                 SheetRow(R.drawable.ic_playlist_add, strings.addToPlaylist, { close { actions.addToPlaylist(track) } })
-                SheetRow(R.drawable.ic_queue_music, strings.addToQueue, { close { actions.addToQueue(track) } })
+                if (!isFile) SheetRow(R.drawable.ic_queue_music, strings.addToQueue, { close { actions.addToQueue(track) } })
                 actions.ways?.let { SheetRow(R.drawable.ic_select, strings.own.selectSongs, { close { it.select(track) } }) }
             }
         }
@@ -136,9 +142,9 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
                 }
             }
             SheetGroup {
-                SheetRow(R.drawable.ic_versions, strings.own.versions, { close { ways.openVersions(track) } })
+                if (!isFile) SheetRow(R.drawable.ic_versions, strings.own.versions, { close { ways.openVersions(track) } })
                 SheetRow(R.drawable.ic_edit, strings.own.editSong, { close { ways.edit(track) } })
-                SheetRow(R.drawable.ic_dislike, strings.own.suggestLess, { close { ways.suggestLess(track) } })
+                if (!isFile) SheetRow(R.drawable.ic_dislike, strings.own.suggestLess, { close { ways.suggestLess(track) } })
             }
         }
         DownloadRows(track, close)

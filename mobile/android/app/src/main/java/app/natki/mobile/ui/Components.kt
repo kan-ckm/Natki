@@ -85,6 +85,7 @@ import app.natki.mobile.R
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.core.phone.isPhoneCover
 import app.natki.mobile.ui.components.Backdrop
 import app.natki.mobile.ui.components.LivelyGlyph
 import app.natki.mobile.ui.components.PulledRow
@@ -451,16 +452,14 @@ fun ArtworkBox(
             .background(colors.surface),
         contentAlignment = Alignment.Center,
     ) {
-        if (url.isNotBlank()) {
-            CoverPicture(url, Modifier.matchParentSize())
-        } else {
-            Glyph(without, null, colors.textTertiary, size * 0.38f)
-        }
+        // A file on the phone only turns out to have no picture when it is asked for it
+        var isMissing by remember(url) { mutableStateOf(url.isBlank()) }
+        if (isMissing) Glyph(without, null, colors.textTertiary, size * 0.38f) else CoverPicture(url, Modifier.matchParentSize()) { isMissing = true }
     }
 }
 
 @Composable
-private fun CoverPicture(url: String, modifier: Modifier) {
+private fun CoverPicture(url: String, modifier: Modifier, onMissing: () -> Unit = {}) {
     val reduceMotion = NatkiTheme.reduceMotion
     val context = LocalContext.current
     val request = remember(url, reduceMotion) {
@@ -471,7 +470,7 @@ private fun CoverPicture(url: String, modifier: Modifier) {
             .crossfade(if (reduceMotion) 0 else NatkiMotion.PICTURE_MS)
             .build()
     }
-    AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
+    AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier, onError = { if (isPhoneCover(url)) onMissing() })
 }
 
 /** A cover as sharp as a place [pixels] wide can show it, or as it is when there is no larger one. */
@@ -707,6 +706,7 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
                 if (number == null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         OfflineBadge(track.id)
+                        FormatBadge(track.id)
                         Text(
                             text = song.artist.ifBlank { strings.unknownArtist },
                             color = colors.textSecondary,
@@ -717,7 +717,10 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
                     }
                 }
             }
-            if (number != null) OfflineBadge(track.id)
+            if (number != null) {
+                OfflineBadge(track.id)
+                FormatBadge(track.id)
+            }
             Swap(picking, key = { it.isOn }, align = Alignment.CenterEnd, comes = { slideInHorizontally(NatkiMotion.close()) { it / 3 } }) {
                 if (it.isOn) {
                     Row(Modifier.heightIn(min = 48.dp).padding(start = 10.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

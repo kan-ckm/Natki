@@ -1,6 +1,7 @@
 package app.natki.mobile.offline
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
@@ -14,6 +15,9 @@ import app.natki.mobile.core.ResolvedStream
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.db.OfflineStore
 import app.natki.mobile.core.lyrics.KeptLyrics
+import app.natki.mobile.core.offline.SmartRun
+import app.natki.mobile.core.offline.SmartUpdate
+import app.natki.mobile.core.phone.isOnPhone
 import app.natki.mobile.core.offline.DownloadOrigin
 import app.natki.mobile.core.offline.OfflineManager
 import app.natki.mobile.core.offline.OfflineSong
@@ -30,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +45,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val DISMISS_WINDOW_MS = 30L * 24 * 60 * 60 * 1000
+
+/** Smart Downloads looks twice a day, a song that can't be had would cost a try each time. */
+private const val FAILED_WINDOW_MS = 3L * 24 * 60 * 60 * 1000
 
 class NotEnoughStorageException : IOException("Not enough free storage.")
 
@@ -56,6 +64,7 @@ class OfflineRepository(
 ) : OfflineManager, KeptLyrics {
     private val appContext = context.applicationContext
     private val dismissed by lazy { appContext.getSharedPreferences("natki_offline_dismissed", Context.MODE_PRIVATE) }
+    private val smartFailures by lazy { appContext.getSharedPreferences("natki_smart_failures", Context.MODE_PRIVATE) }
     private val indexLock = Mutex()
     private val downloadLock = Mutex()
 
@@ -137,7 +146,7 @@ class OfflineRepository(
             added = 0
             val byId = list.associateByTo(LinkedHashMap()) { it.track.id }
             for (track in tracks) {
-                if (track.id.isBlank()) continue
+                if (track.id.isBlank() || isOnPhone(track.id)) continue
                 val existing = byId[track.id]
                 byId[track.id] = when {
                     existing == null -> OfflineSong(track, OfflineStatus.QUEUED, DownloadOrigin.MANUAL, now)
@@ -180,13 +189,21 @@ class OfflineRepository(
     }
 
     /** Songs the user removed by hand; Smart Downloads bringing them straight back would undo that choice. */
-    suspend fun recentlyDismissed(nowMs: Long): Set<String> = withContext(Dispatchers.IO) {
-        val (recent, expired) = dismissed.all.entries.partition { (it.value as? Long ?: 0L) > nowMs - DISMISS_WINDOW_MS }
-        if (expired.isNotEmpty()) {
-            dismissed.edit().apply { expired.forEach { remove(it.key) } }.apply()
-        }
-        recent.mapTo(HashSet()) { it.key }
+    private fun recentlyDismissed(nowMs: Long): Set<String> = dismissed.idsSince(nowMs - DISMISS_WINDOW_MS)
+
+    private fun SharedPreferences.idsSince(atMs: Long): Set<String> {
+        val (recent, expired) = all.entries.partition { (it.value as? Long ?: 0L) > atMs }
+        if (expired.isNotEmpty()) edit().apply { expired.forEach { remove(it.key) } }.apply()
+        return recent.mapTo(HashSet()) { it.key }
     }
+
+    /** What Smart Downloads leaves alone: songs that are here, were removed by hand, or couldn't be had lately. */
+    suspend fun notForSmart(nowMs: Long): Set<String> = withContext(Dispatchers.IO) {
+        awaitLoaded()
+        _songs.value.mapTo(HashSet()) { it.track.id } + recentlyDismissed(nowMs) + smartFailures.idsSince(nowMs - FAILED_WINDOW_MS)
+    }
+
+    fun noteSmartFailure(songId: String) = smartFailures.edit().putLong(songId, System.currentTimeMillis()).apply()
 
     suspend fun removeAll(songIds: Set<String>) {
         var keys = emptyList<String>()
@@ -211,6 +228,10 @@ class OfflineRepository(
         removeAll(ids)
         return ids.size
     }
+
+    override val smartRun: Flow<SmartRun> get() = OfflineScheduler.smartRun(appContext)
+
+    override suspend fun updateSmart(): SmartUpdate = OfflineScheduler.runSmartNow(appContext)
 
     override fun protectQueue(songIds: Set<String>) {
         protectedIds = songIds

@@ -420,6 +420,17 @@ impl NatkiCore {
         cancellable(links::find_all(self.innertube.clone(), self.matches.clone(), tracks, listener)).await
     }
 
+    // what a song from another service may be, to choose from by hand
+    pub async fn candidates(&self, track: links::LinkedTrack) -> Result<Vec<Song>, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { links::candidates(&innertube, track).await }).await
+    }
+
+    // the next import takes this one without looking
+    pub fn choose_match(&self, track: links::LinkedTrack, song: Song) {
+        self.matches.pin(&track.into(), song.into());
+    }
+
     // all of these read and write small files
 
     pub fn account(&self, service: MusicService) -> Account {

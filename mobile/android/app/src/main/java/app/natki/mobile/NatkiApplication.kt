@@ -22,6 +22,8 @@ import app.natki.mobile.core.link.LinkFile
 import app.natki.mobile.core.link.Listener
 import app.natki.mobile.core.link.WifiFinder
 import app.natki.mobile.core.link.phoneName
+import app.natki.mobile.core.phone.EmbeddedCoverFetcher
+import app.natki.mobile.core.phone.PhoneMusic
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiCrashHandler
 import app.natki.mobile.diag.NatkiLog
@@ -31,6 +33,7 @@ import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.offline.OfflineCache
 import app.natki.mobile.offline.OfflineRepository
 import app.natki.mobile.playback.PlaybackController
+import app.natki.mobile.widget.WidgetPainter
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -67,6 +70,8 @@ class NatkiApplication : Application(), ImageLoaderFactory {
 
     val personal by lazy { SqlitePersonalStore(this, appScope) }
 
+    val phoneMusic by lazy { PhoneMusic(this, appScope) }
+
     val core by lazy {
         val saved = prefsStore.load()
         MobileCoreClient(
@@ -75,13 +80,30 @@ class NatkiApplication : Application(), ImageLoaderFactory {
             store = library,
             offline = offline,
             personal = personal,
+            phone = phoneMusic,
             ipFamily = saved.ipFamily,
             lyricSources = saved.lyrics.sources,
             playsWithAccount = saved.playsWithAccount,
         )
     }
 
-    val playback by lazy { PlaybackController(this, core, personal, SqliteQueueStore(NatkiDatabaseHelper.get(this)), storage) }
+    val queueStore by lazy { SqliteQueueStore(NatkiDatabaseHelper.get(this)) }
+
+    val widgets by lazy { WidgetPainter(this, appScope) }
+
+    private val playbackOnce = lazy {
+        PlaybackController(this, core, personal, queueStore, storage).also {
+            // A widget, a headset or a car can start the music without a screen that would tell it
+            val saved = prefsStore.load()
+            it.setHighQuality(saved.highQualityAudio)
+            it.setPrefs(saved.playback, saved.suggestions.hideAi)
+            widgets.follow(it)
+        }
+    }
+    val playback by playbackOnce
+
+    /** Null while nobody has asked for music yet, asking for it here starts the service. */
+    val playbackIfUp: PlaybackController? get() = if (playbackOnce.isInitialized()) playback else null
 
     private val linkFile by lazy { LinkFile(this) }
     private val linkCalls by lazy { SharedLink({ linkFile.phoneId }, { phoneName(this) }, { core.accountsToShare }) }
@@ -109,6 +131,11 @@ class NatkiApplication : Application(), ImageLoaderFactory {
         }
     }
 
+    /** It may have been allowed in Android's settings meanwhile. */
+    fun lookOnPhone() {
+        appScope.launch { phoneMusic.lookIfNew() }
+    }
+
     override fun onCreate() {
         super.onCreate()
         NatkiLog.init(this)
@@ -132,6 +159,7 @@ class NatkiApplication : Application(), ImageLoaderFactory {
                 .build()
         }
         .respectCacheHeaders(false)
+        .components { add(EmbeddedCoverFetcher.Factory(this@NatkiApplication)) }
         .build()
 
     companion object {

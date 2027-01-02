@@ -4,6 +4,8 @@ import app.natki.mobile.core.AccountArtist
 import app.natki.mobile.core.AccountCalls
 import app.natki.mobile.core.AccountList
 import app.natki.mobile.core.AccountSong
+import app.natki.mobile.core.offline.SmartRun
+import app.natki.mobile.core.offline.SmartUpdate
 import app.natki.mobile.importer.alike
 import app.natki.mobile.core.ListKind
 import app.natki.mobile.core.AccountSongs
@@ -56,6 +58,7 @@ import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.SongToCheck
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.arranged
 import app.natki.mobile.core.historyByDay
@@ -68,6 +71,7 @@ import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.core.orderWith
+import app.natki.mobile.core.phone.PhoneLibrary
 import app.natki.mobile.core.songsBy
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.stringsFor
@@ -632,6 +636,18 @@ class NatkiViewModelTest {
         assertEquals(SmartConfig(enabled = true, maxMb = 512), offline.prefsWhenApplied?.smartDownloads)
         assertEquals(false, offline.prefsWhenApplied?.downloadWifiOnly)
 
+        for ((update, said) in listOf(
+            SmartUpdate(3) to "3 new songs kept",
+            SmartUpdate() to "No new songs to keep",
+            SmartUpdate(isHeldUp = true) to "Couldn't download now, Natki will try again later",
+            SmartUpdate(1, isHeldUp = true) to "1 new song kept",
+        )) {
+            offline.nextUpdate = update
+            vm.updateSmartDownloads()
+            advanceUntilIdle()
+            assertEquals(said, vm.state.value.toast?.message)
+        }
+
         vm.setDownloadsPaused(true)
         advanceUntilIdle()
         assertTrue(vm.state.value.downloadsPaused)
@@ -713,8 +729,7 @@ class NatkiViewModelTest {
         val result = vm.state.value.importLink.state
         assertEquals(ImportPhase.DONE, result.phase)
         assertEquals(listOf("https://open.spotify.com/playlist/1"), held)
-        assertEquals(listOf("Song 2"), result.missing.map { it.title })
-        assertEquals(listOf("w3"), result.doubtful.map { it.wanted.id })
+        assertEquals(1 to 1, result.missing to result.doubtful)
         assertEquals(listOf("s1", "s3"), vm.state.value.playlists.single().songs.map { it.id })
         assertTrue(vm.search.state.value.recent.isEmpty())
 
@@ -733,6 +748,34 @@ class NatkiViewModelTest {
     }
 
     private fun song(id: String) = Track(id, "Song $id", "Artist")
+
+    @Test
+    fun whatAnImportWasUnsureOfWaitsForADecision() = runTest {
+        val wanted = (1..3).map { LinkedTrack("w$it", "Song $it", "Artist") }
+        val fake = FakeNatkiCoreClient()
+        fake.link = LinkedList("spotify:1", "Road trip", wanted)
+        fake.steps = flowOf(MatchStep.Missing(wanted[0]), MatchStep.Found(song("2"), true), MatchStep.Found(song("3"), false), MatchStep.Finished(true))
+        val vm = NatkiViewModel(fake, importer = LinkImporter(fake, this), background = testDispatcher)
+        vm.search.submit("https://open.spotify.com/playlist/1")
+        advanceUntilIdle()
+
+        val list = vm.state.value.playlists.single().id
+        val checks = vm.accounts.state.value.toCheck
+        assertEquals(listOf(SongToCheck(wanted[0], null, list), SongToCheck(wanted[2], song("3"), list)), checks)
+
+        // The one that was missing joins the playlist, the other one is replaced
+        vm.accounts.openCheck()
+        advanceUntilIdle()
+        vm.accounts.chooseMatch(checks[0], vm.accounts.candidates(checks[0])!!.single())
+        advanceUntilIdle()
+        assertTrue(vm.accounts.state.value.isCheckOpen)
+        vm.accounts.chooseMatch(checks[1], song("live"))
+        advanceUntilIdle()
+        assertEquals(setOf("2", "w1-other", "live"), vm.state.value.playlists.single().songs.mapTo(HashSet()) { it.id })
+        assertTrue(vm.accounts.state.value.toCheck.isEmpty())
+        // With nothing left there is nothing to look at
+        assertFalse(vm.accounts.state.value.isCheckOpen)
+    }
 
     @Test
     fun anAccountBringsTheChosenListsAndTakesThemOutAgain() = runTest {
@@ -1365,6 +1408,24 @@ class NatkiViewModelTest {
             return playlists().first { it.id == id }
         }
 
+        override val onPhone = MutableStateFlow(PhoneLibrary())
+        override suspend fun lookOnPhone() = Unit
+        var toCheck = emptyList<SongToCheck>()
+        override suspend fun candidates(track: LinkedTrack): Result<List<Track>> = Result.success(listOf(Track("${track.id}-other", track.title, track.artist)))
+        override suspend fun songsToCheck(): List<SongToCheck> = toCheck
+        override suspend fun noteUnsure(listId: String, asked: List<LinkedTrack>, unsure: List<SongToCheck>) {
+            val decided = asked.mapTo(HashSet()) { it.id }
+            toCheck = toCheck.filterNot { it.listId == listId && it.wanted.id in decided } + unsure.map { it.copy(listId = listId) }
+        }
+        override suspend fun chooseMatch(check: SongToCheck, song: Track) {
+            toCheck = toCheck.filterNot { it.key == check.key }
+            check.found?.let { removeSongFromPlaylist(check.listId, it.id) }
+            addSongsToPlaylist(check.listId, listOf(song))
+        }
+        override suspend fun forgetSongsToCheck() {
+            toCheck = emptyList()
+        }
+
         override suspend fun moreSongs(token: String): Result<MoreSongs> =
             morePages[token]?.let { Result.success(it) } ?: Result.failure(IOException("offline"))
 
@@ -1545,6 +1606,9 @@ class NatkiViewModelTest {
         }
         override suspend fun keepPermanently(songId: String) = Unit
         override suspend fun clearSmart(): Int = 0
+        override val smartRun = MutableStateFlow(SmartRun.IDLE)
+        var nextUpdate = SmartUpdate()
+        override suspend fun updateSmart() = nextUpdate
         override fun protectQueue(songIds: Set<String>) = Unit
         override fun applySettings(smart: SmartConfig, wifiOnly: Boolean) {
             prefsWhenApplied = savedPrefs()

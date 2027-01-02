@@ -7,6 +7,7 @@ import android.net.Uri
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.phone.PhoneSong
 
 private const val YOUTUBE_MUSIC = "https://music.youtube.com"
 
@@ -22,6 +23,12 @@ object ShareLinks {
 
 fun Context.shareText(text: String) {
     val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+    startActivity(Intent.createChooser(intent, null))
+}
+
+/** The music file itself. */
+fun Context.shareFile(song: PhoneSong) {
+    val intent = Intent(Intent.ACTION_SEND).setType("audio/*").putExtra(Intent.EXTRA_STREAM, Uri.parse(song.uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     startActivity(Intent.createChooser(intent, null))
 }
 

@@ -9,6 +9,7 @@ import app.natki.mobile.core.LinkedTrack
 import app.natki.mobile.core.MatchStep
 import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.NatkiCoreClient
+import app.natki.mobile.core.SongToCheck
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.artistKey
@@ -35,9 +36,6 @@ enum class ImportPhase {
     STOPPED,
     FAILED,
 }
-
-/** A song that was found, but may be another version of the one in the link. */
-data class DoubtfulMatch(val wanted: LinkedTrack, val found: Track)
 
 /** Where songs are brought from. */
 sealed interface ImportSource {
@@ -69,8 +67,9 @@ data class ImportState(
     val total: Int = 0,
     val done: Int = 0,
     val found: Int = 0,
-    val doubtful: List<DoubtfulMatch> = emptyList(),
-    val missing: List<LinkedTrack> = emptyList(),
+    /** Found, but maybe as another version than the one that was asked for. */
+    val doubtful: Int = 0,
+    val missing: Int = 0,
     val waitingSecs: Long? = null,
     val cutShort: Boolean = false,
     val oneSong: Boolean = false,
@@ -151,7 +150,7 @@ class LinkImporter(
         val alike = core.playlists().alike(list.title, list.tracks.map { it.title })?.id
         var complete = false
         try {
-            complete = find(list.tracks) { songs ->
+            complete = find(list.tracks, listId = { if (list.oneSong) LIKED else _state.value.playlistId }) { songs ->
                 if (list.oneSong) {
                     songs.forEach { if (!core.isLiked(it.id)) core.toggleLike(it) }
                 } else {
@@ -212,7 +211,7 @@ class LinkImporter(
         when (songs) {
             is AccountSongs.ToFind -> {
                 _state.update { it.copy(total = songs.tracks.size) }
-                if (!find(songs.tracks, save)) return false
+                if (!find(songs.tracks, listId = { if (list.isLiked) LIKED else haul.playlistOf(list) }, save)) return false
             }
             is AccountSongs.Found -> {
                 save(songs.songs)
@@ -258,9 +257,14 @@ class LinkImporter(
         return true
     }
 
-    /** Looks for the songs one after another and hands them to [save] a few at a time, the last ones also when it is stopped. False when it didn't get to all of them. */
-    private suspend fun find(tracks: List<LinkedTrack>, save: suspend (List<Track>) -> Unit): Boolean {
+    /**
+     * Looks for the songs one after another and hands them to [save] a few at a time, the last ones also when it is stopped.
+     * What isn't sure is noted for the playlist [listId] tells of once there is one. False when it didn't get to all of them.
+     */
+    private suspend fun find(tracks: List<LinkedTrack>, listId: () -> String?, save: suspend (List<Track>) -> Unit): Boolean {
         val unsaved = mutableListOf<Track>()
+        val unsure = mutableListOf<SongToCheck>()
+        var asked = 0
         val flush: suspend () -> Unit = {
             if (unsaved.isNotEmpty()) {
                 save(unsaved.toList())
@@ -272,20 +276,29 @@ class LinkImporter(
         try {
             attempt {
                 core.findLinkedSongs(tracks).collect { step ->
-                    apply(step, tracks)
+                    apply(step)
                     when (step) {
                         is MatchStep.Found -> {
+                            val wanted = tracks[asked++]
+                            if (!step.sure) unsure += SongToCheck(wanted, step.song)
                             unsaved += step.song
                             if (unsaved.size >= SAVE_EVERY) flush()
                         }
+                        is MatchStep.Missing -> {
+                            asked++
+                            unsure += SongToCheck(step.track)
+                        }
                         is MatchStep.Finished -> complete = step.complete
-                        else -> Unit
+                        is MatchStep.Waiting -> Unit
                     }
                 }
             }.onFailure { NatkiLog.warn(LogCategory.CORE, "Import stopped", throwable = it) }
         } finally {
             withContext(NonCancellable) {
-                attempt { flush() }.onFailure { NatkiLog.error(LogCategory.CORE, "Imported songs could not be saved", throwable = it) }
+                attempt {
+                    flush()
+                    listId()?.let { core.noteUnsure(it, tracks.take(asked), unsure) }
+                }.onFailure { NatkiLog.error(LogCategory.CORE, "Imported songs could not be saved", throwable = it) }
             }
         }
         return complete
@@ -297,19 +310,19 @@ class LinkImporter(
         NatkiLog.info(
             LogCategory.CORE,
             "Import ${end.phase}",
-            "lists=${end.lists}, unread=${end.unread}, total=${end.total}, found=${end.found}, added=${end.added}, followed=${end.followed}, doubtful=${end.doubtful.size}, missing=${end.missing.size}",
+            "lists=${end.lists}, unread=${end.unread}, total=${end.total}, found=${end.found}, added=${end.added}, followed=${end.followed}, doubtful=${end.doubtful}, missing=${end.missing}",
         )
     }
 
-    private fun apply(step: MatchStep, tracks: List<LinkedTrack>) = _state.update { s ->
+    private fun apply(step: MatchStep) = _state.update { s ->
         when (step) {
             is MatchStep.Found -> s.copy(
                 done = s.done + 1,
                 found = s.found + 1,
                 waitingSecs = null,
-                doubtful = if (step.sure) s.doubtful else s.doubtful + DoubtfulMatch(tracks[s.done], step.song),
+                doubtful = if (step.sure) s.doubtful else s.doubtful + 1,
             )
-            is MatchStep.Missing -> s.copy(done = s.done + 1, waitingSecs = null, missing = s.missing + step.track)
+            is MatchStep.Missing -> s.copy(done = s.done + 1, waitingSecs = null, missing = s.missing + 1)
             is MatchStep.Waiting -> s.copy(waitingSecs = step.secs)
             is MatchStep.Finished -> s
         }
@@ -328,6 +341,9 @@ class LinkImporter(
 
     private companion object {
         const val SAVE_EVERY = 10
+
+        /** Where a list goes that isn't a playlist here. */
+        const val LIKED = ""
     }
 }
 

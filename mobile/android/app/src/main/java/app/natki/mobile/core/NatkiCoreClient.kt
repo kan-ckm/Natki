@@ -1,7 +1,9 @@
 package app.natki.mobile.core
 
 import app.natki.mobile.core.offline.PlayRecord
+import app.natki.mobile.core.phone.PhoneLibrary
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
 enum class IpFamilyMode {
     AUTO,
@@ -21,6 +23,8 @@ enum class CollectionKind {
     LIKED_SONGS,
     YT_PLAYLIST,
     YT_ALBUM,
+    /** An album, an artist or a folder of the files on the phone. */
+    PHONE,
 }
 
 enum class StreamErrorKindUi {
@@ -31,6 +35,8 @@ enum class StreamErrorKindUi {
     GEO_OR_UNAVAILABLE,
     CDN_FORBIDDEN,
     NETWORK,
+    FILE_GONE,
+    FILE_LOCKED,
     OTHER,
 }
 
@@ -136,6 +142,17 @@ data class LinkedTrack(
     val durationMs: Long = 0L,
     val isrc: String? = null,
 )
+
+/** A song that an import found no sure match for, and what it took in its place. */
+data class SongToCheck(
+    val wanted: LinkedTrack,
+    /** Null when nothing was found. */
+    val found: Track? = null,
+    /** The playlist it was for, empty for the liked songs. */
+    val listId: String = "",
+) {
+    val key: String get() = "$listId/${wanted.id}"
+}
 
 data class LinkedList(
     /** The same for every spelling of one link, so importing it again fills the same playlist. */
@@ -260,6 +277,17 @@ interface NatkiCoreClient {
     suspend fun openLink(url: String): Result<LinkedList>
     /** One [MatchStep.Found] or [MatchStep.Missing] per track, in order. */
     fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep>
+    /** The music files on this phone. */
+    val onPhone: StateFlow<PhoneLibrary>
+    suspend fun lookOnPhone()
+    /** What [track] may be on YouTube, the likeliest first. */
+    suspend fun candidates(track: LinkedTrack): Result<List<Track>>
+    suspend fun songsToCheck(): List<SongToCheck>
+    /** What came out of looking for [asked] in an import: [unsure] are left for someone to decide, about the others nothing is open any more. */
+    suspend fun noteUnsure(listId: String, asked: List<LinkedTrack>, unsure: List<SongToCheck>)
+    /** [song] takes the place of what was found, and is what the next import takes too. */
+    suspend fun chooseMatch(check: SongToCheck, song: Track)
+    suspend fun forgetSongsToCheck()
     /** The one this [key] was imported to before, or else [alike], or a new one. */
     suspend fun importedPlaylist(key: String, name: String, alike: String? = null): UserPlaylist
     /** From the phone when it is there. A song that YouTube has taken down is looked for under another id, which is kept for the next time. */

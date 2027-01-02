@@ -132,6 +132,10 @@ private val GermanDownloadStrings = DownloadStrings(
     smartLimitLabel = "Speicherlimit",
     clearSmartTitle = "Speicher für Smart Downloads",
     smartCleared = { count -> "${songs(count)} entfernt" },
+    smartSongsLabel = "Songlimit",
+    smartUpdateNow = "Jetzt aktualisieren",
+    smartUpdated = { count -> if (count == 0) "Keine neuen Songs" else "${songs(count)} neu gespeichert" },
+    smartHeldUp = "Gerade nicht möglich, Natki versucht es später wieder",
 )
 
 private val GermanGuideStrings = GuideStrings(
@@ -219,6 +223,10 @@ private val GermanImportStrings = ImportStrings(
     accountFailed = "Die Listen wurden nicht geladen. Prüfe, ob du online bist.",
     heldBack = "Dein Handy hat den Import angehalten, während Natki ausgeblendet war.",
     allowBackground = "Im Hintergrund erlauben",
+    toCheck = "Songs zu prüfen",
+    chooseVersion = "Version wählen",
+    keepAsIs = "Alle so lassen",
+    inUse = "In Verwendung",
 )
 
 private val GermanAccountStrings = AccountStrings(
@@ -288,6 +296,20 @@ private val GermanPeopleStrings = PeopleStrings(
     thisPhone = "Dieses Handy",
     searching = "Suche nach mehr…",
     noBrowser = "Keine App kann diesen Link öffnen.",
+)
+
+private val GermanPhoneStrings = PhoneStrings(
+    title = "Lokale Musik",
+    folders = "Ordner",
+    recentlyAdded = "Zuletzt hinzugefügt",
+    storage = "Telefonspeicher",
+    allowNote = "Erlaube Natki, deine Musikdateien zu lesen",
+    allow = "Erlauben",
+    openSettings = "Einstellungen öffnen",
+    nothing = "Keine Musikdateien auf diesem Handy",
+    notAllowed = "Zum Erlauben tippen",
+    fileGone = "Diese Datei ist nicht mehr auf dem Handy.",
+    fileLocked = "Natki darf deine Musikdateien nicht lesen.",
 )
 
 private val GermanOwnStrings = OwnStrings(
@@ -664,6 +686,7 @@ val GermanStrings = NatkiStrings(
     guide = GermanGuideStrings,
     people = GermanPeopleStrings,
     own = GermanOwnStrings,
+    phone = GermanPhoneStrings,
     screens = GermanScreenStrings,
     filterHistory = "Verlauf",
     newPlaylist = "Neue Playlist",

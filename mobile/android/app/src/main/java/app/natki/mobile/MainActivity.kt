@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
                         playbackController.setAppInForeground(true)
                         app.autoSync.appOpened()
                         app.importFromAccounts()
+                        app.lookOnPhone()
                     }
                     Lifecycle.Event.ON_STOP -> playbackController.setAppInForeground(false)
                     else -> Unit

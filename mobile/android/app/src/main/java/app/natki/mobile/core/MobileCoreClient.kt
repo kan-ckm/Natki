@@ -11,6 +11,11 @@ import app.natki.mobile.core.db.LibraryStore
 import app.natki.mobile.core.lyrics.LyricsLoader
 import app.natki.mobile.core.offline.ListeningSnapshot
 import app.natki.mobile.core.offline.PlayRecord
+import app.natki.mobile.core.phone.PhoneFileGone
+import app.natki.mobile.core.phone.PhoneFileLocked
+import app.natki.mobile.core.phone.PhoneLibrary
+import app.natki.mobile.core.phone.PhoneMusic
+import app.natki.mobile.core.phone.isOnPhone
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import app.natki.mobile.offline.OfflineRepository
@@ -22,6 +27,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -36,6 +44,7 @@ class MobileCoreClient(
     private val store: LibraryStore,
     private val offline: OfflineRepository,
     private val personal: PersonalStore,
+    private val phone: PhoneMusic,
     ipFamily: IpFamilyMode,
     lyricSources: LyricSources,
     playsWithAccount: Boolean,
@@ -46,6 +55,7 @@ class MobileCoreClient(
     private val proofWeb = ProofWeb(appContext)
     private val lyricsLoader = LyricsLoader(store, shared, offline)
     private val moodCovers = MoodCovers(appContext.cacheDir.resolve("mood-covers"))
+    private val twins = LruCache<String, Track>(64)
     private val paletteCache = object : LruCache<String, CoverPalette>(64) {}
 
     init {
@@ -74,8 +84,11 @@ class MobileCoreClient(
         NatkiLog.info(LogCategory.CORE, "YouTube session reset")
     }
 
-    override suspend fun classifyStreamError(rawError: String): StreamErrorInfo =
-        shared.classifyError(rawError)
+    override suspend fun classifyStreamError(rawError: String): StreamErrorInfo = when (rawError) {
+        PhoneFileGone.MESSAGE -> StreamErrorInfo(StreamErrorKindUi.FILE_GONE, rawError)
+        PhoneFileLocked.MESSAGE -> StreamErrorInfo(StreamErrorKindUi.FILE_LOCKED, rawError)
+        else -> shared.classifyError(rawError)
+    }
 
     override suspend fun extractCoverPalette(url: String): CoverPalette? = withContext(Dispatchers.IO) {
         val key = url.trim()
@@ -179,6 +192,10 @@ class MobileCoreClient(
                     val found = store.playlists().firstOrNull { it.id == id }
                     if (found != null) Result.success(found.toDetail()) else Result.failure(IllegalArgumentException("Playlist not found"))
                 }
+                CollectionKind.PHONE -> {
+                    phone.lookIfNew()
+                    Result.success(phone.library.value.collection(id))
+                }
                 CollectionKind.YT_PLAYLIST, CollectionKind.YT_ALBUM -> {
                     val started = System.currentTimeMillis()
                     attempt { shared.collection(id, kind) }
@@ -210,6 +227,31 @@ class MobileCoreClient(
     }
 
     override fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep> = shared.findLinkedSongs(tracks)
+
+    override val onPhone: StateFlow<PhoneLibrary> get() = phone.library
+
+    override suspend fun lookOnPhone() = phone.lookIfNew()
+
+    /** The song on YouTube that is the same recording as a file on the phone, null when there is none. Any other song is its own. */
+    private suspend fun onYouTube(id: String): Track? {
+        if (!isOnPhone(id)) return Track(id, "", "")
+        val track = phone.find(id)?.track ?: return null
+        twins[id]?.let { return it }
+        return shared.standIns(personal.now().shown(track), emptySet()).firstOrNull()?.also { twins.put(id, it) }
+    }
+
+    override suspend fun candidates(track: LinkedTrack): Result<List<Track>> = asked("candidates for \"${track.title}\"", { it.size }) { shared.candidates(track) }
+
+    override suspend fun songsToCheck(): List<SongToCheck> = withContext(Dispatchers.IO) { store.songsToCheck() }
+
+    override suspend fun noteUnsure(listId: String, asked: List<LinkedTrack>, unsure: List<SongToCheck>) = withContext(Dispatchers.IO) { store.noteUnsure(listId, asked, unsure) }
+
+    override suspend fun chooseMatch(check: SongToCheck, song: Track) = withContext(Dispatchers.IO) {
+        shared.chooseMatch(check.wanted, song)
+        store.chooseMatch(check, song)
+    }
+
+    override suspend fun forgetSongsToCheck() = withContext(Dispatchers.IO) { store.forgetSongsToCheck() }
 
     override suspend fun importedPlaylist(key: String, name: String, alike: String?): UserPlaylist = withContext(Dispatchers.IO) {
         store.importedPlaylist(key, name, alike)
@@ -286,6 +328,7 @@ class MobileCoreClient(
     override suspend fun unlikeSongs(ids: List<String>) = withContext(Dispatchers.IO) { store.unlikeSongs(ids) }
 
     override suspend fun resolveStream(track: Track, highQuality: Boolean): Result<ResolvedStream> = withContext(Dispatchers.IO) {
+        if (isOnPhone(track.id)) return@withContext phone.stream(track.id)
         offline.streamFor(track.id)?.let { return@withContext Result.success(it) }
         val playId = personal.now().playId(track.id)
         val asked = askForStream(playId, highQuality)
@@ -328,6 +371,8 @@ class MobileCoreClient(
     override suspend fun versions(track: Track): Result<List<Track>> = asked("versions of ${track.id}", { it.size }) { shared.versions(personal.now().shown(track)) }
 
     override suspend fun songVideo(track: Track, sharp: Boolean): Result<SongVideo?> = withContext(Dispatchers.IO) {
+        // What plays is the file, and a video of the same song hardly ever goes along with it
+        if (isOnPhone(track.id)) return@withContext Result.success(null)
         val started = System.currentTimeMillis()
         attempt { shared.video(track, sharp) }
             .onSuccess { video ->
@@ -342,19 +387,20 @@ class MobileCoreClient(
 
     override suspend fun forgetVideo(videoId: String) = shared.forgetVideo(videoId)
 
-    override suspend fun radio(videoId: String): Result<List<Track>> = asked("radio of $videoId", { it.size }) { shared.radio(personal.now().playId(videoId)) }
+    override suspend fun radio(videoId: String): Result<List<Track>> = asked("radio of $videoId", { it.size }) { onYouTube(videoId)?.let { shared.radio(personal.now().playId(it.id)) }.orEmpty() }
 
     override suspend fun artist(id: String): Result<ArtistDetail> = asked("artist $id", { it.shelves.size }) { shared.artist(id) }
 
     override suspend fun mix(mix: Mix): Result<List<Track>> = asked("mix ${mix.playlistId}", { it.size }) { shared.mix(mix) }
 
-    override suspend fun songCredits(songId: String): Result<SongCredits> = asked("credits of $songId", { it.artists.size }) { shared.songCredits(songId) }
+    override suspend fun songCredits(songId: String): Result<SongCredits> = asked("credits of $songId", { it.artists.size }) { shared.songCredits(onYouTube(songId)?.id ?: error("Not on YouTube")) }
 
-    override fun songInfo(track: Track): Flow<SongInfo> = shared.songInfo(track)
+    override fun songInfo(track: Track): Flow<SongInfo> =
+        if (isOnPhone(track.id)) flow { onYouTube(track.id)?.let { emitAll(shared.songInfo(it)) } } else shared.songInfo(track)
 
     override fun looksAiMade(title: String, by: String): Boolean = shared.looksAiMade(title, by)
 
-    override suspend fun forgetStream(videoId: String) = shared.forgetStream(personal.now().playId(videoId))
+    override suspend fun forgetStream(videoId: String) = if (isOnPhone(videoId)) Unit else shared.forgetStream(personal.now().playId(videoId))
 
     override suspend fun getLyrics(track: Track, preferredProvider: String?): Result<LyricsData?> =
         withContext(Dispatchers.IO) {
@@ -400,6 +446,9 @@ class MobileCoreClient(
     }
 
     override fun likes(songId: String): Flow<Boolean> = store.edits.map { store.isLiked(songId) }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    /** Goes up with everything that changes in the library. */
+    val libraryEdits: Flow<Int> get() = store.edits
 
     override suspend fun likedSongs(): List<Track> = withContext(Dispatchers.IO) {
         store.likedSongs()

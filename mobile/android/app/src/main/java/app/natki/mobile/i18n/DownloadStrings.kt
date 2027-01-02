@@ -48,6 +48,10 @@ data class DownloadStrings(
     val smartLimitLabel: String,
     val clearSmartTitle: String,
     val smartCleared: (Int) -> String,
+    val smartSongsLabel: String,
+    val smartUpdateNow: String,
+    val smartUpdated: (Int) -> String,
+    val smartHeldUp: String,
 )
 
 internal val EnglishDownloadStrings = DownloadStrings(
@@ -95,6 +99,10 @@ internal val EnglishDownloadStrings = DownloadStrings(
     smartLimitLabel = "Storage limit",
     clearSmartTitle = "Smart Downloads storage",
     smartCleared = { count -> if (count == 1) "Removed 1 song" else "Removed $count songs" },
+    smartSongsLabel = "Song limit",
+    smartUpdateNow = "Update now",
+    smartUpdated = { count -> if (count == 0) "No new songs to keep" else if (count == 1) "1 new song kept" else "$count new songs kept" },
+    smartHeldUp = "Couldn't download now, Natki will try again later",
 )
 
 internal val VietnameseDownloadStrings = DownloadStrings(
@@ -142,4 +150,8 @@ internal val VietnameseDownloadStrings = DownloadStrings(
     smartLimitLabel = "Giới hạn dung lượng",
     clearSmartTitle = "Dung lượng Smart Downloads",
     smartCleared = { count -> "Đã xóa $count bài" },
+    smartSongsLabel = "Giới hạn số bài",
+    smartUpdateNow = "Cập nhật ngay",
+    smartUpdated = { count -> if (count == 0) "Chưa có bài mới để lưu" else "Đã lưu thêm $count bài" },
+    smartHeldUp = "Chưa tải được, Natki sẽ thử lại sau",
 )

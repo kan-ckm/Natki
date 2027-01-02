@@ -60,6 +60,14 @@ class SmartDownloadPlannerTest {
     }
 
     @Test
+    fun aSongThatIsHereAsAFileIsNotDownloaded() {
+        val listening = ListeningSnapshot(liked = listOf(Track("yt1", "Ấm Áp", "Mây"), Track("yt2", "Ấm Áp", "Ann")))
+        val files = listOf(Track("phone:1", "ấm áp", "MÂY"))
+        val picked = SmartDownloadPlanner.selectCandidates(SmartConfig(enabled = true), listening, emptySet(), now, files)
+        assertEquals(listOf("yt2"), picked.map { it.track.id })
+    }
+
+    @Test
     fun loweringTheLimitDropsSkippedThenOldestButNeverManualOrQueuedSongs() {
         val old = now - 10 * day
         val songs = listOf(

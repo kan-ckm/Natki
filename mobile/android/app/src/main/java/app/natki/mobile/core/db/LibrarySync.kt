@@ -12,6 +12,9 @@ import app.natki.mobile.core.link.SharedLike
 import app.natki.mobile.core.link.SharedLyrics
 import app.natki.mobile.core.link.SharedPlaylist
 import app.natki.mobile.core.offline.PlayRecord
+import app.natki.mobile.core.phone.PHONE_ID
+import app.natki.mobile.core.phone.isOnPhone
+import app.natki.mobile.core.phone.keepPhoneSongs
 
 // Everything that writes here belongs in a transaction: a memory is only true together with the library it was made from
 
@@ -24,8 +27,12 @@ private const val PART_LETTERS = 400_000
 private const val HOUR_MS = 3_600_000L
 private const val YEAR_MS = 365L * 24 * HOUR_MS
 
+/** For a WHERE. Files on the phone are nothing to anyone but the phone. */
+internal fun notOnPhone(column: String = "song_id") = "$column NOT LIKE '$PHONE_ID%'"
+
 /** Writes down what was done, as long as there is a computer that will ask. */
 internal fun SQLiteDatabase.noteDone(deed: Deed, listId: String = "", songId: String = "") {
+    if (isOnPhone(songId)) return
     execSQL(
         "INSERT INTO library_changes (deed, list_id, song_id, at) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sync_state)",
         arrayOf<Any>(deed.name, listId, songId, System.currentTimeMillis()),
@@ -64,9 +71,9 @@ internal fun SQLiteDatabase.readForSync(partnerId: String): LibrarySnapshot {
         remember(partnerId, "")
     }
     val now = System.currentTimeMillis()
-    val likes = buildList { each("SELECT id, $SONG_COLUMNS, liked_at FROM liked_songs ORDER BY liked_at") { add(SharedLike(it.readSong(), it.getLong(7))) } }
+    val likes = buildList { each("SELECT id, $SONG_COLUMNS, liked_at FROM liked_songs WHERE ${notOnPhone("id")} ORDER BY liked_at") { add(SharedLike(it.readSong(), it.getLong(7))) } }
     val songs = HashMap<String, MutableList<Track>>()
-    each("SELECT song_id, $SONG_COLUMNS, playlist_id FROM playlist_songs ORDER BY playlist_id, position") { songs.getOrPut(it.getString(7)) { mutableListOf() }.add(it.readSong()) }
+    each("SELECT song_id, $SONG_COLUMNS, playlist_id FROM playlist_songs WHERE ${notOnPhone()} ORDER BY playlist_id, position") { songs.getOrPut(it.getString(7)) { mutableListOf() }.add(it.readSong()) }
     val lists = buildList {
         // Albums and playlists kept from YouTube are the same there without a sync
         each("SELECT id, name, created_at FROM playlists WHERE saved_kind IS NULL AND deleted_at = 0 ORDER BY created_at") {
@@ -75,7 +82,7 @@ internal fun SQLiteDatabase.readForSync(partnerId: String): LibrarySnapshot {
     }
     val offsets = HashMap<String, Long>()
     val lyrics = mutableListOf<SharedLyrics>()
-    each("SELECT song_id, raw_text, offset_ms, updated_at FROM custom_lyrics") {
+    each("SELECT song_id, raw_text, offset_ms, updated_at FROM custom_lyrics WHERE ${notOnPhone()}") {
         if (it.getLong(2) != 0L) offsets[it.getString(0)] = it.getLong(2)
         if (it.getString(1).isNotBlank()) lyrics += SharedLyrics(it.getString(0), it.getString(1), it.getLong(3))
     }
@@ -83,7 +90,7 @@ internal fun SQLiteDatabase.readForSync(partnerId: String): LibrarySnapshot {
     val plays = buildList {
         // The one that is on has no time yet
         each(
-            "SELECT song_id, $SONG_COLUMNS, played_at, listened_ms, id FROM play_events WHERE synced = 0 AND played_at > ? AND (listened_ms > 0 OR played_at < ?) ORDER BY played_at",
+            "SELECT song_id, $SONG_COLUMNS, played_at, listened_ms, id FROM play_events WHERE ${notOnPhone()} AND synced = 0 AND played_at > ? AND (listened_ms > 0 OR played_at < ?) ORDER BY played_at",
             (now - YEAR_MS).toString(), (now - HOUR_MS).toString(),
         ) {
             add(PlayRecord(it.readSong(), it.getLong(7), it.getLong(8)))
@@ -126,7 +133,8 @@ internal fun SQLiteDatabase.applySync(seen: LibrarySnapshot, changes: LibraryCha
             row.put("created_at", list.createdAtMs)
             insertOrThrow("playlists", null, row)
         }
-        fillPlaylist(list.id, list.songs)
+        val before = buildList { each("SELECT song_id, $SONG_COLUMNS FROM playlist_songs WHERE playlist_id = ? ORDER BY position", list.id) { add(it.readSong()) } }
+        fillPlaylist(list.id, keepPhoneSongs(before, list.songs))
     }
     changes.lyrics.forEach { putLyrics(it.songId, it.text.orEmpty(), it.atMs) }
     changes.offsets.forEach { (songId, ms) -> putOffset(songId, ms) }
@@ -161,6 +169,7 @@ internal fun SQLiteDatabase.putLike(track: Track, atMs: Long) {
 internal fun SQLiteDatabase.dropPlaylist(id: String) {
     delete("playlist_songs", "playlist_id = ?", arrayOf(id))
     delete("playlists", "id = ?", arrayOf(id))
+    delete("songs_to_check", "list_id = ?", arrayOf(id))
 }
 
 internal fun SQLiteDatabase.fillPlaylist(id: String, songs: List<Track>) {

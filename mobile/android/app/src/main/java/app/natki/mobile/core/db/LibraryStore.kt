@@ -6,7 +6,9 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
+import app.natki.mobile.core.LinkedTrack
 import app.natki.mobile.core.SavedCollection
+import app.natki.mobile.core.SongToCheck
 import app.natki.mobile.core.TextFold
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
@@ -18,6 +20,7 @@ import app.natki.mobile.core.link.SyncStore
 import app.natki.mobile.core.offline.ListeningSnapshot
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.playback.isSkip
+import app.natki.mobile.core.phone.isOnPhone
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +53,10 @@ interface LibraryStore {
     fun recentSongs(limit: Int = 30): List<Track>
     fun playlists(): List<UserPlaylist>
     fun createPlaylist(name: String): UserPlaylist
+    fun songsToCheck(): List<SongToCheck>
+    fun noteUnsure(listId: String, asked: List<LinkedTrack>, unsure: List<SongToCheck>)
+    fun chooseMatch(check: SongToCheck, song: Track)
+    fun forgetSongsToCheck()
     /** The playlist this link was imported into before, or a new one. */
     fun importedPlaylist(key: String, name: String, alike: String? = null): UserPlaylist
     /** Whether a playlist that an import made has another picture than [url], and not one from the computer. */
@@ -166,6 +173,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         upgradeToV11(db)
         createPersonalTables(db)
         addSongSounds(db)
+        createSongsToCheck(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -181,6 +189,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         if (oldVersion < 11) upgradeToV11(db)
         if (oldVersion < 12) createPersonalTables(db)
         if (oldVersion < 14) addSongSounds(db)
+        if (oldVersion < 15) createSongsToCheck(db)
     }
 
     /** beta-0.9: real listening time, skips, and the offline index. */
@@ -316,7 +325,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
 
     companion object {
         private const val DB_NAME = "natki_mobile.db"
-        private const val DB_VERSION = 14
+        private const val DB_VERSION = 15
 
         @Volatile
         private var instance: NatkiDatabaseHelper? = null
@@ -453,7 +462,7 @@ class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) 
         val plays = mutableListOf<PlayRecord>()
         db.rawQuery(
             "SELECT song_id, $SONG_COLUMNS, played_at " +
-                "FROM play_events ORDER BY played_at DESC LIMIT $MAX_SNAPSHOT_PLAYS",
+                "FROM play_events WHERE ${notOnPhone()} ORDER BY played_at DESC LIMIT $MAX_SNAPSHOT_PLAYS",
             null,
         ).use { c ->
             while (c.moveToNext()) plays += PlayRecord(c.readSong(), c.getLong(7))
@@ -462,7 +471,7 @@ class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) 
         db.rawQuery("SELECT song_id, MAX(skipped_at) FROM skips GROUP BY song_id", null).use { c ->
             while (c.moveToNext()) skips[c.getString(0)] = c.getLong(1)
         }
-        return ListeningSnapshot(plays = plays, liked = likedSongs(), latestSkips = skips)
+        return ListeningSnapshot(plays = plays, liked = likedSongs().filterNot { isOnPhone(it.id) }, latestSkips = skips)
     }
 
     override fun listens(): List<PlayRecord> = buildList {
@@ -557,6 +566,16 @@ class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) 
         }
         alike?.let { id -> playlists().firstOrNull { it.id == id } }?.let { return it }
         return newPlaylist(name, key)
+    }
+
+    override fun songsToCheck(): List<SongToCheck> = helper.readableDatabase.songsToCheck()
+
+    override fun noteUnsure(listId: String, asked: List<LinkedTrack>, unsure: List<SongToCheck>) = helper.writableDatabase.transaction { it.noteUnsure(listId, asked, unsure) }
+
+    override fun chooseMatch(check: SongToCheck, song: Track) = does { it.chooseMatch(check, song) }
+
+    override fun forgetSongsToCheck() {
+        helper.writableDatabase.delete("songs_to_check", null, null)
     }
 
     override fun createPlaylist(name: String): UserPlaylist = newPlaylist(name, importKey = null)

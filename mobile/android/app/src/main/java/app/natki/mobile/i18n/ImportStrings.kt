@@ -30,6 +30,11 @@ data class ImportStrings(
     val accountFailed: String,
     val heldBack: String,
     val allowBackground: String,
+    val toCheck: String,
+    val chooseVersion: String,
+    /** Leaves everything that was to check the way it was brought. */
+    val keepAsIs: String,
+    val inUse: String,
 )
 
 internal val EnglishImportStrings = ImportStrings(
@@ -61,6 +66,10 @@ internal val EnglishImportStrings = ImportStrings(
     accountFailed = "The lists did not load. Check that you are online.",
     heldBack = "Your phone paused the import while Natki was hidden.",
     allowBackground = "Allow in background",
+    toCheck = "Songs to check",
+    chooseVersion = "Choose version",
+    keepAsIs = "Keep as they are",
+    inUse = "In use",
 )
 
 internal val VietnameseImportStrings = ImportStrings(
@@ -92,4 +101,8 @@ internal val VietnameseImportStrings = ImportStrings(
     accountFailed = "Chưa đọc được danh sách. Kiểm tra lại mạng.",
     heldBack = "Điện thoại đã tạm dừng việc nhập khi Natki bị ẩn.",
     allowBackground = "Cho phép chạy nền",
+    toCheck = "Bài cần kiểm tra",
+    chooseVersion = "Chọn phiên bản",
+    keepAsIs = "Giữ nguyên tất cả",
+    inUse = "Đang dùng",
 )

@@ -104,6 +104,7 @@ import app.natki.mobile.R
 import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.offline.OfflineStatus
+import app.natki.mobile.core.phone.isOnPhone
 import app.natki.mobile.playback.PlaybackUiState
 import app.natki.mobile.playback.RepeatUiMode
 import app.natki.mobile.playback.SleepTimerOption
@@ -460,6 +461,7 @@ private fun LikeButton(isLiked: Boolean, onToggle: () -> Unit) {
 /** A song that is already here is only taken off the phone through the menu, not by a stray touch. */
 @Composable
 private fun DownloadButton(track: Track, onOpenMenu: () -> Unit) {
+    if (isOnPhone(track.id)) return
     val offline = LocalOfflineUi.current ?: return
     val strings = NatkiTheme.strings.downloads
     when (offline.songs[track.id]?.status) {

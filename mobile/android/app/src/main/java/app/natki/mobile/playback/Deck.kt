@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -44,7 +45,7 @@ class Deck(context: Context, offline: OfflineCache, beat: BeatMeter, sound: Soun
                 ).also { sink = it }
         },
     )
-        .setMediaSourceFactory(DefaultMediaSourceFactory(offline.playbackFactory(RangedDataSource.Factory(http))).setLoadErrorHandlingPolicy(RefusedLinkPolicy))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, offline.playbackFactory(RangedDataSource.Factory(http)))).setLoadErrorHandlingPolicy(RefusedLinkPolicy))
         .setAudioAttributes(MUSIC, true)
         .setHandleAudioBecomingNoisy(true)
         .build()

@@ -1,5 +1,7 @@
 package app.natki.mobile.ui.theme
 
+import app.natki.mobile.core.phone.embeddedCover
+
 private val COVER_SIZE = Regex("=w\\d+-h\\d+")
 
 private val VIDEO_STILL = Regex("""^(https://i\.ytimg\.com/vi)(?:_webp)?/([^/]+)/.*""")
@@ -12,6 +14,7 @@ private val COVER_PIXELS = listOf(1000, 1400, 1800)
  * has one large still, or none, and then there is nothing at this link. Other links come back unchanged.
  */
 fun largeCover(url: String, pixels: Int = 1000): String {
+    embeddedCover(url)?.let { return it }
     VIDEO_STILL.find(url)?.destructured?.let { (site, video) -> return "$site/$video/maxresdefault.jpg" }
     val side = COVER_PIXELS.firstOrNull { it >= pixels } ?: COVER_PIXELS.last()
     return url.replace(COVER_SIZE, "=w$side-h$side")

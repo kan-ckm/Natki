@@ -11,6 +11,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import app.natki.mobile.R
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.phone.isOnPhone
 import app.natki.mobile.ui.theme.NatkiTheme
 
 /** Songs being chosen, in every list at once: one can go on choosing on another page. */
@@ -65,7 +66,10 @@ fun PickBar(picks: SongPicks, actions: PickActions, modifier: Modifier = Modifie
             tool(R.drawable.ic_heart, strings.like, actions.like),
             tool(R.drawable.ic_playlist_add, strings.addToPlaylist, actions.addToPlaylist),
             tool(R.drawable.ic_queue_music, strings.addToQueue, actions.addToQueue),
-            tool(R.drawable.ic_download, strings.downloads.download, actions.download),
+            ChosenTool(R.drawable.ic_download, strings.downloads.download, enabled = songs.any { !isOnPhone(it.id) }) {
+                actions.download(songs)
+                picks.stop()
+            },
         ),
         isEditing = false,
         modifier = modifier,

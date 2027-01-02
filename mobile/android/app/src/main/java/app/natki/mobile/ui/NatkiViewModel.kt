@@ -31,6 +31,8 @@ import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.offline.SmartConfig
+import app.natki.mobile.core.offline.SmartRun
+import app.natki.mobile.core.phone.PhoneLibrary
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.importer.ImportPhase
@@ -123,6 +125,7 @@ data class NatkiUiState(
     val shareAccounts: Boolean = false,
     val playsWithAccount: Boolean = false,
     val smartDownloads: SmartConfig = SmartConfig(),
+    val smartRun: SmartRun = SmartRun.IDLE,
     val importLink: ImportLinkUi = ImportLinkUi(),
     val update: UpdateUiState = UpdateUiState(),
     val profile: Profile = Profile(),
@@ -202,6 +205,13 @@ class NatkiViewModel(
 
     val pages = PagesModel(core, viewModelScope, ::currentStrings, ::savedCollection, ::refreshLibrary)
 
+    /** On its own, it has nothing to do with what Natki itself keeps. */
+    val phone: StateFlow<PhoneLibrary> get() = core.onPhone
+
+    fun lookOnPhone() {
+        viewModelScope.launch { core.lookOnPhone() }
+    }
+
     val accounts = AccountsModel(core, accountCalls, importer, viewModelScope, ::refreshLibrary)
 
     private var lyricsJob: Job? = null
@@ -228,9 +238,14 @@ class NatkiViewModel(
             viewModelScope.launch {
                 offline.isPaused.collect { paused -> _state.update { it.copy(downloadsPaused = paused) } }
             }
+            viewModelScope.launch {
+                offline.smartRun.collect { run -> _state.update { it.copy(smartRun = run) } }
+            }
         }
         if (importer != null) viewModelScope.launch { importer.state.collect(::onImportState) }
         viewModelScope.launch { synced.collect(::onSynced) }
+        viewModelScope.launch { core.onPhone.collect(pages::phoneChanged) }
+        lookOnPhone()
         viewModelScope.launch { storage.news.collect { postToast(currentStrings().notSaved, tone = ToastTone.ERROR) } }
         if (personal != null) {
             viewModelScope.launch {
@@ -337,6 +352,17 @@ class NatkiViewModel(
     fun clearSmartDownloads() {
         val manager = offline ?: return
         viewModelScope.launch { postToast(currentStrings().downloads.smartCleared(manager.clearSmart())) }
+    }
+
+    fun updateSmartDownloads() {
+        val manager = offline ?: return
+        viewModelScope.launch {
+            val update = manager.updateSmart()
+            val words = currentStrings().downloads
+            // Switched off while it was at work, which says enough by itself
+            if (!_state.value.smartDownloads.enabled) return@launch
+            postToast(if (update.downloaded == 0 && update.isHeldUp) words.smartHeldUp else words.smartUpdated(update.downloaded))
+        }
     }
 
     fun protectQueueFromEviction(songIds: Set<String>) {

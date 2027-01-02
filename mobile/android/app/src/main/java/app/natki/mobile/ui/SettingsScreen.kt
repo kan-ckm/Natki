@@ -89,6 +89,7 @@ class SettingsActions(
     val setWifiOnly: (Boolean) -> Unit,
     val setSmartDownloads: (SmartConfig) -> Unit,
     val clearSmartDownloads: () -> Unit,
+    val updateSmartDownloads: () -> Unit,
     val setIncludeBeta: (Boolean) -> Unit,
     val checkForUpdates: () -> Unit,
     val openUpdate: () -> Unit,
@@ -337,9 +338,9 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, sound: LabSound
             SettingsPage.HOME -> item { HomeSettings(state, actions) }
             SettingsPage.ACCOUNTS -> item {
                 val accounts by actions.accounts.state.collectAsState()
-                SettingsGroup(*musicSources(accounts, actions.accounts::open, actions.importLink).toTypedArray())
+                SettingsGroup(*musicSources(accounts, actions.accounts::open, actions.accounts::openCheck, actions.importLink).toTypedArray())
             }
-            SettingsPage.DOWNLOADS -> item { DownloadSettings(state, actions.setWifiOnly, actions.setSmartDownloads, actions.clearSmartDownloads) }
+            SettingsPage.DOWNLOADS -> item { DownloadSettings(state, actions) }
             SettingsPage.DEVICES -> item { DevicesSettings(actions.link, actions.sync, state.autoSync, actions.setAutoSync, state.shareAccounts, actions.setShareAccounts) { JustCame(it, state.playlists, actions.openLiked, actions.openPlaylist) } }
             SettingsPage.CONNECTION -> item { ConnectionSettings(state.ipFamily, actions) }
             SettingsPage.GUIDE -> item { GuideSettings(state.lessonsDone, actions.openGuide, goTo) }

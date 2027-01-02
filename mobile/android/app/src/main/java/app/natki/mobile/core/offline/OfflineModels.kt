@@ -1,6 +1,7 @@
 package app.natki.mobile.core.offline
 
 import app.natki.mobile.core.Track
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 enum class DownloadOrigin {
@@ -47,6 +48,12 @@ data class SmartConfig(
     val maxBytes: Long get() = maxMb * 1024L * 1024L
 }
 
+/** Whether Smart Downloads is at work, or was asked to and waits for Wi-Fi. */
+enum class SmartRun { IDLE, WAITING, RUNNING }
+
+/** [isHeldUp] when YouTube or the connection stopped it before the end. */
+data class SmartUpdate(val downloaded: Int = 0, val isHeldUp: Boolean = false)
+
 data class PlayRecord(val track: Track, val playedAtMs: Long, val listenedMs: Long = 0L)
 
 /** Snapshot of listening signals; [liked] is newest first and [latestSkips] maps song id to skip time. */
@@ -70,6 +77,9 @@ interface OfflineManager {
     fun resume()
     suspend fun keepPermanently(songId: String)
     suspend fun clearSmart(): Int
+    val smartRun: Flow<SmartRun>
+    /** Lets Smart Downloads look for songs right away, and returns when it is done. */
+    suspend fun updateSmart(): SmartUpdate
     fun protectQueue(songIds: Set<String>)
     fun applySettings(smart: SmartConfig, wifiOnly: Boolean)
 }

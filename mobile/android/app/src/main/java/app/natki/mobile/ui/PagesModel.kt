@@ -11,6 +11,8 @@ import app.natki.mobile.core.SongCredits
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.WholeShelf
+import app.natki.mobile.core.phone.PhoneGroup
+import app.natki.mobile.core.phone.PhoneLibrary
 import app.natki.mobile.i18n.NatkiStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -109,7 +111,7 @@ class PagesModel(
         jobs.remove(page.key)?.cancel()
         jobs[page.key] = work.launch {
             when (page) {
-                is OpenCollection -> if (page.detail.kind != CollectionKind.USER_PLAYLIST) loadCollection(page)
+                is OpenCollection -> if (page.detail.kind != CollectionKind.USER_PLAYLIST && page.detail.kind != CollectionKind.PHONE) loadCollection(page)
                 is OpenArtist -> loadArtist(page)
                 is OpenShelf -> loadShelf(page)
             }
@@ -229,6 +231,18 @@ class PagesModel(
             }
         }
     }
+
+    /** What is open of the phone's files follows them too. */
+    fun phoneChanged(phone: PhoneLibrary) = _state.update { pages ->
+        pages.map { page ->
+            if (page !is OpenCollection || page.detail.kind != CollectionKind.PHONE || !phone.isRead) return@map page
+            val now = phone.collection(page.detail.id)
+            page.copy(detail = if (now.songs.isEmpty()) page.detail.copy(songs = emptyList()) else now.copy(title = page.detail.title))
+        }
+    }
+
+    fun openPhone(group: PhoneGroup, title: String = group.name) =
+        open(OpenCollection(++lastKey, CollectionDetail(group.id, title, group.detail.takeIf { group.isAlbum }.orEmpty(), group.cover, CollectionKind.PHONE, group.songs.map { it.track })))
 
     fun renamed(ids: Map<String, String>) = _state.update { pages ->
         pages.map { page -> if (page is OpenCollection) ids[page.detail.id]?.let { page.copy(detail = page.detail.copy(id = it)) } ?: page else page }

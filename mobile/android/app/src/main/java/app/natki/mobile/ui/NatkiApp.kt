@@ -57,6 +57,7 @@ import app.natki.mobile.core.link.AutoSync
 import app.natki.mobile.core.link.ComputerLink
 import app.natki.mobile.core.link.LibrarySync
 import app.natki.mobile.core.offline.OfflineStatus
+import app.natki.mobile.core.phone.PHONE_ALL
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.playback.PlaybackController
 import app.natki.mobile.playback.PlaybackUiState
@@ -124,21 +125,22 @@ fun NatkiApp(
         val overlays = remember(behind) { Overlays(behind) }
         val picks = remember { SongPicks() }
         val dockPlace = remember { DockPlace() }
-        CompositionLocalProvider(LocalPersonal provides ui.personal, LocalSongPicks provides picks, LocalDockPlace provides dockPlace, LocalOfflineUi provides offlineUi, LocalSongClock provides clock, LocalOverlays provides overlays) {
+        val phone by viewModel.phone.collectAsState()
+        CompositionLocalProvider(LocalPersonal provides ui.personal, LocalPhoneMusic provides phone, LocalSongPicks provides picks, LocalDockPlace provides dockPlace, LocalOfflineUi provides offlineUi, LocalSongClock provides clock, LocalOverlays provides overlays) {
             // A screen reader stays with what lies on top
             val app = Modifier.fillMaxSize().backdropSource(behind, NatkiTheme.colors.canvas) { !overlays.isEmpty }
             Box(modifier = if (overlays.isBusy) app.clearAndSetSemantics {} else app) {
                 val covering = rememberGuideCover(ui.guide)
                 // Under the guide the app gets ready, and nobody sees or reaches it yet
                 val accounts by viewModel.accounts.state.collectAsState()
-                val isAway = ui.guide != null || accounts.open != null || accounts.signingIn != null
+                val isAway = ui.guide != null || accounts.open != null || accounts.signingIn != null || accounts.isCheckOpen
                 val under = if (isAway) Modifier.clearAndSetSemantics {} else Modifier
                 Box(under.drawWithContent { if (!covering.isWhole) drawContent() }) {
                     NatkiAppContent(ui, playback, viewModel, playbackController, link, sync, autoSync)
                 }
                 GuideScreen(covering, ui, rememberGuideActions(viewModel, link, sync))
                 val playing = PlaysWithAccount(ui.playsWithAccount, viewModel::setPlaysWithAccount)
-                AccountsHost(viewModel.accounts, accounts, ui.importLink.state, ui.playlists, playing, viewModel::showImportLink)
+                AccountsHost(viewModel.accounts, accounts, ui.importLink.state, ui.playlists, playing, hear = playbackController::hear, importLink = viewModel::showImportLink)
                 // The computer hears of it soon, as of any other change
                 val signedInTo = accounts.all.values.filter { it.isConnected }.map { it.service }
                 LaunchedEffect(signedInTo, ui.shareAccounts) { if (ui.shareAccounts && signedInTo.isNotEmpty()) autoSync.libraryChanged() }
@@ -262,6 +264,8 @@ private fun NatkiAppContent(
                 StreamErrorKindUi.GEO_OR_UNAVAILABLE -> s.streamErrUnavailable
                 StreamErrorKindUi.CDN_FORBIDDEN -> s.streamErrCdnForbidden(info.cooldownSecs)
                 StreamErrorKindUi.NETWORK -> s.streamErrNetwork
+                StreamErrorKindUi.FILE_GONE -> s.phone.fileGone
+                StreamErrorKindUi.FILE_LOCKED -> s.phone.fileLocked
                 StreamErrorKindUi.OTHER -> rawErr.ifBlank { s.streamErrOther }
             }
             val (actionLabel, onAction) = when (info.kind) {
@@ -308,7 +312,11 @@ private fun NatkiAppContent(
     // The player lies over the page that is being opened
     val goToArtist: (Track) -> Unit = remember(viewModel, island) {
         { song ->
-            if (", " in song.artist) {
+            val onPhone = viewModel.phone.value.artistOf(song.id)
+            if (onPhone != null) {
+                island.close()
+                viewModel.pages.openPhone(onPhone)
+            } else if (", " in song.artist) {
                 artistChoice = song
             } else {
                 island.close()
@@ -336,10 +344,11 @@ private fun NatkiAppContent(
                 openArtist = goToArtist,
                 openAlbum = {
                     island.close()
-                    viewModel.pages.openAlbumOf(it)
+                    val onPhone = viewModel.phone.value.albumOf(it.id)
+                    if (onPhone != null) viewModel.pages.openPhone(onPhone) else viewModel.pages.openAlbumOf(it)
                 },
                 openInfo = { songInfo = it },
-                share = { sharedSong = it },
+                share = { song -> viewModel.phone.value.find(song.id)?.let(context::shareFile) ?: run { sharedSong = song } },
                 openTuning = { tunedSong = it },
                 openLab = {
                     labTool = null
@@ -395,7 +404,7 @@ private fun NatkiAppContent(
         )
     }
     val openItem = remember(viewModel, playQueue) { OpenItem(playQueue, viewModel.pages::openCollection, viewModel.pages::openArtist) }
-    val libraryActions = remember(viewModel, playQueue, playFrom, playlistActions) {
+    val libraryActions = remember(viewModel, playQueue, playFrom, playlistActions, strings) {
         LibraryActions(
             playQueue = playQueue,
             playDownloads = { songs, start, shuffle -> playFrom(songs, start, shuffle, null) },
@@ -414,6 +423,11 @@ private fun NatkiAppContent(
             sort = viewModel::setPlaylistSort,
             playlist = playlistActions,
             restore = { viewModel.restorePlaylist(it.id) },
+            phone = PhoneActions(
+                look = viewModel::lookOnPhone,
+                play = { songs, start, shuffle -> playFrom(songs, start, shuffle, PHONE_ALL) },
+                open = { viewModel.pages.openPhone(it, folderTitle(it, strings.phone.storage)) },
+            ),
             syncButton = { SyncButton(link, sync) },
         )
     }
@@ -465,6 +479,7 @@ private fun NatkiAppContent(
     }
     val pickActions = remember(viewModel, queueLast) { PickActions(viewModel::likeAll, { toAdd = it }, queueLast, viewModel::downloadTracks) }
     val syncing by sync.state.collectAsState()
+    val phone = LocalPhoneMusic.current
     val ownSongs = remember(ui.likedSongs, ui.playlists, ui.offlineSongs, ui.history) {
         ui.likedSongs + ui.playlists.flatMap { it.songs } + ui.offlineSongs.map { it.track } + ui.history.map { it.track }
     }
@@ -476,7 +491,7 @@ private fun NatkiAppContent(
     LaunchedEffect(openId) { if (openId != null) sync.opened(openId) }
     HoldQuestion(sync)
     SyncNews(sync, isShown = ui.selectedTab == AppTab.LIBRARY, tell = { viewModel.postToast(it) })
-    val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly, syncing.unopened, ui.deletedPlaylists, ui.personal.followed)
+    val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly, syncing.unopened, ui.deletedPlaylists, ui.personal.followed, phone)
 
     val playerOpen = island.isOpen && playback.currentTrack != null
     // Without a song there is nothing for the player to show, and the next song shouldn't throw it open
@@ -569,6 +584,7 @@ private fun NatkiAppContent(
                                             setWifiOnly = viewModel::setDownloadWifiOnly,
                                             setSmartDownloads = viewModel::setSmartDownloads,
                                             clearSmartDownloads = viewModel::clearSmartDownloads,
+                                            updateSmartDownloads = viewModel::updateSmartDownloads,
                                             setIncludeBeta = viewModel::setIncludeBetaUpdates,
                                             checkForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
                                             openUpdate = viewModel::reopenUpdateDialog,
@@ -812,6 +828,7 @@ private fun NatkiAppContent(
     }
 
     if (ui.importLink.visible) {
+        val accounts by viewModel.accounts.state.collectAsState()
         ImportLinkDialog(
             ui = ui.importLink,
             onLinkChange = viewModel::setImportLink,
@@ -819,6 +836,10 @@ private fun NatkiAppContent(
             onStop = viewModel::stopImport,
             onClose = viewModel::closeImportLink,
             onOpenPlaylist = viewModel::openImportedPlaylist,
+            onCheck = {
+                viewModel.closeImportLink()
+                viewModel.accounts.openCheck()
+            }.takeIf { accounts.toCheck.isNotEmpty() },
         )
     }
 
@@ -839,11 +860,13 @@ private fun NatkiAppContent(
     }
 
     songInfo?.let { track ->
+        val file = phone.find(track.id)
         val onPhone = ui.offlineSongs.firstOrNull { it.track.id == track.id && it.status == OfflineStatus.READY }
         val isPlaying = playback.currentTrack?.id == track.id && playback.formatLabel.isNotBlank()
         SongInfoSheet(
             track = track,
             sound = when {
+                file != null -> SongSound(file.sound, file.bytes)
                 onPhone != null -> SongSound(onPhone.formatLabel, onPhone.bytes)
                 isPlaying -> SongSound(playback.formatLabel, null)
                 else -> null

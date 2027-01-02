@@ -260,6 +260,10 @@ class SharedCore(dataDir: File, accountKey: ByteArray) {
 
     suspend fun versions(track: Track): List<Track> = readable { core.versions(track.toSong()).map { it.toTrack() } }
 
+    suspend fun candidates(track: LinkedTrack): List<Track> = readable { core.candidates(track.toBridge()).map { it.toTrack() } }
+
+    fun chooseMatch(track: LinkedTrack, song: Track) = core.chooseMatch(track.toBridge(), song.toSong())
+
     suspend fun radio(videoId: String): List<Track> = readable { core.radio(videoId).map { it.toTrack() } }
 
     suspend fun artist(id: String): ArtistDetail = readable { core.artist(id).toDetail() }

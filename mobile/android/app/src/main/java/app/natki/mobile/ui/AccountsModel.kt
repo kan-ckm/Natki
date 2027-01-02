@@ -7,6 +7,8 @@ import app.natki.mobile.core.MusicAccount
 import app.natki.mobile.core.MusicService
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.SignInSession
+import app.natki.mobile.core.SongToCheck
+import app.natki.mobile.core.Track
 import app.natki.mobile.importer.ImportSource
 import app.natki.mobile.importer.LinkImporter
 import app.natki.mobile.importer.takeOut
@@ -43,6 +45,9 @@ data class AccountsUi(
     val songsFailed: Boolean = false,
     /** Of the open list, as it is on screen. */
     val leftOut: Set<String> = emptySet(),
+    /** What imports weren't sure of. */
+    val toCheck: List<SongToCheck> = emptyList(),
+    val isCheckOpen: Boolean = false,
 ) {
     fun account(service: MusicService): MusicAccount = all[service] ?: MusicAccount(service)
 }
@@ -61,12 +66,18 @@ class AccountsModel(
     private var readingSongs: Job? = null
 
     init {
-        if (calls != null) {
-            look()
-            // What was brought and when, once one has ended
-            if (importer != null) {
-                work.launch { importer.state.map { it.isRunning }.distinctUntilChanged().collect { if (!it) importer.state.value.account?.let { ended -> show(calls.account(ended.service)) } } }
+        look()
+        // What was brought and when, once one has ended
+        if (importer != null) {
+            work.launch {
+                importer.state.map { it.isRunning }.distinctUntilChanged().collect { isRunning ->
+                    if (isRunning) return@collect
+                    importer.state.value.account?.let { ended -> calls?.account(ended.service)?.let(::show) }
+                    lookWhatToCheck()
+                }
             }
+        } else {
+            work.launch { lookWhatToCheck() }
         }
     }
 
@@ -79,6 +90,40 @@ class AccountsModel(
     private fun show(account: MusicAccount) = _state.update { it.copy(all = it.all + (account.service to account)) }
 
     fun isShowing(service: MusicService): Boolean = _state.value.open == service
+
+    private suspend fun lookWhatToCheck() {
+        val left = core.songsToCheck()
+        _state.update { it.copy(toCheck = left, isCheckOpen = it.isCheckOpen && left.isNotEmpty()) }
+    }
+
+    fun openCheck() {
+        work.launch {
+            lookWhatToCheck()
+            _state.update { it.copy(isCheckOpen = it.toCheck.isNotEmpty(), areSourcesOpen = false) }
+        }
+    }
+
+    fun closeCheck() = _state.update { it.copy(isCheckOpen = false) }
+
+    /** Null when there is no answer. */
+    suspend fun candidates(check: SongToCheck): List<Track>? = core.candidates(check.wanted).getOrNull()
+
+    fun chooseMatch(check: SongToCheck, song: Track) {
+        // Gone from the page at once, writing it down takes a moment
+        _state.update { now -> now.copy(toCheck = now.toCheck.filter { it.key != check.key }) }
+        work.launch {
+            core.chooseMatch(check, song)
+            lookWhatToCheck()
+            libraryChanged()
+        }
+    }
+
+    fun forgetWhatToCheck() {
+        work.launch {
+            core.forgetSongsToCheck()
+            lookWhatToCheck()
+        }
+    }
 
     fun openSources() = _state.update { it.copy(areSourcesOpen = true) }
 
@@ -214,6 +259,7 @@ class AccountsModel(
             show(calls.account(service))
             importer?.clear()
             libraryChanged()
+            lookWhatToCheck()
             _state.update { it.copy(wasUndone = true) }
         }
     }

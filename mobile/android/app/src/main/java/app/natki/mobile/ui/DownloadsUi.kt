@@ -9,6 +9,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,7 +60,9 @@ import app.natki.mobile.core.offline.DownloadOrigin
 import app.natki.mobile.core.offline.OfflineSong
 import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.SmartConfig
+import app.natki.mobile.core.offline.SmartRun
 import app.natki.mobile.core.offline.SmartSource
+import app.natki.mobile.core.phone.isOnPhone
 import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.SheetCard
 import app.natki.mobile.ui.components.SheetGroup
@@ -167,8 +170,11 @@ private fun OfflineUi.onTheWay(tracks: List<Track>): Set<String> =
 
 /** Downloads everything, stops that again, or takes it off the phone: the same place for all three. */
 @Composable
-fun DownloadAllButton(tracks: List<Track>) {
+fun DownloadAllButton(all: List<Track>) {
     val offline = LocalOfflineUi.current ?: return
+    val tracks = remember(all) { all.filterNot { isOnPhone(it.id) } }
+    // Nothing but files that are here already
+    if (tracks.isEmpty() && all.isNotEmpty()) return
     val strings = NatkiTheme.strings.downloads
     var confirm by remember { mutableStateOf(false) }
     when (offline.stepOf(tracks)) {
@@ -184,8 +190,9 @@ fun DownloadAllButton(tracks: List<Track>) {
 
 /** The same as a row, for the menu of a playlist. */
 @Composable
-fun DownloadAllRow(tracks: List<Track>, close: (() -> Unit) -> Unit, askToRemove: () -> Unit) {
+fun DownloadAllRow(all: List<Track>, close: (() -> Unit) -> Unit, askToRemove: () -> Unit) {
     val offline = LocalOfflineUi.current ?: return
+    val tracks = remember(all) { all.filterNot { isOnPhone(it.id) } }
     val strings = NatkiTheme.strings.downloads
     if (tracks.isEmpty()) return
     when (offline.stepOf(tracks)) {
@@ -522,20 +529,17 @@ internal fun formatStorage(bytes: Long): String {
 }
 
 private val SMART_LIMITS_MB = listOf(512, 1024, 2048, 4096)
+private val SMART_LIMITS_SONGS = listOf(50, 100, 200, 500)
 
 @Composable
-fun DownloadSettings(
-    state: NatkiUiState,
-    onWifiOnlyChange: (Boolean) -> Unit,
-    onSmartChange: (SmartConfig) -> Unit,
-    onClearSmart: () -> Unit,
-) {
+fun DownloadSettings(state: NatkiUiState, actions: SettingsActions) {
+    val onSmartChange = actions.setSmartDownloads
     val strings = NatkiTheme.strings.downloads
     val smart = state.smartDownloads
     val smartSongs = state.offlineSongs.filter { it.origin == DownloadOrigin.SMART }
     val rows = buildList<@Composable () -> Unit> {
         add {
-            SettingToggleRow(R.drawable.ic_wifi, strings.downloadWifiOnlyLabel, null, state.downloadWifiOnly, onWifiOnlyChange)
+            SettingToggleRow(R.drawable.ic_wifi, strings.downloadWifiOnlyLabel, null, state.downloadWifiOnly, actions.setWifiOnly)
         }
         add {
             SettingToggleRow(R.drawable.ic_download, strings.smartDownloadsLabel, strings.smartDownloadsDesc, smart.enabled) {
@@ -567,6 +571,27 @@ fun DownloadSettings(
                     onSelect = { onSmartChange(smart.copy(maxMb = it)) },
                 ) { mb -> if (mb < 1024) "$mb MB" else "${mb / 1024} GB" }
             }
+            add {
+                SettingChoiceRow(
+                    icon = R.drawable.ic_music,
+                    title = strings.smartSongsLabel,
+                    items = SMART_LIMITS_SONGS,
+                    selected = smart.maxSongs,
+                    onSelect = { onSmartChange(smart.copy(maxSongs = it)) },
+                ) { "$it" }
+            }
+            add {
+                SettingRow(
+                    icon = R.drawable.ic_update,
+                    title = strings.smartUpdateNow,
+                    modifier = Modifier.clickable(enabled = state.smartRun == SmartRun.IDLE, onClick = actions.updateSmartDownloads),
+                    note = when (state.smartRun) {
+                        SmartRun.IDLE -> null
+                        SmartRun.WAITING -> strings.downloadsWaitingWifi
+                        SmartRun.RUNNING -> strings.statusDownloading
+                    },
+                )
+            }
         }
         if (smartSongs.isNotEmpty()) {
             add {
@@ -575,7 +600,7 @@ fun DownloadSettings(
                     icon = R.drawable.ic_trash,
                     title = strings.clearSmartTitle,
                     note = strings.downloadsSummary(smartSongs.size, size),
-                ) { NatkiPill(onClick = onClearSmart, label = NatkiTheme.strings.clear) }
+                ) { NatkiPill(onClick = actions.clearSmartDownloads, label = NatkiTheme.strings.clear) }
             }
         }
     }

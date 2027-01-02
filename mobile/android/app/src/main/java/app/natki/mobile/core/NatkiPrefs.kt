@@ -71,6 +71,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
                     ?.let { saved -> SmartSource.entries.firstOrNull { it.name == saved } }
                     ?: SmartSource.BOTH,
                 maxMb = prefs.getInt(KEY_SMART_MAX_MB, SmartConfig().maxMb),
+                maxSongs = prefs.getInt(KEY_SMART_MAX_SONGS, SmartConfig().maxSongs),
             ),
             profile = loadProfile(),
             libraryAsGrid = prefs.getBoolean(KEY_LIBRARY_GRID, true),
@@ -150,6 +151,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putBoolean(KEY_SMART_ENABLED, prefs.smartDownloads.enabled)
             .putString(KEY_SMART_SOURCE, prefs.smartDownloads.source.name)
             .putInt(KEY_SMART_MAX_MB, prefs.smartDownloads.maxMb)
+            .putInt(KEY_SMART_MAX_SONGS, prefs.smartDownloads.maxSongs)
             .putString(KEY_PROFILE_NAME, prefs.profile.name)
             .putString(KEY_PROFILE_PHOTO, prefs.profile.photo)
             .putBoolean(KEY_LIBRARY_GRID, prefs.libraryAsGrid)
@@ -198,6 +200,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_SMART_ENABLED = "smart_downloads_enabled"
         const val KEY_SMART_SOURCE = "smart_downloads_source"
         const val KEY_SMART_MAX_MB = "smart_downloads_max_mb"
+        const val KEY_SMART_MAX_SONGS = "smart_downloads_max_songs"
         const val KEY_PLAYLIST_SORT = "playlist_sort"
         const val KEY_LIBRARY_GRID = "library_as_grid"
         const val KEY_AUTOPLAY = "autoplay"

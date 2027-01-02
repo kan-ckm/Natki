@@ -1,5 +1,6 @@
 package app.natki.mobile.core.offline
 
+import app.natki.mobile.core.TextFold
 import app.natki.mobile.core.Track
 import kotlin.math.ln
 
@@ -8,9 +9,8 @@ data class SmartCandidate(val track: Track, val score: Double)
 /**
  * Smart Downloads planner ported from natki-pc `offline/smart.rs` (LRU + skip-aware scoring).
  *
- * One deliberate difference: a new song may only push out songs that score lower than itself and are
- * past the grace window. The desktop planner always swaps when full, so a library with more liked
- * songs than the cap keeps re-downloading the same songs in circles, which costs battery on a phone.
+ * As there, a new song may only push out songs that score lower than itself and are past the grace
+ * window, or a library with more liked songs than the cap would be downloaded in circles.
  */
 object SmartDownloadPlanner {
     const val BATCH_CAP = 8
@@ -71,11 +71,15 @@ object SmartDownloadPlanner {
         listening: ListeningSnapshot,
         existingIds: Set<String>,
         nowMs: Long,
-        limit: Int = BATCH_CAP,
+        files: List<Track> = emptyList(),
     ): List<SmartCandidate> {
-        if (!config.enabled || limit <= 0) return emptyList()
-        return rank(config, listening, nowMs).filter { it.track.id !in existingIds }.take(limit)
+        if (!config.enabled) return emptyList()
+        // What is here as a file of one's own needs no second copy
+        val owned = files.mapTo(HashSet(), ::nameOf)
+        return rank(config, listening, nowMs).filter { it.track.id !in existingIds && nameOf(it.track) !in owned }.take(BATCH_CAP)
     }
+
+    private fun nameOf(track: Track) = TextFold.normalizeVi(track.title) to TextFold.normalizeVi(track.artist)
 
     /**
      * Songs to drop so usage fits the caps. Without [incoming] this trims an over-full library, e.g.

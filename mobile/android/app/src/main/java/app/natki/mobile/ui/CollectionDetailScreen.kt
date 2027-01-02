@@ -65,6 +65,7 @@ import app.natki.mobile.core.LibrarySearch
 import app.natki.mobile.core.TextFold
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
+import app.natki.mobile.core.phone.isOnPhone
 import app.natki.mobile.ui.components.LikedCover
 import app.natki.mobile.ui.components.NatkiDialog
 import app.natki.mobile.ui.components.NatkiMenu
@@ -288,7 +289,7 @@ private fun FoundMenu(detail: CollectionDetail, actions: CollectionActions, onDi
             val label = if (detail.artists.size == 1) strings.people.goToArtist else artist.name
             SheetRow(R.drawable.ic_artist, label, { close { actions.openArtist(id, artist.name) } })
         }
-        SheetRow(R.drawable.ic_share, strings.people.share, { close { actions.share(detail) } })
+        if (detail.kind != CollectionKind.PHONE) SheetRow(R.drawable.ic_share, strings.people.share, { close { actions.share(detail) } })
     }
 }
 
@@ -514,7 +515,7 @@ private fun EditSongs(songs: List<Track>, isCovered: Boolean, actions: Collectio
         move = actions.moveSong,
         tools = { chosen ->
             listOf(
-                ChosenTool(R.drawable.ic_download, strings.downloads.download, enabled = chosen.isNotEmpty()) {
+                ChosenTool(R.drawable.ic_download, strings.downloads.download, enabled = chosen.any { !isOnPhone(it.id) }) {
                     actions.download(chosen)
                     done()
                 },

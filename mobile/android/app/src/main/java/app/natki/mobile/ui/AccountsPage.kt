@@ -39,6 +39,7 @@ import app.natki.mobile.core.AccountList
 import app.natki.mobile.core.AccountSong
 import app.natki.mobile.core.MusicAccount
 import app.natki.mobile.core.MusicService
+import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.i18n.NatkiStrings
 import app.natki.mobile.importer.ImportPhase
@@ -62,7 +63,7 @@ class PlaysWithAccount(val isOn: Boolean, val set: (Boolean) -> Unit)
 
 /** An account's page, the service's page to sign in on, and the choice between all of them: over whatever asked for it. */
 @Composable
-fun AccountsHost(model: AccountsModel, state: AccountsUi, import: ImportState, playlists: List<UserPlaylist>, playing: PlaysWithAccount, importLink: () -> Unit) {
+fun AccountsHost(model: AccountsModel, state: AccountsUi, import: ImportState, playlists: List<UserPlaylist>, playing: PlaysWithAccount, hear: (Track) -> Unit, importLink: () -> Unit) {
     val here = remember(playlists) { playlists.mapTo(HashSet()) { it.id } }
     UnfoldingPage(state.open, rememberUnfoldState(isOpen = state.open != null)) { AccountPage(it, model, state, import, here, playing) }
     UnfoldingPage(state.openList, rememberUnfoldState(isOpen = state.openList != null)) { ListSongsPage(it, model, state) }
@@ -70,22 +71,28 @@ fun AccountsHost(model: AccountsModel, state: AccountsUi, import: ImportState, p
         // Folding away it has nothing more to say
         if (state.signingIn == session) SignInPage(session, done = { model.signedIn(session) }, close = model::stopSignIn)
     }
+    UnfoldingPage(Unit.takeIf { state.isCheckOpen }, rememberUnfoldState(isOpen = state.isCheckOpen)) { SongsToCheckPage(model, state.toCheck, hear) }
     if (state.areSourcesOpen) {
         NatkiSheet(onDismiss = model::closeSources, title = NatkiTheme.strings.accounts.title) { close ->
-            SheetGroup { musicSources(state, model::open) { close(importLink) }.forEach { it() } }
+            SheetGroup { musicSources(state, model::open, model::openCheck) { close(importLink) }.forEach { it() } }
         }
     }
 }
 
 /** Every place music can be brought from, one row each. */
-internal fun musicSources(state: AccountsUi, open: (MusicService) -> Unit, importLink: () -> Unit): List<@Composable () -> Unit> =
+internal fun musicSources(state: AccountsUi, open: (MusicService) -> Unit, check: () -> Unit, importLink: () -> Unit): List<@Composable () -> Unit> =
     MusicService.entries.map<MusicService, @Composable () -> Unit> { service ->
         {
             val account = state.account(service)
             val colors = NatkiTheme.colors
             Source(service.icon, service.label, accountNote(account, NatkiTheme.strings), if (account.hasExpired) colors.warnText else colors.textSecondary) { open(service) }
         }
-    } + { Source(R.drawable.ic_link, NatkiTheme.strings.importLink.action, null, NatkiTheme.colors.textSecondary, importLink) }
+    } + listOfNotNull(
+        { Source(R.drawable.ic_link, NatkiTheme.strings.importLink.action, null, NatkiTheme.colors.textSecondary, importLink) },
+        state.toCheck.size.takeIf { it > 0 }?.let { count ->
+            { Source(R.drawable.ic_versions, NatkiTheme.strings.importLink.toCheck, NatkiTheme.strings.songsCount(count), NatkiTheme.colors.warnText, check) }
+        },
+    )
 
 @Composable
 private fun Source(icon: Int, title: String, note: String?, noteColor: Color, open: () -> Unit) =
@@ -158,7 +165,7 @@ private fun ConnectedAccount(account: MusicAccount, model: AccountsModel, state:
             if (ownImport?.isRunning == true) {
                 Bringing(ownImport, account, model::stop)
             } else {
-                if (ownImport != null && ownImport.phase != ImportPhase.IDLE) Brought(ownImport)
+                if (ownImport != null && ownImport.phase != ImportPhase.IDLE) Brought(ownImport, canCheck = state.toCheck.isNotEmpty(), model::openCheck)
                 val count = state.chosen.size
                 NatkiPill(
                     onClick = model::bring,
@@ -319,17 +326,15 @@ private fun ColumnScope.Bringing(import: ImportState, account: MusicAccount, sto
 }
 
 @Composable
-private fun Brought(import: ImportState) {
+private fun Brought(import: ImportState, canCheck: Boolean, check: () -> Unit) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
-    var isOpen by remember { mutableStateOf(false) }
     val hasFailed = import.phase == ImportPhase.FAILED
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(import.resultText(strings.importLink), color = if (hasFailed) colors.errorText else colors.textPrimary, fontSize = 14.sp, lineHeight = 20.sp)
             if (import.unread > 0 && !hasFailed) Text(strings.accounts.unread(import.unread), color = colors.warnText, fontSize = 13.sp)
         }
-        if (import.missing.isNotEmpty() || import.doubtful.isNotEmpty()) NatkiPill({ isOpen = true }, label = strings.importLink.view)
+        if (canCheck && import.missing + import.doubtful > 0) NatkiPill(check, label = strings.importLink.toCheck, icon = R.drawable.ic_versions)
     }
-    if (isOpen) NatkiDialog(title = strings.accounts.title, onDismiss = { isOpen = false }, dismiss = strings.close) { ImportResult(import) }
 }

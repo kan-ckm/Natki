@@ -128,6 +128,10 @@ private val ChineseDownloadStrings = DownloadStrings(
     smartLimitLabel = "儲存空間上限",
     clearSmartTitle = "智慧下載占用的空間",
     smartCleared = { count -> "已移除 $count 首歌曲" },
+    smartSongsLabel = "歌曲數上限",
+    smartUpdateNow = "立即更新",
+    smartUpdated = { count -> if (count == 0) "沒有新歌曲可保留" else "已新增 $count 首歌曲" },
+    smartHeldUp = "目前無法下載，Natki 稍後會再試",
 )
 
 private val ChineseGuideStrings = GuideStrings(
@@ -215,6 +219,10 @@ private val ChineseImportStrings = ImportStrings(
     accountFailed = "無法載入清單。請確認已連上網路。",
     heldBack = "Natki 隱藏時，手機暫停了匯入。",
     allowBackground = "允許在背景執行",
+    toCheck = "需要檢查的歌曲",
+    chooseVersion = "選擇版本",
+    keepAsIs = "全部保持原樣",
+    inUse = "使用中",
 )
 
 private val ChineseAccountStrings = AccountStrings(
@@ -284,6 +292,20 @@ private val ChinesePeopleStrings = PeopleStrings(
     thisPhone = "這支手機",
     searching = "正在尋找更多…",
     noBrowser = "沒有應用程式能開啟這個連結。",
+)
+
+private val ChinesePhoneStrings = PhoneStrings(
+    title = "手機裡的音樂",
+    folders = "資料夾",
+    recentlyAdded = "最近加入",
+    storage = "手機儲存空間",
+    allowNote = "允許 Natki 讀取你的音樂檔案",
+    allow = "允許",
+    openSettings = "開啟設定",
+    nothing = "這支手機上沒有音樂檔案",
+    notAllowed = "點一下以允許",
+    fileGone = "這個檔案已不在手機上。",
+    fileLocked = "Natki 沒有讀取音樂檔案的權限。",
 )
 
 private val ChineseOwnStrings = OwnStrings(
@@ -660,6 +682,7 @@ val TraditionalChineseStrings = NatkiStrings(
     guide = ChineseGuideStrings,
     people = ChinesePeopleStrings,
     own = ChineseOwnStrings,
+    phone = ChinesePhoneStrings,
     screens = ChineseScreenStrings,
     filterHistory = "播放記錄",
     newPlaylist = "新增播放清單",

@@ -30,6 +30,13 @@ class QueuePlayer(
         return state.buildUpon().setAvailableCommands(commands).build()
     }
 
+    /** A headset's or a car's play button, pressed before anything was loaded: the last queue goes on. */
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (!playWhenReady || player.mediaItemCount > 0) return super.handleSetPlayWhenReady(playWhenReady)
+        queue().resumeSoon()
+        return Futures.immediateVoidFuture()
+    }
+
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, @Player.Command seekCommand: Int): ListenableFuture<*> {
         when (seekCommand) {
             Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> queue().skipNext()

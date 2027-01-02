@@ -17,10 +17,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.natki.mobile.R
 import app.natki.mobile.importer.BackgroundPermission
 import app.natki.mobile.importer.ImportPhase
 import app.natki.mobile.importer.ImportState
@@ -45,6 +45,7 @@ fun ImportLinkDialog(
     onStop: () -> Unit,
     onClose: () -> Unit,
     onOpenPlaylist: () -> Unit,
+    onCheck: (() -> Unit)?,
 ) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
@@ -77,7 +78,7 @@ fun ImportLinkDialog(
                     trackColor = colors.surfaceHover,
                 )
             }
-            finished -> ImportResult(state)
+            finished -> ImportResult(state, onCheck)
             else -> {
                 Text(text.hint, color = colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
                 NatkiField(
@@ -111,7 +112,7 @@ internal fun AllowBackground() {
 }
 
 @Composable
-internal fun ImportResult(state: ImportState) {
+private fun ImportResult(state: ImportState, check: (() -> Unit)?) {
     val colors = NatkiTheme.colors
     val text = NatkiTheme.strings.importLink
     Text(
@@ -120,19 +121,8 @@ internal fun ImportResult(state: ImportState) {
         fontSize = 14.sp,
     )
     if (state.cutShort) Text(text.cutShort, color = colors.textSecondary, fontSize = 13.sp)
-    if (state.missing.isNotEmpty()) {
-        ImportSongs(text.missing(state.missing.size), state.missing.map { "${it.title} · ${it.artist}" })
-    }
-    if (state.doubtful.isNotEmpty()) {
-        ImportSongs(text.doubtful(state.doubtful.size), state.doubtful.map { "${it.found.title} · ${it.found.artist}" })
-    }
-}
-
-@Composable
-private fun ImportSongs(heading: String, songs: List<String>) {
-    val colors = NatkiTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(heading, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        songs.forEach { Text(it, color = colors.textSecondary, fontSize = 12.sp) }
-    }
+    val unsure = listOfNotNull(text.missing(state.missing).takeIf { state.missing > 0 }, text.doubtful(state.doubtful).takeIf { state.doubtful > 0 })
+    if (unsure.isEmpty()) return
+    Text(unsure.joinToString("\n"), color = colors.textSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+    if (check != null) NatkiPill(check, label = text.chooseVersion, icon = R.drawable.ic_versions)
 }

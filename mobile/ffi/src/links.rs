@@ -3,7 +3,7 @@
 use crate::convert::Song;
 use natki_core::integrations::apple_music::{self, AppleMusicLinkKind, AppleMusicStore};
 use natki_core::integrations::matcher::pace::{match_patiently, pacing_delay, MatchFailure, ERROR_LIMIT};
-use natki_core::integrations::matcher::{is_valid_cached_match, SharedMatchCache, SpotifyTrack};
+use natki_core::integrations::matcher::{find_candidates, is_valid_cached_match, SharedMatchCache, SpotifyTrack, UnmatchedTrack};
 use natki_core::integrations::spotify::{self, SpotifyLinkKind};
 use natki_core::youtube::innertube::InnerTube;
 use std::sync::Arc;
@@ -41,6 +41,17 @@ impl From<LinkedTrack> for SpotifyTrack {
             cover_url: None,
         }
     }
+}
+
+impl From<LinkedTrack> for UnmatchedTrack {
+    fn from(t: LinkedTrack) -> Self {
+        Self { source_id: t.id, title: t.title, artist: t.artist, album: t.album, duration_ms: t.duration_ms, isrc: t.isrc, ..Default::default() }
+    }
+}
+
+// what the song may be on youtube, the likeliest first, for someone to choose from
+pub(crate) async fn candidates(innertube: &InnerTube, track: LinkedTrack) -> Vec<Song> {
+    find_candidates(innertube, &track.into()).await.into_iter().map(Song::from).collect()
 }
 
 #[derive(Clone, Debug, uniffi::Record)]

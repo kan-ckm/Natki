@@ -32,6 +32,7 @@ import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import com.google.common.util.concurrent.ListenableFuture
 import kotlin.math.pow
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,11 +44,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class RepeatUiMode {
     OFF,
@@ -138,7 +141,9 @@ class PlaybackController(
     /** The queue ran out before more songs were there. */
     private var waitsForMore = false
     private var failures = 0
-    private var appInForeground = true
+    private var appInForeground = false
+    private val isConnected = MutableStateFlow(false)
+    private val isRestored = CompletableDeferred<Unit>()
     private var unshuffledQueue: List<Track> = emptyList()
     /** The collection all of which is in the queue, and whose songs may still be loading. */
     private var growsWith: String? = null
@@ -212,6 +217,7 @@ class PlaybackController(
             attempt { withContext(saveOrder) { queueStore.load() } }
                 .onSuccess { saved -> if (saved != null) restore(saved) }
                 .onFailure { NatkiLog.warn(LogCategory.PLAYBACK, "The last queue could not be read", throwable = it) }
+            isRestored.complete(Unit)
             keepQueueSaved()
         }
         scope.launch { personal.state.map { it.edits }.distinctUntilChanged().collect { showNames() } }
@@ -404,6 +410,7 @@ class PlaybackController(
                 // The system killed the service; the next time the app is opened connects again
                 mediaController = null
                 controllerFuture = null
+                isConnected.value = false
                 _state.update { it.copy(isPlaying = false, isBuffering = false) }
             }
         }
@@ -414,6 +421,7 @@ class PlaybackController(
                         .onSuccess { controller ->
                             mediaController = controller
                             controller.addListener(playerListener)
+                            isConnected.value = true
                             applySound()
                             syncFromPlayer()
                             if (controller.isPlaying && appInForeground) {
@@ -425,6 +433,24 @@ class PlaybackController(
                 ContextCompat.getMainExecutor(context),
             )
         }
+    }
+
+    /** For whoever wants music without the app being open. False when the service doesn't come up. */
+    suspend fun awaitReady(): Boolean = withTimeoutOrNull(START_MS) {
+        connect()
+        isRestored.await()
+        isConnected.first { it }
+    } ?: false
+
+    /** Goes on with what was on last. False when there was nothing. */
+    suspend fun resume(): Boolean {
+        if (!awaitReady() || _state.value.currentTrack == null) return false
+        if (!_state.value.isPlaying && !_state.value.isResolving) togglePlayPause()
+        return true
+    }
+
+    fun resumeSoon() {
+        scope.launch { resume() }
     }
 
     fun setHighQuality(enabled: Boolean) {
@@ -681,6 +707,14 @@ class PlaybackController(
         if (snapshot.shuffleEnabled && unshuffledQueue.isNotEmpty()) {
             unshuffledQueue = unshuffledQueue + track
         }
+    }
+
+    /** [track] right now, and then on with what was there before. */
+    fun hear(track: Track) {
+        if (_state.value.currentTrack?.id == track.id) return togglePlayPause()
+        val hadSong = _state.value.currentTrack != null
+        playNext(track)
+        if (hadSong) skipNext()
     }
 
     /** In the order they have on their album or playlist. */
@@ -1064,10 +1098,11 @@ class PlaybackController(
 
     private companion object {
         const val SAVE_DELAY_MS = 500L
+        const val START_MS = 8_000L
         const val PLACE_EVERY_MS = 20_000L
         const val MOST_FAILURES = 3
         const val HURRY_SPEED = 2f
-        val THIS_SONG_ONLY = setOf(StreamErrorKindUi.GEO_OR_UNAVAILABLE, StreamErrorKindUi.PREMIUM_OR_AGE_RESTRICTED, StreamErrorKindUi.CDN_FORBIDDEN, StreamErrorKindUi.OTHER)
+        val THIS_SONG_ONLY = setOf(StreamErrorKindUi.GEO_OR_UNAVAILABLE, StreamErrorKindUi.PREMIUM_OR_AGE_RESTRICTED, StreamErrorKindUi.CDN_FORBIDDEN, StreamErrorKindUi.FILE_GONE, StreamErrorKindUi.OTHER)
         val NO_CONNECTION = setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
     }
 }
