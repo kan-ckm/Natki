@@ -530,6 +530,7 @@ private fun NatkiAppContent(
                                                 }
                                             },
                                             setPlayback = viewModel::setPlaybackPrefs,
+                                            tune = taste::tune,
                                             openLab = {
                                                 labTool = it
                                                 showLab = true
@@ -862,9 +863,7 @@ private fun NatkiAppContent(
     if (showLab) {
         LabSheet(
             start = labTool,
-            prefs = ui.playbackPrefs.sound,
-            sound = labSound,
-            change = { viewModel.setPlaybackPrefs(ui.playbackPrefs.copy(sound = it)) },
+            lab = Lab(ui.playbackPrefs, labSound, ui.personal.tuning(labSound.song?.id.orEmpty()), viewModel::setPlaybackPrefs, taste::tune),
             openTuning = { tunedSong = playing },
             onDismiss = { showLab = false },
         )

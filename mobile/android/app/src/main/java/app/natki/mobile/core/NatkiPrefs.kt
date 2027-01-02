@@ -82,6 +82,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
                     video = prefs.getString(KEY_VIDEO, null)?.let { saved -> VideoUse.entries.firstOrNull { use -> use.name == saved } } ?: it.video,
                     look = prefs.getString(KEY_PLAYER_LOOK, null)?.let { saved -> PlayerLook.entries.firstOrNull { look -> look.name == saved } } ?: it.look,
                     sound = soundOf { key -> prefs.getString(key, null) },
+                    mixes = mixesOf(prefs.getString(KEY_MIXES, null)),
                     crossfadeSecs = prefs.getInt(KEY_CROSSFADE, it.crossfadeSecs),
                 )
             },
@@ -154,6 +155,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putString(KEY_VIDEO, prefs.playback.video.name)
             .putString(KEY_PLAYER_LOOK, prefs.playback.look.name)
             .apply { prefs.playback.sound.numbers().forEach { (key, numbers) -> putString(key, numbers) } }
+            .putString(KEY_MIXES, prefs.playback.mixes.toText())
             .putInt(KEY_CROSSFADE, prefs.playback.crossfadeSecs)
             .putString(KEY_LYRIC_SIZE, prefs.lyrics.size.name)
             .putBoolean(KEY_SOFT_LINES, prefs.lyrics.softLines)
@@ -197,6 +199,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_VIDEO = "music_video"
         const val KEY_PLAYER_LOOK = "player_look"
         const val KEY_CROSSFADE = "crossfade_secs"
+        const val KEY_MIXES = "lab_mixes"
         const val KEY_LYRIC_SIZE = "lyric_size"
         const val KEY_SOFT_LINES = "lyric_soft_lines"
         const val KEY_READINGS = "lyric_readings"

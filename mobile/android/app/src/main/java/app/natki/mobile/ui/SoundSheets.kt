@@ -120,7 +120,7 @@ fun TuningSheet(track: Track, sound: LabSound, change: (SongTuning) -> Unit, onD
     val live = rememberLabLive(sound.takeIf { it.song?.id == track.id })
     NatkiSheet(onDismiss, title = words.tuning) {
         LabStage { TuningPicture(tuning, live, Modifier.fillMaxWidth().height(120.dp)) }
-        CoverRow(song.title, song.artist, trailing = { if (!tuning.isPlain) NatkiPill({ change(SongTuning()) }, label = words.reset) }) { ArtworkBox(song.thumbnail, 46.dp, 8.dp) }
+        CoverRow(song.title, song.artist, trailing = { if (!tuning.isUsualTempo) NatkiPill({ change(tuning.copy(speed = 1f, semitones = 0f)) }, label = words.reset) }) { ArtworkBox(song.thumbnail, 46.dp, 8.dp) }
         SheetGroup {
             Stepper(
                 title = words.speed,

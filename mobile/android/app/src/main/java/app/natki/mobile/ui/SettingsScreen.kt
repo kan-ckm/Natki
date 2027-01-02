@@ -38,6 +38,7 @@ import app.natki.mobile.core.LyricsPrefs
 import app.natki.mobile.core.PlaybackPrefs
 import app.natki.mobile.core.SettingEntry
 import app.natki.mobile.core.SettingSearch
+import app.natki.mobile.core.SongTuning
 import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
@@ -68,6 +69,7 @@ import app.natki.mobile.ui.theme.NatkiTypography
 class SettingsActions(
     val setHighQuality: (Boolean) -> Unit,
     val setPlayback: (PlaybackPrefs) -> Unit,
+    val tune: (Track, SongTuning) -> Unit,
     val openLab: (LabTool) -> Unit,
     val openTuning: (Track) -> Unit,
     val setLyrics: (LyricsPrefs) -> Unit,
@@ -145,7 +147,7 @@ private fun summary(page: SettingsPage, state: NatkiUiState, link: LinkState, st
         SettingsPage.PROFILE -> state.profile.name
         SettingsPage.PLAYBACK -> if (state.highQualityAudio) words.highQuality else words.dataSaving
         SettingsPage.LYRICS -> "${words.textSize}: ${sizeLabel(state.lyricsPrefs.size, strings)}"
-        SettingsPage.SOUND -> state.playbackPrefs.sound.label(words.sound) ?: words.sound.off
+        SettingsPage.SOUND -> state.playbackPrefs.sound.heard.label(words.sound) ?: words.sound.off
         SettingsPage.LOOK -> state.language.nativeLabel
         SettingsPage.HOME -> if (state.homeZenMode) words.ownMusic else words.withSuggestions
         SettingsPage.DOWNLOADS -> {
@@ -318,8 +320,8 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, sound: LabSound
             }
             SettingsPage.PLAYBACK -> item { PlaybackSettings(state, actions) }
             SettingsPage.SOUND -> item {
-                val prefs = state.playbackPrefs
-                LabCards(prefs.sound, sound, { actions.setPlayback(prefs.copy(sound = it)) }, actions.openLab) { playing?.let(actions.openTuning) }
+                val lab = Lab(state.playbackPrefs, sound, state.personal.tuning(playing?.id.orEmpty()), actions.setPlayback, actions.tune)
+                LabCards(lab, actions.openLab) { playing?.let(actions.openTuning) }
             }
             // Has its own list, its rows are put in order
             SettingsPage.LYRICS -> Unit

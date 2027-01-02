@@ -372,7 +372,7 @@ fun LoudnessPicture(loudness: LoudnessPrefs, live: LabLive, modifier: Modifier) 
 @Composable
 fun TuningPicture(tuning: SongTuning, live: LabLive, modifier: Modifier) {
     val colors = NatkiTheme.colors
-    val on = share(!tuning.isPlain)
+    val on = share(!tuning.isUsualTempo)
     val pitch = glides(2f.pow(tuning.semitones / 12f))
     val line = remember { Path() }
     // Its own clock, a new speed must not throw the wave somewhere else

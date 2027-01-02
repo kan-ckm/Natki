@@ -16,10 +16,11 @@ data class SongEdit(
 }
 
 /** How one song is played, whatever the others are. The same limits as SongTuning in core/src/library. */
-data class SongTuning(val speed: Float = 1f, val semitones: Float = 0f) {
-    val isPlain get() = kotlin.math.abs(speed - 1f) < 0.001f && kotlin.math.abs(semitones) < 0.01f
+data class SongTuning(val speed: Float = 1f, val semitones: Float = 0f, /** In place of what the Audio Lab does to all the others. */ val sound: SoundPrefs? = null) {
+    val isUsualTempo get() = kotlin.math.abs(speed - 1f) < 0.001f && kotlin.math.abs(semitones) < 0.01f
+    val isPlain get() = isUsualTempo && sound == null
 
-    fun clamped() = SongTuning(speed.coerceIn(0.5f, 2f), semitones.coerceIn(-12f, 12f))
+    fun clamped() = copy(speed = speed.coerceIn(0.5f, 2f), semitones = semitones.coerceIn(-12f, 12f))
 }
 
 /** Songs and artists that are not to be suggested any more. What someone plays on their own plays as ever. */

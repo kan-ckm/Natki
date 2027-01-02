@@ -44,7 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -60,7 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.toSize
 import app.natki.mobile.R
 import app.natki.mobile.core.Crossfeed
 import app.natki.mobile.core.EqPrefs
@@ -70,7 +69,6 @@ import app.natki.mobile.core.OrbitPrefs
 import app.natki.mobile.core.OrbitPreset
 import app.natki.mobile.core.RoomPrefs
 import app.natki.mobile.core.RoomPreset
-import app.natki.mobile.core.SongTuning
 import app.natki.mobile.core.SoundPrefs
 import app.natki.mobile.core.StereoPrefs
 import app.natki.mobile.i18n.SoundStrings
@@ -120,7 +118,9 @@ internal fun SoundPrefs.label(words: SoundStrings): String? = LabTool.entries.fi
 
 /** One card for each thing that can be done to the sound, showing what it does to it right now. */
 @Composable
-fun LabCards(prefs: SoundPrefs, sound: LabSound, change: (SoundPrefs) -> Unit, open: (LabTool) -> Unit, openTuning: () -> Unit) {
+fun LabCards(lab: Lab, open: (LabTool) -> Unit, openTuning: () -> Unit) {
+    val prefs = lab.now
+    val sound = lab.sound
     val words = NatkiTheme.strings.screens.settings.sound
     val live = rememberLabLive(sound)
     val cards = buildList<@Composable (Modifier) -> Unit> {
@@ -140,16 +140,21 @@ fun LabCards(prefs: SoundPrefs, sound: LabSound, change: (SoundPrefs) -> Unit, o
         }
         if (sound.song != null) add { modifier ->
             val tuning = LocalPersonal.current.tuning(sound.song.id)
-            LabCard(words.tuning, tuning.label() ?: words.normal, !tuning.isPlain, openTuning, modifier) { TuningPicture(tuning, live, Modifier.fillMaxSize()) }
+            LabCard(words.tuning, tuning.label() ?: words.normal, !tuning.isUsualTempo, openTuning, modifier) { TuningPicture(tuning, live, Modifier.fillMaxSize()) }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // One left over takes all of the row
-        cards.chunked(2).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) } }
-        }
-        Appears(prefs.isOn) {
-            NatkiPill({ change(prefs.allOff()) }, Modifier.fillMaxWidth().padding(top = 4.dp), label = words.allOff, icon = R.drawable.ic_undo)
+    Column {
+        NowHeard(lab, live)
+        LabHeading(words.quick)
+        MixShelf(lab)
+        LabHeading(words.byHand)
+        // Set as they are, but the main switch is off
+        val shows by animateFloatAsState(if (prefs.isBypassed) 0.45f else 1f, tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS), label = "labTools")
+        Column(Modifier.graphicsLayer { alpha = shows }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // One left over takes all of the row
+            cards.chunked(2).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) } }
+            }
         }
     }
 }
@@ -190,7 +195,10 @@ private fun LabCard(title: String, note: String, isOn: Boolean, onClick: () -> U
 
 /** The lab over whatever is open. Without [start] it shows all of its cards first. */
 @Composable
-fun LabSheet(start: LabTool?, prefs: SoundPrefs, sound: LabSound, change: (SoundPrefs) -> Unit, openTuning: () -> Unit, onDismiss: () -> Unit) {
+fun LabSheet(start: LabTool?, lab: Lab, openTuning: () -> Unit, onDismiss: () -> Unit) {
+    val prefs = lab.now
+    val sound = lab.sound
+    val change = lab::set
     val words = NatkiTheme.strings.screens.settings.sound
     var tool by remember { mutableStateOf(start) }
     NatkiSheet(onDismiss) {
@@ -209,7 +217,7 @@ fun LabSheet(start: LabTool?, prefs: SoundPrefs, sound: LabSound, change: (Sound
                     if (shown != null && canReset(shown, prefs)) NatkiPill({ change(reset(shown, prefs)) }, label = words.reset)
                 }
                 when (shown) {
-                    null -> LabCards(prefs, sound, change, { tool = it }, openTuning)
+                    null -> LabCards(lab, { tool = it }, openTuning)
                     LabTool.EQUALIZER -> EqualizerTool(prefs.eq, sound) { change(prefs.copy(eq = it)) }
                     LabTool.ORBIT -> OrbitTool(prefs.orbit, sound) { change(prefs.copy(orbit = it)) }
                     LabTool.ROOM -> RoomTool(prefs.room, sound) { change(prefs.copy(room = it)) }

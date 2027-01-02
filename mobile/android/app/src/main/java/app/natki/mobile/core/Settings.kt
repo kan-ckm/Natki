@@ -17,6 +17,8 @@ data class PlaybackPrefs(
     val video: VideoUse = VideoUse.OFF,
     val look: PlayerLook = PlayerLook.SQUARE,
     val sound: SoundPrefs = SoundPrefs(),
+    /** Sounds kept under a name. */
+    val mixes: List<SoundMix> = emptyList(),
     /** How long a song runs into the next one, zero for not at all. */
     val crossfadeSecs: Int = 0,
 )

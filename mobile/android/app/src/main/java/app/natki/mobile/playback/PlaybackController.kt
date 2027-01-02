@@ -21,12 +21,13 @@ import app.natki.mobile.core.PlaybackPrefs
 import app.natki.mobile.core.ResolvedStream
 import app.natki.mobile.core.SongVideo
 import app.natki.mobile.core.StorageTrouble
-import app.natki.mobile.core.isNoRoom
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.attempt
 import app.natki.mobile.core.db.QueueStore
+import app.natki.mobile.core.isNoRoom
+import app.natki.mobile.core.soundFor
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import com.google.common.util.concurrent.ListenableFuture
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -210,6 +212,7 @@ class PlaybackController(
         }
         scope.launch { personal.state.map { it.edits }.distinctUntilChanged().collect { showNames() } }
         scope.launch { personal.state.map { it.tunings }.distinctUntilChanged().collect { applyTuning() } }
+        scope.launch { combine(personal.state, _state.map { it.currentTrack?.id }, ::Pair).distinctUntilChanged().collect { applyMix() } }
         scope.launch {
             _state.map { it.repeatMode to it.sleepTimerOption }.distinctUntilChanged().collect { applyCrossfade() }
         }
@@ -223,6 +226,11 @@ class PlaybackController(
         val parameters = parametersOf(songId)
         _state.update { it.copy(speed = parameters.speed) }
         mediaController?.takeIf { it.currentMediaItem?.mediaId == songId }?.playbackParameters = parameters
+    }
+
+    /** A song may have a mix of its own in place of the sound of all the others. */
+    private fun applyMix() {
+        sound.prefs = prefs.soundFor(personal.state.value.tuning(_state.value.currentTrack?.id.orEmpty()))
     }
 
     private fun applyCrossfade() = _state.update {
@@ -415,7 +423,7 @@ class PlaybackController(
     fun setPrefs(playback: PlaybackPrefs, hideAi: Boolean) {
         prefs = playback
         this.hideAi = hideAi
-        sound.prefs = playback.sound
+        applyMix()
         applyCrossfade()
         applySound()
         if (_state.value.isPlaying) keepQueueFull()

@@ -9,8 +9,17 @@ data class SoundPrefs(
     val room: RoomPrefs = RoomPrefs(),
     val stereo: StereoPrefs = StereoPrefs(),
     val loudness: LoudnessPrefs = LoudnessPrefs(),
+    /** The main switch is off: the song is heard as it is, and all of this waits. */
+    val isBypassed: Boolean = false,
+    /** The [SoundMix] this was before anything was moved. */
+    val mixId: String? = null,
 ) {
-    val isOn: Boolean get() = eq.isOn || orbit.isOn || room.isOn || !stereo.isPlain || loudness.isOn
+    /** Something is turned on, whatever the main switch says. */
+    val isSet: Boolean get() = eq.isHeard || orbit.isOn || room.isOn || !stereo.isPlain || loudness.isOn
+    val isOn: Boolean get() = isSet && !isBypassed
+
+    /** What is to be done to the music. */
+    val heard: SoundPrefs get() = if (isBypassed) allOff() else this
 
     fun allOff() = SoundPrefs(eq.copy(isOn = false), orbit.copy(isOn = false), room.copy(isOn = false), StereoPrefs(), loudness.copy(isOn = false))
 }
@@ -18,6 +27,9 @@ data class SoundPrefs(
 /** The equalizer: how much louder or quieter each of its [BANDS] is, in decibels. */
 data class EqPrefs(val isOn: Boolean = false, val gains: List<Float> = EqPreset.FLAT.gains) {
     val preset: EqPreset? get() = EqPreset.entries.firstOrNull { it.gains == gains }
+
+    /** A flat line leaves the song as it is. */
+    val isHeard: Boolean get() = isOn && preset != EqPreset.FLAT
 
     companion object {
         /** The same six as EQ_FREQS in native/src/shell/settings_prefs.rs. */
@@ -148,6 +160,8 @@ data class LoudnessPrefs(val isOn: Boolean = false, val boostDb: Float = 2f, val
 
 /** How the sound is kept among the settings: numbers in a row. Anything else there counts as never set. */
 fun SoundPrefs.numbers(): Map<String, String> = mapOf(
+    "lab_bypass" to row(isBypassed.toNumber()),
+    "lab_mix" to mixId.orEmpty(),
     "lab_eq" to row(eq.isOn.toNumber(), *eq.gains.toFloatArray()),
     "lab_orbit" to row(orbit.isOn.toNumber(), orbit.turnsPerSec, orbit.depth, orbit.room),
     "lab_room" to row(room.isOn.toNumber(), room.mix, room.size, room.damping, room.wet, room.width, room.preDelayMs, room.lowCutHz),
@@ -167,6 +181,8 @@ fun soundOf(kept: (String) -> String?): SoundPrefs {
             StereoPrefs(Crossfeed.entries.getOrElse(it[0].toInt()) { Crossfeed.OFF }, it[1], it[2], it[3], it[4] == 1f, it[5] == 1f).clamped()
         } ?: usual.stereo,
         loudness = numbers("lab_loudness", 3)?.let { (isOn, boost, compression) -> LoudnessPrefs(isOn == 1f, boost, compression).clamped() } ?: usual.loudness,
+        isBypassed = numbers("lab_bypass", 1)?.single() == 1f,
+        mixId = kept("lab_mix")?.takeIf { it.isNotEmpty() && it.none(Char::isWhitespace) },
     )
 }
 
