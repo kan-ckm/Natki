@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Size
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
+import app.natki.mobile.core.ShelfReason
 import app.natki.mobile.core.Track
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.stringsFor
@@ -24,7 +25,7 @@ import org.junit.Test
 
 class IslandAndBannerTest {
     private val words = stringsFor(AppLanguage.EN).screens
-    private fun song(id: String) = Track(id = id, title = id, artist = "Artist", thumbnail = "https://covers/$id")
+    private fun song(id: String, artist: String = "Artist $id") = Track(id = id, title = id, artist = artist, thumbnail = "https://covers/$id")
     private fun shelf(id: String, vararg items: HomeItem) = HomeSection(id, "Shelf $id", items.toList())
 
     @Test
@@ -116,6 +117,17 @@ class IslandAndBannerTest {
         assertEquals(words.goodMorning, cards[0].title)
         assertEquals("The song to resume is not offered again", "b", cards[2].song?.id)
         assertEquals("An album is shown once", album, cards[3].collection)
+    }
+
+    @Test
+    fun theBannerNamesTheReasonAndShowsAnArtistOnlyOnce() {
+        val shelves = listOf(
+            HomeSection("1", "Lemon", listOf(HomeItem.Song(song("a", "Ann"))), ShelfReason.BECAUSE_YOU_LIKE),
+            shelf("2", HomeItem.Song(song("b", "ann, Bo")), HomeItem.Song(song("c", "Cy"))),
+        )
+        val cards = bannerCards(words, 9, emptyList(), emptyList(), shelves)
+        assertEquals(listOf("a", "c"), cards.map { it.song?.id })
+        assertEquals("Because you like Lemon", words.shelfTitle(shelves[0]))
     }
 
     @Test

@@ -70,6 +70,8 @@ import app.natki.mobile.R
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.artistKey
+import app.natki.mobile.core.artistNames
 import app.natki.mobile.i18n.ScreenStrings
 import app.natki.mobile.ui.components.SoftCover
 import app.natki.mobile.ui.theme.NatkiMotion
@@ -117,26 +119,30 @@ fun bannerCards(
     pool: List<Track>,
     shelves: List<HomeSection>,
     name: String = "",
+    shown: (Track) -> Track = { it },
 ): List<BannerCard> = buildList {
-    val shown = HashSet<String>()
-    resume.firstOrNull()?.let { song ->
-        shown += song.id
+    val taken = HashSet<String>()
+    val artists = HashSet<String>()
+    resume.firstOrNull()?.let(shown)?.let { song ->
+        taken += song.id
         add(BannerCard("resume", BannerKind.RESUME, words.continueListening, listOf(greeting(words, hour), name).filter { it.isNotBlank() }.joinToString(), "${song.title} · ${song.artist}", song.thumbnail, resume))
     }
     if (pool.size >= 4) add(BannerCard("random", BannerKind.RANDOM, words.quickMix, words.randomPlays, ""))
     for (shelf in shelves) {
         if (size >= MOST_CARDS) break
         val songs = shelf.items.filterIsInstance<HomeItem.Song>().map { it.track }
-        val at = songs.indexOfFirst { it.thumbnail.isNotBlank() && it.id !in shown }
+        // One card per artist, or someone with a favourite would see only them
+        val at = songs.indexOfFirst { it.thumbnail.isNotBlank() && it.id !in taken && it.artistNames().firstOrNull()?.let(::artistKey) !in artists }
         if (at >= 0) {
-            val song = songs[at]
-            shown += song.id
-            add(BannerCard("song-${song.id}", BannerKind.PICK, shelf.title, song.title, song.artist, song.thumbnail, songs, at))
+            val song = shown(songs[at])
+            taken += song.id
+            songs[at].artistNames().firstOrNull()?.let { artists += artistKey(it) }
+            add(BannerCard("song-${song.id}", BannerKind.PICK, words.shelfTitle(shelf), song.title, song.artist, song.thumbnail, songs, at))
             continue
         }
-        val album = shelf.items.filterIsInstance<HomeItem.Collection>().firstOrNull { it.thumbnail.isNotBlank() && it.id !in shown } ?: continue
-        shown += album.id
-        add(BannerCard(album.key, BannerKind.PICK, shelf.title, album.title, album.subtitle, album.thumbnail, collection = album))
+        val album = shelf.items.filterIsInstance<HomeItem.Collection>().firstOrNull { it.thumbnail.isNotBlank() && it.id !in taken } ?: continue
+        taken += album.id
+        add(BannerCard(album.key, BannerKind.PICK, words.shelfTitle(shelf), album.title, album.subtitle, album.thumbnail, collection = album))
     }
 }
 
@@ -162,7 +168,7 @@ fun HomeBanner(cards: List<BannerCard>, pool: List<Track>, listening: Listening,
             // The pictures stay in place and melt into each other, only the words move with the finger
             if (abs(index - pager.currentPage) <= 1) {
                 key(card.id) {
-                    val cover = if (card.kind == BannerKind.RANDOM) dice.song?.thumbnail.orEmpty() else card.cover
+                    val cover = if (card.kind == BannerKind.RANDOM) dice.song?.shown()?.thumbnail.orEmpty() else card.cover
                     BannerArt(cover, card.kind == BannerKind.RANDOM, wide) { 1f - abs(pager.currentPage - index + pager.currentPageOffsetFraction) }
                 }
             }
@@ -331,6 +337,7 @@ private fun CardWords(card: BannerCard, dice: Dice, pool: List<Track>, listening
     val calm = NatkiTheme.reduceMotion
     val openMenu = LocalSongRows.current.openMenu
     val won = dice.won.takeIf { card.kind == BannerKind.RANDOM }
+    val wonShown = won?.shown()
     val song = won ?: card.song
     val isPlaying = song != null && listening.isPlaying && listening.song?.id == song.id
     Column(
@@ -346,12 +353,12 @@ private fun CardWords(card: BannerCard, dice: Dice, pool: List<Track>, listening
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = won?.title ?: card.title,
+            text = wonShown?.title ?: card.title,
             style = NatkiTypography.display(28f, colors.textPrimary),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        val detail = won?.artist ?: card.detail
+        val detail = wonShown?.artist ?: card.detail
         if (detail.isNotBlank()) {
             Text(detail, color = colors.textPrimary.copy(alpha = 0.72f), fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -478,7 +485,7 @@ private fun Reel(dice: Dice, modifier: Modifier) {
                     scaleY = scaleX
                     alpha = if (abs(away) > 1.6f) 0f else 1f - 0.5f * near
                 },
-            ) { ArtworkBox(url = song.thumbnail, size = 100.dp, cornerRadius = 12.dp) }
+            ) { ArtworkBox(url = song.shown().thumbnail, size = 100.dp, cornerRadius = 12.dp) }
         }
     }
 }

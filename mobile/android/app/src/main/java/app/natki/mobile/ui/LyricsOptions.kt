@@ -68,8 +68,9 @@ fun LyricsOptions(open: Track?, ui: LyricsUi, actions: LyricsActions, onClose: (
 
     if (open != null) {
         NatkiSheet(onClose, title = strings.screens.lyricsOptions) { close ->
-            CoverRow(title = song.title, detail = song.artist.ifBlank { strings.unknownArtist }) {
-                ArtworkBox(url = song.thumbnail, size = 46.dp, cornerRadius = 8.dp)
+            val shown = song.shown()
+            CoverRow(title = shown.title, detail = shown.artist.ifBlank { strings.unknownArtist }) {
+                ArtworkBox(url = shown.thumbnail, size = 46.dp, cornerRadius = 8.dp)
             }
             if (lyrics?.isSynced == true) {
                 SheetGroup {

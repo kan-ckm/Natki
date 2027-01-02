@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
+import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.ui.components.Backdrop
@@ -507,6 +509,8 @@ data class SongRowsUi(
     val currentId: String? = null,
     val likedIds: Set<String> = emptySet(),
     val openMenu: (SongMenu) -> Unit = {},
+    /** The same for an album, a playlist or an artist. */
+    val openCard: (HomeItem) -> Unit = {},
 )
 
 val LocalSongRows = compositionLocalOf { SongRowsUi() }
@@ -524,7 +528,10 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
     val rows = LocalSongRows.current
     val isCurrent = rows.currentId == track.id
     val openMenu = { rows.openMenu(SongMenu(track, onRemove = onRemove)) }
-    val picks = picking?.takeIf { it.isOn }
+    val song = track.shown()
+    val all = LocalSongPicks.current
+    val picking = picking ?: Picking(all.isOn, all.has(track), "") { all.toggle(track) }
+    val picks = picking.takeIf { it.isOn }
     val fill by animateColorAsState(
         targetValue = if (isCurrent) colors.pillActive else colors.pillActive.copy(alpha = 0f),
         animationSpec = tween(if (NatkiTheme.reduceMotion) 0 else NatkiMotion.TOGGLE_MS, easing = NatkiMotion.IosEasing),
@@ -549,7 +556,7 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (number == null) {
-                ArtworkBox(url = track.thumbnail, size = 46.dp, cornerRadius = 8.dp)
+                ArtworkBox(url = song.thumbnail, size = 46.dp, cornerRadius = 8.dp)
             } else {
                 Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
                     if (!isCurrent) Text("$number", style = NatkiTypography.mono(13f, colors.textTertiary))
@@ -570,7 +577,7 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                text = track.title,
+                text = song.title,
                 color = if (isCurrent) colors.accent else colors.textPrimary,
                 fontSize = 14.5.sp,
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
@@ -581,7 +588,7 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     OfflineBadge(track.id)
                     Text(
-                        text = track.artist.ifBlank { strings.unknownArtist },
+                        text = song.artist.ifBlank { strings.unknownArtist },
                         color = colors.textSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -591,18 +598,14 @@ fun TrackRow(track: Track, onPlay: () -> Unit, modifier: Modifier = Modifier, nu
             }
         }
         if (number != null) OfflineBadge(track.id)
-        if (picking == null) {
-            TrackEnd(track, openMenu)
-        } else {
-            Swap(picking, key = { it.isOn }, align = Alignment.CenterEnd, comes = { slideInHorizontally(NatkiMotion.close()) { it / 3 } }) {
-                if (it.isOn) {
-                    Row(Modifier.padding(start = 10.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(it.detail, style = NatkiTypography.mono(11.5f, colors.textTertiary))
-                        PickMark(it.isPicked)
-                    }
-                } else {
-                    TrackEnd(track, openMenu)
+        Swap(picking, key = { it.isOn }, align = Alignment.CenterEnd, comes = { slideInHorizontally(NatkiMotion.close()) { it / 3 } }) {
+            if (it.isOn) {
+                Row(Modifier.heightIn(min = 48.dp).padding(start = 10.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (it.detail.isNotEmpty()) Text(it.detail, style = NatkiTypography.mono(11.5f, colors.textTertiary))
+                    PickMark(it.isPicked)
                 }
+            } else {
+                TrackEnd(track, openMenu)
             }
         }
     }
@@ -620,6 +623,28 @@ private fun TrackEnd(track: Track, openMenu: () -> Unit) {
             )
         }
         GlyphButton(R.drawable.ic_more, NatkiTheme.strings.moreOptions, openMenu, tint = colors.textSecondary, size = 16.dp)
+    }
+}
+
+/** A song as a card. Touched, it plays, or is chosen while songs are. */
+@Composable
+fun SongCard(track: Track, side: Dp = 136.dp, play: () -> Unit) {
+    val rows = LocalSongRows.current
+    val picks = LocalSongPicks.current
+    val song = track.shown()
+    CoverCard(
+        title = song.title,
+        detail = song.artist.ifBlank { NatkiTheme.strings.unknownArtist },
+        side = side,
+        onLongClick = { rows.openMenu(SongMenu(track)) }.takeIf { !picks.isOn },
+        onClick = { if (picks.isOn) picks.toggle(track) else play() },
+    ) {
+        Box(contentAlignment = Alignment.BottomEnd) {
+            ArtworkBox(url = song.thumbnail, size = side, cornerRadius = CARD_CORNER)
+            if (picks.isOn) {
+                Box(Modifier.padding(8.dp).clip(CircleShape).background(NatkiTheme.colors.artworkScrim.copy(alpha = 0.6f)).picks(picks.has(track)).padding(start = 6.dp)) { PickMark(picks.has(track)) }
+            }
+        }
     }
 }
 
@@ -723,6 +748,7 @@ fun Modifier.toTheEdges(margin: Dp) = layout { measurable, constraints ->
     layout(constraints.maxWidth, row.height) { row.place(-edge, 0) }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QuickTile(
     title: String,
@@ -730,9 +756,11 @@ fun QuickTile(
     modifier: Modifier,
     onClick: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     cover: @Composable () -> Unit,
 ) {
     val colors = NatkiTheme.colors
+    val moreOptions = NatkiTheme.strings.moreOptions
     val shape = RoundedCornerShape(14.dp)
     val press = rememberPress(0.97f)
     Row(
@@ -742,7 +770,7 @@ fun QuickTile(
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.borderSubtle, shape)
-            .clickable(press.source, LocalIndication.current, onClick = onClick)
+            .combinedClickable(press.source, LocalIndication.current, onClick = onClick, onLongClick = onLongClick, onLongClickLabel = moreOptions.takeIf { onLongClick != null })
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -758,7 +786,7 @@ fun QuickTile(
 
 /** What stands above a list of one's own: its name or nothing, then how it is sorted and the way to change it. */
 @Composable
-fun ListTools(title: String?, sort: String, arrange: () -> Unit, edit: (() -> Unit)?) {
+fun ListTools(title: String?, sort: String, arrange: () -> Unit, editLabel: String = NatkiTheme.strings.screens.edit, edit: (() -> Unit)?) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -768,7 +796,7 @@ fun ListTools(title: String?, sort: String, arrange: () -> Unit, edit: (() -> Un
         ToolChip(R.drawable.ic_swap, sort, strings.screens.sortBy, arrange)
         if (edit == null) return@Row
         if (title == null) Spacer(Modifier.weight(1f)) else Spacer(Modifier.width(8.dp))
-        ToolChip(R.drawable.ic_select, strings.screens.edit, onClick = edit)
+        ToolChip(R.drawable.ic_select, editLabel, onClick = edit)
     }
 }
 

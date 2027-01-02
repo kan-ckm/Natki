@@ -1,5 +1,6 @@
 package app.natki.mobile.ui.components
 
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,7 +14,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import app.natki.mobile.ui.theme.NatkiMotion
 import app.natki.mobile.ui.theme.NatkiTheme
+import androidx.core.graphics.drawable.toBitmap
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
@@ -60,6 +63,18 @@ internal fun boxBlur(from: IntArray, width: Int, height: Int, reach: Int = 4): I
     return to
 }
 
+/** A picture as it is, to be drawn by hand. Null without a network or when there is none. */
+suspend fun loadPicture(context: Context, url: String): Bitmap? = load(ImageRequest.Builder(context).data(url))
+
+/** The cover of [SoftCover], to be drawn by hand. */
+suspend fun loadSoftCover(context: Context, url: String): Bitmap? = load(softRequest(context, url))
+
+private suspend fun load(request: ImageRequest.Builder): Bitmap? =
+    request.allowHardware(false).build().let { it.context.imageLoader.execute(it).drawable?.toBitmap() }
+
+private fun softRequest(context: Context, url: String) =
+    ImageRequest.Builder(context).data(url).size(SOFT_PIXELS).precision(Precision.EXACT).transformations(SoftenCover)
+
 /** A cover as a wash of its own colours. */
 @Composable
 fun SoftCover(url: String, modifier: Modifier = Modifier, strength: Float) {
@@ -67,11 +82,7 @@ fun SoftCover(url: String, modifier: Modifier = Modifier, strength: Float) {
     val context = LocalContext.current
     val calm = NatkiTheme.reduceMotion
     val request = remember(url, calm) {
-        ImageRequest.Builder(context)
-            .data(url)
-            .size(SOFT_PIXELS)
-            .precision(Precision.EXACT)
-            .transformations(SoftenCover)
+        softRequest(context, url)
             .crossfade(if (calm) 0 else NatkiMotion.COVER_FADE_MS)
             .build()
     }

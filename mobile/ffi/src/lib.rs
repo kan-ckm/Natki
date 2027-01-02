@@ -7,6 +7,8 @@ mod links;
 mod partner;
 mod people;
 mod shelf;
+mod taste;
+mod versions;
 
 use convert::{CollectionPage, Found, HomeShelf, IpChoice, Item, LyricsSheet, MoodGroup, MoreSongs, SearchHints, SearchKind, Song, Stream, StreamError, Video};
 use http::HttpSender;
@@ -19,12 +21,14 @@ use natki_core::lyrics::models::{LyricsProvider, LyricsQuery, IMPORTED_LYRICS_NA
 use natki_core::lyrics::parser::LyricsParser;
 use natki_core::lyrics::service::LyricsService;
 use natki_core::moving_covers::lookup_apple_canvas_url;
+use natki_core::recommend::Recommender;
 use natki_core::youtube::innertube::InnerTube;
 use natki_core::youtube::models::WatchEndpoint;
 use natki_core::youtube::session::{YouTubeLocale, YouTubeNetworkConfig};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, RwLock};
+use taste::{Habits, HomeFile, KeptHome};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
@@ -85,6 +89,8 @@ pub struct NatkiCore {
     asked: RwLock<AskedSources>,
     apple: AppleMusicStore,
     matches: SharedMatchCache,
+    recommender: Arc<Recommender>,
+    last_home: Arc<HomeFile>,
 }
 
 #[uniffi::export]
@@ -100,7 +106,15 @@ impl NatkiCore {
         RUNTIME.block_on(innertube.attach_session_store(&dir));
         let lyrics = LyricsService::new(innertube.clone());
         let asked = RwLock::new(AskedSources { order: LyricsProvider::DEFAULT_ORDER.to_vec(), order_first: false });
-        Ok(Arc::new(Self { innertube, lyrics, asked, apple: AppleMusicStore::open(&dir), matches: SharedMatchCache::open(&dir) }))
+        Ok(Arc::new(Self {
+            recommender: Recommender::new(innertube.clone()),
+            innertube,
+            lyrics,
+            asked,
+            apple: AppleMusicStore::open(&dir),
+            matches: SharedMatchCache::open(&dir),
+            last_home: Arc::new(HomeFile::open(&dir)),
+        }))
     }
 
     pub fn version(&self) -> String {
@@ -135,7 +149,7 @@ impl NatkiCore {
 
     // home and the page after it, the first alone is too short for a visitor who isn't signed in
     pub async fn home(&self) -> Result<Vec<HomeShelf>, CoreError> {
-        let innertube = self.innertube.clone();
+        let (innertube, last) = (self.innertube.clone(), self.last_home.clone());
         cancellable(async move {
             let first = innertube.home(None).await?;
             let mut sections = first.sections;
@@ -144,9 +158,30 @@ impl NatkiCore {
                     sections.extend(next.sections);
                 }
             }
+            if !sections.is_empty() {
+                last.keep_youtube(&sections);
+            }
             Ok(convert::shelves(sections))
         })
         .await?
+    }
+
+    // home as it was the last time, to look at while the new one is on its way or there is no connection
+    pub fn kept_home(&self) -> KeptHome {
+        self.last_home.read()
+    }
+
+    // home's own rows, grown from what someone plays. asks youtube some thirty times, so not on every start
+    pub async fn home_for(&self, habits: Habits) -> Result<Vec<HomeShelf>, CoreError> {
+        let (recommender, last) = (self.recommender.clone(), self.last_home.clone());
+        cancellable(async move {
+            let rows = taste::rows(&recommender, habits).await;
+            if !rows.is_empty() {
+                last.keep_yours(&rows);
+            }
+            convert::own_shelves(rows)
+        })
+        .await
     }
 
     // a pasted youtube link gives the one thing it points at
@@ -202,6 +237,18 @@ impl NatkiCore {
     pub async fn stream(&self, video_id: String, high_quality: bool) -> Result<Stream, CoreError> {
         let innertube = self.innertube.clone();
         to_the_end(async move { Ok(innertube.stream(&video_id, high_quality).await?.into()) }).await?
+    }
+
+    // the same recording under other ids, without the ones that are gone
+    pub async fn stand_ins(&self, song: Song, gone: Vec<String>) -> Result<Vec<Song>, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { Ok(versions::stand_ins(&innertube, &song, &gone).await?) }).await?
+    }
+
+    // everything that could be this song, to choose from by hand
+    pub async fn versions(&self, song: Song) -> Result<Vec<Song>, CoreError> {
+        let innertube = self.innertube.clone();
+        cancellable(async move { versions::all(&innertube, &song).await }).await
     }
 
     // songs that go on from this one, without it
@@ -404,6 +451,56 @@ mod tests {
         assert_eq!(kind("Unable to resolve host \"music.youtube.com\""), ErrorKind::Network);
         assert_eq!(kind("Video unavailable"), ErrorKind::GeoOrUnavailable);
         assert_eq!(kind("something else"), ErrorKind::Other);
+    }
+
+    #[test]
+    #[ignore = "talks to youtube"]
+    fn live_a_song_that_is_gone_is_found_elsewhere() {
+        let core = core("gone");
+        let song = Song {
+            id: "kXYiU_JCYtU".into(),
+            title: "Numb".into(),
+            artist: "Linkin Park".into(),
+            album: String::new(),
+            duration_secs: Some(187),
+            thumbnail: String::new(),
+            explicit: false,
+        };
+        RUNTIME.block_on(async {
+            let others = core.stand_ins(song.clone(), vec![song.id.clone()]).await.unwrap();
+            println!("{:?}", others.iter().map(|s| (&s.id, &s.title, &s.artist, s.duration_secs)).collect::<Vec<_>>());
+            assert!(!others.is_empty() && others.iter().all(|s| s.id != song.id));
+            core.stream(others[0].id.clone(), true).await.unwrap();
+            assert!(core.versions(song).await.unwrap().len() > 1);
+        });
+    }
+
+    #[test]
+    #[ignore = "talks to YouTube and iTunes"]
+    fn live_home_grows_from_what_was_played() {
+        let core = core("taste");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let played = |id: &str, title: &str, artist: &str| taste::Played {
+            song: Song { id: id.into(), title: title.into(), artist: artist.into(), album: String::new(), duration_secs: None, thumbnail: String::new(), explicit: false },
+            at_ms: now,
+        };
+        let habits = Habits {
+            plays: vec![played("fJ9rUzIMcZQ", "Bohemian Rhapsody", "Queen"), played("kXYiU_JCYtU", "Numb", "Linkin Park")],
+            liked: Vec::new(),
+            skips: Vec::new(),
+            followed: Vec::new(),
+            unwanted_songs: Vec::new(),
+            unwanted_artists: Vec::new(),
+        };
+        let started = std::time::Instant::now();
+        let rows = RUNTIME.block_on(core.home_for(habits)).unwrap();
+        for row in &rows {
+            println!("{:?} {} ({} cards)", row.reason, row.title, row.items.len());
+        }
+        println!("took {:?}", started.elapsed());
+        assert!(rows.iter().any(|r| r.reason == Some(taste::ShelfReason::BecauseYouLike)));
+        assert!(rows.iter().any(|r| r.reason == Some(taste::ShelfReason::MoreLike)));
+        assert_eq!(core.kept_home().yours.len(), rows.len());
     }
 
     // the audio version of a song leads to its video, and a video to itself

@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
                 importer = app.linkImporter,
                 avatars = app.avatars,
                 synced = app.librarySync.changes,
+                personal = app.personal,
+                songCovers = app.songCovers,
             ),
         )[NatkiViewModel::class.java]
 

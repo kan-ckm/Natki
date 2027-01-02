@@ -109,13 +109,15 @@ fun SheetRow(
     isOn: Boolean = false,
     danger: Boolean = false,
     isDown: Boolean? = null,
+    enabled: Boolean = true,
 ) {
     val colors = NatkiTheme.colors
     val tint = if (danger) colors.errorText else colors.textPrimary
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, onClick = onClick)
             .heightIn(min = 50.dp)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

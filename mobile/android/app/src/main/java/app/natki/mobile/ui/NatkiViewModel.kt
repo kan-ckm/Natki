@@ -13,6 +13,8 @@ import app.natki.mobile.core.LyricsData
 import app.natki.mobile.core.LyricsPrefs
 import app.natki.mobile.core.NatkiCoreClient
 import app.natki.mobile.core.NatkiPrefsStore
+import app.natki.mobile.core.Personal
+import app.natki.mobile.core.PersonalStore
 import app.natki.mobile.core.PlaybackPrefs
 import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.PlaylistSort
@@ -79,6 +81,8 @@ data class NatkiUiState(
     val selectedTab: AppTab = AppTab.HOME,
     val homeZenMode: Boolean = false,
     val isLoadingHome: Boolean = false,
+    /** Someone pulled the page down for new suggestions. */
+    val isRefreshingHome: Boolean = false,
     val homeSections: List<HomeSection> = emptyList(),
     val homeError: String? = null,
     val likedSongs: List<Track> = emptyList(),
@@ -87,6 +91,7 @@ data class NatkiUiState(
     val playlists: List<UserPlaylist> = emptyList(),
     val deletedPlaylists: List<UserPlaylist> = emptyList(),
     val history: List<PlayRecord> = emptyList(),
+    val personal: Personal = Personal(),
     val libraryAsGrid: Boolean = true,
     val playlistSort: PlaylistSort = PlaylistSort.RECENT,
     val lyricsTrackId: String? = null,
@@ -142,6 +147,8 @@ class NatkiViewModel(
     private val importer: LinkImporter? = null,
     private val avatars: AvatarStore? = null,
     private val synced: Flow<LibraryChanges> = emptyFlow(),
+    private val personal: PersonalStore? = null,
+    songCovers: AvatarStore? = null,
     private val background: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
@@ -180,6 +187,8 @@ class NatkiViewModel(
 
     val search = SearchModel(core, viewModelScope, importer?.let { ::importFound })
 
+    val taste = TasteModel(core, personal, songCovers, offline, viewModelScope, ::currentStrings, ::postToast)
+
     val pages = PagesModel(core, viewModelScope, ::currentStrings, ::savedCollection, ::refreshLibrary)
 
     private var lyricsJob: Job? = null
@@ -188,8 +197,9 @@ class NatkiViewModel(
     private var updateJob: Job? = null
     private var paletteJob: Job? = null
     private var filterJob: Job? = null
-    /** Everything YouTube suggested, so a filter that is turned off again needs no connection. */
-    private var allSections: List<HomeSection> = emptyList()
+    private var homeJob: Job? = null
+    /** Holds everything that was suggested, so a filter that is turned off again needs no connection. */
+    private val home = HomeFeed(core)
     private var lastToastId = 0L
     private var guideAt = initialPrefs.guideAt
 
@@ -208,7 +218,21 @@ class NatkiViewModel(
         }
         if (importer != null) viewModelScope.launch { importer.state.collect(::onImportState) }
         viewModelScope.launch { synced.collect(::onSynced) }
-        refreshAll()
+        if (personal != null) {
+            viewModelScope.launch {
+                personal.state.collect { now ->
+                    val unwantedBefore = _state.value.personal.unwanted
+                    _state.update { it.copy(personal = now) }
+                    if (now.unwanted != unwantedBefore) filterHome()
+                }
+            }
+        }
+        viewModelScope.launch {
+            refreshLibrary()
+            home.open()
+            showHome()
+            if (!_state.value.homeZenMode) loadHome()
+        }
         if (updater != null) {
             checkForUpdates(userInitiated = false)
         }
@@ -345,44 +369,47 @@ class NatkiViewModel(
 
     fun refreshAll() {
         viewModelScope.launch {
-            _state.update { it.copy(version = installedVersion) }
             refreshLibrary()
-            if (!_state.value.homeZenMode) {
-                loadHome()
+            if (!_state.value.homeZenMode) loadHome(isAskedFor = true)
+        }
+    }
+
+    /** [isAskedFor] also grows the listener's own shelves again, which otherwise only happens now and then. */
+    fun loadHome(isAskedFor: Boolean = false) {
+        homeJob?.cancel()
+        homeJob = viewModelScope.launch {
+            _state.update { it.copy(isLoadingHome = true, isRefreshingHome = isAskedFor, homeError = null) }
+            val yours = launch {
+                if (!isAskedFor && !home.isYoursDue) return@launch
+                home.loadYours()
+                showHome()
             }
+            val youtube = home.loadYoutube().onSuccess { showHome() }
+            if (isAskedFor) yours.join()
+            val failed = youtube.isFailure
+            val words = currentStrings()
+            // What YouTube said is in the log, here it would only be a code
+            _state.update { it.copy(isLoadingHome = false, isRefreshingHome = false, homeError = words.homeLoadErrorFallback.takeIf { failed }) }
+            // With the old suggestions still there the page has no place of its own to say so, and nobody waits for it unless they asked
+            if (failed && isAskedFor && _state.value.homeSections.isNotEmpty()) postToast(words.homeLoadErrorTitle, tone = ToastTone.WARN)
         }
     }
 
-    fun loadHome() {
-        viewModelScope.launch {
-            _state.update { it.copy(isLoadingHome = true, homeError = null) }
-            core.homeFeed()
-                .onSuccess { sections ->
-                    allSections = sections
-                    val shown = filtered(sections)
-                    _state.update { it.copy(isLoadingHome = false, homeSections = shown) }
-                }
-                .onFailure {
-                    val words = currentStrings()
-                    // What YouTube said is in the log, here it would only be a code
-                    _state.update { it.copy(isLoadingHome = false, homeError = words.homeLoadErrorFallback) }
-                    // With the old suggestions still there the page has no place of its own to say so
-                    if (_state.value.homeSections.isNotEmpty()) postToast(words.homeLoadErrorTitle, tone = ToastTone.WARN)
-                }
-        }
+    private suspend fun showHome() {
+        val sections = home.sections
+        val shown = withContext(background) { _state.value.run { suggestions.apply(sections, core::looksAiMade, personal.unwanted) } }
+        _state.update { it.copy(homeSections = shown.orSame(it.homeSections)) }
     }
 
-    private suspend fun filtered(sections: List<HomeSection>): List<HomeSection> =
-        withContext(background) { _state.value.suggestions.apply(sections, core::looksAiMade) }
+    private fun filterHome() {
+        filterJob?.cancel()
+        filterJob = viewModelScope.launch { showHome() }
+    }
 
     fun setSuggestions(filter: SuggestionFilter) {
         _state.update { it.copy(suggestions = filter) }
         persistPrefs()
-        filterJob?.cancel()
-        filterJob = viewModelScope.launch {
-            val shown = filtered(allSections)
-            _state.update { it.copy(homeSections = shown) }
-        }
+        filterHome()
     }
 
     /** The list that is already on the screen when nothing in it changed. */
@@ -468,6 +495,16 @@ class NatkiViewModel(
         }
     }
 
+    fun likeAll(tracks: List<Track>) {
+        viewModelScope.launch {
+            val fresh = tracks.filter { it.id !in _state.value.likedIds }
+            // The first one chosen ends up on top
+            fresh.asReversed().forEach { core.toggleLike(it) }
+            refreshLibrary()
+            postToast(currentStrings().own.liked(fresh.size))
+        }
+    }
+
     private fun importFound(link: String) {
         showImportLink(link)
         startImport()
@@ -528,12 +565,12 @@ class NatkiViewModel(
         }
     }
 
-    fun createPlaylist(name: String, firstSong: Track? = null) {
+    fun createPlaylist(name: String, firstSongs: List<Track> = emptyList()) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
             val playlist = core.createPlaylist(trimmed)
-            if (firstSong != null) core.addSongToPlaylist(playlist.id, firstSong)
+            if (firstSongs.isNotEmpty()) core.addSongsToPlaylist(playlist.id, firstSongs)
             refreshLibrary()
             postToast(currentStrings().playlistCreated(trimmed))
         }
@@ -584,12 +621,14 @@ class NatkiViewModel(
         }
     }
 
-    fun addTrackToPlaylist(playlistId: String, track: Track) {
+    fun addTrackToPlaylist(playlistId: String, track: Track) = addTracksToPlaylist(playlistId, listOf(track))
+
+    fun addTracksToPlaylist(playlistId: String, tracks: List<Track>) {
         viewModelScope.launch {
-            val added = core.addSongToPlaylist(playlistId, track)
+            val added = core.addSongsToPlaylist(playlistId, tracks)
             refreshLibrary()
             val s = currentStrings()
-            postToast(if (added) s.addedToPlaylist else s.alreadyInPlaylist)
+            postToast(if (added == 0) s.alreadyInPlaylist else if (tracks.size == 1) s.addedToPlaylist else s.own.added(added))
         }
     }
 
@@ -848,7 +887,7 @@ class NatkiViewModel(
         }
         paletteJob?.cancel()
         paletteJob = viewModelScope.launch {
-            val palette = core.extractCoverPalette(track.thumbnail)
+            val palette = core.extractCoverPalette(_state.value.personal.shown(track).thumbnail)
             _state.update { it.copy(currentCoverPalette = palette) }
         }
     }
@@ -1048,9 +1087,11 @@ class NatkiViewModel(
         private val importer: LinkImporter? = null,
         private val avatars: AvatarStore? = null,
         private val synced: Flow<LibraryChanges> = emptyFlow(),
+        private val personal: PersonalStore? = null,
+        private val songCovers: AvatarStore? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer, avatars, synced) as T
+            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer, avatars, synced, personal, songCovers) as T
     }
 }

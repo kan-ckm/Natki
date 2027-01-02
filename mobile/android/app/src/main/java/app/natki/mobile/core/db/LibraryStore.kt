@@ -158,6 +158,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         upgradeToV9(db)
         upgradeToV10(db)
         upgradeToV11(db)
+        createPersonalTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -171,6 +172,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
         if (oldVersion < 9) upgradeToV9(db)
         if (oldVersion < 10) upgradeToV10(db)
         if (oldVersion < 11) upgradeToV11(db)
+        if (oldVersion < 12) createPersonalTables(db)
     }
 
     /** beta-0.9: real listening time, skips, and the offline index. */
@@ -306,7 +308,7 @@ class NatkiDatabaseHelper private constructor(private val context: Context) : SQ
 
     companion object {
         private const val DB_NAME = "natki_mobile.db"
-        private const val DB_VERSION = 11
+        private const val DB_VERSION = 12
 
         @Volatile
         private var instance: NatkiDatabaseHelper? = null

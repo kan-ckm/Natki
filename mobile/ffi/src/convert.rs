@@ -1,7 +1,11 @@
 // the core's types as the app sees them, flat and with only what it shows
 
 use crate::people::{Artist, Credit};
-use natki_core::lyrics::models::{Lyrics, LyricsSync};
+use crate::taste::ShelfReason;
+use natki_core::lyrics::models::{LyricWord, Lyrics, LyricsSync};
+use natki_core::lyrics::voices::split_line;
+use natki_core::recommend::RowKind;
+use natki_core::romanize::{detect_script, read_line};
 use natki_core::youtube::innertube::{InnerTube, IpFamily};
 use natki_core::youtube::models::{
     AlbumItem, AlbumPage, AlbumRef, ArtistRef, FeedSection, MoodItem, MoodSection, PlaylistItem, PlaylistPage, SearchResult, SearchSuggestions, SongItem, StreamInfo, VideoStreamInfo,
@@ -284,18 +288,30 @@ pub(crate) fn mood_items(found: Vec<YTItem>) -> Vec<Item> {
 pub struct HomeShelf {
     pub id: String,
     pub title: String,
+    // set on the rows grown from what someone listens to
+    pub reason: Option<ShelfReason>,
     pub items: Vec<Item>,
 }
 
 pub(crate) fn shelves(sections: Vec<FeedSection>) -> Vec<HomeShelf> {
+    listed(sections, |_| None)
+}
+
+// the rows grown from what someone plays. youtube labels some of its own rows too, so only the caller knows which are which
+pub(crate) fn own_shelves(sections: Vec<FeedSection>) -> Vec<HomeShelf> {
+    listed(sections, |section| Some(RowKind::of(section).into()))
+}
+
+fn listed(sections: Vec<FeedSection>, reason: impl Fn(&FeedSection) -> Option<ShelfReason>) -> Vec<HomeShelf> {
     let mut seen = HashSet::new();
     sections
         .into_iter()
         .filter_map(|section| {
-            // the list on screen needs every id to be different
-            let id = section.id();
+            let reason = reason(&section);
+            // the list on screen needs every id to be different, also between the two kinds of rows
+            let id = if reason.is_some() { format!("yours/{}", section.id()) } else { section.id() };
             let items = items(section.items);
-            (!items.is_empty() && seen.insert(id.clone())).then_some(HomeShelf { id, title: section.title, items })
+            (!items.is_empty() && seen.insert(id.clone())).then_some(HomeShelf { id, title: section.title, reason, items })
         })
         .collect()
 }
@@ -422,6 +438,18 @@ pub struct LyricsLine {
     pub text: String,
     // empty unless the source timed every word
     pub words: Vec<LyricsWord>,
+    // the voices behind the lead, which the text above then leaves out
+    pub backing: Option<LyricsBacking>,
+    // the line in latin letters, for writing many can't read
+    pub reading: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LyricsBacking {
+    pub time_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+    pub words: Vec<LyricsWord>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -436,21 +464,31 @@ impl From<Lyrics> for LyricsSheet {
         let is_synced = lyrics.is_synced;
         let has_words = lyrics.sync == LyricsSync::Word;
         let ms = |secs: f64| (secs.max(0.0) * 1000.0).round() as i64;
+        let words = |words: Vec<LyricWord>| -> Vec<LyricsWord> {
+            words.into_iter().filter(|_| has_words).map(|w| LyricsWord { text: w.text, start_ms: ms(w.start), end_ms: ms(w.end) }).collect()
+        };
+        let texts: Vec<String> = lyrics.lines.iter().map(|l| l.text.clone()).collect();
+        let script = detect_script(&texts);
+        let after: Vec<f64> = lyrics.lines.iter().skip(1).map(|l| l.time).collect();
         let lines = lyrics
             .lines
             .into_iter()
+            .enumerate()
             // an empty line in timed lyrics is a pause worth showing, in plain ones it is only spacing
-            .filter(|l| is_synced || !l.text.trim().is_empty())
-            .map(|l| LyricsLine {
-                time_ms: ms(l.time),
-                end_ms: l.end.map(ms),
-                words: l
-                    .words
-                    .into_iter()
-                    .filter(|_| has_words)
-                    .map(|w| LyricsWord { text: w.text, start_ms: ms(w.start), end_ms: ms(w.end) })
-                    .collect(),
-                text: l.text,
+            .filter(|(_, l)| is_synced || !l.text.trim().is_empty())
+            .map(|(at, line)| {
+                let parts = split_line(&line, after.get(at).copied().unwrap_or(line.time + 4.0));
+                // a line that is nothing but brackets is sung by someone too
+                let (lead, backing) = if parts.lead.text.trim().is_empty() { (line, None) } else { (parts.lead, parts.backing) };
+                let given = lead.sub_line.filter(|s| !s.trim().is_empty());
+                LyricsLine {
+                    time_ms: ms(lead.time),
+                    end_ms: lead.end.map(ms),
+                    words: words(lead.words),
+                    reading: given.or_else(|| read_line(&lead.text, script)),
+                    text: lead.text,
+                    backing: backing.map(|b| LyricsBacking { time_ms: ms(b.time), end_ms: ms(b.end.unwrap_or(b.time)), text: b.text, words: words(b.words) }),
+                }
             })
             .collect();
         Self { source: lyrics.provider_name, is_synced, lines }

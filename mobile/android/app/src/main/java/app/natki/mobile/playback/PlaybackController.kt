@@ -5,17 +5,19 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
-import androidx.compose.foundation.layout.size
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import app.natki.mobile.core.NatkiCoreClient
+import app.natki.mobile.core.ResolvedStream
+import app.natki.mobile.core.PersonalStore
 import app.natki.mobile.core.PlaybackPrefs
 import app.natki.mobile.core.SongVideo
 import app.natki.mobile.core.StreamErrorInfo
@@ -26,6 +28,7 @@ import app.natki.mobile.core.db.QueueStore
 import app.natki.mobile.diag.LogCategory
 import app.natki.mobile.diag.NatkiLog
 import com.google.common.util.concurrent.ListenableFuture
+import kotlin.math.pow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,7 +72,24 @@ data class PlaybackUiState(
     val saves: Int = 0,
     /** The song that was passed over because it wouldn't play, until someone has been told. */
     val skipped: Track? = null,
+    /** The same for a song whose video is gone, so that another upload of it plays. */
+    val replaced: Track? = null,
+    /** How fast the song goes by, for whatever moves along with it. */
+    val speed: Float = 1f,
+    /** For how long a song runs into the next one. Zero when it doesn't, as when it is repeated or the last one tonight. */
+    val crossfadeSecs: Int = 0,
 )
+
+/** A song that is ready to be played, as it is meant to sound. */
+class NextSong(val item: MediaItem, val headers: Map<String, String>, val volume: Float, val parameters: PlaybackParameters)
+
+/** Plays two songs at once while one runs into the other. */
+interface SongMixer {
+    /** [next] is about to come in, and is loaded so that it starts without a wait. */
+    fun getReady(next: NextSong, seconds: Float)
+
+    fun runInto(next: NextSong, seconds: Float)
+}
 
 /** Everything but the place in the song, which moves four times a second and would redraw every screen with it. */
 fun PlaybackUiState.withoutPlace(): PlaybackUiState = copy(positionMs = 0L)
@@ -81,10 +101,17 @@ fun PlaybackUiState.withoutPlace(): PlaybackUiState = copy(positionMs = 0L)
 class PlaybackController(
     private val context: Context,
     private val core: NatkiCoreClient,
+    private val personal: PersonalStore,
     private val queueStore: QueueStore,
 ) {
     /** The bass of what is heard, for the player to move with. */
     val beat = BeatMeter()
+
+    val sound = SoundControl()
+
+    /** The service, as long as it is there. */
+    var mixer: SongMixer? = null
+    private var isRunningInto = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -98,6 +125,8 @@ class PlaybackController(
     private var prefs = PlaybackPrefs()
     private var hideAi = false
     private var loudnessDb: Double? = null
+    /** What the player was given. Asked itself, it leaves out where the sound comes from. */
+    private var playingItem: MediaItem? = null
     private var moreJob: Job? = null
     /** The queue ran out before more songs were there. */
     private var waitsForMore = false
@@ -176,6 +205,87 @@ class PlaybackController(
                 .onFailure { NatkiLog.warn(LogCategory.PLAYBACK, "The last queue could not be read", throwable = it) }
             keepQueueSaved()
         }
+        scope.launch { personal.state.map { it.edits }.distinctUntilChanged().collect { showNames() } }
+        scope.launch { personal.state.map { it.tunings }.distinctUntilChanged().collect { applyTuning() } }
+        scope.launch {
+            _state.map { it.repeatMode to it.sleepTimerOption }.distinctUntilChanged().collect { applyCrossfade() }
+        }
+    }
+
+    private fun parametersOf(songId: String): PlaybackParameters =
+        personal.state.value.tuning(songId).let { PlaybackParameters(it.speed, 2f.pow(it.semitones / 12f)) }
+
+    private fun applyTuning() {
+        val songId = _state.value.currentTrack?.id ?: return
+        val parameters = parametersOf(songId)
+        _state.update { it.copy(speed = parameters.speed) }
+        mediaController?.takeIf { it.currentMediaItem?.mediaId == songId }?.playbackParameters = parameters
+    }
+
+    private fun applyCrossfade() = _state.update {
+        val runsOn = it.repeatMode != RepeatUiMode.ONE && it.sleepTimerOption != SleepTimerOption.END_OF_TRACK
+        it.copy(crossfadeSecs = if (runsOn) prefs.crossfadeSecs else 0)
+    }
+
+    private fun nextIndex(): Int? {
+        val now = _state.value
+        return when {
+            now.currentIndex + 1 < now.queue.size -> now.currentIndex + 1
+            now.repeatMode == RepeatUiMode.ALL && now.queue.size > 1 -> 0
+            else -> null
+        }
+    }
+
+    fun getNextReady() {
+        if (_state.value.crossfadeSecs == 0) return
+        val next = nextIndex()?.let { _state.value.queue[it] } ?: return
+        scope.launch {
+            val stream = core.resolveStream(next, highQuality).getOrNull() ?: return@launch
+            // It may have been moved or taken out meanwhile
+            if (_state.value.crossfadeSecs > 0 && nextIndex()?.let { _state.value.queue[it].id } == next.id) {
+                mixer?.getReady(songOf(next, stream), prefs.crossfadeSecs.toFloat())
+            }
+        }
+    }
+
+    private suspend fun songOf(track: Track, stream: ResolvedStream) = NextSong(
+        item = MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(stream.url)
+            .setMediaMetadata(personal.now().shown(track).metadata())
+            .setCustomCacheKey(stream.cacheKey)
+            .apply { if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8) }
+            .build(),
+        headers = stream.headers,
+        volume = if (prefs.evenVolume) evenedVolume(stream.loudnessDb) else 1f,
+        parameters = parametersOf(track.id),
+    )
+
+    /** The song is nearly over, and the next one comes in over its end. */
+    fun endsSoon() {
+        val now = _state.value
+        if (now.crossfadeSecs == 0 || !now.isPlaying || now.isResolving || mixer == null) return
+        val next = nextIndex() ?: return
+        finishListen(reachedEnd = true)
+        isRunningInto = true
+        jumpToQueueIndex(next)
+    }
+
+    /** The notification and the lock screen follow when a song gets another name or cover. */
+    private suspend fun showNames() {
+        val controller = mediaController ?: return
+        val song = _state.value.currentTrack ?: return
+        val item = playingItem?.takeIf { it.mediaId == song.id && controller.currentMediaItem?.mediaId == song.id } ?: return
+        val named = item.buildUpon().setMediaMetadata(personal.now().shown(song).metadata()).build()
+        if (named == item) return
+        playingItem = named
+        controller.replaceMediaItem(0, named)
+    }
+
+    /** Another recording plays for this song from now on, from its beginning if it is the one being heard. */
+    fun versionChanged(songId: String) {
+        val current = _state.value.currentTrack?.takeIf { it.id == songId } ?: return
+        if (mediaController?.currentMediaItem?.mediaId == songId) resolveAndPlay(current, sameListen = true)
     }
 
     /** Brings the last queue back paused; a song started in the meantime wins. */
@@ -302,6 +412,8 @@ class PlaybackController(
     fun setPrefs(playback: PlaybackPrefs, hideAi: Boolean) {
         prefs = playback
         this.hideAi = hideAi
+        sound.prefs = playback.sound
+        applyCrossfade()
         applySound()
         if (_state.value.isPlaying) keepQueueFull()
     }
@@ -326,7 +438,7 @@ class PlaybackController(
     /** [isWanted] is asked again once there is an answer, and [onNothing] hears when there was none. */
     private fun addSongsLike(seed: Track, isWanted: (PlaybackUiState) -> Boolean, onNothing: () -> Unit = {}) {
         moreJob = scope.launch {
-            val found = core.radio(seed.id).getOrDefault(emptyList()).filterNot { hideAi && core.looksAiMade(it.title, it.artist) }
+            val found = core.radio(seed.id).getOrDefault(emptyList()).filterNot { personal.state.value.unwanted.has(it) || (hideAi && core.looksAiMade(it.title, it.artist)) }
             val now = _state.value
             // Another queue was started in the meantime, or the answer would land in the middle of this one
             val stillWanted = isWanted(now) && now.queue.lastOrNull()?.id == seed.id
@@ -369,6 +481,10 @@ class PlaybackController(
 
     fun skippedShown() {
         _state.update { it.copy(skipped = null) }
+    }
+
+    fun replacedShown() {
+        _state.update { it.copy(replaced = null) }
     }
 
     fun setAppInForeground(inForeground: Boolean) {
@@ -785,6 +901,8 @@ class PlaybackController(
     /** [sameListen] keeps the play that is already counted, and stays paused if it was. */
     private fun resolveAndPlay(track: Track, startMs: Long = 0L, sameListen: Boolean = false) {
         resolveJob?.cancel()
+        val runsInto = isRunningInto
+        isRunningInto = false
         if (!sameListen) finishListen()
         waitsForMore = false
         resolveJob = scope.launch {
@@ -798,7 +916,7 @@ class PlaybackController(
                     streamError = null,
                 )
             }
-            val result = core.resolveStream(track.id, highQuality)
+            val result = core.resolveStream(track, highQuality)
             result.onSuccess { stream ->
                 val controller = mediaController
                 if (controller == null) {
@@ -812,50 +930,39 @@ class PlaybackController(
                     return@onSuccess
                 }
 
-                // Forward per-stream headers (User-Agent, etc.) to Media3's HTTP factory
-                val headersBundle = Bundle().apply {
-                    stream.headers.forEach { (k, v) -> putString(k, v) }
-                }
-                val args = Bundle().apply {
-                    putBundle(NatkiPlaybackService.EXTRA_HEADERS, headersBundle)
-                }
-                controller.sendCustomCommand(
-                    SessionCommand(NatkiPlaybackService.ACTION_SET_HEADERS, Bundle.EMPTY),
-                    args,
-                )
-
-                val metadata = MediaMetadata.Builder()
-                    .setTitle(track.title)
-                    .setArtist(track.artist)
-                    .setAlbumTitle(track.album.ifBlank { null })
-                    .setArtworkUri(track.thumbnail.takeIf { it.isNotBlank() }?.let(Uri::parse))
-                    .build()
-
-                val mediaItem = MediaItem.Builder()
-                    .setMediaId(track.id)
-                    .setUri(stream.url)
-                    .setMediaMetadata(metadata)
-                    .setCustomCacheKey(stream.cacheKey)
-                    .apply {
-                        if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
-                    }
-                    .build()
-
+                val song = songOf(track, stream)
+                playingItem = song.item
                 loudnessDb = stream.loudnessDb
-                controller.volume = if (prefs.evenVolume) evenedVolume(loudnessDb) else 1f
-                controller.setMediaItem(mediaItem, startMs)
-                controller.repeatMode = if (_state.value.repeatMode == RepeatUiMode.ONE) {
-                    Player.REPEAT_MODE_ONE
+                val mixer = mixer.takeIf { runsInto && controller.isPlaying }
+                if (mixer != null) {
+                    mixer.runInto(song, prefs.crossfadeSecs.toFloat())
                 } else {
-                    Player.REPEAT_MODE_OFF
+                    // Forward per-stream headers (User-Agent, etc.) to Media3's HTTP factory
+                    val headers = Bundle().apply { song.headers.forEach { (k, v) -> putString(k, v) } }
+                    controller.sendCustomCommand(
+                        SessionCommand(NatkiPlaybackService.ACTION_SET_HEADERS, Bundle.EMPTY),
+                        Bundle().apply { putBundle(NatkiPlaybackService.EXTRA_HEADERS, headers) },
+                    )
+                    controller.volume = song.volume
+                    controller.playbackParameters = song.parameters
+                    controller.setMediaItem(song.item, startMs)
+                    controller.repeatMode = if (_state.value.repeatMode == RepeatUiMode.ONE) {
+                        Player.REPEAT_MODE_ONE
+                    } else {
+                        Player.REPEAT_MODE_OFF
+                    }
+                    controller.prepare()
+                    if (!sameListen) controller.play()
                 }
-                controller.prepare()
-                if (!sameListen) controller.play()
 
                 _state.update {
                     it.copy(
                         isResolving = false,
+                        // It goes straight on from a song that was playing, so nobody says that it does
+                        isBuffering = it.isBuffering && mixer == null,
                         formatLabel = stream.formatLabel,
+                        speed = song.parameters.speed,
+                        replaced = if (stream.isStandIn) track else it.replaced,
                         durationMs = stream.approxDurationSecs?.let { secs -> (secs * 1000.0).toLong() }
                             ?: it.durationMs,
                     )
@@ -894,6 +1001,13 @@ class PlaybackController(
             }
         }
     }
+
+    private fun Track.metadata() = MediaMetadata.Builder()
+        .setTitle(title)
+        .setArtist(artist)
+        .setAlbumTitle(album.ifBlank { null })
+        .setArtworkUri(thumbnail.takeIf { it.isNotBlank() }?.let(Uri::parse))
+        .build()
 
     private fun startProgressPolling() {
         if (!appInForeground || progressJob?.isActive == true) return

@@ -26,6 +26,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.IntState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -98,7 +102,8 @@ class CollectionActions(
     val back: () -> Unit,
     val retry: () -> Unit,
     val retryMore: () -> Unit,
-    val play: (songs: List<Track>, start: Int, shuffle: Boolean) -> Unit,
+    /** Without a word about shuffling it stays as it is, as when a song in the list is touched. */
+    val play: (songs: List<Track>, start: Int, shuffle: Boolean?) -> Unit,
     val playlist: PlaylistActions,
     val removeSongs: (List<Track>) -> Unit,
     val download: (List<Track>) -> Unit,
@@ -123,6 +128,7 @@ fun CollectionDetailScreen(
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
     val isUserPlaylist = detail.kind == CollectionKind.USER_PLAYLIST
+    val picks = LocalSongPicks.current
 
     var sortMode by remember(detail.id) { mutableStateOf(TrackSort.DEFAULT) }
     var sortDesc by remember(detail.id) { mutableStateOf(false) }
@@ -145,6 +151,7 @@ fun CollectionDetailScreen(
         if (detail.kind == CollectionKind.YT_ALBUM) detail.songs.withIndex().associate { (at, song) -> song.id to at + 1 } else emptyMap()
     }
     val list = rememberLazyListState()
+    val ready = rememberFilling(list, detail.songs.size)
     val cover = detail.thumbnail.ifBlank { detail.songs.firstOrNull()?.thumbnail.orEmpty() }
     // Opened after the player was put together it would be asked before it, even when the player lies on top
     BackHandler(enabled = !isCovered) { if (query != null) query = null else actions.back() }
@@ -191,20 +198,26 @@ fun CollectionDetailScreen(
                             if (songs.size > 1) {
                                 item(key = "tools") {
                                     Box(Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE)) {
-                                        ListTools(null, sortLabel(sortMode), { showSort = true }, edit = if (isUserPlaylist) ({ editing = true }) else null)
+                                        ListTools(
+                                            title = null,
+                                            sort = sortLabel(sortMode),
+                                            arrange = { showSort = true },
+                                            editLabel = if (isUserPlaylist) strings.screens.edit else strings.own.select,
+                                            edit = { if (isUserPlaylist) editing = true else picks.start() },
+                                        )
                                     }
                                 }
                             }
-                            itemsIndexed(songs, key = { idx, t -> "${t.id}-$idx" }, contentType = { _, _ -> "song" }) { index, track ->
+                            itemsIndexed(if (ready.intValue < songs.size) songs.subList(0, ready.intValue) else songs, key = { idx, t -> "${t.id}-$idx" }, contentType = { _, _ -> "song" }) { index, track ->
                                 TrackRow(
                                     track = track,
-                                    onPlay = { actions.play(songs, index, false) },
+                                    onPlay = { actions.play(songs, index, null) },
                                     modifier = stepsAside(),
                                     number = numbers[track.id],
                                     onRemove = if (isUserPlaylist) ({ actions.removeSongs(listOf(track)) }) else null,
                                 )
                             }
-                            if (detail.more != null) {
+                            if (detail.more != null && ready.intValue >= songs.size) {
                                 item(key = "more-songs") { MoreRow(isLoadingMore, strings.moreSongsError, actions.retryMore) }
                             }
                         }
@@ -272,6 +285,28 @@ private fun sortLabel(mode: TrackSort): String {
         TrackSort.DURATION -> strings.sortDuration
     }
 }
+
+/**
+ * How many songs are on the page so far. All the rows of a screen put together in one go hold up the page before it even
+ * starts to open, a few with every picture are there just as soon as they can be seen.
+ */
+@Composable
+private fun rememberFilling(list: LazyListState, count: Int): IntState {
+    val calm = NatkiTheme.reduceMotion
+    // A page that comes back is where it was scrolled to, and needs its rows for that
+    val ready = remember { mutableIntStateOf(if (calm || list.firstVisibleItemIndex > 0 || count <= ROWS_AT_ONCE) Int.MAX_VALUE else 0) }
+    LaunchedEffect(Unit) {
+        while (ready.intValue < ROWS_ON_SCREEN) {
+            withFrameNanos {}
+            ready.intValue += ROWS_AT_ONCE
+        }
+        ready.intValue = Int.MAX_VALUE
+    }
+    return ready
+}
+
+private const val ROWS_AT_ONCE = 2
+private const val ROWS_ON_SCREEN = 12
 
 /** Its name comes up here once the large one has gone off the top. */
 @Composable
@@ -404,7 +439,8 @@ private fun EditSongs(songs: List<Track>, isCovered: Boolean, actions: Collectio
             )
             NatkiPill({ removing = chosen }, label = strings.delete, icon = R.drawable.ic_trash, tone = PillTone.DANGER, enabled = chosen.isNotEmpty())
         },
-    ) { track, modifier, pick, trailing ->
+    ) { own, modifier, pick, trailing ->
+        val track = own.shown()
         CoverRow(track.title, track.artist.ifBlank { strings.unknownArtist }, modifier, onClick = pick, trailing = trailing) { ArtworkBox(track.thumbnail, 46.dp, 8.dp) }
     }
     removing?.let { chosen ->
@@ -438,7 +474,7 @@ private fun FindSongs(query: String, type: (String) -> Unit, leave: () -> Unit, 
             itemsIndexed(found, key = { at, song -> "${song.id}-$at" }, contentType = { _, _ -> "song" }) { index, song ->
                 TrackRow(song, onPlay = {
                     keyboard.clearFocus()
-                    actions.play(found, index, false)
+                    actions.play(found, index, null)
                 })
             }
         }

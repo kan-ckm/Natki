@@ -361,12 +361,13 @@ private fun Hints(state: SearchUiState, submit: (String) -> Unit, open: OpenItem
 
 @Composable
 private fun FoundRow(item: HomeItem, open: OpenItem, play: (Track) -> Unit) {
+    val openCard = LocalSongRows.current.openCard
     when (item) {
         is HomeItem.Song -> TrackRow(track = item.track, onPlay = { play(item.track) })
-        is HomeItem.Collection -> CoverRow(title = item.title, detail = item.subtitle, onClick = { open.collection(item) }) {
+        is HomeItem.Collection -> CoverRow(title = item.title, detail = item.subtitle, onClick = { open.collection(item) }, onLongClick = { openCard(item) }) {
             ArtworkBox(url = item.thumbnail, size = 54.dp, cornerRadius = 10.dp)
         }
-        is HomeItem.Artist -> CoverRow(title = item.name, detail = item.detail, onClick = { open.artist(item) }) { ArtistPhoto(item.photo, 54.dp) }
+        is HomeItem.Artist -> CoverRow(title = item.name, detail = item.detail, onClick = { open.artist(item) }, onLongClick = { openCard(item) }) { ArtistPhoto(item.photo, 54.dp) }
     }
 }
 

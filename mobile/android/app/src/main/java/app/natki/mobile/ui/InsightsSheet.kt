@@ -142,7 +142,8 @@ private fun TopSongs(stats: ListeningStats, actions: ProfileActions) {
     val words = NatkiTheme.strings.screens.profile
     val songs = stats.topSongs.map { it.first }
     Card(words.topSongs) {
-        stats.topSongs.forEachIndexed { index, (song, plays) ->
+        stats.topSongs.forEachIndexed { index, (own, plays) ->
+            val song = own.shown()
             CoverRow(
                 title = song.title,
                 detail = song.artist,

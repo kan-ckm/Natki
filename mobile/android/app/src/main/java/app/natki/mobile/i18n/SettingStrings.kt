@@ -16,6 +16,7 @@ data class SettingStrings(
     val skipSilence: String,
     val skipFailed: String,
     val skipped: (String) -> String,
+    val replaced: (String) -> String,
     val highQuality: String,
     val dataSaving: String,
     val beat: String,
@@ -33,6 +34,7 @@ data class SettingStrings(
     val large: String,
     val huge: String,
     val softLines: String,
+    val readings: String,
     val sourcesOn: (Int) -> String,
     val ownOrder: String,
     val ownLyrics: String,
@@ -47,6 +49,7 @@ data class SettingStrings(
     val hideAi: String,
     val ownMusic: String,
     val withSuggestions: String,
+    val sound: SoundStrings,
 )
 
 internal val EnglishSettingStrings = SettingStrings(
@@ -62,6 +65,7 @@ internal val EnglishSettingStrings = SettingStrings(
     skipSilence = "Skip silence",
     skipFailed = "Skip songs that won't play",
     skipped = { title -> "\"$title\" can't be played. On to the next song." },
+    replaced = { title -> "\"$title\" is gone from YouTube. Playing another upload." },
     highQuality = "High quality",
     dataSaving = "Saves data",
     beat = "Move with the beat",
@@ -79,6 +83,7 @@ internal val EnglishSettingStrings = SettingStrings(
     large = "Large",
     huge = "Largest",
     softLines = "Blur distant lines",
+    readings = "Show pronunciation",
     sourcesOn = { n -> if (n == 1) "1 source on" else "$n sources on" },
     ownOrder = "First one in my order wins",
     ownLyrics = "My lyrics",
@@ -93,6 +98,7 @@ internal val EnglishSettingStrings = SettingStrings(
     hideAi = "Hide AI-generated music",
     ownMusic = "Only your music",
     withSuggestions = "Your music and suggestions",
+    sound = EnglishSoundStrings,
 )
 
 internal val VietnameseSettingStrings = SettingStrings(
@@ -108,6 +114,7 @@ internal val VietnameseSettingStrings = SettingStrings(
     skipSilence = "Bỏ khoảng lặng",
     skipFailed = "Bỏ qua bài không phát được",
     skipped = { title -> "Không phát được \"$title\". Đã chuyển sang bài sau." },
+    replaced = { title -> "\"$title\" đã bị gỡ khỏi YouTube. Đang phát bản khác." },
     highQuality = "Chất lượng cao",
     dataSaving = "Tiết kiệm dữ liệu",
     beat = "Nhịp theo nhạc",
@@ -125,6 +132,7 @@ internal val VietnameseSettingStrings = SettingStrings(
     large = "Lớn",
     huge = "Rất lớn",
     softLines = "Làm mờ câu ở xa",
+    readings = "Hiện phiên âm",
     sourcesOn = { n -> "$n nguồn đang bật" },
     ownOrder = "Ưu tiên theo thứ tự của tôi",
     ownLyrics = "Lời của tôi",
@@ -139,4 +147,5 @@ internal val VietnameseSettingStrings = SettingStrings(
     hideAi = "Ẩn nhạc do AI tạo",
     ownMusic = "Chỉ có nhạc của bạn",
     withSuggestions = "Nhạc của bạn và gợi ý",
+    sound = VietnameseSoundStrings,
 )

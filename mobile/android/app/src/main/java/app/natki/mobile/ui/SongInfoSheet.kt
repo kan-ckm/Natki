@@ -103,7 +103,8 @@ fun SongInfoSheet(track: Track, sound: SongSound?, actions: SongInfoActions, onD
 }
 
 @Composable
-private fun SongHead(track: Track) {
+private fun SongHead(given: Track) {
+    val track = given.shown()
     val strings = NatkiTheme.strings
     val colors = NatkiTheme.colors
     Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {

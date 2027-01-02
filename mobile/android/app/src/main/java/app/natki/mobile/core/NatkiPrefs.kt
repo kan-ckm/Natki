@@ -45,12 +45,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     override fun load(): AppPreferences {
-        val defaultLang = if (Locale.getDefault().language.equals("vi", ignoreCase = true)) {
-            AppLanguage.VI
-        } else {
-            AppLanguage.EN
-        }
-        val lang = prefs.getString(KEY_LANGUAGE, null)?.let(AppLanguage::fromCode) ?: defaultLang
+        val lang = prefs.getString(KEY_LANGUAGE, null)?.let(AppLanguage::fromCode) ?: AppLanguage.of(Locale.getDefault())
         val ipMode = prefs.getString(KEY_IP_FAMILY, null)?.let { saved ->
             IpFamilyMode.entries.firstOrNull { it.name == saved }
         } ?: IpFamilyMode.AUTO
@@ -86,6 +81,8 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
                     movingCover = prefs.getString(KEY_MOVING_COVER, null)?.let { saved -> VideoUse.entries.firstOrNull { use -> use.name == saved } } ?: it.movingCover,
                     video = prefs.getString(KEY_VIDEO, null)?.let { saved -> VideoUse.entries.firstOrNull { use -> use.name == saved } } ?: it.video,
                     look = prefs.getString(KEY_PLAYER_LOOK, null)?.let { saved -> PlayerLook.entries.firstOrNull { look -> look.name == saved } } ?: it.look,
+                    sound = soundOf { key -> prefs.getString(key, null) },
+                    crossfadeSecs = prefs.getInt(KEY_CROSSFADE, it.crossfadeSecs),
                 )
             },
             lyrics = LyricsPrefs(
@@ -93,6 +90,7 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
                     ?.let { saved -> LyricSize.entries.firstOrNull { it.name == saved } }
                     ?: LyricSize.MEDIUM,
                 softLines = prefs.getBoolean(KEY_SOFT_LINES, true),
+                readings = prefs.getBoolean(KEY_READINGS, true),
                 sources = LyricSources(
                     order = prefs.getString(KEY_LYRIC_ORDER, null).orEmpty().split('\n').filter { it.isNotEmpty() },
                     off = prefs.getStringSet(KEY_LYRIC_OFF, null).orEmpty().toSet(),
@@ -155,8 +153,11 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
             .putString(KEY_MOVING_COVER, prefs.playback.movingCover.name)
             .putString(KEY_VIDEO, prefs.playback.video.name)
             .putString(KEY_PLAYER_LOOK, prefs.playback.look.name)
+            .apply { prefs.playback.sound.numbers().forEach { (key, numbers) -> putString(key, numbers) } }
+            .putInt(KEY_CROSSFADE, prefs.playback.crossfadeSecs)
             .putString(KEY_LYRIC_SIZE, prefs.lyrics.size.name)
             .putBoolean(KEY_SOFT_LINES, prefs.lyrics.softLines)
+            .putBoolean(KEY_READINGS, prefs.lyrics.readings)
             .putString(KEY_LYRIC_ORDER, prefs.lyrics.sources.order.joinToString("\n"))
             .putStringSet(KEY_LYRIC_OFF, prefs.lyrics.sources.off)
             .putBoolean(KEY_LYRIC_IN_ORDER, prefs.lyrics.sources.inOrder)
@@ -195,8 +196,10 @@ class SharedPreferencesNatkiPrefsStore(private val context: Context) : NatkiPref
         const val KEY_MOVING_COVER = "moving_cover"
         const val KEY_VIDEO = "music_video"
         const val KEY_PLAYER_LOOK = "player_look"
+        const val KEY_CROSSFADE = "crossfade_secs"
         const val KEY_LYRIC_SIZE = "lyric_size"
         const val KEY_SOFT_LINES = "lyric_soft_lines"
+        const val KEY_READINGS = "lyric_readings"
         const val KEY_LYRIC_ORDER = "lyric_source_order"
         const val KEY_LYRIC_OFF = "lyric_sources_off"
         const val KEY_LYRIC_IN_ORDER = "lyric_sources_in_order"

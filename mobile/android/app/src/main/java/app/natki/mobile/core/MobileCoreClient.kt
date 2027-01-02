@@ -35,6 +35,7 @@ class MobileCoreClient(
     private val installedVersion: String,
     private val store: LibraryStore,
     private val offline: OfflineRepository,
+    private val personal: PersonalStore,
     ipFamily: IpFamilyMode,
     lyricSources: LyricSources,
 ) : NatkiCoreClient {
@@ -130,6 +131,11 @@ class MobileCoreClient(
             }
     }
 
+    override suspend fun keptHome(): KeptHome = withContext(Dispatchers.IO) { shared.keptHome() }
+
+    override suspend fun homeForYou(): Result<List<HomeSection>> =
+        asked("home for this listener", { it.size }) { shared.homeFor(store.listeningSnapshot(), personal.now()) }
+
     override suspend fun search(query: String, scope: SearchScope): Result<FoundItems> =
         asked("search[${scope.name}] \"$query\"", { it.items.size }) { shared.search(query, scope) }
 
@@ -205,27 +211,47 @@ class MobileCoreClient(
         store.importedPlaylist(key, name)
     }
 
-    override suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream> =
-        withContext(Dispatchers.IO) {
-            offline.streamFor(videoId)?.let { return@withContext Result.success(it) }
-            val started = System.currentTimeMillis()
-            attempt { shared.stream(videoId, highQuality) }
-                .onSuccess { stream ->
-                    NatkiLog.info(
-                        LogCategory.CORE,
-                        "resolveStream $videoId (${stream.formatLabel})",
-                        "hls=${stream.isHls}, hq=$highQuality, ${System.currentTimeMillis() - started}ms",
-                    )
-                }
-                .onFailure { err ->
-                    NatkiLog.error(
-                        LogCategory.CORE,
-                        "resolveStream $videoId failed",
-                        "hq=$highQuality, ${System.currentTimeMillis() - started}ms, ${shared.takeRefusalDetail().orEmpty()}",
-                        err,
-                    )
-                }
+    override suspend fun resolveStream(track: Track, highQuality: Boolean): Result<ResolvedStream> = withContext(Dispatchers.IO) {
+        offline.streamFor(track.id)?.let { return@withContext Result.success(it) }
+        val playId = personal.now().playId(track.id)
+        val asked = askForStream(playId, highQuality)
+        val refusal = asked.exceptionOrNull() ?: return@withContext asked
+        if (shared.classifyError(refusal.message.orEmpty()).kind !in TAKEN_DOWN) return@withContext asked
+        standIn(track, setOf(track.id, playId), highQuality) ?: asked
+    }
+
+    private suspend fun askForStream(videoId: String, highQuality: Boolean): Result<ResolvedStream> {
+        val started = System.currentTimeMillis()
+        return attempt { shared.stream(videoId, highQuality) }
+            .onSuccess { stream ->
+                NatkiLog.info(
+                    LogCategory.CORE,
+                    "resolveStream $videoId (${stream.formatLabel})",
+                    "hls=${stream.isHls}, hq=$highQuality, ${System.currentTimeMillis() - started}ms",
+                )
+            }
+            .onFailure { err ->
+                NatkiLog.error(
+                    LogCategory.CORE,
+                    "resolveStream $videoId failed",
+                    "hq=$highQuality, ${System.currentTimeMillis() - started}ms, ${shared.takeRefusalDetail().orEmpty()}",
+                    err,
+                )
+            }
+    }
+
+    private suspend fun standIn(track: Track, gone: Set<String>, highQuality: Boolean): Result<ResolvedStream>? {
+        val others = asked("stand-ins for ${track.id}", { it.size }) { shared.standIns(personal.now().shown(track), gone) }.getOrDefault(emptyList())
+        for (other in others.take(MOST_STAND_INS)) {
+            val stream = askForStream(other.id, highQuality).getOrNull() ?: continue
+            val edit = personal.now().edits[track.id] ?: SongEdit()
+            personal.edit(track.id, edit.copy(playId = other.id))
+            return Result.success(stream.copy(isStandIn = true))
         }
+        return null
+    }
+
+    override suspend fun versions(track: Track): Result<List<Track>> = asked("versions of ${track.id}", { it.size }) { shared.versions(personal.now().shown(track)) }
 
     override suspend fun songVideo(track: Track, sharp: Boolean): Result<SongVideo?> = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
@@ -242,7 +268,7 @@ class MobileCoreClient(
 
     override suspend fun forgetVideo(videoId: String) = shared.forgetVideo(videoId)
 
-    override suspend fun radio(videoId: String): Result<List<Track>> = asked("radio of $videoId", { it.size }) { shared.radio(videoId) }
+    override suspend fun radio(videoId: String): Result<List<Track>> = asked("radio of $videoId", { it.size }) { shared.radio(personal.now().playId(videoId)) }
 
     override suspend fun artist(id: String): Result<ArtistDetail> = asked("artist $id", { it.shelves.size }) { shared.artist(id) }
 
@@ -254,11 +280,11 @@ class MobileCoreClient(
 
     override fun looksAiMade(title: String, by: String): Boolean = shared.looksAiMade(title, by)
 
-    override suspend fun forgetStream(videoId: String) = shared.forgetStream(videoId)
+    override suspend fun forgetStream(videoId: String) = shared.forgetStream(personal.now().playId(videoId))
 
     override suspend fun getLyrics(track: Track, preferredProvider: String?): Result<LyricsData?> =
         withContext(Dispatchers.IO) {
-            attempt { lyricsLoader.load(track, preferredProvider) }
+            attempt { lyricsLoader.load(personal.now().shown(track), preferredProvider) }
                 .onFailure { err ->
                     NatkiLog.warn(LogCategory.CORE, "getLyrics failed for ${track.id}", throwable = err)
                 }
@@ -322,7 +348,7 @@ class MobileCoreClient(
 
     /** Finds lyrics for a song that was just downloaded, so they are there without a network too. */
     suspend fun keepLyrics(track: Track) = withContext(Dispatchers.IO) {
-        attempt { lyricsLoader.load(track, source = null) }
+        attempt { lyricsLoader.load(personal.now().shown(track), source = null) }
             .onFailure { err -> NatkiLog.warn(LogCategory.CORE, "No lyrics kept for ${track.id}", throwable = err) }
     }
 
@@ -401,5 +427,10 @@ class MobileCoreClient(
 
     override suspend fun clearSearches() = withContext(Dispatchers.IO) {
         store.clearSearches()
+    }
+
+    private companion object {
+        const val MOST_STAND_INS = 2
+        val TAKEN_DOWN = setOf(StreamErrorKindUi.GEO_OR_UNAVAILABLE, StreamErrorKindUi.PREMIUM_OR_AGE_RESTRICTED)
     }
 }

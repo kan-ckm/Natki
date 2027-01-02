@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
@@ -53,12 +54,21 @@ class SongWays(
     val openAlbum: (Track) -> Unit,
     val openInfo: (Track) -> Unit,
     val share: (Track) -> Unit,
+    val openTuning: (Track) -> Unit,
+    val openLab: () -> Unit,
+    val chooseSpeaker: () -> Unit,
+    val openVersions: (Track) -> Unit,
+    val edit: (Track) -> Unit,
+    val suggestLess: (Track) -> Unit,
+    /** Goes on choosing songs, beginning with this one. */
+    val select: (Track) -> Unit,
 )
 
 /** Everything a song can do besides playing, the same from every list and from the player. */
 @Composable
 fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, actions: SongActions, onDismiss: () -> Unit) {
     val track = menu.track
+    val shown = track.shown()
     val strings = NatkiTheme.strings
     NatkiSheet(onDismiss) { close ->
         // The player has its own heart
@@ -70,8 +80,8 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
                 tint = if (isLiked) NatkiTheme.colors.accent else NatkiTheme.colors.textPrimary,
             )
         }
-        CoverRow(title = track.title, detail = track.artist.ifBlank { strings.unknownArtist }, trailing = heart.takeIf { !menu.fromPlayer }) {
-            ArtworkBox(url = track.thumbnail, size = 52.dp, cornerRadius = 10.dp)
+        CoverRow(title = shown.title, detail = shown.artist.ifBlank { strings.unknownArtist }, trailing = heart.takeIf { !menu.fromPlayer }) {
+            ArtworkBox(url = shown.thumbnail, size = 52.dp, cornerRadius = 10.dp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DownloadCard(track, close)
@@ -102,6 +112,7 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
             SheetGroup {
                 SheetRow(R.drawable.ic_playlist_add, strings.addToPlaylist, { close { actions.addToPlaylist(track) } })
                 SheetRow(R.drawable.ic_queue_music, strings.addToQueue, { close { actions.addToQueue(track) } })
+                actions.ways?.let { SheetRow(R.drawable.ic_select, strings.own.selectSongs, { close { it.select(track) } }) }
             }
         }
         actions.ways?.let { ways ->
@@ -113,6 +124,22 @@ fun SongMenuSheet(menu: SongMenu, isLiked: Boolean, playback: PlaybackUiState, a
                 if (track.album.isNotBlank()) SheetRow(R.drawable.ic_album, words.goToAlbum, { close { ways.openAlbum(track) } })
                 SheetRow(R.drawable.ic_info, words.songInfo, { close { ways.openInfo(track) } })
                 SheetRow(R.drawable.ic_share, words.share, { close { ways.share(track) } })
+            }
+            SheetGroup {
+                val sound = strings.screens.settings.sound
+                val tuning = LocalPersonal.current.tuning(track.id).label()
+                SheetRow(R.drawable.ic_speed, sound.tuning, { close { ways.openTuning(track) } }, badge = tuning, isOn = tuning != null)
+                if (menu.fromPlayer) {
+                    SheetRow(R.drawable.ic_equalizer, sound.lab, { close(ways.openLab) })
+                    val context = LocalContext.current
+                    val speaker = remember { Speakers.current(context) }
+                    SheetRow(R.drawable.ic_speaker, strings.own.speaker, { close(ways.chooseSpeaker) }, badge = speaker)
+                }
+            }
+            SheetGroup {
+                SheetRow(R.drawable.ic_versions, strings.own.versions, { close { ways.openVersions(track) } })
+                SheetRow(R.drawable.ic_edit, strings.own.editSong, { close { ways.edit(track) } })
+                SheetRow(R.drawable.ic_dislike, strings.own.suggestLess, { close { ways.suggestLess(track) } })
             }
         }
         DownloadRows(track, close)

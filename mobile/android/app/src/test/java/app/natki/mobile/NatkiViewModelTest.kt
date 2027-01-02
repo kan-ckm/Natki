@@ -12,6 +12,7 @@ import app.natki.mobile.core.HistoryDay
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
 import app.natki.mobile.core.IpFamilyMode
+import app.natki.mobile.core.KeptHome
 import app.natki.mobile.core.LinkedList
 import app.natki.mobile.core.LinkedTrack
 import app.natki.mobile.core.LyricSize
@@ -32,6 +33,7 @@ import app.natki.mobile.core.ResolvedStream
 import app.natki.mobile.core.SavedCollection
 import app.natki.mobile.core.SearchHints
 import app.natki.mobile.core.SearchScope
+import app.natki.mobile.core.ShelfReason
 import app.natki.mobile.core.SongCredits
 import app.natki.mobile.core.SongInfo
 import app.natki.mobile.core.SongVideo
@@ -86,6 +88,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import app.natki.mobile.core.FollowedArtist
+import app.natki.mobile.core.SongEdit
+import app.natki.mobile.core.songsBy
+import app.natki.mobile.ui.SongPicks
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -410,6 +416,145 @@ class NatkiViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf(shelf), vm.state.value.homeSections)
         assertEquals("Unable to load recommendations", vm.state.value.toast?.message)
+    }
+
+    @Test
+    fun homeShowsWhatItHadAtOnceAndOnesOwnShelvesComeFirst() = runTest {
+        fun shelf(id: String, reason: ShelfReason? = null) = HomeSection(id, id, listOf(HomeItem.Song(Track(id, id, "by $id"))), reason)
+        fun NatkiViewModel.shelves() = state.value.homeSections.map { it.id }
+        val fake = FakeNatkiCoreClient()
+        fake.kept = KeptHome(listOf(shelf("mine", ShelfReason.MORE_LIKE)), yoursAgeMs = 60_000L, youtube = listOf(shelf("old")))
+        fake.home = Result.failure(IOException("offline"))
+        val vm = NatkiViewModel(fake, background = testDispatcher)
+        advanceUntilIdle()
+        assertEquals("Without a connection it is as it was", listOf("mine", "old"), vm.shelves())
+        assertEquals("Nobody asked, so nobody is told", null, vm.state.value.toast)
+        assertEquals("Shelves from a minute ago are not grown again", 0, fake.yoursAsked)
+
+        fake.home = Result.success(listOf(shelf("new")))
+        fake.yours = Result.failure(IOException("offline"))
+        vm.refreshAll()
+        advanceUntilIdle()
+        assertEquals(1, fake.yoursAsked)
+        assertEquals("Ones own stay when they can't be grown", listOf("mine", "new"), vm.shelves())
+        assertEquals(null, vm.state.value.toast)
+
+        fake.yours = Result.success(listOf(shelf("fresh", ShelfReason.YOUR_GENRE)))
+        vm.refreshAll()
+        advanceUntilIdle()
+        assertEquals(listOf("fresh", "new"), vm.shelves())
+    }
+
+    @Test
+    fun whatSomeoneDoesNotWantLeavesHomeAtOnce() = runTest {
+        val fake = FakeNatkiCoreClient()
+        val songs = listOf(Track("1", "One", "Ann, Bo"), Track("2", "Two", "Cy"), Track("3", "Three", "Di"))
+        fake.home = Result.success(listOf(HomeSection("s", "s", songs.map { HomeItem.Song(it) } + HomeItem.Artist("a", "Bo", "", ""))))
+        val personal = FakePersonalStore()
+        val vm = NatkiViewModel(fake, personal = personal, background = testDispatcher)
+        advanceUntilIdle()
+        personal.setBlocked("bo", true)
+        personal.setUnwanted(songs[1], true)
+        advanceUntilIdle()
+        assertEquals(listOf("song-3"), vm.state.value.homeSections.flatMap { it.items }.map { it.key })
+        personal.setBlocked("Bo", false)
+        advanceUntilIdle()
+        assertEquals(3, vm.state.value.homeSections.single().items.size)
+    }
+
+    @Test
+    fun followingHidingAndRenamingShowAtOnceAndCanBeTakenBack() = runTest {
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), personal = FakePersonalStore(), background = testDispatcher)
+        val song = Track("1", "One", "Ann")
+        vm.taste.setFollowing(FollowedArtist("a", "Ann"), true)
+        vm.taste.setBlocked("Bo", true)
+        vm.taste.rename(song, " First ", "Ann", null)
+        advanceUntilIdle()
+        val now = vm.state.value.personal
+        assertTrue(now.isFollowing("a"))
+        assertTrue(now.unwanted.hasArtist("bo"))
+        assertEquals(song.copy(title = "First"), now.shown(song))
+        // The artist is as YouTube has it, so a better name from there still comes through
+        assertNull(now.edits.getValue("1").artist)
+
+        vm.taste.setFollowing(FollowedArtist("a", "Ann"), false)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.personal.isFollowing("a"))
+        vm.state.value.toast?.onAction?.invoke()
+        vm.taste.resetNames(song)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.personal.isFollowing("a"))
+        assertEquals(song, vm.state.value.personal.shown(song))
+    }
+
+    @Test
+    fun aChosenVersionPlaysFromNowOnAndReplacesTheDownload() = runTest {
+        val song = Track("1", "One", "Ann")
+        val offline = FakeOfflineManager { AppPreferences() }
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), personal = FakePersonalStore(), offline = offline, background = testDispatcher)
+        offline.songs.value = listOf(OfflineSong(song, OfflineStatus.READY, DownloadOrigin.MANUAL, 0L))
+        var changes = 0
+        val other = vm.taste.versions(song)!!.single()
+        vm.taste.rename(song, "First", "Ann", null)
+        vm.taste.useVersion(song, other.id) { changes++ }
+        vm.taste.useVersion(song, other.id) { changes++ }
+        advanceUntilIdle()
+        assertEquals(1, changes)
+        assertEquals(other.id, vm.state.value.personal.playId("1"))
+        assertEquals(OfflineStatus.QUEUED, offline.songs.value.single().status)
+        vm.taste.useVersion(song, song.id) { changes++ }
+        advanceUntilIdle()
+        assertEquals(2, changes)
+        // Going back to the original leaves the name it was given
+        assertEquals(SongEdit(title = "First"), vm.state.value.personal.edits["1"])
+    }
+
+    @Test
+    fun aCardGivesAllOfItsSongsWithoutBeingOpened() = runTest {
+        val fake = FakeNatkiCoreClient()
+        val (one, two, three) = listOf("1", "2", "3").map { Track(it, it, "Ann") }
+        fake.collection = CollectionDetail("PL1", "", "", "", CollectionKind.YT_PLAYLIST, listOf(one), more = "a")
+        fake.morePages["a"] = MoreSongs(listOf(one, two), "b")
+        fake.morePages["b"] = MoreSongs(listOf(three), "gone")
+        val vm = NatkiViewModel(fake, background = testDispatcher)
+        val first = vm.pages.peek(HomeItem.Collection(id = "PL1", kind = CollectionKind.YT_PLAYLIST, title = "Mix", subtitle = "", thumbnail = "cover"))!!
+        assertEquals("Mix", first.title)
+        var whole = first
+        vm.pages.withAll(first) { whole = it }
+        advanceUntilIdle()
+        // The last page doesn't come, what did is not lost
+        assertEquals(listOf(one, two, three), whole.songs)
+        assertTrue(vm.pages.state.value.isEmpty())
+    }
+
+    @Test
+    fun severalSongsGoWhereTheyAreSentTogether() = runTest {
+        val vm = NatkiViewModel(FakeNatkiCoreClient(), background = testDispatcher)
+        val songs = listOf("1", "2", "3").map { Track(it, it, "Ann") }
+        val picks = SongPicks()
+        picks.start(songs[0])
+        picks.toggle(songs[2])
+        picks.toggle(songs[1])
+        picks.toggle(songs[2])
+        assertEquals(listOf(songs[0], songs[1]), picks.songs)
+        vm.toggleLike(songs[0])
+        advanceUntilIdle()
+        vm.likeAll(picks.songs)
+        vm.createPlaylist("Trip", picks.songs)
+        advanceUntilIdle()
+        assertEquals(setOf("1", "2"), vm.state.value.likedIds)
+        val playlist = vm.state.value.playlists.single { it.name == "Trip" }
+        assertEquals(picks.songs, playlist.songs)
+        vm.addTracksToPlaylist(playlist.id, songs)
+        advanceUntilIdle()
+        assertEquals("1 song added to the playlist", vm.state.value.toast?.message)
+    }
+
+    @Test
+    fun ownSongsOfAnArtistAreFoundByAnyOfTheirNames() {
+        val duet = Track("1", "One", "Ann, Bo")
+        val solo = Track("2", "Two", "bo ")
+        assertEquals(listOf(duet, solo), songsBy("Bo", listOf(duet, solo, duet, Track("3", "Three", "Bobby"))))
     }
 
     @Test
@@ -829,6 +974,14 @@ class NatkiViewModelTest {
         override suspend fun extractCoverPalette(url: String): CoverPalette? = null
         var home: Result<List<HomeSection>> = Result.success(emptyList())
         override suspend fun homeFeed(): Result<List<HomeSection>> = home
+        var kept = KeptHome()
+        var yours: Result<List<HomeSection>> = Result.success(emptyList())
+        var yoursAsked = 0
+        override suspend fun keptHome(): KeptHome = kept
+        override suspend fun homeForYou(): Result<List<HomeSection>> {
+            yoursAsked += 1
+            return yours
+        }
 
         val asked = mutableListOf<String>()
         var further: Result<FoundItems> = Result.failure(IOException("offline"))
@@ -877,7 +1030,8 @@ class NatkiViewModelTest {
         override suspend fun moreSongs(token: String): Result<MoreSongs> =
             morePages[token]?.let { Result.success(it) } ?: Result.failure(IOException("offline"))
 
-        override suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream> =
+        override suspend fun versions(track: Track): Result<List<Track>> = Result.success(listOf(Track("${track.id}-live", track.title, track.artist)))
+        override suspend fun resolveStream(track: Track, highQuality: Boolean): Result<ResolvedStream> =
             Result.failure(UnsupportedOperationException("Not needed in JVM unit test"))
 
         override suspend fun getLyrics(track: Track, preferredProvider: String?): Result<LyricsData?> {

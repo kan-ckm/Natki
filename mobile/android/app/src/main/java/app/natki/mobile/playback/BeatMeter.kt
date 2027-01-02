@@ -7,6 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLongArray
 import kotlin.math.PI
 import kotlin.math.exp
@@ -19,8 +20,37 @@ import kotlin.math.sqrt
  */
 class BeatMeter {
     /** Nothing is worked out while nobody looks, as with the screen off. */
+    private val watchers = AtomicInteger()
+    val isWatched get() = watchers.get() > 0
+
+    fun watch() = watchers.incrementAndGet()
+
+    fun unwatch() = watchers.decrementAndGet()
+
+    /** Only the Audio Lab draws these two. */
+    val spectrum = SpectrumMeter()
+
     @Volatile
-    var isWatched = false
+    private var turnAtZero = 0.0
+
+    @Volatile
+    private var turnsPerSec = 0f
+
+    /** 8D is at [turn] at this moment of the song. */
+    fun turned(turn: Double, perSec: Float, timeUs: Long) {
+        turnsPerSec = perSec
+        turnAtZero = turn - timeUs / 1e6 * perSec
+    }
+
+    /** Where 8D is heard to be at [nowNs], in turns from 0 to 1, or null while it doesn't go round. */
+    fun turnAt(nowNs: Long): Float? {
+        val time = heardUs(nowNs) ?: return null
+        if (turnsPerSec == 0f) return null
+        return (turnAtZero + time / 1e6 * turnsPerSec).mod(1.0).toFloat()
+    }
+
+    /** The moment of the song that is heard at [nowNs]. */
+    fun heardUs(nowNs: Long): Long? = heardOffsetUs.takeIf { it != Long.MIN_VALUE }?.let { nowNs / 1_000 - it }
 
     /** What to take from the clock to get the place in the sound that is being heard. */
     @Volatile
@@ -46,9 +76,7 @@ class BeatMeter {
 
     /** 0 to 1, for what is heard at [nowNs]. */
     fun at(nowNs: Long): Float {
-        val offset = heardOffsetUs
-        if (offset == Long.MIN_VALUE) return 0f
-        val wanted = (nowNs / 1_000 - offset) / MOMENT_US
+        val wanted = (heardUs(nowNs) ?: return 0f) / MOMENT_US
         if (wanted < 0) return 0f
         val found = kept.get((wanted % KEPT).toInt())
         return if (found ushr 32 == wanted and MOMENT_MASK) Float.fromBits(found.toInt()) else 0f
@@ -77,6 +105,7 @@ class BeatMeter {
     fun forget() {
         for (i in 0 until KEPT) kept.set(i, NOTHING)
         moment = -1
+        spectrum.forget()
         startOver()
     }
 
@@ -118,11 +147,15 @@ class BeatMeter {
 
 /** Lets [meter] listen to what goes to the speaker. This is the one place that knows both the sound and when it is heard. */
 @OptIn(UnstableApi::class)
-class BeatSink(sink: AudioSink, private val meter: BeatMeter) : ForwardingAudioSink(sink) {
+class BeatSink(sink: AudioSink, private val meter: BeatMeter, private val shaper: SoundShaper) : ForwardingAudioSink(sink) {
     private var rate = 0
     private var channels = 0
     private var isPcm = false
     private var heardBuffer: ByteBuffer? = null
+
+    /** False for a song that is fading out, the meter goes on with the next one. */
+    @Volatile
+    var isHeard = true
 
     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
         rate = inputFormat.sampleRate
@@ -135,7 +168,11 @@ class BeatSink(sink: AudioSink, private val meter: BeatMeter) : ForwardingAudioS
         // The same one comes back until there is room for all of it
         if (buffer !== heardBuffer) {
             heardBuffer = buffer
-            if (meter.isWatched && isPcm) listen(buffer, presentationTimeUs)
+            if (isHeard && isPcm) {
+                // All that came before has been through the shaper by now
+                meter.turned(shaper.turn, shaper.turnsPerSec, presentationTimeUs)
+                if (meter.isWatched || meter.spectrum.isWatched) listen(buffer, presentationTimeUs)
+            }
         }
         val isTaken = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         if (isTaken) heardBuffer = null
@@ -144,23 +181,28 @@ class BeatSink(sink: AudioSink, private val meter: BeatMeter) : ForwardingAudioS
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val position = super.getCurrentPositionUs(sourceEnded)
-        if (position != AudioSink.CURRENT_POSITION_NOT_SET) meter.heard(position, System.nanoTime())
+        if (isHeard && position != AudioSink.CURRENT_POSITION_NOT_SET) meter.heard(position, System.nanoTime())
         return position
     }
 
     override fun flush() {
         heardBuffer = null
-        meter.forget()
+        if (isHeard) meter.forget()
         super.flush()
     }
 
     private fun listen(buffer: ByteBuffer, startUs: Long) {
         val frameBytes = channels * 2
         val start = buffer.position()
+        val isBeatWatched = meter.isWatched
+        val isSpectrumWatched = meter.spectrum.isWatched
         for (frame in 0 until buffer.remaining() / frameBytes) {
             var sum = 0
             for (channel in 0 until channels) sum += buffer.getShort(start + frame * frameBytes + channel * 2)
-            meter.hear(sum / (channels * 32_768f), startUs + frame * 1_000_000L / rate, rate)
+            val sample = sum / (channels * 32_768f)
+            val timeUs = startUs + frame * 1_000_000L / rate
+            if (isBeatWatched) meter.hear(sample, timeUs, rate)
+            if (isSpectrumWatched) meter.spectrum.hear(sample, timeUs, rate)
         }
     }
 }

@@ -52,6 +52,7 @@ class HomeActions(
     val togglePlay: () -> Unit,
     val openLiked: () -> Unit,
     val openUserPlaylist: (UserPlaylist) -> Unit,
+    val openPlaylistMenu: (UserPlaylist) -> Unit,
     val open: OpenItem,
     val refresh: () -> Unit,
 )
@@ -64,19 +65,19 @@ data class Listening(val song: Track?, val isPlaying: Boolean, val isCovered: Bo
 fun HomeScreen(state: NatkiUiState, listening: Listening, topInset: Dp, actions: HomeActions) {
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings
-    val openMenu = LocalSongRows.current.openMenu
     val hour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
     val shelves = if (state.homeZenMode) emptyList() else state.homeSections
     val pool = remember(state.likedSongs, state.playlists, state.recentSongs, shelves) {
         (state.likedSongs + state.playlists.flatMap { it.songs } + state.recentSongs + shelves.flatMap { it.items }.filterIsInstance<HomeItem.Song>().map { it.track })
             .distinctBy { it.id }
     }
-    val cards = remember(listening.song, state.recentSongs, pool.size >= 4, shelves, strings, state.profile.name) {
+    val personal = LocalPersonal.current
+    val cards = remember(personal.edits, listening.song, state.recentSongs, pool.size >= 4, shelves, strings, state.profile.name) {
         val resume = listening.song?.let { now -> listOf(now) + state.recentSongs.filter { it.id != now.id } } ?: state.recentSongs
-        bannerCards(strings.screens, hour, resume, pool, shelves, state.profile.name)
+        bannerCards(strings.screens, hour, resume, pool, shelves, state.profile.name, personal::shown)
     }
     val list = rememberLazyListState()
-    val refreshing = state.isLoadingHome && state.homeSections.isNotEmpty()
+    val refreshing = state.isRefreshingHome && state.homeSections.isNotEmpty()
     val pull = rememberPullToRefreshState()
 
     PullToRefreshBox(
@@ -112,12 +113,7 @@ fun HomeScreen(state: NatkiUiState, listening: Listening, topInset: Dp, actions:
                 item(key = "recent") {
                     Shelf(index = 1, title = strings.recentlyPlayed) {
                         itemsIndexed(state.recentSongs.take(12)) { index, track ->
-                            CoverCard(
-                                title = track.title,
-                                detail = track.artist.ifBlank { strings.unknownArtist },
-                                cover = track.thumbnail,
-                                onLongClick = { openMenu(SongMenu(track)) },
-                            ) { actions.playQueue(state.recentSongs, index) }
+                            SongCard(track) { actions.playQueue(state.recentSongs, index) }
                         }
                     }
                 }
@@ -157,14 +153,15 @@ private fun bannerHeight(topInset: Dp): Dp = (LocalConfiguration.current.screenH
 /** Every song is a row of the page itself, a shelf put together in one go would hold up the scrolling. */
 private fun LazyListScope.shelf(number: Int, section: HomeSection, actions: HomeActions) {
     val cards = section.items.filter { it !is HomeItem.Song }
+    val title = @Composable { NatkiTheme.strings.screens.shelfTitle(section) }
     val songs = section.items.filterIsInstance<HomeItem.Song>().map { it.track }
     val rows = songs.take(6)
     item(key = section.id, contentType = if (cards.isEmpty()) "title" else "shelf") {
         Box(stepsAside()) {
             if (cards.isEmpty()) {
-                ShelfTitle(number, section.title, Modifier.padding(horizontal = TEXT_EDGE).padding(bottom = 8.dp))
+                ShelfTitle(number, title(), Modifier.padding(horizontal = TEXT_EDGE).padding(bottom = 8.dp))
             } else {
-                Shelf(number, section.title, last = rows.isEmpty()) {
+                Shelf(number, title(), last = rows.isEmpty()) {
                     items(cards, key = { it.key }) { ItemCard(it, actions.open) }
                 }
             }
@@ -190,7 +187,7 @@ private fun QuickTiles(state: NatkiUiState, actions: HomeActions) {
         }
         playlists.forEach { playlist ->
             add { modifier ->
-                QuickTile(playlist.name, playlist.detail(), modifier, { actions.openUserPlaylist(playlist) }) {
+                QuickTile(playlist.name, playlist.detail(), modifier, { actions.openUserPlaylist(playlist) }, onLongClick = { actions.openPlaylistMenu(playlist) }) {
                     PlaylistCover(playlist, 44.dp, 9.dp)
                 }
             }

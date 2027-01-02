@@ -95,6 +95,7 @@ fun CardPicture(page: SettingsPage, state: NatkiUiState, link: LinkState, playin
     when (page) {
         SettingsPage.PLAYBACK -> PlaybackBars(state.playbackPrefs, Modifier.size(92.dp, 34.dp), bars = 4)
         SettingsPage.LYRICS -> LyricBars(state.lyricsPrefs.size)
+        SettingsPage.SOUND -> EqPicture(state.playbackPrefs.sound.eq, null, Modifier.size(92.dp, PICTURE))
         SettingsPage.LOOK -> CoverAndAccent(playing ?: state.recentSongs.firstOrNull() ?: state.likedSongs.firstOrNull())
         SettingsPage.HOME -> {
             val covers = remember(state.recentSongs, state.likedSongs) { coversOf(state.recentSongs + state.likedSongs, 2) }

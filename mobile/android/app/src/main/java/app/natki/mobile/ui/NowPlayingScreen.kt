@@ -153,9 +153,6 @@ class PlayerActions(
 internal val SHORT_SCREEN = 520.dp
 private val EDGE = 20.dp
 
-/** Enough to be felt, and the card still keeps clear of the screen's edges. */
-private const val BEAT_GROWS = 0.02f
-
 /** The song that is playing, over the whole screen. Lyrics and the queue take the cover's place and the controls make room. */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -185,7 +182,7 @@ fun NowPlayingScreen(
             .fillMaxSize()
             .background(colors.canvas),
     ) {
-        SoftCover(track.thumbnail, Modifier.fillMaxSize(), strength = if (isEdge) 0.8f else 0.55f)
+        SoftCover(track.shown().thumbnail, Modifier.fillMaxSize(), strength = if (isEdge) 0.8f else 0.55f)
         // WARP_SHADE and the controls' own shade, white text has to stand out on a white cover
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to colors.canvas.copy(alpha = 0.22f), 0.5f to colors.canvas.copy(alpha = 0.3f), 1f to colors.canvas.copy(alpha = 0.72f))))
         // A low window can still be a narrow one, side by side there is no room in it
@@ -338,7 +335,7 @@ private fun Density.pulledUp(pages: PlayerPages, more: Float): Float = (-pages.s
 private fun SmallCover(island: IslandState, track: Track, pages: PlayerPages, flight: Modifier, modifier: Modifier, onOpen: () -> Unit) {
     val press = Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = NatkiTheme.strings.back, role = Role.Button, onClick = onOpen)
     val isEdge = LocalPlayerLook.current == PlayerLook.EDGE
-    Box(modifier.then(flight).islandCover(island, 10.dp).graphicsLayer { if (!isEdge) shrinkUnderPull(pages) }.then(press)) { ArtworkBox(url = track.thumbnail, size = 44.dp, cornerRadius = 10.dp) }
+    Box(modifier.then(flight).islandCover(island, 10.dp).graphicsLayer { if (!isEdge) shrinkUnderPull(pages) }.then(press)) { ArtworkBox(url = track.shown().thumbnail, size = 44.dp, cornerRadius = 10.dp) }
 }
 
 @Composable
@@ -385,7 +382,7 @@ private fun Badges(playback: PlaybackUiState, onOpenQueue: () -> Unit) {
             Spacer(Modifier.width(1.dp))
         }
         if (next != null) {
-            val label = "${NatkiTheme.strings.upNextSection}: ${next.title}"
+            val label = "${NatkiTheme.strings.upNextSection}: ${next.shown().title}"
             Box(
                 modifier = Modifier
                     .padding(start = 12.dp)
@@ -401,7 +398,7 @@ private fun Badges(playback: PlaybackUiState, onOpenQueue: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Glyph(R.drawable.ic_queue_music, null, colors.accent, 11.dp)
-                    Text(next.title, style = NatkiTypography.mono(10.5f, colors.textPrimary.copy(alpha = 0.88f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(next.shown().title, style = NatkiTypography.mono(10.5f, colors.textPrimary.copy(alpha = 0.88f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -424,15 +421,16 @@ private fun MenuButton(onOpen: () -> Unit) {
 private fun RowScope.SongNames(track: Track, titleSize: Float, titleLines: Int, openArtist: (Track) -> Unit) {
     val colors = NatkiTheme.colors
     val press = Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = NatkiTheme.strings.people.goToArtist) { openArtist(track) }
+    val song = track.shown()
     Column(modifier = Modifier.weight(1f).then(press)) {
         Text(
-            text = track.title,
+            text = song.title,
             style = NatkiTypography.display(titleSize, colors.textPrimary),
             maxLines = titleLines,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = track.artist.ifBlank { NatkiTheme.strings.unknownArtist } + if (titleLines > 1 && track.album.isNotBlank()) " · ${track.album}" else "",
+            text = song.artist.ifBlank { NatkiTheme.strings.unknownArtist } + if (titleLines > 1 && track.album.isNotBlank()) " · ${track.album}" else "",
             // Lighter than secondary text elsewhere, it can sit on the cover's colour
             color = colors.textPrimary.copy(alpha = 0.72f),
             fontSize = if (titleLines > 1) 15.sp else 12.sp,
@@ -477,7 +475,6 @@ private fun SwipeCover(island: IslandState, playback: PlaybackUiState, actions: 
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val reel = rememberCoverReel(playback)
-    val beat = LocalBeat.current
     val video = rememberVideo(actions.video, playback, island, isOnCover = pages.panel == PlayerPanel.COVER)
     val reduceMotion = NatkiTheme.reduceMotion
     val now by rememberUpdatedState(playback)
@@ -557,13 +554,7 @@ private fun SwipeCover(island: IslandState, playback: PlaybackUiState, actions: 
                         translationX = (step + reel.lean.value) * page
                         if (!isEdge) shrinkUnderPull(pages, hint.lifted * PEEK_ROOM)
                     }
-                    // A video has a movement of its own
-                    val beating = if (step != 0 || video?.isShown == true) Modifier else Modifier.graphicsLayer {
-                        if (isEdge) transformOrigin = TransformOrigin(0.5f, 0f)
-                        scaleX = 1f + BEAT_GROWS * beat()
-                        scaleY = scaleX
-                    }
-                    Box(beside.then(giving).then(beating)) { PlayingCover(song, side, corner, video.takeIf { step == 0 }) }
+                    Box(beside.then(giving)) { PlayingCover(song, side, corner, video.takeIf { step == 0 }) }
                 }
             }
             playback.currentTrack?.let { LyricsGlimpse(hint, it, corner, giving.align(Alignment.Center).width(min(side, this@BoxWithConstraints.maxWidth))) }
@@ -634,10 +625,11 @@ private val COVER_CORNER = 22.dp
 /** The small cover is already here, the sharp one lands on top of it and is simply missing without a network. */
 @Composable
 fun SharpCover(track: Track, side: Dp, corner: Dp) {
+    val cover = track.shown().thumbnail
     Box {
-        ArtworkBox(url = track.thumbnail, size = side, cornerRadius = corner)
+        ArtworkBox(url = cover, size = side, cornerRadius = corner)
         AsyncImage(
-            model = largeCover(track.thumbnail),
+            model = largeCover(cover),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(side).clip(RoundedCornerShape(corner)),

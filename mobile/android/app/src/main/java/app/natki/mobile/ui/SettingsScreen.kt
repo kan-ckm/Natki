@@ -68,6 +68,8 @@ import app.natki.mobile.ui.theme.NatkiTypography
 class SettingsActions(
     val setHighQuality: (Boolean) -> Unit,
     val setPlayback: (PlaybackPrefs) -> Unit,
+    val openLab: (LabTool) -> Unit,
+    val openTuning: (Track) -> Unit,
     val setLyrics: (LyricsPrefs) -> Unit,
     val lyricSources: () -> List<String>,
     val openLyricsOptions: (Track) -> Unit,
@@ -78,6 +80,7 @@ class SettingsActions(
     val setOwnMusicOnly: (Boolean) -> Unit,
     val setSuggestions: (SuggestionFilter) -> Unit,
     val setBannerTurns: (Boolean) -> Unit,
+    val openHidden: () -> Unit,
     val setIpFamily: (IpFamilyMode) -> Unit,
     val resetSession: () -> Unit,
     val setWifiOnly: (Boolean) -> Unit,
@@ -101,6 +104,7 @@ enum class SettingsPage(@DrawableRes val icon: Int) {
     PROFILE(R.drawable.ic_profile),
     PLAYBACK(R.drawable.ic_headphones),
     LYRICS(R.drawable.ic_lyrics),
+    SOUND(R.drawable.ic_equalizer),
     LOOK(R.drawable.ic_palette),
     HOME(R.drawable.ic_home),
     DOWNLOADS(R.drawable.ic_download),
@@ -114,7 +118,7 @@ private class SettingsSection(val title: (SettingStrings) -> String, vararg val 
 
 /** Grouped like the desktop's sidebar. A new page only has to be named here to get its card; one left over in its row takes all of it. */
 private val SECTIONS = listOf(
-    SettingsSection({ it.listening }, SettingsPage.PLAYBACK, SettingsPage.LYRICS),
+    SettingsSection({ it.listening }, SettingsPage.PLAYBACK, SettingsPage.LYRICS, SettingsPage.SOUND),
     SettingsSection({ it.look }, SettingsPage.LOOK, SettingsPage.HOME),
     SettingsSection({ it.library }, SettingsPage.DOWNLOADS, SettingsPage.DEVICES),
     SettingsSection({ it.system }, SettingsPage.GUIDE, SettingsPage.CONNECTION, SettingsPage.ABOUT),
@@ -124,6 +128,7 @@ private fun title(page: SettingsPage, strings: NatkiStrings): String = when (pag
     SettingsPage.PROFILE -> strings.screens.profile.title
     SettingsPage.PLAYBACK -> strings.settingsPlaybackSection
     SettingsPage.LYRICS -> strings.lyrics
+    SettingsPage.SOUND -> strings.screens.settings.sound.lab
     SettingsPage.LOOK -> strings.settingsAppearanceSection
     SettingsPage.HOME -> strings.navHome
     SettingsPage.DOWNLOADS -> strings.downloads.settingsDownloadsSection
@@ -140,6 +145,7 @@ private fun summary(page: SettingsPage, state: NatkiUiState, link: LinkState, st
         SettingsPage.PROFILE -> state.profile.name
         SettingsPage.PLAYBACK -> if (state.highQualityAudio) words.highQuality else words.dataSaving
         SettingsPage.LYRICS -> "${words.textSize}: ${sizeLabel(state.lyricsPrefs.size, strings)}"
+        SettingsPage.SOUND -> state.playbackPrefs.sound.label(words.sound) ?: words.sound.off
         SettingsPage.LOOK -> state.language.nativeLabel
         SettingsPage.HOME -> if (state.homeZenMode) words.ownMusic else words.withSuggestions
         SettingsPage.DOWNLOADS -> {
@@ -160,13 +166,15 @@ private fun settingNames(strings: NatkiStrings): List<Pair<SettingsPage, String>
         fun on(page: SettingsPage, vararg names: String) = names.forEach { add(page to it) }
         SettingsPage.entries.forEach { on(it, title(it, strings)) }
         on(SettingsPage.PROFILE, strings.screens.profile.editName, strings.screens.profile.photo, strings.screens.profile.insights)
-        on(SettingsPage.PLAYBACK, words.autoplay, words.evenVolume, words.skipSilence, words.skipFailed, strings.highQualityAudio, words.beat, words.movingCover, words.video)
+        on(SettingsPage.PLAYBACK, words.autoplay, words.evenVolume, words.skipSilence, words.skipFailed, words.sound.crossfade, strings.highQualityAudio, words.beat, words.movingCover, words.video)
         on(SettingsPage.LYRICS, words.textSize, strings.lyricsSourceLabel)
         if (canBlur) on(SettingsPage.LYRICS, words.softLines)
+        on(SettingsPage.LYRICS, words.readings)
+        on(SettingsPage.SOUND, *LabTool.entries.map { labTitle(it, words.sound) }.toTypedArray())
         on(SettingsPage.LOOK, words.playerStyle, strings.coverAccentLabel)
         if (canBlur) on(SettingsPage.LOOK, words.glass)
         on(SettingsPage.LOOK, strings.reduceMotionLabel, strings.languageLabel)
-        on(SettingsPage.HOME, strings.screens.ownMusicOnly, words.bannerTurns, words.hideExplicit, words.hideAi)
+        on(SettingsPage.HOME, strings.screens.ownMusicOnly, words.bannerTurns, words.hideExplicit, words.hideAi, strings.own.hidden)
         on(SettingsPage.DOWNLOADS, strings.downloads.downloadWifiOnlyLabel, strings.downloads.smartDownloadsLabel)
         on(SettingsPage.DEVICES, strings.devices.pair, strings.devices.sync)
         on(SettingsPage.CONNECTION, strings.ipFamilyLabel, strings.resetSessionTitle)
@@ -194,7 +202,8 @@ private fun ipLabel(mode: IpFamilyMode, strings: NatkiStrings): String = when (m
 }
 
 @Composable
-fun SettingsScreen(state: NatkiUiState, playing: Track?, isCovered: Boolean, actions: SettingsActions) {
+fun SettingsScreen(state: NatkiUiState, sound: LabSound, isCovered: Boolean, actions: SettingsActions) {
+    val playing = sound.song
     val strings = NatkiTheme.strings
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -230,7 +239,7 @@ fun SettingsScreen(state: NatkiUiState, playing: Track?, isCovered: Boolean, act
         }
         UnfoldingPage(page, rememberUnfoldState(isOpen = page != null)) { shown ->
             InnerPage(title(shown, strings), back = { page = null }) {
-                CompositionLocalProvider(LocalSoughtSetting provides sought) { PageContent(shown, state, playing, actions) { open(it, null) } }
+                CompositionLocalProvider(LocalSoughtSetting provides sought) { PageContent(shown, state, sound, actions) { open(it, null) } }
             }
         }
     }
@@ -291,7 +300,8 @@ private fun FoundSettings(query: String, open: (SettingEntry<SettingsPage>) -> U
 }
 
 @Composable
-private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?, actions: SettingsActions, goTo: (SettingsPage) -> Unit) {
+private fun PageContent(page: SettingsPage, state: NatkiUiState, sound: LabSound, actions: SettingsActions, goTo: (SettingsPage) -> Unit) {
+    val playing = sound.song
     if (page == SettingsPage.LYRICS) {
         LyricsSettings(state.lyricsPrefs, playing, remember { actions.lyricSources() }, actions.setLyrics, actions.openLyricsOptions)
         return
@@ -307,6 +317,10 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?
                 item { InsightsRow(actions.profile) }
             }
             SettingsPage.PLAYBACK -> item { PlaybackSettings(state, actions) }
+            SettingsPage.SOUND -> item {
+                val prefs = state.playbackPrefs
+                LabCards(prefs.sound, sound, { actions.setPlayback(prefs.copy(sound = it)) }, actions.openLab) { playing?.let(actions.openTuning) }
+            }
             // Has its own list, its rows are put in order
             SettingsPage.LYRICS -> Unit
             SettingsPage.LOOK -> item { LookSettings(state, playing, actions) }
@@ -319,6 +333,8 @@ private fun PageContent(page: SettingsPage, state: NatkiUiState, playing: Track?
         }
     }
 }
+
+private val CROSSFADES = listOf(0, 3, 6, 9, 12)
 
 @Composable
 private fun PlaybackSettings(state: NatkiUiState, actions: SettingsActions) {
@@ -339,6 +355,11 @@ private fun PlaybackSettings(state: NatkiUiState, actions: SettingsActions) {
             { SettingToggleRow(R.drawable.ic_even_volume, words.evenVolume, null, prefs.evenVolume) { actions.setPlayback(prefs.copy(evenVolume = it)) } },
             { SettingToggleRow(R.drawable.ic_silence, words.skipSilence, null, prefs.skipSilence) { actions.setPlayback(prefs.copy(skipSilence = it)) } },
             { SettingToggleRow(R.drawable.ic_jump_over, words.skipFailed, null, prefs.skipFailed) { actions.setPlayback(prefs.copy(skipFailed = it)) } },
+            {
+                SettingChoiceRow(R.drawable.ic_crossfade, words.sound.crossfade, CROSSFADES, prefs.crossfadeSecs, { actions.setPlayback(prefs.copy(crossfadeSecs = it)) }) {
+                    if (it == 0) words.sound.off else words.sound.seconds(it)
+                }
+            },
         )
         SettingsGroup(
             { SettingToggleRow(R.drawable.ic_music, strings.highQualityAudio, strings.highQualityAudioDesc, state.highQualityAudio, actions.setHighQuality) },
@@ -382,6 +403,11 @@ private fun HomeSettings(state: NatkiUiState, actions: SettingsActions) {
         SettingsGroup(
             { SettingToggleRow(R.drawable.ic_explicit, words.hideExplicit, null, filter.hideExplicit) { actions.setSuggestions(filter.copy(hideExplicit = it)) } },
             { SettingToggleRow(R.drawable.ic_robot, words.hideAi, null, filter.hideAi) { actions.setSuggestions(filter.copy(hideAi = it)) } },
+            {
+                val own = NatkiTheme.strings.own
+                val hidden = state.personal.unwanted
+                SettingLink(R.drawable.ic_dislike, own.hidden, own.hiddenCount(hidden.songs.size + hidden.artists.size), NatkiTheme.colors.textSecondary, actions.openHidden)
+            },
         )
     }
 }

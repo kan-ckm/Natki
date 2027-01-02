@@ -89,7 +89,7 @@ class SqliteOfflineStore(private val helper: NatkiDatabaseHelper) : OfflineStore
                 providerName = c.getString(0),
                 isSynced = c.getInt(1) != 0,
                 lines = OfflineLyricsText.read(body),
-                lacksWordTimes = !OfflineLyricsText.knowsWords(body),
+                isOutdated = !OfflineLyricsText.isNewest(body),
                 sourcesStamp = OfflineLyricsText.sourcesStamp(body),
             )
         }

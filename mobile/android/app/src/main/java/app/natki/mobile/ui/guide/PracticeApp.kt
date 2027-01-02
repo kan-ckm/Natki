@@ -50,6 +50,7 @@ import app.natki.mobile.ui.LocalOfflineUi
 import app.natki.mobile.ui.LocalPlayerLook
 import app.natki.mobile.ui.LocalSongClock
 import app.natki.mobile.ui.LocalSongRows
+import app.natki.mobile.ui.PickActions
 import app.natki.mobile.ui.LyricsActions
 import app.natki.mobile.ui.LyricsUi
 import app.natki.mobile.ui.NowPlayingScreen
@@ -177,6 +178,7 @@ internal fun PracticeApp(practice: Practice, look: PlayerLook, learn: (PlayerHin
                         isLiked = app.playback.currentTrack?.id in app.liked,
                         toast = null,
                         actions = remember(app, practice) { DockActions(selectTab = {}, app::togglePlaying, next = { app.skip(1) }, app::seek, app::toggleLike, dismissToast = {}) },
+                        pickActions = PickActions({}, {}, {}, {}),
                     )
                 }
                 Player(app, practice, island, look, learn, onPanel = { panel = it }, openMenu = { menu = it })

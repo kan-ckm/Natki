@@ -6,7 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -37,14 +40,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.natki.mobile.R
 import app.natki.mobile.core.ArtistShelf
+import app.natki.mobile.core.FollowedArtist
 import app.natki.mobile.core.Mix
+import app.natki.mobile.core.Track
 import app.natki.mobile.core.WholeShelf
 import app.natki.mobile.core.portrait
+import app.natki.mobile.core.songsBy
 import app.natki.mobile.ui.components.PlanetLoading
 import app.natki.mobile.ui.components.PlanetNote
 import app.natki.mobile.ui.theme.NatkiTheme
 import app.natki.mobile.ui.theme.NatkiTypography
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class ArtistActions(
     val back: () -> Unit,
@@ -54,6 +62,8 @@ class ArtistActions(
     val startMix: (OpenArtist, Mix) -> Unit,
     val openShelf: (title: String, whole: WholeShelf, cover: String) -> Unit,
     val share: (OpenArtist) -> Unit,
+    val setFollowing: (FollowedArtist, Boolean) -> Unit,
+    val setBlocked: (name: String, Boolean) -> Unit,
 )
 
 private const val TOP_SONGS = 5
@@ -61,14 +71,22 @@ private const val PHOTO_PIXELS = 1080
 
 /** An artist: the photo melts into the page, and below it is all that YouTube has of them. */
 @Composable
-fun ArtistScreen(page: OpenArtist, isCovered: Boolean, topInset: Dp, actions: ArtistActions) {
+fun ArtistScreen(page: OpenArtist, own: List<Track>, isCovered: Boolean, topInset: Dp, actions: ArtistActions) {
     val strings = NatkiTheme.strings
     val colors = NatkiTheme.colors
     val list = rememberLazyListState()
+    val mine by produceState(emptyList<Track>(), own, page.name) { value = withContext(Dispatchers.Default) { songsBy(page.name, own) } }
+    val before = if (mine.isEmpty()) 0 else 1
     BackHandler(enabled = !isCovered, onBack = actions.back)
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
         LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = DOCK_ROOM)) {
             item(key = "photo", contentType = "photo") { ArtistHeader(page, list, topInset, actions) }
+            // Here at once, before YouTube has answered
+            if (mine.isNotEmpty()) {
+                item(key = "mine", contentType = "shelf") {
+                    Shelf(1, strings.own.inYourLibrary) { itemsIndexed(mine, key = { _, song -> song.id }) { at, song -> SongCard(song, 116.dp) { actions.open.play(mine, at) } } }
+                }
+            }
             val detail = page.detail
             when {
                 page.error != null -> item(key = "error") {
@@ -77,11 +95,11 @@ fun ArtistScreen(page: OpenArtist, isCovered: Boolean, topInset: Dp, actions: Ar
                 detail == null -> item(key = "waiting") { PlanetLoading() }
                 else -> {
                     val topSongs = detail.shelves.indexOfFirst { it.songs.size == it.items.size }
-                    detail.shelves.forEachIndexed { at, shelf -> artistShelf(at, shelf, isTopSongs = at == topSongs, actions) }
+                    detail.shelves.forEachIndexed { at, shelf -> artistShelf(at + before, shelf, isTopSongs = at == topSongs, actions) }
                     if (detail.about.isNotBlank()) {
                         item(key = "about") {
                             Column(Modifier.padding(horizontal = PAGE_EDGE), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ShelfTitle(detail.shelves.size + 1, strings.people.about, Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE))
+                                ShelfTitle(detail.shelves.size + before + 1, strings.people.about, Modifier.padding(horizontal = TEXT_EDGE - PAGE_EDGE))
                                 LongText(detail.about)
                             }
                         }
@@ -123,6 +141,7 @@ private fun LazyListScope.artistShelf(at: Int, shelf: ArtistShelf, isTopSongs: B
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ArtistHeader(page: OpenArtist, list: LazyListState, topInset: Dp, actions: ArtistActions) {
     val strings = NatkiTheme.strings
@@ -158,13 +177,20 @@ private fun ArtistHeader(page: OpenArtist, list: LazyListState, topInset: Dp, ac
             )
             // Always takes its line, or the buttons would move from under the finger
             Text(page.detail?.audience.orEmpty(), style = NatkiTypography.mono(12f, colors.textPrimary.copy(alpha = 0.72f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val isReady = page.detail != null && !page.isStarting
                 NatkiPill({ actions.shuffle(page) }, label = strings.shuffle, icon = R.drawable.ic_shuffle, tone = PillTone.MAIN, enabled = isReady)
                 val radio = page.detail?.radio
                 if (page.detail == null || radio != null) {
                     NatkiPill({ radio?.let { actions.startMix(page, it) } }, label = strings.people.radio, icon = R.drawable.ic_radio, enabled = isReady)
                 }
+                val isFollowed = LocalPersonal.current.isFollowing(page.id)
+                NatkiPill(
+                    onClick = { page.id?.let { actions.setFollowing(FollowedArtist(it, page.name, photo), !isFollowed) } },
+                    label = if (isFollowed) strings.own.following else strings.own.follow,
+                    icon = if (isFollowed) R.drawable.ic_following else R.drawable.ic_follow,
+                    enabled = page.id != null,
+                )
             }
         }
     }

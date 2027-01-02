@@ -7,11 +7,21 @@ import java.util.Locale
 enum class AppLanguage(val code: String, val nativeLabel: String) {
     EN("en", "English"),
     VI("vi", "Tiếng Việt"),
+    DE("de", "Deutsch"),
+    ZH_HANT("zh-Hant", "繁體中文"),
     ;
 
     companion object {
         fun fromCode(code: String?): AppLanguage =
             entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: EN
+
+        /** What a phone set to [locale] starts with. Simplified Chinese is another script, whoever reads that gets English. */
+        fun of(locale: Locale): AppLanguage = when (locale.language) {
+            "vi" -> VI
+            "de" -> DE
+            "zh" -> if (locale.script == "Hant" || (locale.script.isEmpty() && locale.country in setOf("TW", "HK", "MO"))) ZH_HANT else EN
+            else -> EN
+        }
     }
 }
 
@@ -113,6 +123,7 @@ data class NatkiStrings(
     val devices: DeviceStrings,
     val guide: GuideStrings,
     val people: PeopleStrings,
+    val own: OwnStrings,
     val screens: ScreenStrings,
     val filterHistory: String,
     val newPlaylist: String,
@@ -330,6 +341,7 @@ val EnglishStrings = NatkiStrings(
     devices = EnglishDeviceStrings,
     guide = EnglishGuideStrings,
     people = EnglishPeopleStrings,
+    own = EnglishOwnStrings,
     screens = EnglishScreenStrings,
     filterHistory = "History",
     newPlaylist = "New playlist",
@@ -563,6 +575,7 @@ val VietnameseStrings = NatkiStrings(
     devices = VietnameseDeviceStrings,
     guide = VietnameseGuideStrings,
     people = VietnamesePeopleStrings,
+    own = VietnameseOwnStrings,
     screens = VietnameseScreenStrings,
     filterHistory = "Lịch sử",
     newPlaylist = "Playlist mới",
@@ -714,4 +727,6 @@ val LocalNatkiStrings = staticCompositionLocalOf { EnglishStrings }
 fun stringsFor(language: AppLanguage): NatkiStrings = when (language) {
     AppLanguage.EN -> EnglishStrings
     AppLanguage.VI -> VietnameseStrings
+    AppLanguage.DE -> GermanStrings
+    AppLanguage.ZH_HANT -> TraditionalChineseStrings
 }

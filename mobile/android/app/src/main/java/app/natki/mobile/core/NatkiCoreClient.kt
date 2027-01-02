@@ -84,11 +84,19 @@ sealed class HomeItem {
     }
 }
 
+/** Why a shelf is on Home, for the ones grown from what someone plays. */
+enum class ShelfReason { BECAUSE_YOU_LIKE, MORE_LIKE, YOUR_GENRE, NEW_GENRE, NEW_FROM_ARTISTS }
+
 data class HomeSection(
     val id: String,
+    /** With a [reason] only the song, the artist or the genre it is about. */
     val title: String,
     val items: List<HomeItem>,
+    val reason: ShelfReason? = null,
 )
+
+/** Home as it was the last time. [yoursAgeMs] is null when there are no shelves of one's own yet. */
+data class KeptHome(val yours: List<HomeSection> = emptyList(), val yoursAgeMs: Long? = null, val youtube: List<HomeSection> = emptyList())
 
 /** Some of what was found; [more] asks for what comes after it. */
 data class FoundItems(val items: List<HomeItem>, val more: String? = null)
@@ -157,6 +165,8 @@ data class ResolvedStream(
     val loudnessDb: Double? = null,
     /** Set for downloaded progressive songs, whose signed URL differs from the key they are stored under. */
     val cacheKey: String? = null,
+    /** The song's own video is gone and this is another upload of it, found just now. */
+    val isStandIn: Boolean = false,
 )
 
 /** What moves in the cover's place: a song's music video without its sound, or with [loops] a short clip that only belongs to its cover. */
@@ -179,6 +189,10 @@ data class LyricLineUi(
     /** Empty unless the source timed every word. */
     val words: List<LyricWordUi> = emptyList(),
     val endMs: Long? = null,
+    /** The voices behind this line, sung over it or right after. */
+    val backing: LyricLineUi? = null,
+    /** The line in Latin letters, when it is written in others. */
+    val reading: String? = null,
 )
 
 data class LyricsData(
@@ -187,8 +201,8 @@ data class LyricsData(
     val lines: List<LyricLineUi>,
     val isCustom: Boolean = false,
     val offsetMs: Long = 0L,
-    /** Kept by a version that didn't store when each word is sung, so the source may have more. */
-    val lacksWordTimes: Boolean = false,
+    /** Kept by a version that stored less of them, so the source may have more. */
+    val isOutdated: Boolean = false,
     /** [LyricSources.stamp] of the choice they were found with, for the ones kept with a download. */
     val sourcesStamp: String = "",
 )
@@ -229,6 +243,9 @@ interface NatkiCoreClient {
     suspend fun classifyStreamError(rawError: String): StreamErrorInfo
     suspend fun extractCoverPalette(url: String): CoverPalette?
     suspend fun homeFeed(): Result<List<HomeSection>>
+    suspend fun keptHome(): KeptHome
+    /** Shelves grown from what is played here. It takes some thirty questions to YouTube. */
+    suspend fun homeForYou(): Result<List<HomeSection>>
     suspend fun search(query: String, scope: SearchScope): Result<FoundItems>
     suspend fun searchMore(token: String): Result<FoundItems>
     suspend fun searchHints(typed: String): Result<SearchHints>
@@ -244,7 +261,10 @@ interface NatkiCoreClient {
     /** One [MatchStep.Found] or [MatchStep.Missing] per track, in order. */
     fun findLinkedSongs(tracks: List<LinkedTrack>): Flow<MatchStep>
     suspend fun importedPlaylist(key: String, name: String): UserPlaylist
-    suspend fun resolveStream(videoId: String, highQuality: Boolean): Result<ResolvedStream>
+    /** From the phone when it is there. A song that YouTube has taken down is looked for under another id, which is kept for the next time. */
+    suspend fun resolveStream(track: Track, highQuality: Boolean): Result<ResolvedStream>
+    /** Everything that could be this song, for someone to choose from. */
+    suspend fun versions(track: Track): Result<List<Track>>
     /** After a link stopped working, so [resolveStream] finds a new one. */
     suspend fun forgetStream(videoId: String)
     /** Null when the song has no video of its own. [sharp] takes about twice the data. */

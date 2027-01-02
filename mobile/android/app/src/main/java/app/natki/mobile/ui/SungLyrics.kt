@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -97,6 +98,12 @@ private const val RESTING_ALPHA = 0.42f
 private const val READING_ALPHA = 0.66f
 private const val UNSUNG_ALPHA = 0.58f
 
+/** The voices behind the lead and the reading of a line stand under it, smaller and quieter. */
+private const val BACKING_SIZE = 0.7f
+private const val BACKING_ALPHA = 0.82f
+private const val READING_LINE_SIZE = 0.58f
+private const val READING_LINE_ALPHA = 0.72f
+
 /** The lines beside the sung one are smaller by being drawn so. Another font size would wrap them anew and make the page jump. */
 private const val RESTING_SCALE = 0.94f
 
@@ -120,6 +127,7 @@ private suspend fun LazyListState.showRow(index: Int, animate: Boolean) {
 private fun rememberPlace(runs: Boolean): () -> Long {
     val told = LocalSongClock.current
     val place = remember { mutableLongStateOf(told()) }
+    val speed by rememberUpdatedState(LocalSongSpeed.current)
     LaunchedEffect(runs, told) {
         if (!runs) {
             snapshotFlow { told() }.collect { place.longValue = it }
@@ -128,7 +136,7 @@ private fun rememberPlace(runs: Boolean): () -> Long {
             var last = withFrameNanos { it }
             while (true) {
                 withFrameNanos { now ->
-                    place.longValue = smooth.step(told(), (now - last) / 1_000_000.0)
+                    place.longValue = smooth.step(told(), (now - last) / 1_000_000.0 * speed)
                     last = now
                 }
             }
@@ -197,6 +205,7 @@ fun SungLyrics(lyrics: LyricsData, prefs: LyricsPrefs, isPlaying: Boolean, onSee
                             alpha = alpha,
                             blur = blur,
                             size = size,
+                            withReading = prefs.readings,
                             place = place,
                             modifier = Modifier.fillMaxWidth().clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -231,6 +240,7 @@ fun LyricsPicture(prefs: LyricsPrefs, modifier: Modifier = Modifier) {
                 alpha = if (index == 0) PAST_ALPHA else if (index == 1) 1f else NEXT_ALPHA,
                 blur = if (index == 1 || !canBlur || calm || !prefs.softLines) 0.dp else FAR_BLUR,
                 size = prefs.size.sp.sp,
+                withReading = prefs.readings,
                 place = { 0L },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -260,7 +270,7 @@ private fun BoxScope.BackToLine(isShown: Boolean, behind: Backdrop?, onClick: ()
 }
 
 @Composable
-private fun SungLine(line: LyricLineUi, isActive: Boolean, alpha: Float, blur: Dp, size: TextUnit, place: () -> Long, modifier: Modifier) {
+private fun SungLine(line: LyricLineUi, isActive: Boolean, alpha: Float, blur: Dp, size: TextUnit, withReading: Boolean, place: () -> Long, modifier: Modifier) {
     val calm = NatkiTheme.reduceMotion
     val look = tween<Float>(if (calm) 0 else LOOK_MS, easing = FastOutSlowInEasing)
     val shownAlpha by animateFloatAsState(alpha, look, label = "lineAlpha")
@@ -268,6 +278,29 @@ private fun SungLine(line: LyricLineUi, isActive: Boolean, alpha: Float, blur: D
     // Lets go slowly, a word still moving when its line is over comes to rest instead of dropping
     val wave = animateFloatAsState(if (isActive) 1f else 0f, look, label = "lineWave")
     val softness by animateDpAsState(blur, tween(if (calm) 0 else BLUR_MS, easing = FastOutSlowInEasing), label = "lineBlur")
+    val color = NatkiTheme.colors.textPrimary
+    Column(
+        modifier = modifier.graphicsLayer {
+            this.alpha = shownAlpha
+            scaleX = scale
+            scaleY = scale
+            transformOrigin = TransformOrigin(0f, 0.5f)
+            renderEffect = softness.toPx().takeIf { it > 0.2f }?.let { BlurEffect(it, it, TileMode.Decal) }
+        },
+    ) {
+        Voice(line, size, { wave.value }, place)
+        val reading = line.reading?.takeIf { withReading }
+        if (reading != null) {
+            Text(reading, color = color.copy(alpha = READING_LINE_ALPHA), fontSize = size * READING_LINE_SIZE, lineHeight = size * READING_LINE_SIZE * LINE_ROOM, fontWeight = FontWeight.Medium)
+        }
+        line.backing?.let { Voice(it, size * BACKING_SIZE, { wave.value }, place, Modifier.graphicsLayer { this.alpha = BACKING_ALPHA }) }
+    }
+}
+
+/** What one voice sings. [wave] is how much of the singing shows. */
+@Composable
+private fun Voice(line: LyricLineUi, size: TextUnit, wave: () -> Float, place: () -> Long, modifier: Modifier = Modifier) {
+    val calm = NatkiTheme.reduceMotion
     val color = NatkiTheme.colors.textPrimary
     var pieces by remember(line) { mutableStateOf<List<Piece>>(emptyList()) }
     var laid by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
@@ -283,16 +316,9 @@ private fun SungLine(line: LyricLineUi, isActive: Boolean, alpha: Float, blur: D
             pieces = if (calm || line.words.isEmpty()) emptyList() else piecesOf(line, it)
         },
         modifier = modifier
-            .graphicsLayer {
-                this.alpha = shownAlpha
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0f, 0.5f)
-                renderEffect = softness.toPx().takeIf { it > 0.2f }?.let { BlurEffect(it, it, TileMode.Decal) }
-            }
             .drawWithContent {
                 val text = laid
-                val share = wave.value
+                val share = wave()
                 if (text == null || pieces.isEmpty() || share <= 0.01f) {
                     drawContent()
                 } else {

@@ -138,8 +138,10 @@ internal fun rememberVideo(source: VideoSource, playback: PlaybackUiState, islan
         if (sharp != null) for (attempt in 1..2) playUntilBroken(source.find(track, sharp) ?: break)
         if (sharpCover != null) source.findCover(track, sharpCover)?.let { playUntilBroken(it) }
     }
-    LaunchedEffect(video, isPlaying) {
+    val speed = LocalSongSpeed.current
+    LaunchedEffect(video, isPlaying, speed) {
         val player = video ?: return@LaunchedEffect
+        player.songSpeed = speed
         player.setPlaying(isPlaying)
         if (!isPlaying) return@LaunchedEffect snapshotFlow { clock() }.collect { player.follow(it) }
         while (true) {

@@ -51,7 +51,9 @@ import app.natki.mobile.core.IpFamilyMode
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.CollectionKind
+import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.Track
+import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.lyrics.LyricsLoader
 import app.natki.mobile.core.link.AutoSync
 import app.natki.mobile.core.link.ComputerLink
@@ -122,7 +124,8 @@ fun NatkiApp(
         }
         val behind = rememberBackdrop()
         val overlays = remember(behind) { Overlays(behind) }
-        CompositionLocalProvider(LocalOfflineUi provides offlineUi, LocalSongClock provides clock, LocalOverlays provides overlays) {
+        val picks = remember { SongPicks() }
+        CompositionLocalProvider(LocalPersonal provides ui.personal, LocalSongPicks provides picks, LocalOfflineUi provides offlineUi, LocalSongClock provides clock, LocalOverlays provides overlays) {
             // A screen reader stays with what lies on top
             val app = Modifier.fillMaxSize().backdropSource(behind, NatkiTheme.colors.canvas) { !overlays.isEmpty }
             Box(modifier = if (overlays.isBusy) app.clearAndSetSemantics {} else app) {
@@ -171,6 +174,8 @@ private fun NatkiAppContent(
     val strings = NatkiTheme.strings
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val picks = LocalSongPicks.current
+    val taste = viewModel.taste
 
     val island = rememberIslandState()
     var showSleepTimer by remember { mutableStateOf(false) }
@@ -180,8 +185,19 @@ private fun NatkiAppContent(
     var songInfo by remember { mutableStateOf<Track?>(null) }
     var artistChoice by remember { mutableStateOf<Track?>(null) }
     var lyricsOptions by remember { mutableStateOf<Track?>(null) }
-    var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
-    var newPlaylistTrack by remember { mutableStateOf<Track?>(null) }
+    var toAdd by remember { mutableStateOf<List<Track>?>(null) }
+    var toNewPlaylist by remember { mutableStateOf<List<Track>?>(null) }
+    var cardMenu by remember { mutableStateOf<HomeItem?>(null) }
+    var playlistMenu by remember { mutableStateOf<UserPlaylist?>(null) }
+    var sharedSong by remember { mutableStateOf<Track?>(null) }
+    var tunedSong by remember { mutableStateOf<Track?>(null) }
+    var showLab by remember { mutableStateOf(false) }
+    var labTool by remember { mutableStateOf<LabTool?>(null) }
+    val labSound = remember(playback.isPlaying, playback.currentTrack) { LabSound(playbackController.beat, playback.isPlaying, playback.currentTrack) }
+    var versionsOf by remember { mutableStateOf<Track?>(null) }
+    var editedSong by remember { mutableStateOf<Track?>(null) }
+    var lessOf by remember { mutableStateOf<Track?>(null) }
+    var showHidden by remember { mutableStateOf(false) }
     var lastCompletedFocusCount by remember { mutableStateOf(playback.focusTimer.completedSessions) }
 
     LaunchedEffect(playback.focusTimer.completedSessions) {
@@ -215,7 +231,13 @@ private fun NatkiAppContent(
         playbackController.skippedShown()
     }
 
-    LaunchedEffect(playback.currentTrack?.id, ui.coverAccentEnabled) {
+    LaunchedEffect(playback.replaced) {
+        val replaced = playback.replaced ?: return@LaunchedEffect
+        viewModel.postToast(stringsFor(ui.language).screens.settings.replaced(replaced.title))
+        playbackController.replacedShown()
+    }
+
+    LaunchedEffect(playback.currentTrack?.id, ui.coverAccentEnabled, ui.personal.edits) {
         viewModel.updateCoverPaletteFor(playback.currentTrack)
     }
 
@@ -299,7 +321,7 @@ private fun NatkiAppContent(
                 playbackController.addToQueue(it)
                 viewModel.postToast(strings.addedToQueue)
             },
-            addToPlaylist = { playlistPickerTrack = it },
+            addToPlaylist = { toAdd = listOf(it) },
             openSleepTimer = { showSleepTimer = true },
             openFocus = { showFocusMode = true },
             openLyricsOptions = { lyricsOptions = it },
@@ -311,18 +333,28 @@ private fun NatkiAppContent(
                     viewModel.pages.openAlbumOf(it)
                 },
                 openInfo = { songInfo = it },
-                share = { share(ShareLinks.of(it)) },
+                share = { sharedSong = it },
+                openTuning = { tunedSong = it },
+                openLab = {
+                    labTool = null
+                    showLab = true
+                },
+                chooseSpeaker = { if (!Speakers.choose(context)) viewModel.postToast(strings.own.noSpeakers, tone = ToastTone.WARN) },
+                openVersions = { versionsOf = it },
+                edit = { editedSong = it },
+                suggestLess = { lessOf = it },
+                select = picks::start,
             ),
         )
     }
     val songRows = remember(playback.currentTrack?.id, ui.likedIds) {
-        SongRowsUi(playback.currentTrack?.id, ui.likedIds, openMenu = { songMenu = it })
+        SongRowsUi(playback.currentTrack?.id, ui.likedIds, openMenu = { songMenu = it }, openCard = { cardMenu = it })
     }
     // Made once: a page that gets new ones with every toast is composed all over with every toast
     val playQueue: (List<Track>, Int) -> Unit = remember(playbackController) { { songs, index -> playbackController.playFromQueue(songs, index) } }
-    val playFrom: (List<Track>, Int, Boolean, String?) -> Unit = remember(playbackController) {
+    val playFrom: (List<Track>, Int, Boolean?, String?) -> Unit = remember(playbackController) {
         { songs, start, shuffle, source ->
-            if (shuffle != playbackController.state.value.shuffleEnabled) playbackController.toggleShuffle()
+            if (shuffle != null && shuffle != playbackController.state.value.shuffleEnabled) playbackController.toggleShuffle()
             playbackController.playFromQueue(songs, start, source)
         }
     }
@@ -377,14 +409,48 @@ private fun NatkiAppContent(
                 val mix = artist.detail?.shuffle
                 val songs = artist.detail?.shelves?.firstOrNull { it.songs.isNotEmpty() }?.songs.orEmpty()
                 // YouTube has shuffled its own list already
-                if (mix != null) viewModel.pages.startMix(artist, mix, { playFrom(it, 0, false, null) }, noRadio) else if (songs.isNotEmpty()) playFrom(songs, songs.indices.random(), true, null)
+                if (mix != null) viewModel.pages.startMix(artist, mix, { playFrom(it, 0, null, null) }, noRadio) else if (songs.isNotEmpty()) playFrom(songs, songs.indices.random(), true, null)
             },
-            startMix = { artist, mix -> viewModel.pages.startMix(artist, mix, { playFrom(it, 0, false, null) }, noRadio) },
+            startMix = { artist, mix -> viewModel.pages.startMix(artist, mix, { playFrom(it, 0, null, null) }, noRadio) },
             openShelf = viewModel.pages::openShelf,
             share = { artist -> artist.id?.let { share(ShareLinks.ofArtist(it, artist.name)) } },
+            setFollowing = taste::setFollowing,
+            setBlocked = taste::setBlocked,
         )
     }
+    val queueNext: (List<Track>) -> Unit = remember(playbackController, strings) {
+        {
+            playbackController.playNext(it)
+            viewModel.postToast(strings.willPlayNext)
+        }
+    }
+    val queueLast: (List<Track>) -> Unit = remember(playbackController, strings) {
+        {
+            playbackController.addToQueue(it)
+            viewModel.postToast(strings.addedToQueue)
+        }
+    }
+    val cardActions = remember(viewModel, playFrom, artistActions, queueNext, queueLast) {
+        CardActions(
+            peek = viewModel.pages::peek,
+            play = { card, shuffle ->
+                playFrom(card.songs, 0, shuffle, card.id)
+                if (card.more != null) viewModel.pages.withAll(card) { playbackController.addLateSongs(it.id, it.songs) }
+            },
+            playNext = { card -> viewModel.pages.withAll(card) { queueNext(it.songs) } },
+            addToQueue = { card -> viewModel.pages.withAll(card) { queueLast(it.songs) } },
+            download = { card -> viewModel.pages.withAll(card) { viewModel.downloadTracks(it.songs) } },
+            toggleSaved = { card -> viewModel.pages.withAll(card, viewModel::toggleSaved) },
+            share = { share(ShareLinks.of(it)) },
+            peekArtist = viewModel.pages::artist,
+            artist = artistActions,
+        )
+    }
+    val pickActions = remember(viewModel, queueLast) { PickActions(viewModel::likeAll, { toAdd = it }, queueLast, viewModel::downloadTracks) }
     val syncing by sync.state.collectAsState()
+    val ownSongs = remember(ui.likedSongs, ui.playlists, ui.offlineSongs, ui.history) {
+        ui.likedSongs + ui.playlists.flatMap { it.songs } + ui.offlineSongs.map { it.track } + ui.history.map { it.track }
+    }
     // Wherever it was opened from
     // Opened from the results while the search field still has its keyboard, either would come up behind that
     val focus = LocalFocusManager.current
@@ -393,7 +459,7 @@ private fun NatkiAppContent(
     LaunchedEffect(openId) { if (openId != null) sync.opened(openId) }
     HoldQuestion(sync)
     SyncNews(sync, isShown = ui.selectedTab == AppTab.LIBRARY, tell = { viewModel.postToast(it) })
-    val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly, syncing.unopened, ui.deletedPlaylists)
+    val library = LibraryUi(ui.playlists, ui.likedSongs, ui.history, ui.offlineSongs, ui.homeSections, ui.playlistSort, ui.libraryAsGrid, ui.downloadWifiOnly, syncing.unopened, ui.deletedPlaylists, ui.personal.followed)
 
     val playerOpen = island.isOpen && playback.currentTrack != null
     // Without a song there is nothing for the player to show, and the next song shouldn't throw it open
@@ -444,6 +510,7 @@ private fun NatkiAppContent(
                                                 togglePlay = playbackController::togglePlayPause,
                                                 openLiked = viewModel.pages::openLiked,
                                                 openUserPlaylist = viewModel.pages::openPlaylist,
+                                                openPlaylistMenu = { playlistMenu = it },
                                                 open = openItem,
                                                 refresh = viewModel::refreshAll,
                                             )
@@ -453,7 +520,7 @@ private fun NatkiAppContent(
                                     AppTab.LIBRARY -> LibraryScreen(library, libraryActions, isCovered = island.isOpen || hasPage)
                                     AppTab.SETTINGS -> SettingsScreen(
                                         state = ui,
-                                        playing = playback.currentTrack,
+                                        sound = labSound,
                                         isCovered = island.isOpen || hasPage,
                                         actions = SettingsActions(
                                             setHighQuality = viewModel::setHighQualityAudio,
@@ -463,12 +530,18 @@ private fun NatkiAppContent(
                                                 }
                                             },
                                             setPlayback = viewModel::setPlaybackPrefs,
+                                            openLab = {
+                                                labTool = it
+                                                showLab = true
+                                            },
+                                            openTuning = { tunedSong = it },
                                             setLyrics = viewModel::setLyricsPrefs,
                                             lyricSources = { viewModel.lyricsSources() - LyricsLoader.SOURCE_CUSTOM },
                                             openLyricsOptions = { lyricsOptions = it },
                                             setGlass = viewModel::setGlass,
                                             setSuggestions = viewModel::setSuggestions,
                                             setBannerTurns = viewModel::setBannerTurns,
+                                            openHidden = { showHidden = true },
                                             setLanguage = viewModel::setLanguage,
                                             setCoverAccent = { viewModel.setCoverAccentEnabled(it, playback.currentTrack) },
                                             setOwnMusicOnly = viewModel::setHomeZenMode,
@@ -501,7 +574,7 @@ private fun NatkiAppContent(
                     PagesHost(openPages, pile, on = ui.selectedTab) { page, isTop ->
                         val isCovered = island.isOpen || !isTop
                         when (page) {
-                            is OpenArtist -> ArtistScreen(page, isCovered, topInset, artistActions)
+                            is OpenArtist -> ArtistScreen(page, ownSongs, isCovered, topInset, artistActions)
                             is OpenShelf -> ShelfScreen(page, isCovered, topInset, artistActions)
                             is OpenCollection -> Box(modifier = Modifier.fillMaxSize().background(colors.canvas).padding(top = topInset)) {
                                 val detail = page.detail
@@ -529,14 +602,8 @@ private fun NatkiAppContent(
                                             viewModel.selectTab(AppTab.SEARCH)
                                         },
                                         moveSong = { from, to -> viewModel.moveTrackInPlaylist(detail.id, from, to) },
-                                        playNext = {
-                                            playbackController.playNext(it)
-                                            viewModel.postToast(strings.willPlayNext)
-                                        },
-                                        addToQueue = {
-                                            playbackController.addToQueue(it)
-                                            viewModel.postToast(strings.addedToQueue)
-                                        },
+                                        playNext = queueNext,
+                                        addToQueue = queueLast,
                                         openArtist = viewModel.pages::openArtist,
                                         share = { share(ShareLinks.of(it)) },
                                     ),
@@ -592,6 +659,7 @@ private fun NatkiAppContent(
                             dismissToast = viewModel::dismissToast,
                         )
                     },
+                    pickActions = pickActions,
                 )
             }
         }
@@ -631,39 +699,42 @@ private fun NatkiAppContent(
         val video = remember(playbackController, videoUse, coverUse) {
             VideoSource(videoUse, coverUse, playbackController::findVideo, playbackController::findMovingCover, playbackController::forgetVideo, playbackController::placeNow)
         }
+        val underToast = rememberBackdrop()
         val beat = rememberBeat(playbackController.beat, isOn = ui.playbackPrefs.beat && island.isFull && playback.isPlaying)
-        CompositionLocalProvider(LocalPlayerLook provides ui.playbackPrefs.look, LocalBeat provides beat) {
-            NowPlayingScreen(
-                island = island,
-                playback = seen,
-                isLiked = playing.id in ui.likedIds,
-                lyrics = lyricsUi,
-                actions = remember(playbackController, viewModel, island, video) {
-                    PlayerActions(
-                        close = island::close,
-                        togglePlayPause = playbackController::togglePlayPause,
-                        seek = playbackController::seekTo,
-                        previous = playbackController::skipPrevious,
-                        next = playbackController::skipNext,
-                        cycleRepeat = playbackController::cycleRepeatMode,
-                        toggleShuffle = playbackController::toggleShuffle,
-                        jumpTo = playbackController::jumpToQueueIndex,
-                        moveInQueue = playbackController::moveQueueItem,
-                        removeFromQueue = playbackController::removeFromQueue,
-                        clearUpcoming = playbackController::clearUpcomingQueue,
-                        saveQueue = viewModel::saveQueueAsPlaylist,
-                        openSleepTimer = { showSleepTimer = true },
-                        openFocus = { showFocusMode = true },
-                        video = video,
-                        toggleLike = viewModel::toggleLike,
-                        learn = viewModel::learn,
-                        openMenu = { song, openQueue -> songMenu = SongMenu(song, fromPlayer = true, openQueue = openQueue) },
-                        openArtist = goToArtist,
-                    )
-                },
-                lyricsActions = lyricsActions,
-                hint = ui.playerHint,
-            )
+        CompositionLocalProvider(LocalPlayerLook provides ui.playbackPrefs.look, LocalBeat provides beat, LocalSongSpeed provides playback.speed) {
+            Box(Modifier.fillMaxSize().backdropSource(underToast, colors.canvas) { ui.toast != null }) {
+                NowPlayingScreen(
+                    island = island,
+                    playback = seen,
+                    isLiked = playing.id in ui.likedIds,
+                    lyrics = lyricsUi,
+                    actions = remember(playbackController, viewModel, island, video) {
+                        PlayerActions(
+                            close = island::close,
+                            togglePlayPause = playbackController::togglePlayPause,
+                            seek = playbackController::seekTo,
+                            previous = playbackController::skipPrevious,
+                            next = playbackController::skipNext,
+                            cycleRepeat = playbackController::cycleRepeatMode,
+                            toggleShuffle = playbackController::toggleShuffle,
+                            jumpTo = playbackController::jumpToQueueIndex,
+                            moveInQueue = playbackController::moveQueueItem,
+                            removeFromQueue = playbackController::removeFromQueue,
+                            clearUpcoming = playbackController::clearUpcomingQueue,
+                            saveQueue = viewModel::saveQueueAsPlaylist,
+                            openSleepTimer = { showSleepTimer = true },
+                            openFocus = { showFocusMode = true },
+                            video = video,
+                            toggleLike = viewModel::toggleLike,
+                            learn = viewModel::learn,
+                            openMenu = { song, openQueue -> songMenu = SongMenu(song, fromPlayer = true, openQueue = openQueue) },
+                            openArtist = goToArtist,
+                        )
+                    },
+                    lyricsActions = lyricsActions,
+                    hint = ui.playerHint,
+                )
+            }
         }
         Box(Modifier.fillMaxSize()) {
             // At the top, below it would lie over the play button
@@ -673,7 +744,7 @@ private fun NatkiAppContent(
                 exit = if (calm) ExitTransition.None else fadeOut() + scaleOut(NatkiMotion.giveBackRoom(), 0.7f, TransformOrigin(0.5f, 0f)),
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 6.dp),
             ) {
-                GlassSurface(cornerRadius = DOCK_CORNER) { NatkiToastHost(toast = ui.toast, onDismiss = viewModel::dismissToast) }
+                GlassSurface(cornerRadius = DOCK_CORNER, backdrop = underToast) { NatkiToastHost(toast = ui.toast, onDismiss = viewModel::dismissToast) }
             }
         }
     }
@@ -771,18 +842,41 @@ private fun NatkiAppContent(
         )
     }
 
-    playlistPickerTrack?.let { track ->
+    toAdd?.let { songs ->
         PlaylistPickerSheet(
             playlists = ui.playlists,
-            onPick = { viewModel.addTrackToPlaylist(it.id, track) },
-            onNew = { newPlaylistTrack = track },
-            onDismiss = { playlistPickerTrack = null },
+            onPick = { viewModel.addTracksToPlaylist(it.id, songs) },
+            onNew = { toNewPlaylist = songs },
+            onDismiss = { toAdd = null },
         )
     }
 
-    newPlaylistTrack?.let { track ->
-        NameDialog(strings.newPlaylist, "", strings.create, { viewModel.createPlaylist(it, track) }) { newPlaylistTrack = null }
+    toNewPlaylist?.let { songs ->
+        NameDialog(strings.newPlaylist, "", strings.create, { viewModel.createPlaylist(it, songs) }) { toNewPlaylist = null }
     }
+
+    cardMenu?.let { card -> CardMenu(card, isSaved = card is HomeItem.Collection && ui.playlists.any { it.id == card.id && it.saved != null }, cardActions) { cardMenu = null } }
+    playlistMenu?.let { PlaylistMenu(it, playlistActions) { playlistMenu = null } }
+    sharedSong?.let { song -> ShareSheet(song, { viewModel.postToast(it, tone = ToastTone.ERROR) }) { sharedSong = null } }
+    tunedSong?.let { song -> TuningSheet(song, labSound, { taste.tune(song, it) }) { tunedSong = null } }
+    if (showLab) {
+        LabSheet(
+            start = labTool,
+            prefs = ui.playbackPrefs.sound,
+            sound = labSound,
+            change = { viewModel.setPlaybackPrefs(ui.playbackPrefs.copy(sound = it)) },
+            openTuning = { tunedSong = playing },
+            onDismiss = { showLab = false },
+        )
+    }
+    versionsOf?.let { song ->
+        VersionsSheet(song, taste::versions, use = { taste.useVersion(song, it) { playbackController.versionChanged(song.id) } }) { versionsOf = null }
+    }
+    editedSong?.let { song ->
+        EditSongDialog(song, save = { title, artist, picture -> taste.rename(song, title, artist, picture) }, reset = { taste.resetNames(song) }) { editedSong = null }
+    }
+    lessOf?.let { song -> SuggestLessSheet(song, taste::setUnwanted, taste::setBlocked) { lessOf = null } }
+    if (showHidden) HiddenSheet(taste::setUnwanted, taste::setBlocked) { showHidden = false }
 
     val available = ui.update.availableUpdate
     if (available != null && ui.update.dismissedTag != available.tagName) {

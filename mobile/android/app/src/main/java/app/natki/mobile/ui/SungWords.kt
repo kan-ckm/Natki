@@ -34,7 +34,7 @@ fun lyricRows(lyrics: LyricsData): List<LyricRow> {
             }
             silentFrom?.let { if (line.timeMs - it >= LONG_PAUSE_MS) add(LyricRow.Pause(it, line.timeMs)) }
             add(LyricRow.Line(line))
-            silentFrom = line.endMs ?: line.words.lastOrNull()?.endMs
+            silentFrom = listOfNotNull(line, line.backing).mapNotNull { it.endMs ?: it.words.lastOrNull()?.endMs }.maxOrNull()
         }
     }
 }

@@ -24,6 +24,7 @@ import app.natki.mobile.core.link.SyncCalls
 import app.natki.mobile.core.link.SyncMemory
 import app.natki.mobile.core.lyrics.placeWords
 import app.natki.mobile.core.net.NatkiHttp
+import app.natki.mobile.core.offline.ListeningSnapshot
 import app.natki.mobile.core.offline.PlayRecord
 import java.io.File
 import java.io.IOException
@@ -45,7 +46,9 @@ import uniffi.natki_ffi.CollectionPage
 import uniffi.natki_ffi.CoreException
 import uniffi.natki_ffi.Credit as BridgeCredit
 import uniffi.natki_ffi.ErrorKind
+import uniffi.natki_ffi.Followed
 import uniffi.natki_ffi.Found
+import uniffi.natki_ffi.Habits
 import uniffi.natki_ffi.HomeShelf
 import uniffi.natki_ffi.HttpAnswer
 import uniffi.natki_ffi.HttpRequest
@@ -64,6 +67,7 @@ import uniffi.natki_ffi.MatchListener
 import uniffi.natki_ffi.MatchStep as FoundStep
 import uniffi.natki_ffi.Mix as BridgeMix
 import uniffi.natki_ffi.NatkiCore
+import uniffi.natki_ffi.Played
 import uniffi.natki_ffi.SearchKind
 import uniffi.natki_ffi.SendException
 import uniffi.natki_ffi.SharedChanges
@@ -77,6 +81,8 @@ import uniffi.natki_ffi.SharedOffset
 import uniffi.natki_ffi.SharedOutcome
 import uniffi.natki_ffi.SharedPlay
 import uniffi.natki_ffi.SharedRemovals
+import uniffi.natki_ffi.ShelfReason as BridgeReason
+import uniffi.natki_ffi.Skipped
 import uniffi.natki_ffi.Song
 import uniffi.natki_ffi.SongInfo as BridgeInfo
 import uniffi.natki_ffi.readLinkInvite
@@ -136,6 +142,21 @@ class SharedCore(dataDir: File) {
     }
 
     suspend fun home(): List<HomeSection> = readable { core.home().map { it.toSection() } }
+
+    fun keptHome(): KeptHome = core.keptHome().let { kept -> KeptHome(kept.yours.map { it.toSection() }, kept.yoursAgeMs, kept.youtube.map { it.toSection() }) }
+
+    suspend fun homeFor(listening: ListeningSnapshot, personal: Personal): List<HomeSection> = readable {
+        val artists = listening.plays.associate { it.track.id to it.track.artist }
+        val habits = Habits(
+            plays = listening.plays.map { Played(it.track.toSong(), it.playedAtMs) },
+            liked = listening.liked.map { it.toSong() },
+            skips = listening.latestSkips.map { (id, at) -> Skipped(id, artists[id].orEmpty(), at) },
+            followed = personal.followed.map { Followed(it.id, it.name) },
+            unwantedSongs = personal.unwanted.songs.map { it.id },
+            unwantedArtists = personal.unwanted.artists,
+        )
+        core.homeFor(habits).map { it.toSection() }
+    }
 
     suspend fun search(query: String, scope: SearchScope): FoundItems = readable {
         val kind = when (scope) {
@@ -221,6 +242,10 @@ class SharedCore(dataDir: File) {
     }
 
     suspend fun forgetVideo(videoId: String) = core.forgetVideo(videoId)
+
+    suspend fun standIns(track: Track, gone: Set<String>): List<Track> = readable { core.standIns(track.toSong(), gone.toList()).map { it.toTrack() } }
+
+    suspend fun versions(track: Track): List<Track> = readable { core.versions(track.toSong()).map { it.toTrack() } }
 
     suspend fun radio(videoId: String): List<Track> = readable { core.radio(videoId).map { it.toTrack() } }
 
@@ -322,7 +347,19 @@ private fun Item.toHomeItem(): HomeItem = when (this) {
 
 private fun Found.toFoundItems() = FoundItems(items.map { it.toHomeItem() }, more)
 
-private fun HomeShelf.toSection() = HomeSection(id, title, items.map { it.toHomeItem() })
+private fun HomeShelf.toSection() = HomeSection(
+    id = id,
+    title = title,
+    items = items.map { it.toHomeItem() },
+    reason = when (reason) {
+        null -> null
+        BridgeReason.BECAUSE_YOU_LIKE -> ShelfReason.BECAUSE_YOU_LIKE
+        BridgeReason.MORE_LIKE -> ShelfReason.MORE_LIKE
+        BridgeReason.YOUR_GENRE -> ShelfReason.YOUR_GENRE
+        BridgeReason.NEW_GENRE -> ShelfReason.NEW_GENRE
+        BridgeReason.NEW_FROM_ARTISTS -> ShelfReason.NEW_FROM_ARTISTS
+    },
+)
 
 private fun CollectionPage.toDetail(id: String, kind: CollectionKind) =
     CollectionDetail(
@@ -367,7 +404,10 @@ private fun BridgeInfo.toInfo() = SongInfo(
 private fun LyricsSheet.toData() = LyricsData(
     providerName = source,
     isSynced = isSynced,
-    lines = lines.map { LyricLineUi(it.timeMs, it.text, placeWords(it.text, it.words), it.endMs) },
+    lines = lines.map { line ->
+        val backing = line.backing?.let { LyricLineUi(it.timeMs, it.text, placeWords(it.text, it.words), it.endMs) }
+        LyricLineUi(line.timeMs, line.text, placeWords(line.text, line.words), line.endMs, backing, line.reading)
+    },
 )
 
 /** Natki Link, the part of natki-core that talks to a paired computer. [phoneId] is read when the first call is made. */

@@ -4,8 +4,8 @@ import app.natki.mobile.core.link.Hold
 import app.natki.mobile.core.link.LinkProblem
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.EnglishStrings
-import app.natki.mobile.i18n.VietnameseStrings
 import app.natki.mobile.i18n.stringsFor
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,15 +13,22 @@ import org.junit.Test
 
 class NatkiStringsTest {
     @Test
-    fun supportedLanguagesContainOnlyEnglishAndVietnamese() {
-        assertEquals(listOf(AppLanguage.EN, AppLanguage.VI), AppLanguage.entries)
+    fun aPhoneStartsInItsOwnLanguageIfThereIsOne() {
         assertEquals(AppLanguage.EN, AppLanguage.fromCode("ko"))
-        assertEquals(AppLanguage.VI, AppLanguage.fromCode("vi"))
+        AppLanguage.entries.forEach { assertEquals(it, AppLanguage.fromCode(it.code)) }
+        fun starts(tag: String) = AppLanguage.of(Locale.forLanguageTag(tag))
+        assertEquals(AppLanguage.VI, starts("vi-VN"))
+        assertEquals(AppLanguage.DE, starts("de-AT"))
+        assertEquals(AppLanguage.ZH_HANT, starts("zh-TW"))
+        assertEquals(AppLanguage.ZH_HANT, starts("zh-Hant-HK"))
+        assertEquals("Simplified is another script", AppLanguage.EN, starts("zh-CN"))
+        assertEquals(AppLanguage.EN, starts("zh-Hans-HK"))
+        assertEquals(AppLanguage.EN, starts("ko-KR"))
     }
 
     @Test
-    fun englishAndVietnameseStringsAreNonBlankTouchFriendlyAndCalm() {
-        val bundles = listOf(EnglishStrings, VietnameseStrings)
+    fun textsAreNonBlankTouchFriendlyAndCalmInEveryLanguage() {
+        val bundles = AppLanguage.entries.map(::stringsFor)
         val forbiddenEmoticons = listOf(":>", "<3", ":3", "@@")
         bundles.forEach { s ->
             val samples = listOf(
@@ -94,7 +101,7 @@ class NatkiStringsTest {
                 s.screens.goodEvening, s.screens.lateNight, s.screens.quickMix, s.screens.randomPlays, s.screens.youGot,
                 s.screens.roll, s.screens.rolling, s.screens.view,
             ) + LinkProblem.entries.map(s.devices.problem) + LinkProblem.entries.map(s.devices.syncProblem)
-            samples.forEach { text ->
+            (samples.toList() + plainTexts(s)).forEach { text ->
                 assertTrue("Expected non-blank localized text", text.isNotBlank())
                 assertFalse("Use touch vocabulary (tap) instead of click: $text", text.contains("click", ignoreCase = true))
                 forbiddenEmoticons.forEach { emoticon ->
@@ -102,7 +109,26 @@ class NatkiStringsTest {
                 }
             }
         }
-        assertEquals(EnglishStrings, stringsFor(AppLanguage.EN))
-        assertEquals(VietnameseStrings, stringsFor(AppLanguage.VI))
+    }
+
+    /** Copied over and forgotten. What is the same word in both is listed. */
+    @Test
+    fun everyLanguageHasItsOwnWords() {
+        val english = plainTexts(EnglishStrings)
+        val most = mapOf(AppLanguage.VI to 24, AppLanguage.DE to 40, AppLanguage.ZH_HANT to 10)
+        most.forEach { (language, count) ->
+            val same = english.zip(plainTexts(stringsFor(language))).filter { (a, b) -> a == b }.map { it.first }
+            assertTrue("$language leaves ${same.size} in English: $same", same.size <= count)
+        }
+    }
+
+    /** Every text that needs nothing filled in, also in the groups within: what is new can't be forgotten here. */
+    private fun plainTexts(words: Any): List<String> = words.javaClass.declaredFields.flatMap { field ->
+        field.isAccessible = true
+        when {
+            field.type == String::class.java -> listOf(field.get(words) as String)
+            field.type.name.startsWith("app.natki.mobile.i18n.") -> plainTexts(field.get(words)!!)
+            else -> emptyList()
+        }
     }
 }

@@ -174,20 +174,43 @@ class PagesModel(
     /** YouTube hands out a long playlist a hundred songs at a time; the first ones show while the rest arrive. */
     private suspend fun loadRest(key: Long) {
         repeat(MAX_COLLECTION_PAGES) {
-            val token = page<OpenCollection>(key)?.detail?.more ?: return
+            val now = page<OpenCollection>(key)?.detail?.takeIf { it.more != null } ?: return
             change<OpenCollection>(key) { it.copy(isLoadingMore = true) }
-            val further = core.moreSongs(token).getOrNull()
+            val longer = further(now)
             change<OpenCollection>(key) { open ->
-                if (further == null) return@change open.copy(isLoadingMore = false)
-                // YouTube's second page can start over from the first song
-                val have = open.detail.songs.mapTo(HashSet()) { it.id }
-                val songs = open.detail.songs + further.songs.filter { have.add(it.id) }
-                open.copy(isLoadingMore = further.more != null, detail = open.detail.copy(songs = songs, more = further.more))
+                if (longer == null) open.copy(isLoadingMore = false) else open.copy(isLoadingMore = longer.more != null, detail = open.detail.copy(songs = longer.songs, more = longer.more))
             }
-            if (further == null) return
+            if (longer == null) return
         }
         change<OpenCollection>(key) { it.copy(isLoadingMore = false) }
     }
+
+    /** With the songs that come after the ones it has, null when they didn't arrive. */
+    private suspend fun further(detail: CollectionDetail): CollectionDetail? {
+        val next = core.moreSongs(detail.more ?: return null).getOrNull() ?: return null
+        // YouTube's second page can start over from the first song
+        val have = detail.songs.mapTo(HashSet()) { it.id }
+        return detail.copy(songs = detail.songs + next.songs.filter { have.add(it.id) }, more = next.more)
+    }
+
+    /** What an album or a playlist holds without opening it: what is kept of it, or its first songs. Null when nothing came. */
+    suspend fun peek(card: HomeItem.Collection): CollectionDetail? {
+        saved(card.id)?.let { kept -> return CollectionDetail(card.id, kept.name, kept.saved?.artist.orEmpty(), card.thumbnail, card.kind, kept.songs) }
+        val found = core.fetchCollection(card.id, card.kind).getOrNull() ?: return null
+        return found.copy(title = found.title.ifBlank { card.title }, thumbnail = found.thumbnail.ifBlank { card.thumbnail })
+    }
+
+    /** Goes on with every song of [detail], or with as many as arrived. */
+    fun withAll(detail: CollectionDetail, then: (CollectionDetail) -> Unit) {
+        work.launch {
+            var whole = detail
+            var pages = 0
+            while (whole.more != null && pages++ < MAX_COLLECTION_PAGES) whole = further(whole) ?: break
+            then(whole)
+        }
+    }
+
+    suspend fun artist(id: String): ArtistDetail? = core.artist(id).getOrNull()
 
     fun retryRest() {
         val open = collection ?: return

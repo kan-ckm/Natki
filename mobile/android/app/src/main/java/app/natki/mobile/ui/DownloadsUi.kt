@@ -219,7 +219,7 @@ fun RemoveDialog(songs: List<OfflineSong>, remove: (Set<String>) -> Unit, onDism
 
 /** What is still on its way comes first, then the songs that are there. */
 @Composable
-fun DownloadsPage(songs: List<OfflineSong>, wifiOnly: Boolean, isCovered: Boolean, play: (songs: List<Track>, start: Int, shuffle: Boolean) -> Unit) {
+fun DownloadsPage(songs: List<OfflineSong>, wifiOnly: Boolean, isCovered: Boolean, play: (songs: List<Track>, start: Int, shuffle: Boolean?) -> Unit) {
     val offline = LocalOfflineUi.current ?: return
     val words = NatkiTheme.strings.downloads
     val (ready, pending) = remember(songs) {
@@ -265,7 +265,7 @@ fun DownloadsPage(songs: List<OfflineSong>, wifiOnly: Boolean, isCovered: Boolea
         if (pending.isNotEmpty() && chosen == null) {
             item(key = "pending") { Box(stepsAside()) { PendingHeading(pending, wifiOnly, offline) { cancelling = true } } }
             items(pending, key = { "pending-${it.track.id}" }, contentType = { "pending" }) { song ->
-                PendingRow(song, offline, stepsAside()) { play(listOf(song.track), 0, false) }
+                PendingRow(song, offline, stepsAside()) { play(listOf(song.track), 0, null) }
             }
         }
         for (origin in listOf(DownloadOrigin.MANUAL, DownloadOrigin.SMART)) {
@@ -278,7 +278,7 @@ fun DownloadsPage(songs: List<OfflineSong>, wifiOnly: Boolean, isCovered: Boolea
                 val id = song.track.id
                 TrackRow(
                     track = song.track,
-                    onPlay = { play(playable, playable.indexOf(song.track), false) },
+                    onPlay = { play(playable, playable.indexOf(song.track), null) },
                     modifier = stepsAside(),
                     picking = Picking(isOn = chosen != null, isPicked = id in picked.orEmpty(), detail = formatStorage(song.bytes)) {
                         picked = picked.orEmpty().let { if (id in it) it - id else it + id }
@@ -418,10 +418,11 @@ private fun PendingRow(song: OfflineSong, offline: OfflineUi, modifier: Modifier
     val colors = NatkiTheme.colors
     val strings = NatkiTheme.strings.downloads
     val track = song.track
+    val shown = track.shown()
     val failed = song.status == OfflineStatus.FAILED
     CoverRow(
-        title = track.title,
-        detail = if (failed) strings.statusFailed else track.artist,
+        title = shown.title,
+        detail = if (failed) strings.statusFailed else shown.artist,
         modifier = modifier,
         onClick = onPlay,
         onLongClick = { openMenu(SongMenu(track)) },
@@ -437,7 +438,7 @@ private fun PendingRow(song: OfflineSong, offline: OfflineUi, modifier: Modifier
         },
     ) {
         Box(contentAlignment = Alignment.Center) {
-            ArtworkBox(track.thumbnail, 46.dp, 8.dp)
+            ArtworkBox(shown.thumbnail, 46.dp, 8.dp)
             Box(Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(colors.artworkScrim.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
                 when (song.status) {
                     OfflineStatus.DOWNLOADING -> {

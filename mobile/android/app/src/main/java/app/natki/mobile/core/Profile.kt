@@ -35,13 +35,14 @@ interface AvatarStore {
     suspend fun keepPacked(photo: String): String?
 }
 
-class FileAvatarStore(private val context: Context) : AvatarStore {
-    private val folder get() = File(context.filesDir, "profile")
+/** Pictures someone chose, each kind in a [place] of its own. */
+class FileAvatarStore(private val context: Context, private val place: String = "profile", private val side: Int = 512) : AvatarStore {
+    private val folder get() = File(context.filesDir, place)
 
     override suspend fun keep(photo: String): String? = withContext(Dispatchers.IO) {
         val request = ImageRequest.Builder(context)
             .data(photo)
-            .size(SIDE)
+            .size(side)
             .scale(Scale.FILL)
             .precision(Precision.INEXACT)
             .allowHardware(false)
@@ -49,9 +50,9 @@ class FileAvatarStore(private val context: Context) : AvatarStore {
             .memoryCachePolicy(CachePolicy.DISABLED)
             .build()
         val read = context.imageLoader.execute(request).drawable?.toBitmap() ?: return@withContext null
-        val side = minOf(read.width, read.height)
-        val square = Bitmap.createBitmap(read, (read.width - side) / 2, (read.height - side) / 2, side, side)
-        val small = if (side > SIDE) Bitmap.createScaledBitmap(square, SIDE, SIDE, true) else square
+        val edge = minOf(read.width, read.height)
+        val square = Bitmap.createBitmap(read, (read.width - edge) / 2, (read.height - edge) / 2, edge, edge)
+        val small = if (edge > side) Bitmap.createScaledBitmap(square, side, side, true) else square
         attempt {
             folder.mkdirs()
             // A new name each time, or the picture before would still come out of the cache
@@ -75,9 +76,5 @@ class FileAvatarStore(private val context: Context) : AvatarStore {
 
     override suspend fun forget(path: String) {
         withContext(Dispatchers.IO) { File(path).takeIf { it.parentFile == folder }?.delete() }
-    }
-
-    private companion object {
-        const val SIDE = 512
     }
 }

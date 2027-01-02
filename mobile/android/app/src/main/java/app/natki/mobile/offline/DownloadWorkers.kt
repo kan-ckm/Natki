@@ -79,7 +79,7 @@ private suspend fun NatkiApplication.fetchSong(song: OfflineSong): FetchOutcome 
     val id = song.track.id
     val highQuality = prefsStore.load().highQualityAudio
     return try {
-        offline.fetch(song, core.resolveStream(id, highQuality).getOrThrow())
+        offline.fetch(song, core.resolveStream(song.track, highQuality).getOrThrow())
         core.warmCover(song.track.thumbnail)
         core.keepLyrics(song.track)
         FetchOutcome.DONE

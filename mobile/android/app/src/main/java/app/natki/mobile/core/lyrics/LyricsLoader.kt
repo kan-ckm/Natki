@@ -44,7 +44,7 @@ class LyricsLoader(
         val saved = kept.lyricsFor(track.id) ?: return core.lyrics(track, null)?.also { keep(track, it, choice) }
         val isUnwanted = saved.providerName in choice.off
         val isOtherChoice = saved.sourcesStamp != choice.stamp
-        if (saved.isSynced && !isUnwanted && !isOtherChoice && !saved.lacksWordTimes) return saved
+        if (saved.isSynced && !isUnwanted && !isOtherChoice && !saved.isOutdated) return saved
         val online = if (saved.isSynced && !isUnwanted) {
             // Good enough to sing along to, so a slow network doesn't get to hold them back
             withTimeoutOrNull(if (isOtherChoice) OTHER_CHOICE_WAIT_MS else WORD_TIMES_WAIT_MS) { attempt { core.lyrics(track, null) } }

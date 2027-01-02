@@ -40,12 +40,22 @@ class SungWordsTest {
         val lines = listOf(LyricLineUi(1_000, "Xin chào", listOf(LyricWordUi(1_000, 1_400, 0, 3), LyricWordUi(1_400, 2_000, 4, 8)), 2_100), line(3_000, "x", 4_000))
         val kept = OfflineLyricsText.write(lines)
         assertEquals(lines, OfflineLyricsText.read(kept))
-        assertTrue(OfflineLyricsText.knowsWords(kept))
+        assertTrue(OfflineLyricsText.isNewest(kept))
         val older = "1000\tXin chào\n3000\tx"
-        assertFalse(OfflineLyricsText.knowsWords(older))
+        assertFalse(OfflineLyricsText.isNewest(older))
         assertEquals(listOf(line(1_000, "Xin chào"), line(3_000, "x")), OfflineLyricsText.read(older))
         // A word past the end of its line would crash the page
         assertEquals(emptyList<LyricWordUi>(), OfflineLyricsText.read("5||5-9-0-40\tshort")[0].words)
+    }
+
+    @Test
+    fun voicesAndReadingsStayWithTheirLine() {
+        val backing = LyricLineUi(1_500, "(ah)", listOf(LyricWordUi(1_500, 1_900, 1, 3)), 2_600)
+        val lines = listOf(LyricLineUi(1_000, "사랑해", backing = backing, reading = "saranghae"), line(3_000, "x"))
+        assertEquals(lines, OfflineLyricsText.read(OfflineLyricsText.write(lines)))
+        assertEquals("The choice of an older one is known too", "1a2b", OfflineLyricsText.sourcesStamp("v3 1a2b\n1000\tx"))
+        // Singing goes on behind the line, so there is no pause yet
+        assertEquals(2, lyricRows(timed(line(0, "a", 1_000).copy(backing = line(900, "b", 5_000)), line(8_000, "c"))).size)
     }
 
     @Test

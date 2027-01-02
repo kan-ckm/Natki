@@ -12,6 +12,7 @@ val icons = listOf(
     "moon", "more", "motion", "music", "next", "palette", "pause", "phone", "pin", "play", "playlistAdd", "playlistPlay", "plus", "prev", "profile", "pulse",
     "queue", "queueMusic", "radio", "repeat", "repeatOff", "repeatOne", "robot", "search", "searchFilled", "select", "settings", "share", "shuffle",
     "silence", "slides", "softLines", "sortAz", "swap", "textSize", "touch", "trash", "undo", "update", "volume", "wifi", "spotify", "youtubeMusic",
+    "block", "crossfade", "dislike", "equalizer", "follow", "following", "orbit", "reverb", "speaker", "speed", "translate", "versions",
 )
 
 fun numbers(text: String) = text.trim().split(Regex("[\\s,]+")).map { it.toFloat() }

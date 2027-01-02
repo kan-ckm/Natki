@@ -20,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,7 +94,9 @@ fun FloatingDock(
     isLiked: Boolean,
     toast: ToastEvent?,
     actions: DockActions,
+    pickActions: PickActions,
 ) {
+    val picks = LocalSongPicks.current
     val bump = dockBump(island, playback)
     GlassSurface(
         modifier = Modifier
@@ -111,7 +114,10 @@ fun FloatingDock(
         Column(modifier = Modifier.fillMaxWidth()) {
             NatkiToastHost(toast = toast, onDismiss = actions.dismissToast)
             val track = playback.currentTrack
-            if (track != null && LocalConfiguration.current.screenHeightDp < SHORT_SCREEN.value) {
+            if (picks.isOn) {
+                PickBar(picks, pickActions)
+                DockTabs(selectedTab, actions.selectTab)
+            } else if (track != null && LocalConfiguration.current.screenHeightDp < SHORT_SCREEN.value) {
                 // Held sideways there is width to spare and hardly any height
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PlayBar(island, playback, track, isLiked, actions, Modifier.weight(1f))
@@ -156,9 +162,10 @@ private fun PlayBar(island: IslandState, playback: PlaybackUiState, track: Track
             .padding(top = 6.dp),
     ) {
         Row(modifier = Modifier.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.islandBarCover(island)) { ArtworkBox(url = track.thumbnail, size = 44.dp, cornerRadius = BAR_COVER_CORNER) }
+            Box(Modifier.islandBarCover(island)) { ArtworkBox(url = track.shown().thumbnail, size = 44.dp, cornerRadius = BAR_COVER_CORNER) }
             Spacer(Modifier.width(10.dp))
-            Swap(track, Modifier.weight(1f), key = { it.id }, align = Alignment.CenterStart) { song ->
+            Swap(track, Modifier.weight(1f), key = { it.id }, align = Alignment.CenterStart) { own ->
+                val song = own.shown()
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = song.title,
@@ -253,6 +260,9 @@ internal fun songProgress(placeMs: Long, lengthMs: Long): Float =
 
 /** Where the song is. Read it while drawing or in the smallest piece that shows it, it changes four times a second. */
 val LocalSongClock = staticCompositionLocalOf<() -> Long> { { 0L } }
+
+/** How fast the song goes by, for whatever moves on between two looks at [LocalSongClock]. */
+val LocalSongSpeed = compositionLocalOf { 1f }
 
 /** Only this text changes with the clock, and only once a second. */
 @Composable

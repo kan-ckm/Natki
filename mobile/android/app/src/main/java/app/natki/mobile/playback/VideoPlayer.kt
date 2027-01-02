@@ -78,6 +78,9 @@ class VideoPlayer(context: Context, private val video: SongVideo, cache: Cache, 
     var shape by mutableFloatStateOf(if (video.height > 0) video.width.toFloat() / video.height else 16f / 9f)
         private set
 
+    /** The song may be played faster or slower than it was sung. */
+    var songSpeed = 1f
+
     private val sync = VideoSync(SystemClock::elapsedRealtime)
     private val player = ExoPlayer.Builder(context) { handler, listener, _, _, _ ->
         // Without anything for sound the track isn't even looked at, and nothing can take the speaker away from the song
@@ -169,7 +172,7 @@ class VideoPlayer(context: Context, private val video: SongVideo, cache: Cache, 
         }
         if (player.videoSize.height > 0) isShown = true
         when (val move = sync.next(songMs, player.currentPosition)) {
-            is VideoMove.Play -> if (player.playbackParameters.speed != move.speed) player.setPlaybackSpeed(move.speed)
+            is VideoMove.Play -> (move.speed * songSpeed).let { if (player.playbackParameters.speed != it) player.setPlaybackSpeed(it) }
             is VideoMove.Jump -> player.seekTo(move.toMs)
             VideoMove.GiveUp -> {
                 NatkiLog.info(LogCategory.PLAYBACK, "Video can't keep up", "video=${video.id}")

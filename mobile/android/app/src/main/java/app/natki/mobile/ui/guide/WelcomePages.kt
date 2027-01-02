@@ -133,7 +133,7 @@ private fun Hello(language: AppLanguage, actions: GuideActions, modifier: Modifi
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(words.hello, style = NatkiTypography.display(31f, colors.textPrimary), textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
         Text(words.helloNote, color = colors.textSecondary, fontSize = 15.sp, lineHeight = 21.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp, bottom = 26.dp))
-        NatkiDropletSegmentedBar(items = AppLanguage.entries, selected = language, onSelect = actions.setLanguage, label = { it.nativeLabel }, modifier = Modifier.widthIn(max = 260.dp))
+        NatkiDropletSegmentedBar(items = AppLanguage.entries, selected = language, onSelect = actions.setLanguage, label = { it.nativeLabel }, modifier = Modifier.widthIn(max = 380.dp))
         Spacer(Modifier.height(16.dp))
         Spacer(Modifier.weight(1f, fill = false).height(200.dp))
         NatkiPill({ actions.go(Guide.Tour(GuideStep.MUSIC)) }, Modifier.fillMaxWidth(), words.start, tone = PillTone.MAIN)

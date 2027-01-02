@@ -71,6 +71,7 @@ fun LyricsSettings(prefs: LyricsPrefs, playing: Track?, allSources: List<String>
                         SettingChoiceRow(R.drawable.ic_text_size, words.textSize, LyricSize.entries, prefs.size, { onChange(prefs.copy(size = it)) }) { sizeLabel(it, strings) }
                     }
                     if (canBlur) add { SettingToggleRow(R.drawable.ic_soft_lines, words.softLines, null, prefs.softLines) { onChange(prefs.copy(softLines = it)) } }
+                    add { SettingToggleRow(R.drawable.ic_translate, words.readings, null, prefs.readings) { onChange(prefs.copy(readings = it)) } }
                 }
                 SettingsGroup(*rows.toTypedArray())
                 if (playing != null) {

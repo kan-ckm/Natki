@@ -22,26 +22,32 @@ import app.natki.mobile.ui.theme.NatkiTheme
 val LocalBeat = staticCompositionLocalOf<() -> Float> { { 0f } }
 
 /** What is drawn now is seen about a frame later. */
-private const val SEEN_LATER_NS = 16_000_000L
+internal const val SEEN_LATER_NS = 16_000_000L
+
+/** Whether something may move along with the song: not while nobody can see it, and not for someone who saves battery or wants less motion. */
+@Composable
+internal fun rememberCanFollow(isOn: Boolean): Boolean {
+    val context = LocalContext.current
+    val savesBattery by remember(context) { batterySaver(context) }.collectAsState(true)
+    val isAwake = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    return isOn && isAwake && !savesBattery && !NatkiTheme.reduceMotion
+}
 
 /** Follows the song while [isOn] and someone can see it, and rests without drawing anything otherwise. */
 @Composable
 internal fun rememberBeat(meter: BeatMeter, isOn: Boolean): () -> Float {
     val beat = remember { mutableFloatStateOf(0f) }
-    val context = LocalContext.current
-    val savesBattery by remember(context) { batterySaver(context) }.collectAsState(true)
-    val isAwake = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
-    val follows = isOn && isAwake && !savesBattery && !NatkiTheme.reduceMotion
+    val follows = rememberCanFollow(isOn)
     LaunchedEffect(meter, follows) {
         if (!follows) {
             if (beat.floatValue > 0f) animate(beat.floatValue, 0f, animationSpec = tween(NatkiMotion.MICRO_MS)) { value, _ -> beat.floatValue = value }
             return@LaunchedEffect
         }
-        meter.isWatched = true
+        meter.watch()
         try {
             while (true) withFrameNanos { beat.floatValue = meter.at(System.nanoTime() + SEEN_LATER_NS) }
         } finally {
-            meter.isWatched = false
+            meter.unwatch()
         }
     }
     return remember { { beat.floatValue } }

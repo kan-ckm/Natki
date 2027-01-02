@@ -44,13 +44,11 @@ class OpenItem(
 /** Whatever YouTube offers as a card: a song plays, everything else opens its page. */
 @Composable
 fun ItemCard(item: HomeItem, open: OpenItem, side: Dp = 136.dp) {
-    val openMenu = LocalSongRows.current.openMenu
+    val openCard = LocalSongRows.current.openCard
     when (item) {
-        is HomeItem.Song -> CoverCard(item.track.title, item.track.artist, item.track.thumbnail, side, { openMenu(SongMenu(item.track)) }) {
-            open.play(listOf(item.track), 0)
-        }
-        is HomeItem.Collection -> CoverCard(item.title, item.subtitle, item.thumbnail, side) { open.collection(item) }
-        is HomeItem.Artist -> CoverCard(item.name, item.detail, side, onClick = { open.artist(item) }) { ArtistPhoto(item.photo, side) }
+        is HomeItem.Song -> SongCard(item.track, side) { open.play(listOf(item.track), 0) }
+        is HomeItem.Collection -> CoverCard(item.title, item.subtitle, item.thumbnail, side, { openCard(item) }) { open.collection(item) }
+        is HomeItem.Artist -> CoverCard(item.name, item.detail, side, onLongClick = { openCard(item) }, onClick = { open.artist(item) }) { ArtistPhoto(item.photo, side) }
     }
 }
 

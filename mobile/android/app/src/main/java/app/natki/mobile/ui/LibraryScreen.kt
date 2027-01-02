@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.natki.mobile.R
 import app.natki.mobile.core.CollectionKind
+import app.natki.mobile.core.FollowedArtist
 import app.natki.mobile.core.HistoryDay
 import app.natki.mobile.core.HomeItem
 import app.natki.mobile.core.HomeSection
@@ -81,7 +82,7 @@ private enum class LibraryFilter { ALL, PLAYLISTS, ALBUMS }
 @Immutable
 class LibraryActions(
     val playQueue: (List<Track>, Int) -> Unit,
-    val playDownloads: (songs: List<Track>, start: Int, shuffle: Boolean) -> Unit,
+    val playDownloads: (songs: List<Track>, start: Int, shuffle: Boolean?) -> Unit,
     val openLiked: () -> Unit,
     val openPlaylist: (UserPlaylist) -> Unit,
     val open: OpenItem,
@@ -111,6 +112,7 @@ data class LibraryUi(
     /** Came from the computer and weren't opened yet. */
     val unopened: Set<String> = emptySet(),
     val deleted: List<UserPlaylist> = emptyList(),
+    val followed: List<FollowedArtist> = emptyList(),
 )
 
 /** What the page itself is doing, one further in than the other. */
@@ -160,7 +162,7 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
                         actions = actions,
                         openMenu = { menuOf = it },
                         create = { naming = true },
-                        shelves = { Shelves(state, actions.openLiked) { page = it } },
+                        shelves = { Shelves(state, actions) { page = it } },
                         openDeleted = { page = LibraryPage.DELETED },
                         heading = {
                             Column(Modifier.padding(top = 12.dp)) {
@@ -222,18 +224,18 @@ fun LibraryScreen(state: LibraryUi, actions: LibraryActions, isCovered: Boolean)
 
 /** What is always there and isn't arranged by anyone, one tap away. */
 @Composable
-private fun Shelves(state: LibraryUi, openLiked: () -> Unit, open: (LibraryPage) -> Unit) {
+private fun Shelves(state: LibraryUi, actions: LibraryActions, open: (LibraryPage) -> Unit) {
     val strings = NatkiTheme.strings
     val lately = remember(state.history) { state.history.asSequence().map { it.track }.distinctBy { it.id }.take(20).toList() }
     val covers = remember(lately) { lately.map { it.thumbnail }.filter { it.isNotBlank() }.distinct().take(4) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuickTile(strings.filterLiked, strings.songsCount(state.likedSongs.size), Modifier.weight(1f), openLiked) { LikedCover(state.likedSongs, 44.dp, 9.dp) }
+            QuickTile(strings.filterLiked, strings.songsCount(state.likedSongs.size), Modifier.weight(1f), actions.openLiked) { LikedCover(state.likedSongs, 44.dp, 9.dp) }
             DownloadsTile(state.offlineSongs, Modifier.weight(1f)) { open(LibraryPage.DOWNLOADS) }
         }
         QuickTile(
             title = strings.filterHistory,
-            detail = lately.firstOrNull()?.title ?: strings.emptyHistoryTitle,
+            detail = lately.firstOrNull()?.shown()?.title ?: strings.emptyHistoryTitle,
             modifier = Modifier.fillMaxWidth(),
             onClick = { open(LibraryPage.HISTORY) },
             trailing = { Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { covers.forEach { ArtworkBox(it, 40.dp, 8.dp) } } },
@@ -241,6 +243,18 @@ private fun Shelves(state: LibraryUi, openLiked: () -> Unit, open: (LibraryPage)
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(9.dp)).background(NatkiTheme.colors.surfaceHover), contentAlignment = Alignment.Center) {
                 Glyph(R.drawable.ic_clock, null, NatkiTheme.colors.textPrimary, 17.dp)
             }
+        }
+        if (state.followed.isNotEmpty()) Followed(state.followed, actions.open)
+    }
+}
+
+/** The artists one follows, the newest first. Their menu lets go of them again. */
+@Composable
+private fun Followed(artists: List<FollowedArtist>, open: OpenItem) {
+    Column {
+        ListHeading(NatkiTheme.strings.own.following, isFirst = true)
+        LazyRow(Modifier.toTheEdges(PAGE_EDGE), contentPadding = PaddingValues(horizontal = TEXT_EDGE), horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
+            items(artists, key = { it.id }) { Box(Modifier.animateItem()) { ItemCard(HomeItem.Artist(it.id, it.name, detail = "", it.photo), open, side = 92.dp) } }
         }
     }
 }

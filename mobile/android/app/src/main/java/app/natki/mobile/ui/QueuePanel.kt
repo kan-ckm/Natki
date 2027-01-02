@@ -132,7 +132,7 @@ fun QueuePanel(playback: PlaybackUiState, actions: PlayerActions, modifier: Modi
 private fun LazyItemScope.QueueRow(row: Keyed<Track>, order: RowOrder<Track>, isEditing: Boolean, onPlay: () -> Unit, onRemove: () -> Unit) {
     val strings = NatkiTheme.strings
     val calm = NatkiTheme.reduceMotion
-    val track = row.item
+    val track = row.item.shown()
     val comes = if (calm) EnterTransition.None else fadeIn(tween(NatkiMotion.TOGGLE_MS)) + expandHorizontally(NatkiMotion.close())
     val goes = if (calm) ExitTransition.None else fadeOut(tween(NatkiMotion.MICRO_MS)) + shrinkHorizontally(NatkiMotion.close())
     CoverRow(

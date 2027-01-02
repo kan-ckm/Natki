@@ -1,6 +1,7 @@
 package app.natki.mobile.i18n
 
-
+import app.natki.mobile.core.HomeSection
+import app.natki.mobile.core.ShelfReason
 
 /** Words shared by the lists and the player. */
 data class ScreenStrings(
@@ -64,9 +65,13 @@ data class ScreenStrings(
     val roll: String,
     val rolling: String,
     val view: String,
+    /** Why a shelf is there, around the song, the artist or the genre it is about. */
+    val shelfReason: (ShelfReason, String) -> String,
     val settings: SettingStrings,
     val profile: ProfileStrings,
-)
+) {
+    fun shelfTitle(section: HomeSection): String = section.reason?.let { shelfReason(it, section.title) } ?: section.title
+}
 
 internal val EnglishScreenStrings = ScreenStrings(
     edit = "Edit",
@@ -129,6 +134,15 @@ internal val EnglishScreenStrings = ScreenStrings(
     roll = "Roll",
     rolling = "Rolling...",
     view = "View",
+    shelfReason = { reason, about ->
+        when (reason) {
+            ShelfReason.BECAUSE_YOU_LIKE -> "Because you like $about"
+            ShelfReason.MORE_LIKE -> "More like $about"
+            ShelfReason.YOUR_GENRE -> "Because you listen to $about"
+            ShelfReason.NEW_GENRE -> "Try some $about"
+            ShelfReason.NEW_FROM_ARTISTS -> "New from your artists"
+        }
+    },
     settings = EnglishSettingStrings,
     profile = EnglishProfileStrings,
 )
@@ -194,6 +208,15 @@ internal val VietnameseScreenStrings = ScreenStrings(
     roll = "Quay",
     rolling = "Đang quay...",
     view = "Xem",
+    shelfReason = { reason, about ->
+        when (reason) {
+            ShelfReason.BECAUSE_YOU_LIKE -> "Vì bạn thích $about"
+            ShelfReason.MORE_LIKE -> "Giống $about"
+            ShelfReason.YOUR_GENRE -> "Vì bạn hay nghe $about"
+            ShelfReason.NEW_GENRE -> "Nghe thử $about"
+            ShelfReason.NEW_FROM_ARTISTS -> "Mới từ nghệ sĩ của bạn"
+        }
+    },
     settings = VietnameseSettingStrings,
     profile = VietnameseProfileStrings,
 )

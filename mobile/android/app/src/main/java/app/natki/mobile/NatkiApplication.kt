@@ -11,6 +11,7 @@ import app.natki.mobile.core.SharedPreferencesNatkiPrefsStore
 import app.natki.mobile.core.db.NatkiDatabaseHelper
 import app.natki.mobile.core.db.SqliteLibraryStore
 import app.natki.mobile.core.db.SqliteOfflineStore
+import app.natki.mobile.core.db.SqlitePersonalStore
 import app.natki.mobile.core.db.SqliteQueueStore
 import app.natki.mobile.core.link.AutoSync
 import app.natki.mobile.core.link.ComputerLink
@@ -46,6 +47,7 @@ class NatkiApplication : Application(), ImageLoaderFactory {
 
     val prefsStore by lazy { SharedPreferencesNatkiPrefsStore(this) }
     val avatars by lazy { FileAvatarStore(this) }
+    val songCovers by lazy { FileAvatarStore(this, "song-covers", side = 1000) }
 
     val offline by lazy {
         OfflineRepository(
@@ -58,6 +60,8 @@ class NatkiApplication : Application(), ImageLoaderFactory {
 
     private val library by lazy { SqliteLibraryStore(this, onDone = { autoSync.libraryChanged() }) }
 
+    val personal by lazy { SqlitePersonalStore(this, appScope) }
+
     val core by lazy {
         val saved = prefsStore.load()
         MobileCoreClient(
@@ -65,12 +69,13 @@ class NatkiApplication : Application(), ImageLoaderFactory {
             installedVersion = BuildConfig.VERSION_NAME,
             store = library,
             offline = offline,
+            personal = personal,
             ipFamily = saved.ipFamily,
             lyricSources = saved.lyrics.sources,
         )
     }
 
-    val playback by lazy { PlaybackController(this, core, SqliteQueueStore(NatkiDatabaseHelper.get(this))) }
+    val playback by lazy { PlaybackController(this, core, personal, SqliteQueueStore(NatkiDatabaseHelper.get(this))) }
 
     private val linkFile by lazy { LinkFile(this) }
     private val linkCalls by lazy { SharedLink({ linkFile.phoneId }, { phoneName(this) }) }
