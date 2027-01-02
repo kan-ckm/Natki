@@ -139,30 +139,21 @@ fn play_counts_and_latest(listening: &Listening, cutoff_ms: i64) -> HashMap<&str
     stats
 }
 
-// selects top-scoring online songs for Smart Downloads while skipping Local, already-offline, blocked, and recently skipped tracks
-pub fn select_smart_candidates(
-    config: &SmartConfig,
-    listening: &Listening,
-    local_keys: &HashSet<(String, String)>,
-    existing_ids: &HashSet<String>,
-    blocked_ids: &HashSet<String>,
-    now_ms: i64,
-    limit: usize,
-) -> Vec<SongItem> {
-    if !config.enabled || limit == 0 {
-        return Vec::new();
-    }
+#[derive(Clone, Debug)]
+pub struct SmartCandidate {
+    pub song: SongItem,
+    pub score: f64,
+}
+
+// scores every online song the listening makes worth keeping, best first; recently skipped ones are left out
+fn rank(config: &SmartConfig, listening: &Listening, now_ms: i64) -> Vec<SmartCandidate> {
     let skips = latest_skips(listening);
     let play_stats = play_counts_and_latest(listening, now_ms.saturating_sub(RECENT_WINDOW_MS));
     let mut scores: HashMap<String, (f64, SongItem)> = HashMap::new();
 
     if matches!(config.source, SmartSource::Both | SmartSource::RecentOnly) {
         for (song, at) in &listening.plays {
-            if !is_eligible_online_song(song)
-                || existing_ids.contains(&song.id)
-                || blocked_ids.contains(&song.id)
-                || local_keys.contains(&song_local_key(song))
-            {
+            if !is_eligible_online_song(song) {
                 continue;
             }
             let (recent_plays, latest_play) = play_stats.get(song.id.as_str()).copied().unwrap_or((1, *at));
@@ -188,11 +179,7 @@ pub fn select_smart_candidates(
     if matches!(config.source, SmartSource::Both | SmartSource::LikedOnly) {
         let total = listening.liked.len().max(1) as f64;
         for (idx, song) in listening.liked.iter().enumerate() {
-            if !is_eligible_online_song(song)
-                || existing_ids.contains(&song.id)
-                || blocked_ids.contains(&song.id)
-                || local_keys.contains(&song_local_key(song))
-            {
+            if !is_eligible_online_song(song) {
                 continue;
             }
             let latest_play = play_stats.get(song.id.as_str()).map(|(_, t)| *t).unwrap_or(0);
@@ -210,35 +197,61 @@ pub fn select_smart_candidates(
         }
     }
 
-    let mut ranked: Vec<(f64, SongItem)> = scores.into_values().collect();
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
-    ranked.into_iter().take(limit).map(|(_, song)| song).collect()
+    let mut ranked: Vec<SmartCandidate> = scores.into_values().map(|(score, song)| SmartCandidate { song, score }).collect();
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.song.id.cmp(&b.song.id)));
+    ranked
 }
 
-// Mode A eviction planner: only evicts Smart entries when exceeding song count or byte cap, protecting queue and grace window, dropping skipped tracks first
+// selects top-scoring online songs for Smart Downloads while skipping Local, already-offline, blocked, and recently skipped tracks
+pub fn select_smart_candidates(
+    config: &SmartConfig,
+    listening: &Listening,
+    local_keys: &HashSet<(String, String)>,
+    existing_ids: &HashSet<String>,
+    blocked_ids: &HashSet<String>,
+    now_ms: i64,
+    limit: usize,
+) -> Vec<SmartCandidate> {
+    if !config.enabled || limit == 0 {
+        return Vec::new();
+    }
+    rank(config, listening, now_ms)
+        .into_iter()
+        .filter(|c| !existing_ids.contains(&c.song.id) && !blocked_ids.contains(&c.song.id) && !local_keys.contains(&song_local_key(&c.song)))
+        .take(limit)
+        .collect()
+}
+
+// Mode A eviction planner: only evicts Smart entries when exceeding song count or byte cap, protecting queue and grace window, dropping skipped tracks first.
+// An `incoming` song may only push out skipped songs, or weaker ones past the grace window; None means it isn't worth it. Without that rule a library
+// with more songs than the cap would be downloaded in circles
 pub fn plan_smart_evictions(
     entries: &[OfflineEntry],
     config: &SmartConfig,
     listening: &Listening,
     protected_ids: &HashSet<String>,
-    incoming_count: usize,
-    incoming_est_bytes: u64,
+    incoming: Option<&SmartCandidate>,
     now_ms: i64,
-) -> Vec<String> {
+) -> Option<Vec<String>> {
     let smart_entries: Vec<&OfflineEntry> = entries
         .iter()
         .filter(|e| e.origin == DownloadOrigin::Smart)
         .collect();
-    let mut current_count = smart_entries.len() + incoming_count;
-    let mut current_bytes: u64 = smart_entries.iter().map(|e| e.bytes).sum::<u64>().saturating_add(incoming_est_bytes);
+    let mut current_count = smart_entries.len() + usize::from(incoming.is_some());
+    let mut current_bytes: u64 = smart_entries.iter().map(|e| e.bytes).sum::<u64>().saturating_add(if incoming.is_some() { ESTIMATED_TRACK_BYTES } else { 0 });
     let max_bytes = config.max_bytes();
 
     if current_count <= config.max_songs && current_bytes <= max_bytes {
-        return Vec::new();
+        return Some(Vec::new());
     }
 
     let skips = latest_skips(listening);
     let play_stats = play_counts_and_latest(listening, now_ms.saturating_sub(RECENT_WINDOW_MS));
+
+    let scores: HashMap<String, f64> = match incoming {
+        Some(_) => rank(config, listening, now_ms).into_iter().map(|c| (c.song.id, c.score)).collect(),
+        None => HashMap::new(),
+    };
 
     let mut candidates: Vec<(&OfflineEntry, bool, bool, i64, usize)> = smart_entries
         .into_iter()
@@ -256,6 +269,9 @@ pub fn plan_smart_evictions(
                 .is_some_and(|&skip_at| skip_at >= latest_play.max(e.last_played_at.unwrap_or(0)));
             let in_grace = now_ms.saturating_sub(touch) < SMART_GRACE_MS;
             (e, skipped_after_touch, in_grace, touch, recent_plays)
+        })
+        .filter(|(e, skipped, in_grace, _, _)| {
+            incoming.is_none_or(|new| *skipped || (!in_grace && scores.get(&e.song.id).copied().unwrap_or(0.0) < new.score))
         })
         .collect();
 
@@ -277,7 +293,8 @@ pub fn plan_smart_evictions(
         current_count = current_count.saturating_sub(1);
         current_bytes = current_bytes.saturating_sub(entry.bytes);
     }
-    evict
+    let fits = current_count <= config.max_songs && current_bytes <= max_bytes;
+    (incoming.is_none() || fits).then_some(evict)
 }
 
 #[cfg(test)]
@@ -347,16 +364,16 @@ mod tests {
 
         let cfg = SmartConfig { enabled: true, max_songs: 10, max_mb: 1024, source: SmartSource::Both };
         let picks = select_smart_candidates(&cfg, &listening, &local_keys, &existing, &blocked, now, 10);
-        let ids: Vec<&str> = picks.iter().map(|s| s.id.as_str()).collect();
+        let ids: Vec<&str> = picks.iter().map(|c| c.song.id.as_str()).collect();
         assert_eq!(ids, vec!["fav", "like1"]);
 
         let liked_cfg = SmartConfig { source: SmartSource::LikedOnly, ..cfg };
         let liked_picks = select_smart_candidates(&liked_cfg, &listening, &local_keys, &existing, &blocked, now, 10);
-        assert_eq!(liked_picks.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["like1"]);
+        assert_eq!(liked_picks.iter().map(|c| c.song.id.as_str()).collect::<Vec<_>>(), vec!["like1"]);
 
         let recent_cfg = SmartConfig { source: SmartSource::RecentOnly, ..cfg };
         let recent_picks = select_smart_candidates(&recent_cfg, &listening, &local_keys, &existing, &blocked, now, 10);
-        assert_eq!(recent_picks.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["fav"]);
+        assert_eq!(recent_picks.iter().map(|c| c.song.id.as_str()).collect::<Vec<_>>(), vec!["fav"]);
     }
 
     #[test]
@@ -385,16 +402,50 @@ mod tests {
 
         // under cap -> Mode A evicts nothing
         let roomy = SmartConfig { enabled: true, max_songs: 10, max_mb: 100, source: SmartSource::Both };
-        assert!(plan_smart_evictions(&entries, &roomy, &listening, &protected, 1, 5 * mb, now).is_empty());
+        let new = SmartCandidate { song: song("new", "New", "Art"), score: 1.0 };
+        assert_eq!(plan_smart_evictions(&entries, &roomy, &listening, &protected, Some(&new), now), Some(vec![]));
 
         // over count cap by 2 -> evict skipped first, then oldest un-protected (never manual, never protected)
         let tight = SmartConfig { enabled: true, max_songs: 3, max_mb: 100, source: SmartSource::Both };
-        let evicted = plan_smart_evictions(&entries, &tight, &listening, &protected, 1, 5 * mb, now);
+        let evicted = plan_smart_evictions(&entries, &tight, &listening, &protected, Some(&new), now).unwrap();
         assert_eq!(evicted, vec!["s_skip", "s_old"]);
 
         // byte cap triggers eviction even when song count is under limit
         let byte_tight = SmartConfig { enabled: true, max_songs: 20, max_mb: 35, source: SmartSource::Both };
-        let byte_evicted = plan_smart_evictions(&entries, &byte_tight, &listening, &protected, 1, 5 * mb, now);
+        let byte_evicted = plan_smart_evictions(&entries, &byte_tight, &listening, &protected, Some(&new), now).unwrap();
         assert_eq!(byte_evicted, vec!["s_skip"]);
+
+        // only the queued and the fresh song are left to drop: the new one stays out, but lowering the limit still trims
+        let one = SmartConfig { max_songs: 1, ..tight };
+        assert_eq!(plan_smart_evictions(&entries, &one, &listening, &protected, Some(&new), now), None);
+        let trimmed = plan_smart_evictions(&entries, &one, &listening, &protected, None, now).unwrap();
+        assert_eq!(trimmed, vec!["s_skip", "s_old", "s_fresh"]);
+    }
+
+    #[test]
+    fn a_library_larger_than_the_limit_settles_instead_of_downloading_in_circles() {
+        let quarter_hour = 15 * 60 * 1000i64;
+        let start = 20 * 24 * 3600 * 1000i64;
+        let config = SmartConfig { enabled: true, max_songs: 5, max_mb: 1024, source: SmartSource::LikedOnly };
+        let liked = (0..20).map(|n| { let id = format!("s{n:02}"); song(&id, &id, "Art") }).collect();
+        let listening = Listening { liked, ..Listening::default() };
+        let mut entries: Vec<OfflineEntry> = Vec::new();
+        let mut downloads = 0;
+
+        // two weeks of the desktop left on
+        for run in 0..(14 * 24 * 4) {
+            let now = start + run * quarter_hour;
+            let existing = entries.iter().map(|e| e.song.id.clone()).collect();
+            for new in select_smart_candidates(&config, &listening, &HashSet::new(), &existing, &HashSet::new(), now, SMART_BATCH_CAP) {
+                let Some(evict) = plan_smart_evictions(&entries, &config, &listening, &HashSet::new(), Some(&new), now) else { break };
+                entries.retain(|e| !evict.contains(&e.song.id));
+                entries.push(smart_entry(&new.song.id, ESTIMATED_TRACK_BYTES, now, None));
+                downloads += 1;
+            }
+        }
+        assert_eq!(downloads, 5);
+        let mut kept: Vec<&str> = entries.iter().map(|e| e.song.id.as_str()).collect();
+        kept.sort();
+        assert_eq!(kept, vec!["s00", "s01", "s02", "s03", "s04"]);
     }
 }

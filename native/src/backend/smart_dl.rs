@@ -129,7 +129,7 @@ pub(super) async fn run_smart_download_cycle(ctx: SmartContext) {
 
     // Step A: if user lowered caps below current Smart usage, evict excess gently in one batch
     let snap = ctx.offline.snapshot();
-    let excess = offline::smart::plan_smart_evictions(&snap.entries, &config, &listening, &protected, 0, 0, now);
+    let excess = offline::smart::plan_smart_evictions(&snap.entries, &config, &listening, &protected, None, now).unwrap_or_default();
     if !excess.is_empty() {
         let off_work = ctx.offline.clone();
         let (removed, _) = tokio::task::spawn_blocking(move || off_work.remove_many(&excess, true))
@@ -163,35 +163,32 @@ pub(super) async fn run_smart_download_cycle(ctx: SmartContext) {
     }
 
     let yield_ctl = SmartYield { manual_active: &ctx.manual_active, stream_busy: &ctx.stream_busy };
-    for (idx, song) in candidates.into_iter().enumerate() {
+    for (idx, candidate) in candidates.into_iter().enumerate() {
         let live_cfg = offline::smart_config_from_settings(&ctx.library.get_settings().await);
         if !live_cfg.enabled || ctx.innertube.bot_cooldown_remaining().is_some() || yield_ctl.should_yield().await {
             break;
         }
-        let sid = song.id.clone();
+        let sid = candidate.song.id.clone();
         if ctx.offline.has_ready(&sid) {
             continue;
         }
 
-        // Mode A: only evict lowest-retention Smart entries when adding this track would cross a configured cap
+        // Mode A: only evict lowest-retention Smart entries when adding this track would cross a configured cap, and only for a better song
         let cur_entries = ctx.offline.snapshot().entries;
         let cur_protected = ctx.protected.read().map(|g| g.clone()).unwrap_or_default();
-        let to_evict = offline::smart::plan_smart_evictions(
+        let Some(to_evict) = offline::smart::plan_smart_evictions(
             &cur_entries,
             &live_cfg,
             &listening,
             &cur_protected,
-            1,
-            offline::smart::ESTIMATED_TRACK_BYTES,
+            Some(&candidate),
             offline::now_ms(),
-        );
-        if !to_evict.is_empty() {
-            let off_work = ctx.offline.clone();
-            let _ = tokio::task::spawn_blocking(move || off_work.remove_many(&to_evict, true)).await;
-        }
+        ) else {
+            break;
+        };
 
         let spec = DownloadSpec {
-            song,
+            song: candidate.song,
             high_quality: false,
             is_batch: true,
             origin: DownloadOrigin::Smart,
@@ -200,6 +197,11 @@ pub(super) async fn run_smart_download_cycle(ctx: SmartContext) {
         match download_song_to_disk(spec, &ctx.innertube, &ctx.offline, &ctx.download_sem, &ctx.outgoing, &ctx.wake, Some(&yield_ctl)).await {
             Ok(()) => {
                 ctx.failures.lock().await.remove(&sid);
+                // the old ones go only once their replacement is safely on disk
+                if !to_evict.is_empty() {
+                    let off_work = ctx.offline.clone();
+                    let _ = tokio::task::spawn_blocking(move || off_work.remove_many(&to_evict, true)).await;
+                }
                 let _ = ctx.outgoing.send(Reply::Offline(OfflineNews::Snapshot(ctx.offline.snapshot())));
                 let _ = ctx.outgoing.send(Reply::Storage(compute_storage(&ctx.library, &ctx.local, &ctx.offline).await));
                 (ctx.wake)();
