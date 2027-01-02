@@ -7,6 +7,7 @@ import app.natki.mobile.core.CollectionDetail
 import app.natki.mobile.core.CollectionKind
 import app.natki.mobile.core.CoverPalette
 import app.natki.mobile.core.Credit
+import app.natki.mobile.core.FollowedArtist
 import app.natki.mobile.core.FoundItems
 import app.natki.mobile.core.HistoryDay
 import app.natki.mobile.core.HomeItem
@@ -35,8 +36,10 @@ import app.natki.mobile.core.SearchHints
 import app.natki.mobile.core.SearchScope
 import app.natki.mobile.core.ShelfReason
 import app.natki.mobile.core.SongCredits
+import app.natki.mobile.core.SongEdit
 import app.natki.mobile.core.SongInfo
 import app.natki.mobile.core.SongVideo
+import app.natki.mobile.core.StorageTrouble
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.SuggestionFilter
@@ -44,6 +47,7 @@ import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
 import app.natki.mobile.core.arranged
 import app.natki.mobile.core.historyByDay
+import app.natki.mobile.core.isNoRoom
 import app.natki.mobile.core.link.LibraryChanges
 import app.natki.mobile.core.offline.DownloadOrigin
 import app.natki.mobile.core.offline.OfflineManager
@@ -52,6 +56,7 @@ import app.natki.mobile.core.offline.OfflineStatus
 import app.natki.mobile.core.offline.PlayRecord
 import app.natki.mobile.core.offline.SmartConfig
 import app.natki.mobile.core.orderWith
+import app.natki.mobile.core.songsBy
 import app.natki.mobile.i18n.AppLanguage
 import app.natki.mobile.i18n.stringsFor
 import app.natki.mobile.importer.ImportPhase
@@ -60,6 +65,7 @@ import app.natki.mobile.ui.NatkiViewModel
 import app.natki.mobile.ui.OpenArtist
 import app.natki.mobile.ui.PlayerHint
 import app.natki.mobile.ui.SearchPage
+import app.natki.mobile.ui.SongPicks
 import app.natki.mobile.ui.collageCovers
 import app.natki.mobile.ui.guide.Guide
 import app.natki.mobile.ui.guide.GuideProgress
@@ -68,14 +74,17 @@ import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -88,10 +97,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import app.natki.mobile.core.FollowedArtist
-import app.natki.mobile.core.SongEdit
-import app.natki.mobile.core.songsBy
-import app.natki.mobile.ui.SongPicks
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -106,6 +111,38 @@ class NatkiViewModelTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun aPhoneWithoutRoomSaysSoAndGoesOn() = runTest {
+        val sample = Track(id = "abc", title = "Night Drive", artist = "Natki")
+        val fake = FakeNatkiCoreClient(searchPool = listOf(sample))
+        val vm = NatkiViewModel(fake, background = testDispatcher)
+        advanceUntilIdle()
+        fake.failsToSave = true
+        vm.toggleLike(sample)
+        advanceUntilIdle()
+        assertEquals(stringsFor(AppLanguage.EN).notSaved, vm.state.value.toast?.message)
+        assertTrue(vm.state.value.likedIds.isEmpty())
+
+        fake.failsToSave = false
+        vm.toggleLike(sample)
+        advanceUntilIdle()
+        assertEquals(setOf("abc"), vm.state.value.likedIds)
+    }
+
+    @Test
+    fun whatTheAppSavesByItselfIsToldOnce() = runTest {
+        val storage = StorageTrouble()
+        var told = 0
+        backgroundScope.launch(testDispatcher) { storage.news.collect { told++ } }
+        runCurrent()
+        repeat(3) {
+            CoroutineScope(SupervisorJob() + testDispatcher + storage.behind).launch { throw RuntimeException(IOException(NO_ROOM)) }
+            runCurrent()
+        }
+        assertEquals(1, told)
+        assertTrue("anything else is still an error", !IllegalStateException("lost").isNoRoom())
     }
 
     @Test
@@ -1054,7 +1091,10 @@ class NatkiViewModelTest {
         override suspend fun updateLyricsOffset(songId: String, offsetMs: Long) = Unit
         override suspend fun clearCustomLyrics(songId: String) = Unit
 
+        var failsToSave = false
+
         override suspend fun toggleLike(track: Track): Boolean {
+            if (failsToSave) throw IOException(NO_ROOM)
             return if (liked.containsKey(track.id)) {
                 liked.remove(track.id)
                 false
@@ -1205,3 +1245,6 @@ class NatkiViewModelTest {
         }
     }
 }
+
+/** As Android says it. */
+private const val NO_ROOM = "write failed: ENOSPC (No space left on device)"

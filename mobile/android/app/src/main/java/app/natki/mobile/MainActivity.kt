@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
                 synced = app.librarySync.changes,
                 personal = app.personal,
                 songCovers = app.songCovers,
+                storage = app.storage,
             ),
         )[NatkiViewModel::class.java]
 

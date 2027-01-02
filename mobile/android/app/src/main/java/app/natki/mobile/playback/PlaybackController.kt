@@ -16,10 +16,12 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import app.natki.mobile.core.NatkiCoreClient
-import app.natki.mobile.core.ResolvedStream
 import app.natki.mobile.core.PersonalStore
 import app.natki.mobile.core.PlaybackPrefs
+import app.natki.mobile.core.ResolvedStream
 import app.natki.mobile.core.SongVideo
+import app.natki.mobile.core.StorageTrouble
+import app.natki.mobile.core.isNoRoom
 import app.natki.mobile.core.StreamErrorInfo
 import app.natki.mobile.core.StreamErrorKindUi
 import app.natki.mobile.core.Track
@@ -103,6 +105,7 @@ class PlaybackController(
     private val core: NatkiCoreClient,
     private val personal: PersonalStore,
     private val queueStore: QueueStore,
+    storage: StorageTrouble,
 ) {
     /** The bass of what is heard, for the player to move with. */
     val beat = BeatMeter()
@@ -113,7 +116,7 @@ class PlaybackController(
     var mixer: SongMixer? = null
     private var isRunningInto = false
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + storage.behind)
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
@@ -968,7 +971,8 @@ class PlaybackController(
                     )
                 }
                 if (sameListen) return@onSuccess
-                val startedAtMs = core.recordPlay(track)
+                // A play that can't be written down is no reason to stop here, the queue still has to be filled
+                val startedAtMs = attempt { core.recordPlay(track) }.getOrElse { if (it.isNoRoom()) System.currentTimeMillis() else throw it }
                 _state.update { it.copy(saves = it.saves + 1) }
                 listenTracker.start(track, startedAtMs, controller.isPlaying)
                 keepQueueFull()

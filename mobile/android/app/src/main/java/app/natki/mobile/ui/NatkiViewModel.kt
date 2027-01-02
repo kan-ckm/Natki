@@ -20,6 +20,7 @@ import app.natki.mobile.core.PlayerLook
 import app.natki.mobile.core.PlaylistSort
 import app.natki.mobile.core.Profile
 import app.natki.mobile.core.SongInfo
+import app.natki.mobile.core.StorageTrouble
 import app.natki.mobile.core.SuggestionFilter
 import app.natki.mobile.core.Track
 import app.natki.mobile.core.UserPlaylist
@@ -43,8 +44,10 @@ import app.natki.mobile.update.AppUpdater
 import app.natki.mobile.update.AvailableUpdate
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -150,7 +153,8 @@ class NatkiViewModel(
     private val personal: PersonalStore? = null,
     songCovers: AvatarStore? = null,
     private val background: CoroutineDispatcher = Dispatchers.Default,
-) : ViewModel() {
+    private val storage: StorageTrouble = StorageTrouble(),
+) : ViewModel(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + storage.asked)) {
 
     private val initialPrefs = prefsStore?.load() ?: AppPreferences()
 
@@ -218,6 +222,7 @@ class NatkiViewModel(
         }
         if (importer != null) viewModelScope.launch { importer.state.collect(::onImportState) }
         viewModelScope.launch { synced.collect(::onSynced) }
+        viewModelScope.launch { storage.news.collect { postToast(currentStrings().notSaved, tone = ToastTone.ERROR) } }
         if (personal != null) {
             viewModelScope.launch {
                 personal.state.collect { now ->
@@ -1089,9 +1094,10 @@ class NatkiViewModel(
         private val synced: Flow<LibraryChanges> = emptyFlow(),
         private val personal: PersonalStore? = null,
         private val songCovers: AvatarStore? = null,
+        private val storage: StorageTrouble = StorageTrouble(),
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer, avatars, synced, personal, songCovers) as T
+            NatkiViewModel(core, updater, installedVersion, prefsStore, offline, importer, avatars, synced, personal, songCovers, storage = storage) as T
     }
 }

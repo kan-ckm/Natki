@@ -132,6 +132,7 @@ internal fun SQLiteDatabase.applySync(seen: LibrarySnapshot, changes: LibraryCha
     changes.offsets.forEach { (songId, ms) -> putOffset(songId, ms) }
     delete("custom_lyrics", "raw_text = '' AND offset_ms = 0", null)
     changes.plays.forEach { putPlay(it) }
+    if (changes.plays.isNotEmpty()) dropOldPlays()
     changes.gonePlays.forEach { delete("play_events", "song_id = ? AND played_at = ?", arrayOf(it.track.id, it.playedAtMs.toString())) }
     if (changes.memory == null) {
         // Undone: a playlist that was here before goes by its songs again
@@ -192,6 +193,14 @@ internal fun SQLiteDatabase.putOffset(songId: String, ms: Long) {
     row.put("updated_at", 0)
     insertOrThrow("custom_lyrics", null, row)
 }
+
+/** As many as the computer keeps (MAX_EVENTS in core/src/library/mod.rs). The oldest go here only, a sync doesn't pass it on. */
+private const val MOST_PLAYS = 50_000
+
+/** The same number of lookups for every song, along the index on played_at. */
+internal fun SQLiteDatabase.dropOldPlays() = execSQL(
+    "DELETE FROM play_events WHERE played_at < (SELECT played_at FROM play_events ORDER BY played_at DESC LIMIT 1 OFFSET ${MOST_PLAYS - 1})",
+)
 
 private fun SQLiteDatabase.putPlay(play: PlayRecord) {
     val isHere = rawQuery("SELECT 1 FROM play_events WHERE played_at = ? AND song_id = ?", arrayOf(play.playedAtMs.toString(), play.track.id)).use { it.moveToFirst() }

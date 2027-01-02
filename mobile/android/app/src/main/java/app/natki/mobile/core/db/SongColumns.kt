@@ -2,6 +2,7 @@ package app.natki.mobile.core.db
 
 import android.content.ContentValues
 import android.database.Cursor
+import android.database.SQLException
 import android.database.sqlite.SQLiteDatabase
 import app.natki.mobile.core.Track
 
@@ -30,11 +31,20 @@ internal fun Cursor.readSong(startCol: Int = 0): Track = Track(
 
 internal inline fun SQLiteDatabase.transaction(block: (SQLiteDatabase) -> Unit) {
     beginTransaction()
+    var failure: Throwable? = null
     try {
         block(this)
         setTransactionSuccessful()
+    } catch (e: Throwable) {
+        failure = e
+        throw e
     } finally {
-        endTransaction()
+        try {
+            endTransaction()
+        } catch (e: SQLException) {
+            // Without any room left SQLite has rolled back by itself, and that there is nothing to end would hide why
+            failure?.addSuppressed(e) ?: throw e
+        }
     }
 }
 

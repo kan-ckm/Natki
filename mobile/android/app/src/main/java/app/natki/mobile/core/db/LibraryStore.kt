@@ -393,6 +393,7 @@ class SqliteLibraryStore(context: Context, private val onDone: () -> Unit = {}) 
                 put("played_at", startedAt)
             },
         )
+        helper.writableDatabase.dropOldPlays()
         return startedAt
     }
 

@@ -8,6 +8,7 @@ import app.natki.mobile.core.FileAvatarStore
 import app.natki.mobile.core.MobileCoreClient
 import app.natki.mobile.core.SharedLink
 import app.natki.mobile.core.SharedPreferencesNatkiPrefsStore
+import app.natki.mobile.core.StorageTrouble
 import app.natki.mobile.core.db.NatkiDatabaseHelper
 import app.natki.mobile.core.db.SqliteLibraryStore
 import app.natki.mobile.core.db.SqliteOfflineStore
@@ -43,7 +44,8 @@ import kotlinx.coroutines.withContext
  * core so a bot-check cooldown or IP switch hit by one of them applies to all.
  */
 class NatkiApplication : Application(), ImageLoaderFactory {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val storage = StorageTrouble()
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + storage.behind)
 
     val prefsStore by lazy { SharedPreferencesNatkiPrefsStore(this) }
     val avatars by lazy { FileAvatarStore(this) }
@@ -75,7 +77,7 @@ class NatkiApplication : Application(), ImageLoaderFactory {
         )
     }
 
-    val playback by lazy { PlaybackController(this, core, personal, SqliteQueueStore(NatkiDatabaseHelper.get(this))) }
+    val playback by lazy { PlaybackController(this, core, personal, SqliteQueueStore(NatkiDatabaseHelper.get(this)), storage) }
 
     private val linkFile by lazy { LinkFile(this) }
     private val linkCalls by lazy { SharedLink({ linkFile.phoneId }, { phoneName(this) }) }
